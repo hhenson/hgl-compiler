@@ -2,6 +2,8 @@
 // key, which value is held, the failure of an unstable part, and the key's names.
 #include <hglrt/collection_operations.h>
 #include <hglrt/key_parts.h>
+#include <hglrt/keyed.h>
+#include <hglrt/sources.h>
 
 #include <doctest/doctest.h>
 
@@ -125,6 +127,34 @@ TEST_CASE("the parts follow a struct through what holds it in a key (TYPE-25.9)"
     const Rows right{hglrt::dict<str, Option>{{"y", other}, {"x", high}}};
     CHECK(left == right);
     CHECK(hglrt::hash_of(left) == hglrt::hash_of(right));
+}
+
+TEST_CASE("a configuration is told apart by the value a key holds (TYPE-25.4, FN-3)") {
+    CHECK(hglrt::same_identity(hglrt::set<Key>{low}, hglrt::set<Key>{low}));
+    CHECK_FALSE(hglrt::same_identity(hglrt::set<Key>{low}, hglrt::set<Key>{high}));
+    static_assert(hglrt::detail::holds_key_parts<std::tuple<i64, hglrt::set<Key>>>);
+    static_assert(!hglrt::detail::holds_key_parts<hglrt::set<str>>);
+    using Unshared = hglrt::configured<hglrt::list<Key>, hglrt::never_shared>;
+    CHECK_FALSE(Unshared{{low}} == Unshared{{high}});
+}
+
+TEST_CASE("a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
+    namespace testing = hglrt::testing;
+    using Members = hglrt::set<Key>;
+    testing::detail::Publisher<Members> members;
+    static_cast<void>(members(testing::Cell<Members>{testing::Whole<Members>{Members{low}}}));
+    CHECK(members(testing::Cell<Members>{testing::Whole<Members>{Members{high}}}) == hglrt::set_delta<Key>{});
+    const auto left = members(testing::Cell<Members>{hglrt::set_delta<Key>{{}, {high}}});
+    REQUIRE(left.removed.size() == 1);
+    CHECK(left.removed.begin()->value == low);
+
+    using Book = hglrt::dict<Key, i64>;
+    testing::detail::Publisher<Book> book;
+    static_cast<void>(book(testing::Cell<Book>{testing::Whole<Book>{Book{{low, 1}}}}));
+    const auto changed = book(testing::Cell<Book>{testing::Whole<Book>{Book{{high, 2}}}});
+    REQUIRE(changed.updated.size() == 1);
+    CHECK(changed.updated.begin()->first.value == low);
+    CHECK(changed.updated.begin()->second == 2);
 }
 
 TEST_CASE("a part that is not compared can hold an f64 (TYPE-25.3)") {

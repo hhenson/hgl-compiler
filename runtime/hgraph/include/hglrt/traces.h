@@ -1211,8 +1211,7 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
 
     D operator()(const Cell<dict<K, V>, D>& cell) {
         if (cell.index() == 0) {
-            changed(std::get<0>(cell));
-            return std::get<0>(cell);
+            return changed(std::get<0>(cell));
         }
         return whole(std::get<1>(cell).value);
     }
@@ -1221,7 +1220,8 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
         given_ = true;
         D delta;
         for (const auto& [key, entry] : value) {
-            delta.updated.insert_or_assign(key, entries_[key].whole(entry));
+            const auto at = entries_.try_emplace(key).first;
+            delta.updated.insert_or_assign(at->first, at->second.whole(entry));
         }
         for (auto at = entries_.begin(); at != entries_.end();) {
             if (value.contains(at->first)) {
@@ -1234,14 +1234,26 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
         return delta;
     }
 
-    void changed(const D& change) {
+    /// `change`, each key named by the value that the input holds of it
+    /// (TYPE-25.4).
+    D changed(const D& change) {
         given_ = true;
+        D delta;
         for (const K& key : change.removed) {
+            const auto at = entries_.find(key);
+            delta.removed.insert(at == entries_.end() ? key : at->first);
             entries_.erase(key);
         }
         for (const auto& [key, part] : change.updated) {
-            entries_[key].changed(part);
+            const auto at = entries_.try_emplace(key).first;
+            if constexpr (std::is_void_v<decltype(at->second.changed(part))>) {
+                at->second.changed(part);
+                delta.updated.insert_or_assign(at->first, part);
+            } else {
+                delta.updated.insert_or_assign(at->first, at->second.changed(part));
+            }
         }
+        return delta;
     }
 
     /// Any delta of a dictionary gives it a value, an empty one too (TIME-7).

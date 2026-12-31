@@ -27,11 +27,29 @@
 
 namespace hglrt {
 
-/// Whether `K` is a key with parts.
-template <class K>
-struct is_keyed : std::false_type {};
-template <class T, class By>
-struct is_keyed<keyed<T, By>> : std::true_type {};
+namespace detail {
+struct key_parts_tag {};
+
+template <class T>
+struct trait_base<key_parts_tag, T> : is_keyed<T> {};
+
+/// Whether `T` is a key with parts or has one in it, so that two values of it
+/// that are `==` can differ (TYPE-25.2).
+template <class T>
+inline constexpr bool holds_key_parts =
+    trait_reach<true>(&trait_node_holder<key_parts_tag, std::remove_cvref_t<T>>::value);
+} // namespace detail
+
+/// The comparison of a `configured` that no two nodes share (values.h), of a
+/// value whose `==` leaves out what a node would publish.
+struct never_shared {
+    static constexpr std::string_view prefix = "hgl.unshared.";
+
+    template <class T>
+    static bool same(const T&, const T&) {
+        return false;
+    }
+};
 
 /// A key that goes by parts of its value: the whole value, of the type without
 /// the key's parts, and `By`, which says how two are compared (`key_by`). `==`

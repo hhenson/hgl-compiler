@@ -63,6 +63,12 @@ struct dict_delta;
 template <class T, class By>
 struct keyed;
 
+/// Whether `K` is a key with parts.
+template <class K>
+struct is_keyed : std::false_type {};
+template <class T, class By>
+struct is_keyed<keyed<T, By>> : std::true_type {};
+
 class any;
 
 namespace detail {

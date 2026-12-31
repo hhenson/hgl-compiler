@@ -56,6 +56,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -565,6 +566,57 @@ struct NormalizeUnsetDictRemovals<hgraph::TSD<K, hgraph::TSD<K2, V2>>> {
     }
 };
 
+/// END-5, TYPE-25.5: `key` has just been added to the dictionary `out`. hgraph
+/// gives a key that left in the cycle its slot back, with the value that it held
+/// then. That is right of a key held before the evaluation. Of any other, the
+/// value that brings it now is held.
+template <class O>
+void hold_brought_key(const O& out, const typename O::key_type& key) {
+    using K = typename O::key_type;
+    if constexpr (is_keyed<K>::value) {
+        const auto data = out.base().data_view().as_dict();
+        if (!data.structural_delta_current(out.evaluation_time())) {
+            return;
+        }
+        const hgraph::Value wanted{key};
+        const auto slot = data.find_slot(wanted.view());
+        if (slot == hgraph::TS_DATA_NO_CHILD_ID || !data.slot_added(slot)) {
+            return;
+        }
+        const auto held = data.key_at_slot(slot);
+        static_assert(std::is_lvalue_reference_v<decltype(held.template checked_as<K>())>,
+                      "a key with parts is read where hgraph stores it");
+        // `const_cast`: the slot is found by the key's `==` and hash, which the
+        // value that takes its place has too, so nothing that finds it changes.
+        const_cast<K&>(held.template checked_as<K>()).value = key.value;
+    }
+}
+
+/// What is left to do once hgraph has written `value` whole to the dictionary
+/// `out`: [`hold_brought_key`] of each key that `out` has not now, at any depth.
+template <class O, class Value>
+std::vector<std::function<void(const O&)>> brought_keys(const O& out, const Value& value) {
+    std::vector<std::function<void(const O&)>> after;
+    for (const auto& [key, entry] : value) {
+        if (!out.contains(key)) {
+            if constexpr (is_keyed<typename O::key_type>::value) {
+                after.push_back([held = key](const O& written) { hold_brought_key(written, held); });
+            }
+        } else if constexpr (detail::is_dict<std::remove_cvref_t<decltype(entry)>>::value) {
+            const auto child = out.at(key);
+            if (auto inner = brought_keys(child, entry); !inner.empty()) {
+                after.push_back([held = key, inner = std::move(inner)](const O& written) {
+                    const auto row = written.at(held);
+                    for (const auto& each : inner) {
+                        each(row);
+                    }
+                });
+            }
+        }
+    }
+    return after;
+}
+
 /// TIME-7: hgraph keeps a removed key's child until the cycle ends, and gives
 /// the same child back when the key returns. Clear the child of each key that
 /// a delta adds, at every depth, so that nothing of the removed entry shows
@@ -609,6 +661,9 @@ struct ClearRestoredEntries<hgraph::TSD<K, V>> {
                 continue;
             }
             const auto child = out.at(key);
+            if (!held) {
+                hold_brought_key(out, key);
+            }
             if (!held && holds(child)) {
                 detail::renewed_child(child);
                 detail::invalidated(child);
@@ -873,6 +928,9 @@ template <class O>
 auto added_entry(const O& out, const typename O::key_type& key) {
     const bool held = out.contains(key);
     auto child = out.at(key);
+    if (!held) {
+        hold_brought_key(out, key);
+    }
     if (!held && ClearRestoredEntries<schema_of<O>>::holds(child)) {
         // What `invalidate` leaves in an entry that is not valid.
         detail::renewed_child(child);
@@ -1056,6 +1114,14 @@ void write_keyed(const E& out, const typename keyed_form<schema_of<E>>::type& va
     if constexpr (!keyed_detail::published_by_parts<Schema>::value) {
         if constexpr (detail::is_dict<typename keyed_form<Schema>::type>::value) {
             keyed_detail::withdraw_left_out(out.base(), value);
+            if constexpr (detail::holds_key_parts<typename keyed_form<Schema>::type>) {
+                const auto after = keyed_detail::brought_keys(out, value);
+                hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
+                for (const auto& each : after) {
+                    each(out);
+                }
+                return;
+            }
         }
         hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
     }
@@ -1549,7 +1615,8 @@ namespace hglrt::testing::detail {
 /// and a set written whole as its change from what the earlier cells left,
 /// "a T whole, which replaces what the input held": the members it adds and
 /// those it leaves out. A set given the members it holds is then a delta
-/// that names no change, which is no tick (TIME-7).
+/// that names no change, which is no tick (TIME-7). Each delta names the value
+/// that the input holds of a key, whichever the cell is written with (TYPE-25.4).
 template <class K>
 class Publisher<set<K>> {
   public:
@@ -1557,11 +1624,15 @@ class Publisher<set<K>> {
         given_ = true;
         set_delta<K> delta;
         if (cell.index() == 0) {
-            delta = std::get<0>(cell);
-            for (const K& member : delta.removed) {
+            const set_delta<K>& written = std::get<0>(cell);
+            for (const K& member : written.removed) {
+                const auto at = held_.find(member);
+                delta.removed.insert(at == held_.end() ? member : *at);
                 held_.erase(member);
             }
-            held_.insert(delta.added.begin(), delta.added.end());
+            for (const K& member : written.added) {
+                delta.added.insert(*held_.insert(member).first);
+            }
             return delta;
         }
         const set<K>& whole = std::get<1>(cell).value;
@@ -1575,7 +1646,10 @@ class Publisher<set<K>> {
                 delta.removed.insert(member);
             }
         }
-        held_ = whole;
+        for (const K& member : delta.removed) {
+            held_.erase(member);
+        }
+        held_.insert(delta.added.begin(), delta.added.end());
         return delta;
     }
 
@@ -1600,27 +1674,36 @@ class Publisher<dict<K, V>> {
         given_ = true;
         dict_delta<K, V> delta;
         if (cell.index() == 0) {
-            delta = std::get<0>(cell);
-            for (const K& key : delta.removed) {
+            const dict_delta<K, V>& written = std::get<0>(cell);
+            for (const K& key : written.removed) {
+                const auto at = entries_.find(key);
+                delta.removed.insert(at == entries_.end() ? key : at->first);
                 entries_.erase(key);
             }
-            for (const auto& [key, change] : delta.updated) {
+            for (const auto& [key, change] : written.updated) {
+                // TYPE-25.4: under the value of the key that the input holds.
+                const auto at = entries_.try_emplace(key).first;
                 // A nullable's delta (`nullable_delta`) holds the optional it
                 // published (TYPE-16), the entry's own cell.
                 if constexpr (hglrt::detail::is_optional<V>::value) {
-                    static_cast<void>(entries_[key](change.value));
+                    static_cast<void>(at->second(change.value));
+                    delta.updated.insert_or_assign(at->first, change);
+                } else if constexpr (hglrt::detail::is_set<V>::value || hglrt::detail::is_dict<V>::value) {
+                    delta.updated.insert_or_assign(at->first, at->second(change));
                 } else {
-                    static_cast<void>(entries_[key](change));
+                    static_cast<void>(at->second(change));
+                    delta.updated.insert_or_assign(at->first, change);
                 }
             }
             return delta;
         }
         const dict<K, V>& whole = std::get<1>(cell).value;
         for (const auto& [key, entry] : whole) {
+            const auto at = entries_.try_emplace(key).first;
             if constexpr (publishes_whole<V>) {
-                delta.updated.insert_or_assign(key, entries_[key](entry));
+                delta.updated.insert_or_assign(at->first, at->second(entry));
             } else {
-                delta.updated.insert_or_assign(key, entries_[key](Cell<V>{Whole<V>{entry}}));
+                delta.updated.insert_or_assign(at->first, at->second(Cell<V>{Whole<V>{entry}}));
             }
         }
         for (auto at = entries_.begin(); at != entries_.end();) {

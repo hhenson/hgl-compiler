@@ -2137,8 +2137,12 @@ fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> boo
         Type::Scalar(hgl_analyser::Scalar::F64) => false,
         // TYPE-3, NUM-2: an abstract field may hold a descendant with f64
         // whose `==` treats `-0.0` and `0.0` as equal.
+        // TYPE-25.2: so may a set or a dictionary hide what its key leaves out.
         Type::Named { .. } if super::configuration::bundle(program, ty) => {
             holds_abstract(program, ty)
+                || contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+                    matches!(leaf, Type::Keyed(..))
+                })
         }
         Type::Atomic(payload) if native => inner(payload),
         Type::Tuple(positions) if native => positions.iter().any(inner),

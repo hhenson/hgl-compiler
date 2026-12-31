@@ -826,6 +826,9 @@ bool same_identity(const T& lhs, const T& rhs) {
                (!a || (a->node == b->node && a->phase == b->phase && a->evaluation_time == b->evaluation_time)) &&
                same_site(lhs.place.where, rhs.place.where) &&
                same_site(lhs.place.expectation, rhs.place.expectation);
+    } else if constexpr (is_keyed<T>::value) {
+        // TYPE-25.2: `==` of a key leaves out what it does not go by.
+        return ::hglrt::same_identity(lhs.value, rhs.value);
     } else if constexpr (std::is_same_v<T, f64>) {
         return lhs == rhs ? std::signbit(lhs) == std::signbit(rhs) : lhs != lhs && rhs != rhs;
     } else if constexpr (detail::is_tuple<T>::value) {
