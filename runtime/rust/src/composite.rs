@@ -106,8 +106,41 @@ registered! {
     }
 }
 
-// Every publication replaces the whole value, which a mesh can then keep.
-impl<P: Placed> crate::mesh::Moving for InPlace<P> {}
+// CTRL-13. Editing can change even a whole result in place. Only a moving
+// reader needs a private copy of the leaves and their complete stamp history.
+trait SnapshotParts: Placed {
+    fn snapshot_parts(&self) -> Self;
+}
+
+impl<T: Stored + Default + crate::mesh::SnapshotField> SnapshotParts for Stamped<T> {
+    fn snapshot_parts(&self) -> Self {
+        Stamped::with(*self.history(), self.inside().snapshot_field())
+    }
+}
+
+impl SnapshotParts for () {
+    fn snapshot_parts(&self) {}
+}
+
+impl<A: SnapshotParts, B: SnapshotParts> SnapshotParts for Both<A, B> {
+    fn snapshot_parts(&self) -> Self {
+        Both {
+            first: self.first.snapshot_parts(),
+            rest: self.rest.snapshot_parts(),
+        }
+    }
+}
+
+impl<P: SnapshotParts, const N: usize> SnapshotParts for Row<P, N> {
+    fn snapshot_parts(&self) -> Self {
+        Row(self.0.each_ref().map(SnapshotParts::snapshot_parts))
+    }
+}
+
+impl<P: SnapshotParts> crate::mesh::Moving for InPlace<P> {
+    const SNAPSHOT: Option<fn(&Self, Time) -> Self> =
+        Some(|old, _| InPlace(old.0.snapshot_parts()));
+}
 
 impl<P: Placed> InPlace<P> {
     /// The parts of `value`, to be written in one evaluation.
@@ -761,6 +794,40 @@ mod tests {
     use crate::common::composites::{Quote, quote};
 
     type Place = Stamped<InPlace<Quote>>;
+
+    /// CTRL-13. Member 1 edits both fields before the reader moves to 2.
+    /// The previous quote had a bid and no ask.
+    #[test]
+    fn moving_reader_keeps_the_quote_before_edits() {
+        use crate::common::composites::PartialQuote;
+        use crate::mesh::{InstanceKey, moving_reader};
+
+        let id = InstanceKey::default();
+        let mut host = moving_reader(|_: &InPlace<Quote>, old| {
+            old.map_or(0, |q| {
+                assert_eq!(q.0.first.stamp(), 1);
+                assert_eq!(q.0.rest.first.stamp(), crate::NEVER);
+                *q.0.first.inside()
+            })
+        });
+        for updates in [vec![(0, 3_i64), (1, 30)], vec![(0, 5)]] {
+            host.wire(
+                |w, _| {
+                    let bid = w.replay(updates);
+                    w.node::<PartialQuote>((), (bid,))
+                },
+                |_| InPlace::default(),
+            );
+        }
+        host.cycle(1).unwrap();
+        assert_eq!(host.cycle(2).unwrap().retained, 1);
+        assert_eq!(host.read::<i64>(id, &0), Some((2, Some(&3))));
+        let (_, current) = host.read::<InPlace<Quote>>(id, &1).unwrap();
+        let parts = &current.unwrap().0;
+        assert_eq!(*parts.first.inside(), 30);
+        assert_eq!(parts.rest.first.stamp(), 2);
+        host.end().unwrap();
+    }
 
     /// Writes a quote, takes it away, or both, in one evaluation at `now`.
     fn evaluate(place: &mut Place, now: Time, writes: bool, invalidates: bool) {
