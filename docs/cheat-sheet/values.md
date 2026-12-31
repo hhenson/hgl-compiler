@@ -50,6 +50,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
 | `const x: Boxed<T> = Boxed(value: make())`, `const x: T = pass<T>(make())` | With `x` omitted, `boxed_default<i64>()` gives `1` and `passed_default<str>()` gives `"x"`. The result type selects `make` | [GEN-2d][gen], [GEN-5][gen] |
+| `const fn boxed_venues(xs: list<Venue>) -> any => xs` | HGraph boxes the list as one value. Core compares the held exchanges by their fields. A user-defined comparison on a descendant still prevents boxing. | [TYPE-8][types], [OPS-14][ops] |
 | `tag_present()`, `tag_present<null>()` | The default `whole_number()` gives a present box holding a null `i64?`, so the first call gives `true`. An explicit `null` gives `false` | [GEN-2d][gen], [GEN-5k][gen], [TYPE-8][types], [TYPE-14][types] |
 | `run_callback(called)`, `run_callback(called<three()>)`, `run_callback(wrapped_default)` | The bare reference reports `generic.unresolved` for `x`. The explicit reference gives `3`. The wrapper calls `called()`, which defaults to `x = three()` and gives `3` | [FN-17d][fn], [GEN-2d][gen] |
 | `run_picker(callback_pick)`, `run_picker(callback_pick<3>)` | The bare operator reference reports `generic.unresolved` for public argument `n` even with a declared default. The explicit reference gives `3` | [FN-17d][fn], [GEN-2d][gen] |
@@ -153,6 +154,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `point += ({x: 1.0})` | A keyed right operand takes its struct type from the operator candidate | none | [EXPR-10][expr], [EXPR-18][expr] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |
+| `const fn diff(n: i64) -> f64 => n - 9007199254740992.0` | `diff(9007199254740993)` gives `1.0`. Mixed `i64` and `f64` addition, subtraction, multiplication and division round the result once to `f64`, ties to even | division defaults to `.ieee` | [NUM-1][num], [NUM-2][num], [NUM-3][num] |
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
 | `sqrt(9.0)` | 3.0 | none | [NUM-14][num] |
 | `let boxed: any = 3` | An owned value with its exact type, including window bounds in a list of deltas. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |

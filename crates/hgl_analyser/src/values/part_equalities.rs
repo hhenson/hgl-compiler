@@ -28,7 +28,7 @@ use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use crate::program::Equality;
+use crate::program::{CollectionComparison, Equality};
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
@@ -57,7 +57,7 @@ impl<'p> EqualityLookup<'p> {
     pub fn needs_equality_check(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
         let needs_check = |program| {
             matches!(
-                part_equality(program, ty, scope),
+                equality_for(program, ty, scope, true),
                 PartEquality::Declared(_) | PartEquality::Unselected
             )
         };
@@ -302,7 +302,7 @@ impl Typer<'_> {
                 ty: ty.clone(),
                 test_candidates: scope,
                 answer: Answer::Unread,
-                comparison_call: false,
+                collection_comparison: CollectionComparison::Plain,
                 past_size: false,
             });
         }
@@ -315,8 +315,11 @@ impl Typer<'_> {
         {
             self.note_equality((**value).clone());
         }
-        let comparison_call = matches!(ty, Type::List { .. } | Type::Tuple(_))
-            && self.independent_selection(|typer| typer.needs_collection_call(&answer));
+        let collection_comparison = if matches!(ty, Type::List { .. } | Type::Tuple(_)) {
+            self.collection_comparison(&answer)
+        } else {
+            CollectionComparison::Plain
+        };
         if let Some(equality) = program
             .equalities
             .borrow_mut()
@@ -324,43 +327,43 @@ impl Typer<'_> {
             .find(|equality| equality.ty == ty && equality.test_candidates == scope)
         {
             equality.answer = answer;
-            equality.comparison_call = comparison_call;
+            equality.collection_comparison = collection_comparison;
             equality.past_size = crate::declared::size_failures() > failures;
         }
     }
 
-    /// OPS-14, GEN-16. Follow the orders of list and tuple members. A
-    /// tuple's member answers are separate from the scalar requirements
-    /// used to identify the call's instance. Keep the call for a program's
-    /// candidate, a held struct or a nested structural value comparison.
-    fn needs_collection_call(&mut self, answer: &Answer) -> bool {
+    /// OPS-14, GEN-16: core's tuple `compare_` already records each member
+    /// answer in `requirements`. Follow those answers once, even for nested tuples.
+    fn collection_comparison(&self, answer: &Answer) -> CollectionComparison {
+        let mut comparison = CollectionComparison::Plain;
         let program = self.env.program;
         let structural = structural_equality(program);
-        let mut pending = vec![answer.clone()];
+        let mut pending = vec![answer];
         while let Some(next) = pending.pop() {
             let Answer::Candidate {
                 module,
                 declaration,
                 generics,
-                type_packs,
                 requirements,
                 ..
             } = next
             else {
                 continue;
             };
-            let callee = (module, declaration);
-            if Some(module) != program.core()
-                || Some(callee) == structural
+            let callee = (*module, *declaration);
+            if Some(*module) != program.core() {
+                return CollectionComparison::Declared;
+            }
+            if Some(callee) == structural
                 || matches!(generics.as_slice(), [Argument::Type(ty)]
                     if super::requirements::abstract_struct(program, ty) == Some(true))
             {
-                return true;
+                // A sibling tuple member can still select a program candidate.
+                comparison = CollectionComparison::Core;
             }
             pending.extend(requirements);
-            pending.extend(self.member_answers(callee, &generics, &type_packs));
         }
-        false
+        comparison
     }
 
     /// Answer core's equality requirement for two values of one type.
@@ -873,6 +876,17 @@ pub(crate) fn part_equality(
     ty: &Type,
     scope: Option<TestCandidateScope>,
 ) -> PartEquality {
+    equality_for(program, ty, scope, false)
+}
+
+/// TYPE-8, OPS-14: a box checks held structs and their fields separately.
+/// Typed comparisons still need the call that compares those structs.
+fn equality_for(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    boxing: bool,
+) -> PartEquality {
     let recorded = program.equalities.borrow();
     let Some(equality) = recorded
         .iter()
@@ -893,7 +907,13 @@ pub(crate) fn part_equality(
         || (matches!(ty, Type::Dict { .. }) && core_dictionary(program, &equality.answer))
     {
         PartEquality::Structural
-    } else if of_core(program, *module, requirements) && !equality.comparison_call {
+    } else if of_core(program, *module, requirements)
+        && match equality.collection_comparison {
+            CollectionComparison::Plain => true,
+            CollectionComparison::Core => boxing,
+            CollectionComparison::Declared => false,
+        }
+    {
         PartEquality::Plain
     } else {
         PartEquality::Declared(equality.answer.clone())

@@ -62,6 +62,21 @@ test a_constructor { assert fixed(1) == 1 }
 test a_call { assert called() == 3 && called<three()>() == 3 }
 test arithmetic { assert summed() == 3 }
 
+# NUM-1, NUM-2
+const fn diff(n: i64) -> f64 => n - 9007199254740992.0
+
+test mixed_arithmetic {
+    let n: i64 = 9007199254740993
+    assert diff(n) == 1.0
+    assert 9007199254740992.0 - n == -1.0
+    assert n + 1.0 == 9007199254740994.0
+    assert 1.0 + n == 9007199254740994.0
+    assert n * 3.0 == 27021597764222980.0
+    assert 3.0 * n == 27021597764222980.0
+    assert n / 3.0 == 3002399751580331.0
+    assert 9007199254740992.0 / n == 0.9999999999999999
+}
+
 # FN-17d.3–4, GEN-2d.1: the template cannot decide x on a bare reference.
 const fn run_callback(f: const fn() -> i64) -> i64 => f()
 const fn wrapped_default() -> i64 => called()
@@ -424,6 +439,15 @@ fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lo
 
 abstract struct Venue { code: str }
 struct Exchange : Venue {}
+
+# TYPE-8, OPS-14: a list of abstract values is boxed whole.
+const fn boxed_venues(xs: list<Venue>) -> any => xs
+test boxed_exchanges {
+    let venues: list<Venue> = [Exchange(code: "X")]
+    let others: list<Venue> = [Exchange(code: "Y")]
+    assert boxed_venues(venues) != boxed_venues(others)
+}
+
 struct Routed {
     lots: i64
     via: atomic<Venue?> = null

@@ -20,7 +20,15 @@ hgl-rust: partial
 
 ## NUM-2
 
+analyser: partial
+
+- Folds mixed `+`, `-`, `*` and `/` in either order with one rounding to nearest, ties to even (hgl_core#991). Mixed `//` and `%` still convert the integer first.
+- Keeps grouped integer literals and integer-valued `if` arms exact beside an `f64`, including one supplied at specialization (EXPR-1, CTRL-10, GEN-5h). A symbolic choice retains the context of both arms until specialization (GEN-7).
+- Preserves intermediate types in compound arms and branch locals. For two durations, `//` gives the sibling literal an `i64` context and `/` gives it an `f64` context (OPS-1, CTRL-10).
+
 hgraph: done
+
+- Mixed `+`, `-`, `*` and `/` round the result alone, including subnormal quotients.
 
 - Uses checked signed arithmetic and the runtime's exact mixed comparison. Floating
   payloads use the SDK binary64 type.
@@ -29,7 +37,7 @@ hgl-rust: partial
 
 - Written scalar nodes use checked `i64` addition, subtraction, multiplication
   and negation. Release cases check overflow and the operator’s location.
-  Binary64 arithmetic follows the native floating-point outcomes.
+  Mixed `+`, `-`, `*` and `/` share the analyser’s single rounding in `hgl_value_rules`.
 - Left: mixed numeric comparison emission.
 
 ## NUM-3
