@@ -1038,6 +1038,20 @@ impl Witnesses<'_, '_> {
                         }
                     }
                     other.retain(|(slot, _)| links.find(first) == links.find(*slot));
+                    // GEN-3c.3, GEN-15a.1: if all sources offer one
+                    // identity, changing which endpoint supplies it first
+                    // repeats the same assignment. A pending expression
+                    // can still introduce another sign after a sibling binds.
+                    if other.iter().all(|(_, value)| *value == other[0].1)
+                        && !terms.iter().any(|term| {
+                            matches!(
+                                typer.value_equality(self.declaration, self.generics, term, &state, &[]),
+                                Some((slot, None)) if links.find(slot) == links.find(first)
+                            )
+                        })
+                    {
+                        other.truncate(1);
+                    }
                 }
                 unchanged &= other.len() == before;
             }
@@ -1058,7 +1072,7 @@ impl Witnesses<'_, '_> {
                     break;
                 }
             }
-            let filter = last && progress && strict.is_some();
+            let filter = anys.is_empty() || (last && progress && strict.is_some());
             let next = match strict {
                 Some((_, offers)) => offers.into_iter().filter_map(|o| o.binding).collect(),
                 None => other,

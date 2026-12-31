@@ -3935,6 +3935,17 @@ fn two_required_generic_options_can_tie() {
     }
 }
 
+/// GEN-6h.2. All eight Booleans must be true. The complete set
+/// of 256 assignments fits if incomplete calls wait their turn.
+#[test]
+fn a_tie_can_require_the_last_complete_boolean_assignment() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool",
+        " requires a && b && c && d && e && f && g && h",
+        "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+    );
+}
+
 /// GEN-6h.2. The first 256 binary combinations all leave i false.
 #[test]
 fn a_late_required_option_can_expose_a_tie() {

@@ -1458,6 +1458,7 @@ fn record_tied_call<'t>(
         given.truncate(base);
         true
     };
+    let mut fallbacks = Vec::new();
     let mut products = Vec::new();
     let mut tried = Vec::new();
     for &(module, index, signature) in candidates {
@@ -1492,6 +1493,9 @@ fn record_tied_call<'t>(
                 optional.push((key, ty, values));
             }
         }
+        // GEN-6e: option names identify the same product even when
+        // two signatures declare their options in different orders.
+        required.sort_by(|left, right| left.0.name().cmp(&right.0.name()));
         let mut seeds: Vec<_> = required
             .iter()
             .map(|(key, ty, values)| {
@@ -1516,60 +1520,93 @@ fn record_tied_call<'t>(
                 }
             }
         }
-        // A guard or an input may already supply the siblings.
+        // A guard or an input may already supply the siblings. Keep
+        // those single-option probes for after the complete calls.
+        let mut singles = Vec::new();
         for (key, ty, values) in required.iter().chain(&optional) {
             if tried.contains(&(key.clone(), *ty)) {
                 continue;
             }
             tried.push((key.clone(), *ty));
             for value in values {
+                if singles.len() == MAX_CONFIG_TRIALS {
+                    break;
+                }
                 let input = generic_input(declaration.at, key.clone(), ty, value.clone());
-                if !judge(typer, &[input]) {
+                if required.len() > 1 {
+                    singles.push(input);
+                } else if !judge(typer, &[input]) {
                     return outcome;
                 }
             }
         }
-        if !seeds.is_empty() {
-            for (key, ty, values) in optional {
-                for value in values {
-                    seeds.push(generic_input(declaration.at, key.clone(), ty, value));
-                    if !judge(typer, &seeds) {
-                        return outcome;
-                    }
-                    seeds.pop();
-                }
-            }
+        if !singles.is_empty() || (!seeds.is_empty() && !optional.is_empty()) {
+            fallbacks.push((singles, seeds, optional));
         }
         if new_product {
             products.push(required);
         }
     }
-    // GEN-6e.4: enumerate the remaining combinations without allocating
-    // the product. Skip the seed and single changes already judged above.
-    for product in products {
-        for mut trial in 1..MAX_CONFIG_TRIALS {
-            let mut inputs = Vec::new();
-            let mut changed = 0;
-            for (key, ty, values) in &product {
-                let index = trial % values.len();
-                trial /= values.len();
-                changed += usize::from(index != 0);
-                inputs.push(generic_input(
-                    declaration.at,
-                    key.clone(),
-                    ty,
-                    values[index].clone(),
-                ));
-            }
-            if trial != 0 {
-                break;
-            }
-            if changed > 1 && !judge(typer, &inputs) {
+    // GEN-6h.2: finish products that fit before spending trials on
+    // incomplete calls. Large products still get the remaining budget.
+    let (complete, large): (Vec<_>, Vec<_>) = products.into_iter().partition(|product| {
+        product.iter().fold(1usize, |size, (_, _, values)| {
+            size.saturating_mul(values.len())
+        }) <= MAX_CONFIG_TRIALS
+    });
+    for product in complete {
+        if !remaining_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
+            return outcome;
+        }
+    }
+    for (singles, mut seeds, optional) in fallbacks {
+        for input in singles {
+            if !judge(typer, &[input]) {
                 return outcome;
             }
         }
+        for (key, ty, values) in optional {
+            for value in values {
+                seeds.push(generic_input(declaration.at, key.clone(), ty, value));
+                if !judge(typer, &seeds) {
+                    return outcome;
+                }
+                seeds.pop();
+            }
+        }
+    }
+    for product in large {
+        if !remaining_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
+            return outcome;
+        }
     }
     outcome
+}
+
+/// GEN-6e.4: enumerate combinations without allocating the product.
+/// Skip the seed and single changes already judged. Stop at the shared limit.
+fn remaining_combinations(
+    at: Location,
+    product: &[(Key, &Type, Vec<Constant>)],
+    mut judge: impl FnMut(&[Given]) -> bool,
+) -> bool {
+    for mut trial in 1..MAX_CONFIG_TRIALS {
+        let mut inputs = Vec::new();
+        let mut changed = 0;
+        for (key, ty, values) in product {
+            let index = trial % values.len();
+            trial /= values.len();
+            changed += usize::from(index != 0);
+            inputs.push(generic_input(at, key.clone(), ty, values[index].clone()));
+        }
+        if trial != 0 {
+            break;
+        }
+        if changed > 1 && !judge(&inputs) {
+            return false;
+        }
+    }
+    true
 }
 
 /// GEN-6e: a synthetic generic option has a single constant reading.

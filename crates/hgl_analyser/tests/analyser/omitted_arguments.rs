@@ -1229,13 +1229,38 @@ fn a_filter_can_decide_between_equal_zero_offers_in_either_order() {
         (", const j: f64", "k == -0.0 && j == 0.0 && j == k"),
         (", const j: f64", "j == 0.0 && k == -0.0 && j == k"),
     ] {
-        let checked = module(&format!(
-            "struct Z<const k: f64> {{ v: i64 }}\n\
+        check_filtered_zero(extra, offers);
+    }
+}
+
+/// GEN-3c.3, GEN-15a.1. Permuting identical offers for the nine
+/// leaves of j must not exhaust the search before k can change sign.
+#[test]
+fn linked_identical_zeros_leave_room_for_a_distinct_offer() {
+    let mut extra = String::new();
+    let mut linked = Vec::new();
+    for name in 'a'..='j' {
+        extra.push_str(&format!(", const {name}: f64"));
+        linked.push(format!("{name} == 0.0"));
+    }
+    for name in 'a'..='i' {
+        linked.push(format!("{name} == j"));
+    }
+    let linked = linked.join(" && ");
+    for offers in ["k == -0.0 && k == 0.0", "k == 0.0 && k == -0.0"] {
+        check_filtered_zero(&extra, &format!("{offers} && {linked}"));
+        check_filtered_zero(&extra, &format!("{linked} && {offers}"));
+    }
+}
+
+/// GEN-13c: the negated type test admits only positive zero.
+fn check_filtered_zero(extra: &str, offers: &str) {
+    let checked = module(&format!(
+        "struct Z<const k: f64> {{ v: i64 }}\n\
              const fn pick<const k: f64{extra}>() -> i64\n    requires {offers} && !(Z<k> == Z<-0.0>) => 7\n\
              const fn use_it() -> i64 => pick()\n\
              test picked {{ assert use_it() == 7 }}\n"
-        ));
-        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-        assert!(checked.summary().is_empty(), "{}", checked.report);
-    }
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }
