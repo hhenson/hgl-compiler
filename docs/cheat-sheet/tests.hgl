@@ -138,11 +138,16 @@ test scalar_traces {
 
 struct Share { id: str }
 struct Basket { legs: dict<str, atomic<Share>> }
+struct Crate<T> { legs: dict<str, T> }
+fn crate_seen(what: Crate<atomic<Share>>) -> bool {
+    when { return true }
+}
 
 fn basket_seen(basket: atomic<Basket>) -> bool => true
 
 # TYPE-9, TST-5: a whole trace cell supplies ordinary dictionary values.
 test basket_trace {
+    assert eval crate_seen(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "A")})]) == [true]
     assert eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})]) == [true]
 }
 
@@ -206,6 +211,17 @@ test abstract_result {
     assert eval item_seen([stock]) == { [stock] }
 }
 
+# TST-4, CTRL-10: each branch gives a recorded trace.
+test a_trace_chosen_by_an_if {
+    let first = true
+    let seen = eval doubled(value: [7, _])
+    let other = eval doubled(value: [8, _])
+    assert (if first { seen } else { other }) == [14, _]
+    # TST-5, CEVAL-2: replay the selected recording.
+    let picked = if first { seen } else { other }
+    assert eval doubled(value: picked) == [28, _]
+}
+
 test trace_storage {
     let seen = eval doubled(value: [7])
     # expect-error(type, "trace.escape")
@@ -219,4 +235,12 @@ test of_a_library { assert basis_points(2) == 200 }
 test of_a_librarys_library {
     assert points_of(flat()) == 300
     assert flat().percent == 3
+}
+
+# TST-5, TYPE-14, TYPE-16. Null publishes. A whole pair includes the held price.
+fn price(value: i64?) -> i64? => value
+fn pair(x: i64, y: i64) -> tuple<i64, i64> => (x, y)
+test result_cells {
+    assert eval price([null, _, 7]) == [null, _, 7]
+    assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]
 }

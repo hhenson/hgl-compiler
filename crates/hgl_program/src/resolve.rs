@@ -1843,17 +1843,23 @@ impl<'a> Resolver<'a> {
                         };
                         self.walk(*callee, callee_parent, within);
                     }
-                    // GEN-8: a written generic application supplies its own callee.
-                    WrittenForm::TypedConstructor => {
-                        self.own_name(*callee, Named::Constructor, parent, within)
+                    // GEN-14, GEN-14c: even a call with no comparison
+                    // inside its list can decide the enclosing closer.
+                    WrittenForm::TypedConstructor | WrittenForm::UndecidedConstructor => {
+                        match self.publish_guard(callee.term) {
+                            // UNIT-10: an unresolved guard hides only this run.
+                            Some(None) => return,
+                            Some(Some(_)) => (),
+                            None => {
+                                let named = if form == WrittenForm::TypedConstructor {
+                                    Named::Constructor
+                                } else {
+                                    Named::Undecided
+                                };
+                                self.own_name(*callee, named, parent, within)
+                            }
+                        }
                     }
-                    // GEN-14: publish the guard when the selected arm reaches the run.
-                    WrittenForm::UndecidedConstructor => match self.publish_guard(callee.term) {
-                        // UNIT-10: an unresolved guard hides only this run.
-                        Some(None) => return,
-                        Some(Some(_)) => (),
-                        None => self.own_name(*callee, Named::Undecided, parent, within),
-                    },
                     // SVC-11 item 9: the adaptor is named as any
                     // declaration is.
                     WrittenForm::BindTarget => {
@@ -3810,7 +3816,8 @@ fn arg_keys_call(
     grouped: bool,
 ) -> Option<(TermId, &TokenSite, &[Input])> {
     let form = |at: Use| body.origin(at.at).form;
-    if !grouped && form(domain) != WrittenForm::Call {
+    let site = body.origin(body.term_site(domain.term)).form;
+    if site != WrittenForm::Call || (!grouped && form(domain) != site) {
         return None;
     }
     let Term::Apply {
@@ -3821,9 +3828,7 @@ fn arg_keys_call(
         return None;
     };
     // GEN-17: the grouped operand must still call a bare arg_keys.
-    if body.origin(body.term_site(domain.term)).form != WrittenForm::Call
-        || form(*callee) != WrittenForm::Name
-    {
+    if form(*callee) != WrittenForm::Name {
         return None;
     }
 

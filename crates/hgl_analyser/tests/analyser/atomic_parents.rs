@@ -249,6 +249,12 @@ impl const fn listed(x: list<Flat>) -> i64 => 1
 impl const fn listed(x: list<Shape>) -> i64 => 2
 const fn empty() -> i64 => listed([])
 const fn with_element(x: Square) -> i64 => listed([x])
+struct Triangle : Flat {}
+const fn mixed(x: Square, y: Triangle) -> i64 => listed([x, y])
+operator grouped<T>(x: T) -> i64
+impl const fn grouped(x: set<Shape>) -> i64 => 1
+impl const fn grouped(x: set<Flat>) -> i64 => 2
+const fn group(x: Square) -> i64 => grouped([x])
 ",
     );
     let errors: Vec<_> = checked
@@ -264,6 +270,8 @@ const fn with_element(x: Square) -> i64 => listed([x])
         checked.report
     );
     assert_eq!(selected(&checked, "with_element"), ["listed(list<Flat>)"]);
+    assert_eq!(selected(&checked, "mixed"), ["listed(list<Flat>)"]);
+    assert_eq!(selected(&checked, "group"), ["grouped(set<Flat>)"]);
 }
 
 /// GEN-5e.4 and GEN-41: the fourth candidate outranks each generic
@@ -338,6 +346,7 @@ fn chosen(r: atomic<Round>) -> i64 => tag(r)
 "
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(selected(&checked, "chosen"), ["tag(atomic<Round>)"]);
 }
 
 /// GEN-5l, TYPE-14: a `?` that marks omission, on the argument or on a
@@ -435,10 +444,10 @@ fn chosen(r: atomic<Round>) -> i64 => tag(r)
     );
 }
 
-/// GEN-5l, TYPE-14: a `?` on either parameter, or on the argument, marks
-/// omission and does not change which candidate takes the value itself.
+/// GEN-5l, TYPE-14: omission on an atomic is ignored. Taking its
+/// payload as a nullable widens it, tying a parent widening.
 #[test]
-fn a_lifted_candidate_outranks_an_atomic_parent_past_omission_marks() {
+fn a_lifted_nullable_is_not_an_exact_match() {
     for (value, temporal, ready, given) in [
         ("Round", "atomic<Shape>?", " valid(a)", "atomic<Round>"),
         ("Round?", "atomic<Shape>", "", "atomic<Round>"),
@@ -453,22 +462,23 @@ impl fn tag(a: {temporal}) -> i64 {{ when{ready} {{ return 2 }} }}
 fn chosen(r: {given}) -> i64 => tag(r)
 "
         ));
-        // Two `?` candidates are warned about where they are declared
-        // (GEN-6); the call itself is not refused.
-        assert!(
-            checked
-                .summary()
-                .iter()
-                .all(|line| line.contains("operator.candidates_tie")),
-            "{value} {temporal}: {}",
-            checked.report
-        );
-        assert_eq!(
-            selected(&checked, "chosen"),
-            [format!("lifted tag({value})")],
-            "{}",
-            checked.report
-        );
+        let errors: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .filter(|code| !code.contains("operator.candidates_tie"))
+            .collect();
+        if value == "Round" {
+            assert!(errors.is_empty(), "{}", checked.report);
+            assert_eq!(selected(&checked, "chosen"), ["lifted tag(Round)"]);
+        } else {
+            assert_eq!(
+                errors,
+                ["operator/operator.ambiguous"],
+                "{}",
+                checked.report
+            );
+        }
     }
 }
 
@@ -688,7 +698,13 @@ const fn repeated(x: Round, xs: list<Shape>) -> i64 => pair(x, (x, xs))
 const fn by_operator(x: Round, xs: list<Shape>) -> i64 => tag(x, xs)
 "
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // EXPR-9 (#4062): keep the bracketed pair as well as the braced dictionary.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:60 local:warning/sequence.braces_expected EXPR-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2b.7, GEN-5: operator input inference cannot widen a written

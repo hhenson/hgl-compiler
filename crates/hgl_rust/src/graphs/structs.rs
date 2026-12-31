@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use hgl_analyser::hir::Cell;
+use hgl_analyser::hir::{Cell, Expr};
 use hgl_analyser::{Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
@@ -44,6 +44,14 @@ use crate::program::place;
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
+
+/// A composite trace cell with its publication form and resolved time.
+struct PartCell<'a> {
+    time: i64,
+    at: Location,
+    leaves: Leaves<'a>,
+    delta: bool,
+}
 
 /// The Rust type of a struct's connection.
 pub(crate) const WIRE: &str = "::hgl_engine::StructWire";
@@ -134,7 +142,7 @@ pub(crate) fn put_together(
 
 impl Writer<'_> {
     /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`.
-    fn apart(&self, whole: &str, ty: &Type) -> String {
+    pub(super) fn apart(&self, whole: &str, ty: &Type) -> String {
         let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
         let fields: Vec<_> = fields
             .into_iter()
@@ -151,7 +159,7 @@ impl Writer<'_> {
 
     /// The other way: a struct from the wires `parts`. A composite of another
     /// kind is its wires.
-    fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
+    pub(super) fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
         if struct_of(ty).is_none() {
             return parts.to_owned();
         }
@@ -532,6 +540,12 @@ impl Writer<'_> {
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             _ => None,
         };
+        if let Operand::Value { value, .. } = value
+            && let Some(member) = self.member_literal(&value.value)
+            && let Some(ty) = super::single_type(ty)
+        {
+            return Ok(format!("wiring.replay::<{ty}>(vec![(0, {member})])"));
+        }
         if let Some(value) = literal.and_then(super::scalar_literal)
             && let Some(ty) = scalar_type(ty)
         {
@@ -565,6 +579,13 @@ impl Writer<'_> {
             return String::new();
         };
         let tab = indent(depth);
+        let condition = match &condition {
+            Condition::And(both) => self.both(both, "&&"),
+            Condition::Or(both) => self.both(both, "||"),
+            condition => self.condition(condition),
+        };
+        // TIME-2. What the condition always asks is read whichever arm is composed.
+        let read = self.noted(depth);
         let mut arms = [String::new(), String::new()];
         // Rust takes the arms' values as the function's only where both have one.
         let ends = ends && choice.arms.len() == 2;
@@ -580,21 +601,17 @@ impl Writer<'_> {
             }
             arms[usize::from(!holds)] = body;
         }
-        let condition = match &condition {
-            Condition::And(both) => self.both(both, "&&"),
-            Condition::Or(both) => self.both(both, "||"),
-            condition => self.condition(condition),
-        };
         let [then, other] = arms;
         let mut text = format!("if {condition} {{\n{then}{tab}}}");
         if !other.is_empty() {
             let _ = write!(text, " else {{\n{other}{tab}}}");
         }
-        if choice.gives.is_some() {
+        let text = if choice.gives.is_some() {
             self.scope_result(choice.gives.as_ref(), text, depth, ends)
         } else {
             format!("{tab}{text}\n")
-        }
+        };
+        read + &text
     }
 
     /// EXPR-6, EXPR-34: a condition decided once as the graph is built.
@@ -619,17 +636,29 @@ impl Writer<'_> {
 
     /// Two conditions joined, with no parentheses: Rust warns of those around the
     /// whole condition of an `if`.
+    ///
+    /// EXPR-6, FN-3: the right one may be skipped, and then reads nothing. So what it
+    /// reads is told in a block of its own, and what the left one reads is left to the
+    /// condition around both.
     fn both(&mut self, both: &[Condition<'_>; 2], operator: &str) -> String {
-        let [left, right] = both.each_ref().map(|side| self.condition(side));
+        let [left, right] = both;
+        let left = self.condition(left);
+        let always = std::mem::take(&mut self.reads);
+        let mut right = self.condition(right);
+        let read = self.noted(0).replace('\n', " ");
+        if !read.is_empty() {
+            right = format!("{{ {read}{right} }}");
+        }
+        self.reads = always;
         format!("{left} {operator} {right}")
     }
 
     fn carried(&mut self, of: &Carried<'_>) -> String {
         match of {
-            Carried::Local(local) => self.locals[*local].clone(),
+            Carried::Local(local) => self.read(*local).to_owned(),
             Carried::Cast { of, ty, at } => {
                 let of = match &**of {
-                    Carried::Local(local) => format!("{}.clone()", self.locals[*local]),
+                    Carried::Local(local) => format!("{}.clone()", self.read(*local)),
                     of => self.carried(of),
                 };
                 self.cast(&of, ty, *at)
@@ -648,7 +677,7 @@ impl Writer<'_> {
         // TST-7, TYPE-16. Transpose once in time order. A missing path
         // in a delta contributes no event to that wire.
         let mut published = Columns::new();
-        for (time, leaves, _) in self.cells_of(replayed, ty, start) {
+        for PartCell { time, leaves, .. } in self.replay_cells(replayed, ty, start) {
             for (path, leaf) in leaves {
                 published.entry(path).or_default().push((time, leaf));
             }
@@ -656,28 +685,61 @@ impl Writer<'_> {
         self.replayed(ty, at, &mut Vec::new(), &published)
     }
 
-    /// CEVAL-1: the cells of the trace `replayed` that publish, each with its time,
-    /// its leaves and its place. `ty` is the composite that a cell holds.
-    fn cells_of<'t>(
+    /// CEVAL-1. Only written traces can supply replay wires.
+    fn replay_cells<'t>(
         &mut self,
         replayed: &'t Replayed,
         ty: &Type,
         start: i64,
-    ) -> Vec<(i64, Leaves<'t>, Location)> {
+    ) -> Vec<PartCell<'t>> {
         let Trace::Cells(cells) = &replayed.trace else {
             self.decline(replayed.at, "a trace that is not written out");
             return Vec::new();
         };
+        self.cells_of(cells, ty, start, TraceUse::Replay)
+    }
+
+    /// TST-4, TST-5. Replay needs only the published leaves. An expectation
+    /// must also distinguish an empty child update from an omitted child.
+    fn trace_leaves<'t>(
+        &mut self,
+        ty: &Type,
+        value: &'t Expr,
+        usage: TraceUse,
+    ) -> Option<Leaves<'t>> {
+        let leaves = simple::leaves(self.lowered.program, ty, value)?;
+        if matches!(usage, TraceUse::Expected)
+            && let Some(at) = leaves.empty_child
+        {
+            self.decline(at, "an empty nested delta in a trace expectation");
+            return None;
+        }
+        Some(leaves.paths)
+    }
+
+    /// TST-5 to TST-7. Skip holes and resolve each written publication once.
+    fn cells_of<'t>(
+        &mut self,
+        cells: &'t [Cell],
+        ty: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Vec<PartCell<'t>> {
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
             let Some(value) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, index, start, TraceUse::Replay) else {
+            let Some(time) = self.cell_time(cell, index, start, usage) else {
                 continue;
             };
-            match simple::leaves(self.lowered.program, ty, value) {
-                Some(leaves) => published.push((time, leaves, value.at)),
+            match self.trace_leaves(ty, value, usage) {
+                Some(leaves) => published.push(PartCell {
+                    time,
+                    leaves,
+                    at: value.at,
+                    delta: cell.publication.is_delta(),
+                }),
                 None => self.decline(value.at, NO_LITERAL),
             }
         }
@@ -686,7 +748,7 @@ impl Writer<'_> {
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
     /// than once, at any depth, is made once, and each place has a copy.
-    fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
+    pub(super) fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
         let mut made = String::new();
         let silent = self.silent_parts(ty, at, &mut HashMap::new(), &mut made);
         if made.is_empty() {
@@ -747,7 +809,10 @@ impl Writer<'_> {
     ) -> String {
         let ty = self.port(&replayed.ty, replayed.at);
         let mut written = String::new();
-        for (time, leaves, at) in self.cells_of(replayed, whole, start) {
+        for PartCell {
+            time, leaves, at, ..
+        } in self.replay_cells(replayed, whole, start)
+        {
             let leaves = leaves.into_iter().collect();
             match self.plain(whole, &mut Vec::new(), &leaves, at) {
                 Some(text) => {
@@ -805,7 +870,7 @@ impl Writer<'_> {
             for (key, value) in entries.changed {
                 let key = writer.held_literal(key);
                 let value = value.expect("a key of a dictionary has a value");
-                let leaves = simple::leaves(writer.lowered.program, held, value);
+                let leaves = writer.trace_leaves(held, value, usage);
                 let entry = leaves.and_then(|leaves| {
                     let leaves = leaves.into_iter().collect();
                     let path = &mut Vec::new();
@@ -883,6 +948,16 @@ impl Writer<'_> {
         let Some(value) = Entries::held(self.lowered.program, ty) else {
             unreachable!("the caller asked what its entries are");
         };
+        let name = self.describe(value);
+        format!(
+            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
+            entries.key,
+            entries.shape.places()
+        )
+    }
+
+    /// A local type carries field names into a test's record (TST-16).
+    pub(super) fn describe(&mut self, value: &Type) -> String {
         let name = format!("Entry{}", self.node_count);
         self.node_count += 1;
         let names = self.names_of(value);
@@ -893,11 +968,32 @@ impl Writer<'_> {
             const NAMES: &'static {PATH}::Names = &{names};
         }}"
         );
-        format!(
-            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
-            entries.key,
-            entries.shape.places()
-        )
+        name
+    }
+
+    /// TST-5. Whole expectations read every part, deltas only the ones named.
+    pub(super) fn expected_parts(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let mut written = Vec::new();
+        for PartCell {
+            time,
+            leaves,
+            at,
+            delta,
+        } in self.cells_of(cells, ty, start, TraceUse::Expected)
+        {
+            let leaves = leaves.into_iter().collect();
+            let mut path = Vec::new();
+            let (kind, data) = if delta {
+                ("delta", self.moved(ty, &mut path, &leaves, at))
+            } else if let Some(whole) = self.plain(ty, &mut path, &leaves, at) {
+                ("whole", whole)
+            } else {
+                self.decline(at, NO_LITERAL);
+                continue;
+            };
+            written.push(format!("({time}, {PATH}::PartsRecord::{kind}({data}))"));
+        }
+        written.join(", ")
     }
 
     /// The names in the text of a value of `ty`, for the engine.
@@ -1057,13 +1153,16 @@ fn place_of(writer: &Writer<'_>, at: Location) -> String {
 }
 
 /// TIME-9: the wires of a composite whose parts never tick.
-fn silent_wires(shape: &Shape) -> String {
+pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
         Shape::Members(members) => together(members.iter().map(silent_wires)),
-        Shape::List(element, _) => {
-            format!("::std::array::from_fn(|_| {})", silent_wires(element))
-        }
+        // The length is written, as a `default` that no value reaches drops what it
+        // returns, and then nothing else says it.
+        Shape::List(element, length) => format!(
+            "::std::array::from_fn::<_, {length}, _>(|_| {})",
+            silent_wires(element)
+        ),
     }
 }
 

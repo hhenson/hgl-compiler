@@ -116,6 +116,12 @@ impl Plan {
             .is_some_and(|link| link.is::<Link<T>>())
     }
 
+    /// Takes where the result of a branch lies: see `BranchResult::Links`.
+    pub(crate) fn take_result<L: 'static>(&mut self) -> L {
+        let links: Box<dyn Any> = self.result.take().expect("a branch has a result");
+        *links.downcast().expect("the result has another type")
+    }
+
     /// Where the result of the run lies, or `None` where it has none. Panics
     /// if it is no `T`.
     pub(crate) fn result<T: Stored>(&self) -> Option<Link<T>> {
@@ -327,7 +333,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         services,
         ..
     } = wiring;
-    let ends = sinks.into_iter().chain(result.as_ref().map(|r| r.node));
+    let results = result
+        .iter()
+        .flat_map(|result| result.nodes.iter().copied());
+    let ends = sinks.into_iter().chain(results);
     let mut used = used(&graph, ends);
     kinds.connect_resolvers(&graph, &used);
     let ports = outer.as_ref().map_or(&[][..], |outer| &outer.ports);
@@ -385,11 +394,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     stops.sort_unstable();
     let mesh_alias = result
         .as_ref()
-        .is_some_and(|r| wiring.mesh_aliases.contains(&r.node));
-    let result = result.map(|result| {
-        let node = &graph.nodes[result.node as usize];
-        (result.link)(&kinds, node)
-    });
+        .and_then(|r| r.nodes.first())
+        .is_some_and(|node| wiring.mesh_aliases.contains(node));
+    let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
         let all = all.into();

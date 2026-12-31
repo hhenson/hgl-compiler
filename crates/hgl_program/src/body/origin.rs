@@ -250,6 +250,8 @@ impl TokenRole {
     pub(super) fn of(kind: SyntaxKind, parent: SyntaxKind) -> TokenRole {
         use SyntaxKind as K;
         match kind {
+            // EXPR-21: operand names are nested inside their own nodes.
+            K::Ident if parent == K::BinaryExpr => TokenRole::Operator,
             K::Ident => TokenRole::Name,
             K::Int | K::Float | K::Str | K::Duration | K::Tenor | K::Temporal => TokenRole::Literal,
             K::KwTrue | K::KwFalse | K::KwNull if parent == K::Literal => TokenRole::Literal,

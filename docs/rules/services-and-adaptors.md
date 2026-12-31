@@ -12,8 +12,8 @@ analyser: done
 
 parser: done
 
-- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`.
-- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
+- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`. The formatter leaves the comma out when it wraps interface inputs (SVC-51).
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line. Recovery after a missing parameter type preserves a multiline interface header (LEX-5, tests in `services.rs`).
 
 analyser: done
 

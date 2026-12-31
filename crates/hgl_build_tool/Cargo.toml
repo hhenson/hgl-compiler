@@ -32,6 +32,7 @@ walkdir.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 ctrlc.workspace = true
+nix = { version = "0.32", features = ["resource"] }
 proc-macro2.workspace = true
 rustix = { workspace = true, features = ["param", "process"] }
 syn.workspace = true

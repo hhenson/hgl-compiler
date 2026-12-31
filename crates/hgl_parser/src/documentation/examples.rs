@@ -259,6 +259,16 @@ fn read_test(
         );
         comparisons.0.insert((mapped, comma_list), (tree, split));
     }
+    for (guard, (outer, fragment)) in parsed.comparisons.1 {
+        let tree = at_source_positions(
+            &SyntaxNode::new_root(fragment),
+            &positions,
+            outer.start as usize,
+        );
+        comparisons
+            .1
+            .insert(positions.span(guard), (positions.span(outer), tree));
+    }
     Some((
         start,
         at_source_positions(&test, &positions, 0),

@@ -821,12 +821,20 @@ fn assert_goldens(name: &str, output: &Output) {
         let golden = fs::read_to_string(directory.join(&file.path))
             .unwrap()
             .replace("\r\n", "\n");
-        assert_eq!(
-            snapshot(&file.text),
-            golden,
-            "{} differs from its golden (HGL_UPDATE_GOLDENS=1 writes it again)",
-            file.path
-        );
+        let actual = snapshot(&file.text);
+        // Include the newline and check the end of both files. Keep the first
+        // difference visible even in a short build report.
+        let mut written = actual.split_inclusive('\n');
+        let kept = golden.split_inclusive('\n').map(Some).chain([None]);
+        for (index, expected) in kept.enumerate() {
+            assert_eq!(
+                written.next(),
+                expected,
+                "{}:{} differs from its golden (HGL_UPDATE_GOLDENS=1 writes it again)",
+                file.path,
+                index + 1
+            );
+        }
     }
 }
 
@@ -1532,7 +1540,7 @@ fn a_tag_test_of_a_connection_proves_no_payload() {
 }
 
 /// A capture whose configuration holds an `f64` is written (ERR-7): every
-/// boundary is a node of its own, hgraph's `compiled::try_except_`, which
+/// boundary is a node of its own, `capture_boundary` of `libhglrt`, which
 /// it interns with no other, so that two whose configurations are `0.0`
 /// and `-0.0` stay two. The SDK test of `demo.configurations` runs two such.
 #[test]
@@ -2589,6 +2597,8 @@ fn arguments_that_may_fail_are_evaluated_in_order() {
 fn provides_values(name: &str) -> bool {
     provides(name)
         || [
+            // OPS-14: list order compares the length difference with 0.0.
+            "compare__i64_f64",
             "sub__i64_i64",
             "mul__i64_i64",
             "neg__i64",

@@ -292,3 +292,37 @@ fn a_blank_line_beside_a_function_with_a_block_stays() {
         source.replace("        c\n", "        c,\n")
     );
 }
+
+/// SDOC-5, SVC-2, SVC-51: breaking an interface signature must keep it parseable.
+#[test]
+fn wrapped_interface_inputs_end_without_a_comma() {
+    let name = "audit".repeat(30);
+    let text = formatted(&format!("module m\npublish {name}(price: i64)\n"));
+    assert!(text.contains("(\n"), "{text}");
+    assert!(!text.contains("i64,"), "{text}");
+}
+
+/// EXPR-21, LEX-5, LEX-26, CTRL-9: preserve the operand and statement boundaries.
+#[test]
+fn membership_round_trips_across_lines_and_braces() {
+    let source = r#"module m
+const fn known(x: str) -> bool => x in
+{"key": 1}
+const fn named(x: str) -> bool => (x
+in ({key: 1}))
+const fn check(x: i64) -> bool {
+    let in = x
+    in = x
+    if in in ({1, 2}) { return true }
+    return !(x \
+in{strict: true} values)
+}
+"#;
+    let result = formatted(source);
+    assert!(result.contains("let in = x\n    in = x"), "{result}");
+    let name = "collection".repeat(14);
+    let long = formatted(&format!(
+        "module m\nconst fn f() -> bool => item in {name}\n"
+    ));
+    assert!(long.contains("item in\n"), "{long}");
+}

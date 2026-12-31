@@ -7,7 +7,7 @@
 use crate::constant::{ConstantLiterals, ConstantSubstitution};
 use easy_ext::ext;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -135,6 +135,10 @@ impl Supplied {
     }
 }
 
+/// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
+/// on demand, including in a helper body reached during evaluation.
+pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
+
 /// One bounded read of a known value.
 pub(crate) struct Reader<'a> {
     program: &'a Program,
@@ -154,8 +158,9 @@ pub(crate) struct Reader<'a> {
     pub(crate) helper_reads: usize,
     /// False where a call of a string helper stays unread.
     pub(crate) read_string_helpers: bool,
-    /// Only switch labels may follow configured value implementations.
-    read_configured: bool,
+    /// CTRL-6: only a label follows configured implementations. For
+    /// a label, remember whether we found one through its declarations.
+    configured_label: Option<bool>,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
     /// This read may keep collections with unread entries for projection.
     composed: Option<&'a HashMap<*const Expr, Expr>>,
@@ -168,25 +173,80 @@ pub(crate) struct Reader<'a> {
     functions: Functions,
     /// What says of the calls such a read runs what only the call decides.
     value_calls: Option<&'a dyn ValueCalls>,
+    defaults: Option<&'a ResolveDefaults<'a>>,
     /// Set where the read stopped at what has no value whoever evaluates it:
     /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
     /// Unset, it stopped at what this reader does not run.
     no_value: bool,
 }
 
+/// FN-18: only a callback with configuration has different template
+/// and declaration slots.
+pub(crate) fn configured_callback<'p>(
+    program: &'p Program,
+    target: &Callee,
+) -> Option<&'p Signature> {
+    let (module, declaration) = target.declaration()?;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.configuration)
+        .then_some(signature)
+}
+
+/// FN-17, FN-18: place the template's ordinary inputs in declaration
+/// slots, leaving configuration to its defaults or service options.
+pub(crate) fn place_callback_slots(
+    signature: &Signature,
+    callee: &mut Callee,
+    arguments: &mut Vec<Argument>,
+) {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| !parameter.configuration);
+    for argument in arguments.iter_mut() {
+        argument.parameter = argument
+            .parameter
+            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+    }
+    // SVC-3a items 2 and 3: each call of a service given
+    // with options is a call that writes them.
+    arguments.extend(callee.take_service_options(signature));
+}
+
+/// FN-18, FN-20, FN-19a: a constant condition borrows the written
+/// arguments unless the supplied callback needs them placed again.
+pub(crate) fn callback_arguments<'a>(
+    program: &Program,
+    target: &Callee,
+    arguments: &'a [Argument],
+) -> Cow<'a, [Argument]> {
+    let Some(signature) = configured_callback(program, target) else {
+        return Cow::Borrowed(arguments);
+    };
+    let mut placed = arguments.to_vec();
+    place_callback_slots(signature, &mut target.clone(), &mut placed);
+    Cow::Owned(placed)
+}
+
 /// What a call run while a condition is read has that its callee's
 /// declaration alone does not say. The passes above this reader answer it.
 pub(crate) trait ValueCalls {
+    /// TYPE-1: whether a box's concrete payload type is stable as a key.
+    fn stable_key(&self, ty: &Type) -> Option<bool>;
+    /// TYPE-4: the field types of a concrete struct used in a key.
+    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>>;
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
-    fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
-    /// FN-17, FN-18: the arguments of a parameter call in the slots of
-    /// the function supplied, whose configuration the template omits.
-    fn callback_arguments<'a>(
-        &self,
-        target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]>;
+    /// During typing only the declared body is available.
+    fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
+        None
+    }
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -248,6 +308,7 @@ pub(crate) fn constant_argument(
     program: &Program,
     calls: &dyn ValueCalls,
     argument: &Expr,
+    defaults: Option<&ResolveDefaults<'_>>,
 ) -> Evaluated<Expr> {
     match written_constant(program, argument) {
         Evaluated::Value(()) => {}
@@ -258,6 +319,7 @@ pub(crate) fn constant_argument(
     reader.read_string_helpers = false;
     reader.frame = Some(Vec::new());
     reader.value_calls = Some(calls);
+    reader.defaults = defaults;
     match reader.read(argument, INPUT_DEPTH, &[]) {
         Ok(value) => Evaluated::Value(value),
         Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
@@ -398,15 +460,45 @@ pub(crate) fn configured_label(
     instance: &[(Location, GenericArgument)],
 ) -> Option<Expr> {
     let mut configured = false;
-    expression.walk(&mut |part| configured |= configured_call(part).is_some());
-    if !configured {
+    let mut indirect = false;
+    expression.walk(&mut |part| {
+        configured |= configured_call(part).is_some();
+        indirect |= matches!(
+            part.kind,
+            ExprKind::Constant { .. } | ExprKind::Construct { .. }
+        );
+    });
+    if !configured && !indirect {
         return None;
     }
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
-    reader.read_configured = true;
+    reader.configured_label = Some(configured);
     let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
-    reader.read(expression, INPUT_DEPTH, &generics).ok()
+    let result = reader.read(expression, INPUT_DEPTH, &generics).ok()?;
+    (reader.configured_label == Some(true)).then_some(result)
+}
+
+/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
+/// label with a fresh reader. Leave nested speculative reads to the
+/// ordinary defaults pass and its cycle check. Once typing returns, the
+/// original reader follows further defaults with its own dependency stack.
+fn early_label_default(
+    program: &Program,
+    field: crate::types::FieldRef,
+    ty: &Type,
+) -> Option<crate::hir::DefaultExpr> {
+    use crate::FieldDefaultInstances;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
+    }
+    SPECIALIZING.with(|active| {
+        // The borrow spans specialization and is released even on unwinding.
+        let _guard = active.try_borrow_mut().ok()?;
+        program.specialize_field_default(field, &[], ty)
+    })
 }
 
 fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
@@ -440,10 +532,11 @@ impl<'a> Reader<'a> {
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
-            read_configured: false,
+            configured_label: None,
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         }
     }
@@ -568,9 +661,10 @@ impl<'a> Reader<'a> {
             .composed
             .and_then(|results| results.get(&std::ptr::from_ref(expression)))
             .unwrap_or(expression);
-        if self.read_configured
+        if self.configured_label.is_some()
             && let Some((id, arguments)) = configured_call(expression)
         {
+            self.configured_label = Some(true);
             return self.configured_result(id, arguments, next, generics);
         }
         if let Some(frame) = &self.frame {
@@ -718,12 +812,19 @@ impl<'a> Reader<'a> {
                 return self.read_declaration((module, declaration), None, returned, next, &[]);
             }
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts)
-                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. }) =>
+                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. })
+                    || (self.frame.is_some() && matches!(expression.ty, Type::Set(_))) =>
             {
                 let parts = parts
                     .iter()
-                    .map(|part| self.collection_part(part, next, generics))
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|part| {
+                        let mut value = self.collection_part(part, next, generics)?;
+                        if let Type::Set(member) = &expression.ty {
+                            self.prepare_key(member, &mut value)?;
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<_>, ConstInputFault>>()?;
                 if matches!(expression.kind, ExprKind::Tuple(_)) {
                     ExprKind::Tuple(parts)
                 } else {
@@ -734,12 +835,15 @@ impl<'a> Reader<'a> {
                 let entries = entries
                     .iter()
                     .map(|(key, value)| {
-                        Ok((
-                            self.collection_part(key, next, generics)?,
-                            self.collection_part(value, next, generics)?,
-                        ))
+                        let mut key = self.collection_part(key, next, generics)?;
+                        if self.value_calls.is_some()
+                            && let Type::Dict { key: ty, .. } = &expression.ty
+                        {
+                            self.prepare_key(ty, &mut key)?;
+                        }
+                        Ok((key, self.collection_part(value, next, generics)?))
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<_, ConstInputFault>>()?;
                 ExprKind::Pairs(entries)
             }
             ExprKind::Construct {
@@ -771,17 +875,30 @@ impl<'a> Reader<'a> {
                         written.swap_remove(index).1
                     } else {
                         let default = member.default.ok_or(Unread)?;
-                        let value = &self.program.modules[default.module]
-                            .defaults
-                            .get(default.declaration)
-                            .and_then(|fields| fields.get(default.field))
-                            .and_then(Option::as_ref)
-                            .ok_or(Unread)?
-                            .value;
+                        let owner = &self.program.modules[default.module];
+                        let early;
+                        let value = if let Some(fields) = owner.defaults.get(default.declaration) {
+                            fields
+                                .get(default.field)
+                                .and_then(Option::as_ref)
+                                .ok_or(Unread)?
+                        } else {
+                            // CTRL-6, TYPE-5: the module publishes defaults after
+                            // its bodies. Read a fixed field in its defining scope.
+                            if self.configured_label.is_none()
+                                || !matches!(owner.details.get(default.declaration),
+                                    Some(Detail::Struct(read)) if read.generics.is_empty())
+                            {
+                                return Err(Unread);
+                            }
+                            early = early_label_default(self.program, default, &member.ty)
+                                .ok_or(Unread)?;
+                            &early
+                        };
                         self.read_declaration(
                             (default.module, default.declaration),
                             Some(default.field),
-                            value,
+                            &value.value,
                             next,
                             generics,
                         )?
@@ -928,6 +1045,85 @@ impl<'a> Reader<'a> {
         held.at = expression.at;
         held.ty = expression.ty.clone();
         Ok(held)
+    }
+
+    /// TYPE-1, TYPE-8: insertion can fail even when nothing reads the
+    /// collection. Make implicit boxes explicit so a key keeps the type of
+    /// every payload, including an empty collection inside another value.
+    fn prepare_key(&mut self, expected: &Type, value: &mut Expr) -> Result<(), ConstInputFault> {
+        use crate::constant::non_null;
+        use ConstInputFault::Unread;
+
+        let calls = self.value_calls.ok_or(Unread)?;
+        // TYPE-25: a projected collection can also be a struct field.
+        // Comparing all fields would distinguish equal keys.
+        if expected.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+            return Err(Unread);
+        }
+        if expected.is_any_box() {
+            if matches!(expected, Type::Nullable(_))
+                && matches!(value.kind, ExprKind::Literal(Value::Null))
+            {
+                return Ok(());
+            }
+            if !matches!(value.kind, ExprKind::Widen(_)) {
+                let ty = if value.ty.is_any_box() {
+                    self.box_type(value, value)?.ok_or(Unread)?
+                } else if matches!(expected, Type::Nullable(_)) {
+                    non_null(&value.ty).clone()
+                } else {
+                    value.ty.clone()
+                };
+                // Move the payload into its box without copying the tree.
+                let slot = null_value(Type::Scalar(Scalar::Any), value.at);
+                let mut payload = std::mem::replace(value, slot);
+                payload.ty = ty;
+                value.kind = ExprKind::Widen(Box::new(payload));
+            }
+            let ExprKind::Widen(payload) = &mut value.kind else {
+                return Err(Unread);
+            };
+            let ty = payload.ty.clone();
+            if ty.is_any_box() || ty.identity().is_none() {
+                return Err(Unread);
+            }
+            if !calls.stable_key(&ty).ok_or(Unread)? {
+                return Err(self.fails());
+            }
+            return self.prepare_key(&ty, payload);
+        }
+        match (non_null(expected), &mut value.kind) {
+            (_, ExprKind::Literal(_) | ExprKind::EnumMember { .. }) => {}
+            (Type::Tuple(types), ExprKind::Tuple(parts)) if types.len() == parts.len() => {
+                for (ty, part) in types.iter().zip(parts) {
+                    self.prepare_key(ty, part)?;
+                }
+            }
+            (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(parts)) => {
+                for part in parts {
+                    self.prepare_key(element, part)?;
+                }
+            }
+            (Type::Dict { key, value: ty }, ExprKind::Pairs(entries)) => {
+                for (k, v) in entries {
+                    self.prepare_key(key, k)?;
+                    self.prepare_key(ty, v)?;
+                }
+            }
+            (_, ExprKind::Construct { arguments, .. }) => {
+                // TYPE-1: an abstract field can hold a concrete descendant.
+                if !calls.stable_key(&value.ty).ok_or(Unread)? {
+                    return Err(self.fails());
+                }
+                let fields = calls.key_fields(non_null(&value.ty)).ok_or(Unread)?;
+                for field in arguments {
+                    let ty = fields.get(field.parameter.ok_or(Unread)?).ok_or(Unread)?;
+                    self.prepare_key(ty, &mut field.value)?;
+                }
+            }
+            _ => return Err(Unread),
+        }
+        Ok(())
     }
 
     /// EXPR-7, SVC-13: after the channel walk counts the operands, retain a
@@ -1288,10 +1484,11 @@ impl<'a> Reader<'a> {
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
-            read_configured: self.read_configured,
+            configured_label: self.configured_label,
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         };
         let read = scope.read(expression, depth, &[]);
@@ -1328,8 +1525,16 @@ impl<'a> Reader<'a> {
         let ExprKind::Pairs(entries) = self.read(base, depth, generics)?.kind else {
             return Err(Unread);
         };
-        let index = self.read(index, depth, generics)?;
-        if index.ty == Type::Scalar(Scalar::Any) {
+        let mut index = self.read(index, depth, generics)?;
+        // EXPR-7, TYPE-8: a lookup boxes the same parts as insertion.
+        // Other readers have no layout queries and compare like types only.
+        let prepared = self.value_calls.is_some();
+        if prepared {
+            let Type::Dict { key, .. } = &base.ty else {
+                return Err(Unread);
+            };
+            self.prepare_key(key, &mut index)?;
+        } else if index.ty == Type::Scalar(Scalar::Any) {
             return Err(Unread);
         }
         let mut wanted = String::new();
@@ -1340,13 +1545,14 @@ impl<'a> Reader<'a> {
             if matches!(key.kind, ExprKind::Unread) {
                 return Err(Unread);
             }
-            compared &= key.ty == index.ty;
-            if key.ty == index.ty {
-                read.clear();
-                key_value(&key, &mut read)?;
-                if read == wanted {
-                    return Ok(value);
-                }
+            if !prepared && key.ty != index.ty {
+                compared = false;
+                continue;
+            }
+            read.clear();
+            key_value(&key, &mut read)?;
+            if read == wanted {
+                return Ok(value);
             }
         }
         // EXPR-7: a key the dictionary does not hold fails.
@@ -1554,12 +1760,45 @@ impl<'a> Reader<'a> {
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
+        // GEN-2d: instance lookup and the frame's generic bindings must
+        // see the same call. Copy only a call whose arguments changed.
+        let mut resolved;
+        let expression = if let Some(resolve) = self.defaults
+            && let ExprKind::Call { callee, .. } = &expression.kind
+            && let Some(arguments) = resolve(callee)
+        {
+            resolved = expression.clone();
+            let ExprKind::Call {
+                callee: Callee::Function { generics, .. } | Callee::Candidate { generics, .. },
+                ..
+            } = &mut resolved.kind
+            else {
+                return Err(Unread);
+            };
+            *generics = arguments;
+            &resolved
+        } else {
+            expression
+        };
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind
         else {
             return Err(Unread);
         };
+        // FN-14, FN-19a.3: a direct anonymous call in a constant
+        // guard can close over constants already substituted by the typer.
+        if let Callee::Anonymous(function) = callee
+            && function.captures.is_empty()
+        {
+            let (frame, functions) = self.argument_values(arguments, depth, generics)?;
+            let caller = self.frame.replace(frame);
+            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
+            let result = self.body_value(&[], &function.body, depth, generics);
+            self.functions = outer;
+            self.frame = caller;
+            return result;
+        }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
         let supplied;
@@ -1584,10 +1823,7 @@ impl<'a> Reader<'a> {
                 self.frame = caller;
                 return result;
             }
-            placed_arguments = self
-                .value_calls
-                .ok_or(Unread)?
-                .callback_arguments(target, arguments);
+            placed_arguments = callback_arguments(self.program, target, arguments);
             (
                 supplied.function.as_ref(),
                 target.as_ref(),
@@ -1868,7 +2104,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// CTRL-12, EXPR-16: a loop over a range, or over the entries of a list.
+    /// CTRL-12, CTRL-17, EXPR-16: read the iterable once before the body
+    /// can rebind it. A dictionary supplies both locals on every pass.
     fn run_for(
         &mut self,
         names: &[LocalId],
@@ -1879,10 +2116,10 @@ impl<'a> Reader<'a> {
     ) -> Result<Option<Expr>, ConstInputFault> {
         use ConstInputFault::Unread;
 
-        let &[name] = names else {
-            return Err(Unread);
-        };
         if let ExprKind::Range { lower, upper } = &sequence.kind {
+            let &[name] = names else {
+                return Err(Unread);
+            };
             let (ConstantValue::Int(from), ConstantValue::Int(to)) = (
                 self.scalar(lower, depth, generics)?,
                 self.scalar(upper, depth, generics)?,
@@ -1904,20 +2141,32 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let read = self.read(sequence, depth, generics)?;
-        let (ExprKind::Sequence(entries), Type::List { .. }) = (read.kind, &read.ty) else {
-            return Err(Unread);
-        };
-        for entry in entries {
-            self.step()?;
-            self.bind(name, Some(entry));
-            if let Some(returned) = self.run(body, depth, generics)? {
-                return Ok(Some(returned));
+        match (names, collection_entries(read)?) {
+            (&[name], ExprKind::Sequence(entries)) => {
+                for entry in entries {
+                    self.step()?;
+                    self.bind(name, Some(entry));
+                    if let Some(returned) = self.run(body, depth, generics)? {
+                        return Ok(Some(returned));
+                    }
+                }
             }
+            (&[key, value], ExprKind::Pairs(entries)) => {
+                for (k, v) in entries {
+                    self.step()?;
+                    self.bind(key, Some(k));
+                    self.bind(value, Some(v));
+                    if let Some(returned) = self.run(body, depth, generics)? {
+                        return Ok(Some(returned));
+                    }
+                }
+            }
+            _ => return Err(Unread),
         }
         Ok(None)
     }
 
-    /// COLL-1: core's `len` of a list, and of a `str` by its characters.
+    /// COLL-1: count the entries a loop would visit, or characters of a string.
     fn length(
         &mut self,
         expression: &Expr,
@@ -1931,10 +2180,14 @@ impl<'a> Reader<'a> {
             return Err(Unread);
         };
         let read = self.read(&argument.value, depth, generics)?;
-        let count = match (&read.kind, &read.ty) {
-            (ExprKind::Literal(Value::Str(text)), _) => text.chars().count(),
-            (ExprKind::Sequence(entries), Type::List { .. }) => entries.len(),
-            _ => return Err(Unread),
+        let count = if let ExprKind::Literal(Value::Str(text)) = &read.kind {
+            text.chars().count()
+        } else {
+            match collection_entries(read)? {
+                ExprKind::Sequence(entries) => entries.len(),
+                ExprKind::Pairs(entries) => entries.len(),
+                _ => return Err(Unread),
+            }
         };
         let count = i64::try_from(count).map_err(|_| Unread)?;
         Ok(Expr::unsettled(
@@ -1942,6 +2195,35 @@ impl<'a> Reader<'a> {
             expression.ty.clone(),
             expression.at,
         ))
+    }
+}
+
+/// EXPR-9, CTRL-12: evaluate every entry before merging keys that coincide
+/// only at the call. A set or dictionary promises no iteration order.
+fn collection_entries(read: Expr) -> Result<ExprKind, ConstInputFault> {
+    use ConstInputFault::Unread;
+
+    match (read.kind, &read.ty) {
+        (sequence @ ExprKind::Sequence(_), Type::List { .. }) => Ok(sequence),
+        (ExprKind::Sequence(entries), Type::Set(_)) => {
+            let mut held = BTreeMap::new();
+            for entry in entries {
+                let mut key = String::new();
+                key_value(&entry, &mut key)?;
+                held.entry(key).or_insert(entry);
+            }
+            Ok(ExprKind::Sequence(held.into_values().collect()))
+        }
+        (ExprKind::Pairs(entries), Type::Dict { .. }) => {
+            let mut held = BTreeMap::new();
+            for (key, value) in entries {
+                let mut text = String::new();
+                key_value(&key, &mut text)?;
+                held.insert(text, (key, value));
+            }
+            Ok(ExprKind::Pairs(held.into_values().collect()))
+        }
+        _ => Err(Unread),
     }
 }
 
@@ -2685,6 +2967,17 @@ fn is_forwarded_comparison_call(
         )
 }
 
+/// Encode a normalized const input within the specialization key budget.
+pub(crate) fn input_key(value: &Expr) -> Result<String, ConstInputFault> {
+    let mut key = String::new();
+    key_value(value, &mut key)?;
+    // Strings spend their text budget during the read, before key framing.
+    if key.len() > INPUT_BUDGET && !matches!(value.kind, ExprKind::Literal(Value::Str(_))) {
+        return Err(ConstInputFault::ReaderLimit);
+    }
+    Ok(key)
+}
+
 /// Write keys from normalized values. Brackets frame lists, tuples and named
 /// structures without repeatedly escaping a nested part's text. A dictionary
 /// keeps the last value for each encoded key, then sorts and length-frames its
@@ -2694,6 +2987,12 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
     use std::fmt::Write;
 
     let parts = match &value.kind {
+        // TYPE-8: identical contents under different box types are distinct.
+        ExprKind::Widen(payload) if value.ty.is_any_box() => {
+            let ty = payload.ty.identity().ok_or(Unread)?;
+            let _ = write!(output, "box:{}:{ty}:", ty.len());
+            return key_value(payload, output);
+        }
         ExprKind::Literal(Value::Str(text)) => {
             let _ = write!(output, "str:{}:", text.len());
             output.push_str(text);
@@ -2718,6 +3017,22 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
         ExprKind::Tuple(parts) => {
             output.push_str("tuple[");
             parts
+        }
+        // EXPR-9: a set used as a key has the same members regardless
+        // of the order or multiplicity of the entries that supplied it.
+        ExprKind::Sequence(parts) if matches!(value.ty, Type::Set(_)) => {
+            let mut members = BTreeSet::new();
+            for part in parts {
+                let mut member = String::new();
+                key_value(part, &mut member)?;
+                members.insert(member);
+            }
+            output.push_str("set[");
+            for member in members {
+                let _ = write!(output, "{}:{member}", member.len());
+            }
+            output.push(']');
+            return Ok(());
         }
         ExprKind::Sequence(parts) => {
             output.push_str("list[");
@@ -2746,7 +3061,16 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
             arguments,
             ..
         } => {
-            let _ = write!(output, "struct({module},{declaration})[");
+            // TYPE-1, GEN-2: descendants of one abstract key type can
+            // instantiate the same declaration with different arguments.
+            let ty = crate::constant::non_null(&value.ty);
+            if !matches!(ty, Type::Named { module: m, declaration: d, .. }
+                if m == module && d == declaration)
+            {
+                return Err(Unread);
+            }
+            let identity = ty.identity().ok_or(Unread)?;
+            let _ = write!(output, "struct:{}:{identity}[", identity.len());
             for argument in arguments {
                 key_value(&argument.value, output)?;
                 output.push(',');
@@ -2920,6 +3244,19 @@ const D: dict<i64, i64> = {3: 4, 1: 2}
             category: ValueCategory::Value,
             widened: false,
         };
+        // EXPR-9: a set that is itself a key compares by membership.
+        let set_key = |items: &[i64]| {
+            let set = Expr::unsettled(
+                ExprKind::Sequence(items.iter().map(|&item| integer(item)).collect()),
+                Type::Set(Box::new(Type::Scalar(Scalar::I64))),
+                at,
+            );
+            let mut text = String::new();
+            key_value(&set, &mut text).unwrap();
+            text
+        };
+        assert_eq!(set_key(&[2, 1, 2]), set_key(&[1, 2]));
+        assert_ne!(set_key(&[2, 1]), set_key(&[1]));
         let dictionary_type = Type::Dict {
             key: Box::new(Type::Scalar(Scalar::I64)),
             value: Box::new(Type::Scalar(Scalar::I64)),

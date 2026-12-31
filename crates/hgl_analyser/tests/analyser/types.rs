@@ -2632,14 +2632,15 @@ fn key_parts_wait_for_a_pack_yet_to_be_expanded() {
         "const fn third(x: Third<i64, i64>) -> Pick<2, i64, i64, Bond with key {.id}> => x.inner\n",
         "const fn first(x: First<i64, i64>) -> Pick<0, i64, i64, Bond> => x.inner\n",
         "const fn end(x: End<i64>) -> Last<i64, Bond with key {.id}> => x.inner\n",
-        "const fn start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
+        // LEX-9: start is reserved for the hook.
+        "const fn from_start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, ty) in [
         ("third", "Pick<2, i64, i64, Bond with key {.id}>"),
         ("first", "Pick<0, i64, i64, Bond>"),
         ("end", "Last<i64, Bond with key {.id}>"),
-        ("start", "Last<Bond, i64>"),
+        ("from_start", "Last<Bond, i64>"),
     ] {
         let mut fields = Vec::new();
         hgl_analyser::hir::walk_statements(&common::body(&checked, name).statements, &mut |expr| {
@@ -2697,10 +2698,10 @@ fn an_ever_longer_pack_with_key_parts_is_reported() {
 fn reflected_temporal_arguments_use_value_text() {
     let checked = module(concat!(
         "struct Day<const D: date> { value: i64 }\n",
-        "struct Clock<const T: time> { value: i64 }\n",
+        "struct TimeOfDay<const T: time> { value: i64 }\n",
         "struct Stamp<const D: datetime> { value: i64 }\n",
         "struct Term<const T: tenor> { value: i64 }\n",
-        "fn held(a: Day<@2026-01-02>, b: Clock<@09:30>, c: Clock<@09:30:00.25>,\n",
+        "fn held(a: Day<@2026-01-02>, b: TimeOfDay<@09:30>, c: TimeOfDay<@09:30:00.25>,\n",
         "    d: Stamp<@2026-01-02T00:30+01:00>, e: Term<1Y>, f: Term<12M>, g: Term<8D>) {}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -2713,8 +2714,8 @@ fn reflected_temporal_arguments_use_value_text() {
         text,
         [
             "Day<2026-01-02>",
-            "Clock<09:30:00>",
-            "Clock<09:30:00.250000>",
+            "TimeOfDay<09:30:00>",
+            "TimeOfDay<09:30:00.250000>",
             "Stamp<2026-01-01T23:30:00Z>",
             "Term<1Y>",
             "Term<1Y>",
@@ -2729,7 +2730,7 @@ fn reflected_temporal_arguments_use_value_text() {
             .to_string()
     };
     assert_eq!(source(0), "m::Day<@2026-01-02>");
-    assert_eq!(source(2), "m::Clock<@09:30:00.25>");
+    assert_eq!(source(2), "m::TimeOfDay<@09:30:00.25>");
     assert_eq!(source(3), "m::Stamp<@2026-01-01T23:30Z>");
 }
 
@@ -3068,10 +3069,11 @@ fn a_list_of_keys_gives_a_helper_the_key_of_the_instance() {
         "impl const fn kept<T, ...As>(items: set<T>, args: ...As) -> i64 {\n",
         "    let direct = empty_like(none_like<T>())\n",
         "    let spread = spread_like(none_like<T>(), ...args)\n",
+        "    let ordinary = spread_count(empty_like(none_like<T>()), ...args)\n",
         "    let nested = spread_count(spread_like(none_like<T>(), ...args), ...args)\n",
         "    let inside = spread_inside(none_like<T>(), ...args)\n",
         "    let packed = spread_all(spread_inside(none_like<T>(), ...args), ...args)\n",
-        "    return len(direct) + len(spread) + nested + inside + packed\n",
+        "    return len(direct) + len(spread) + ordinary + nested + inside + packed\n",
         "}\n",
         "const fn uses(a: set<Bond with key {.id}>) -> i64 => kept(a, 1, \"x\")\n",
     ));

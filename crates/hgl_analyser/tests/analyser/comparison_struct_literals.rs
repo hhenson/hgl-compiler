@@ -464,3 +464,53 @@ const fn sum() -> i64 {{
         .collect();
     assert_eq!(codes, ["name/binding.unassigned"], "{}", unassigned.report);
 }
+
+/// TYPE-5, EXPR-9, EXPR-10, EXPR-19: a parameter that cannot take
+/// field entries contributes no competing schema, even after inference.
+#[test]
+fn incompatible_places_leave_the_struct_schema() {
+    let checked = module(
+        r#"
+struct Pair { p: i64 }
+struct Holder<T> { item: T }
+impl const fn mul_(lhs: Pair, rhs: i64) -> Pair => lhs
+impl const fn mul_(lhs: Pair, rhs: set<i64>) -> Pair => lhs
+impl const fn mul_(lhs: Pair, rhs: Pair) -> Pair => rhs
+impl const fn mul_(lhs: Pair, rhs: list<i64>) -> Pair => lhs
+impl const fn div_<T>(lhs: Holder<T>, rhs: set<T>) -> Holder<T> => lhs
+impl const fn div_<T>(lhs: Holder<T>, rhs: Pair) -> Holder<T> => lhs
+const fn fields(a: Pair) -> Pair => a * ({p: 1})
+const fn named(a: Pair) -> Pair => mul_(a, {p: 1})
+const fn bound(h: Holder<i64>) -> Holder<i64> => h / ({p: 1})
+const fn bound_named(h: Holder<i64>) -> Holder<i64> => div_(h, {p: 1})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-2, EXPR-3, EXPR-13, EXPR-19: a field initializer can assign
+/// a local before the next argument reads it in either spelling.
+#[test]
+fn a_field_assignment_reaches_the_next_argument() {
+    let checked = module(
+        r#"
+struct Left { field_only: i64 }
+impl const fn mod_(lhs: Left, rhs: i64) -> i64 => lhs.field_only + rhs
+const fn symbol() -> i64 {
+    var x: i64
+    return ({field_only: {
+        x = 5
+        1
+    }}) % x
+}
+const fn named() -> i64 {
+    var x: i64
+    return mod_({field_only: {
+        x = 5
+        1
+    }}, x)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
