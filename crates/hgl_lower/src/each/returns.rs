@@ -80,7 +80,9 @@ fn each_run(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>, Op
     visit(statements, None);
     walk_statement_nodes_mut(statements, &mut |node| match node {
         NodeMut::Expression(Expr {
-            kind: ExprKind::Block { statements, value },
+            kind: ExprKind::Block {
+                statements, value, ..
+            },
             ..
         }) => visit(statements, value.as_deref_mut()),
         NodeMut::Statement(
@@ -287,7 +289,9 @@ impl Written<'_> {
             // Only the root's own expressions: its statement lists are counted as runs.
             Node::Statement(statement) => statements.iter().any(|own| std::ptr::eq(own, statement)),
             Node::Expression(Expr {
-                kind: ExprKind::Block { statements, value },
+                kind: ExprKind::Block {
+                    statements, value, ..
+                },
                 ..
             }) => {
                 count = count
