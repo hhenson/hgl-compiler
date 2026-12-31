@@ -207,7 +207,7 @@ const BOOK: &str = concat!(
 /// atomic form is one `TS<Book>`, and the field is held in the bundle as
 /// hgraph's `Optional` of `Order`'s schema. A `Book?` connection, a
 /// nullable of a struct with an optional struct field, is still declined
-/// (TYPE-14's "Left" in `docs/rules/types-and-values.md`).
+/// (TYPE-14's "Left" in `docs/rules/types-and-values/TYPE-14.md`).
 #[test]
 fn an_atomic_struct_with_a_nullable_struct_field_is_written() {
     let root = scratch("nullable_struct_field_emit");
