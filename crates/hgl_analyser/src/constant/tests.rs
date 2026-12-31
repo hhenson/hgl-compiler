@@ -4,6 +4,44 @@ use super::*;
 use crate::hir::{CalendarDate, ClockTime, Temporal};
 use crate::type_facts::{from_instant, same_temporal};
 
+/// EXPR-9, GEN-7l: canonical ordering can put the symbolic key first
+/// even when it was written last. Substitution must respect source order.
+#[test]
+fn a_local_key_keeps_the_last_written_value_after_substitution() {
+    use ConstantValue::{Int, Parameter, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "M 1 x").unwrap();
+    let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+    let parameter = Parameter {
+        name: "M".into(),
+        at: at(0),
+    };
+    let fixed = Tuple(vec![Int(1), Int(9)]);
+    let local = Tuple(vec![parameter, Int(7)]);
+    for (entries, first_local, last) in [
+        (vec![fixed.clone(), local.clone()], false, 7),
+        (vec![local, fixed], true, 9),
+    ] {
+        let origins = vec![
+            EntryOrigin {
+                at: at(2),
+                local: first_local,
+            },
+            EntryOrigin {
+                at: at(4),
+                local: !first_local,
+            },
+        ];
+        let pending = Keyed::Key.collection(entries, origins, None);
+        let given = |slot| (slot == at(0)).then_some(Int(1));
+        assert!(!fails_when_given(&pending, &given));
+        let placed = pending.substituted(&given);
+        let expected = ConstantValue::dictionary(vec![Tuple(vec![Int(1), Int(last)])], Vec::new());
+        assert_eq!(placed.same(&expected), Some(true), "{placed:?}");
+    }
+}
+
 /// EXPR-9, ERR-9, GEN-8c: braces that repeat a member or a key once a field
 /// in them is read fail the comparison around them, unless `||` skips it.
 #[test]
@@ -33,7 +71,11 @@ fn a_repeat_read_late_is_not_folded_away() {
         |operator, left, right| ConstantValue::Binary(operator, Box::new(left), Box::new(right));
     let braces = |kind: Keyed, parts: Vec<ConstantValue>| {
         let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
-        let places = (0..).map(at).take(parts.len()).collect();
+        let places = (0..)
+            .map(at)
+            .take(parts.len())
+            .map(EntryOrigin::from)
+            .collect();
         kind.collection(parts, places, None)
     };
     let set = |parts| braces(Keyed::Member, parts);

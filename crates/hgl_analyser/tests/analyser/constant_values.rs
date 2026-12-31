@@ -3458,6 +3458,43 @@ const fn last(v: Book<D>) -> Book<{1: 9}> => v
     );
 }
 
+/// EXPR-9, GEN-7l: a parameter is still a parameter when the caller
+/// supplies its value only at instantiation. Both arms can repeat a value.
+#[test]
+fn local_entries_collapse_after_substitution() {
+    expect(
+        "const fn pair(x: i64) -> set<i64> => {x, 1}
+const fn trio(x: i64) -> set<i64> => {x, 2, 3}
+const fn entries(x: i64) -> dict<i64, i64> => {1: 9, x: 7}
+const fn bag<const S: set<i64>>() -> i64 => len(S)
+const fn book<const D: dict<i64, i64>>() -> i64 => len(D)
+const fn called<const M: i64>() -> i64 => bag<pair(M)>()
+const fn either<const N: i64, const M: i64>() -> i64 =>
+    bag<(if N > 0 { pair(M) } else { trio(M) })>()
+const fn half<const N: i64>() -> i64 => either<N, 1>()
+const fn keyed<const M: i64>() -> i64 => book<entries(M)>()
+const fn use_sets() -> i64 => called<1>() + either<1, 1>() + either<0, 3>() + half<1>()
+const fn use_keys() -> i64 => keyed<1>() + keyed<2>()
+",
+        &[],
+    );
+}
+
+/// EXPR-2, EXPR-9, ERR-9, GEN-7l: the second value wins but both
+/// must evaluate. Even before substitution both keys are the same x.
+#[test]
+fn an_overwritten_value_still_evaluates_in_each_instance() {
+    expect(
+        "const fn entries(x: i64) -> dict<i64, i64> => {x: 1 // x, x: 9}
+const fn book<const D: dict<i64, i64>>() -> i64 => len(D)
+const fn keyed<const M: i64>() -> i64 => book<entries(M)>()
+const fn good() -> i64 => keyed<1>()
+const fn bad() -> i64 => keyed<0>()
+",
+        &["6 constant.failure"],
+    );
+}
+
 /// UNIT-13, GEN-8c, EXPR-9: braces hold what a value function computes, and a
 /// function or an `if` gives them. An instance in which two members are then
 /// the same is rejected, also where nothing reads the set (EXPR-2), and one
@@ -3542,18 +3579,22 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
          const fn field<const I: i64>() -> i64 => tags<{HELD[I].text, \"x\"}>()\n\
          const fn sum<const I: i64>() -> i64 => bag<{NUMS[I] + 1, 2}>()\n\
          const fn key<const I: i64>() -> i64 => book<{ROW[I]: 1, \"x\": 2}>()\n\
-         const fn told<const I: i64>() -> i64 => flag<one(ROW[I])>()\n\
-         const fn piece<const I: i64>() -> i64 => flag<one(HELD[I].text)>()\n\
+         const fn told<const I: i64>() -> i64 => flag<({ROW[I], \"x\"} == {\"x\",})>()\n\
+         const fn piece<const I: i64>() -> i64 => flag<({HELD[I].text, \"x\"} == {\"x\",})>()\n\
          const fn skip<const N: i64, const I: i64>() -> i64 => \
-         flag<(if N > 0 { one(ROW[I]) } else { false })>()\n\
+         flag<(if N > 0 { {ROW[I], \"x\"} == {\"x\",} } else { false })>()\n\
          const fn near<const N: i64>() -> i64 => skip<N, 0>()\n\
          const fn far<const N: i64>() -> i64 => near<N>()\n";
+    // EXPR-9: one reads an ordinary parameter. The direct comparisons
+    // above read constants, even where the index is supplied later.
     // The cases start on line 20.
     expect(
         &format!(
             "{shared}const fn a() -> i64 => entry<1>() + field<1>() + sum<1>() + key<1>()\n\
              const fn b() -> i64 => told<1>() + piece<1>() + skip<1, 1>()\n\
-             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n"
+             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n\
+             const fn via<const I: i64>() -> i64 => flag<one(ROW[I])>() + flag<one(HELD[I].text)>()\n\
+             const fn d() -> i64 => via<0>()\n"
         ),
         &[],
     );

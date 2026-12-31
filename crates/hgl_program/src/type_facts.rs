@@ -15,7 +15,8 @@ use hgl_diagnostics::Location;
 use crate::Program;
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type, TypeAlias,
+    Argument, Constant, ConstantValue, EntryOrigin, EnumOf, NamedKind, Scalar, ScalarProperty,
+    Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -540,6 +541,17 @@ impl ConstantValue {
     /// at the place in `written` beside it. A set of known strings is a
     /// [`ConstantValue::StringSet`].
     pub fn set(members: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::set_with_origins(
+            members,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of set members read in a value call.
+    pub fn set_with_origins(
+        members: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
         let name = |member: &ConstantValue| match member {
             ConstantValue::Str(name) => Some(name.clone()),
             _ => None,
@@ -557,6 +569,17 @@ impl ConstantValue {
     /// two of the keys the same constant, each key written at the place in
     /// `written` beside its entry.
     pub fn dictionary(entries: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::dictionary_with_origins(
+            entries,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of dictionary entries read in a value call.
+    pub fn dictionary_with_origins(
+        entries: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
         let (entries, written) = ordered(entries, written);
         ConstantValue::Dict(entries, written)
     }
@@ -691,8 +714,8 @@ impl ConstantValue {
 /// `written` keep to their parts.
 fn ordered(
     parts: Vec<ConstantValue>,
-    written: Vec<Location>,
-) -> (Vec<ConstantValue>, Vec<Location>) {
+    written: Vec<EntryOrigin>,
+) -> (Vec<ConstantValue>, Vec<EntryOrigin>) {
     let places = written.into_iter().map(Some).chain(std::iter::repeat(None));
     let mut parts: Vec<_> = parts.into_iter().zip(places).collect();
     parts.sort_by_cached_key(|(part, _)| match part {
@@ -700,7 +723,7 @@ fn ordered(
         ConstantValue::Tuple(sides) => (sides.first().and_then(ConstantValue::key), part.key()),
         part => (part.key(), None),
     });
-    let (parts, written): (_, Vec<Option<Location>>) = parts.into_iter().unzip();
+    let (parts, written): (_, Vec<Option<EntryOrigin>>) = parts.into_iter().unzip();
     (parts, written.into_iter().flatten().collect())
 }
 
