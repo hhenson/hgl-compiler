@@ -53,6 +53,19 @@ pub fn local(value: &Expr) -> Option<Simple> {
     }
 }
 
+/// TST-5, TYPE-14. The payload of a nullable scalar cell in either spelling.
+/// A published null has no payload. The caller handles an absent cell separately.
+pub fn nullable_payload(value: &Expr) -> Option<Expr> {
+    let value = match &value.kind {
+        ExprKind::Delta { arguments } => &arguments.first()?.value,
+        _ => value,
+    };
+    (!null(value)).then(|| Expr {
+        widened: false,
+        ..value.clone()
+    })
+}
+
 /// A leaf of a composite that is written out: a part of a scalar type.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Leaf<'a> {

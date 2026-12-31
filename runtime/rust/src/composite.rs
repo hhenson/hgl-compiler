@@ -508,6 +508,128 @@ pub fn place_of(length: usize, index: i64) -> Option<usize> {
     usize::try_from(at).ok().filter(|at| *at < length)
 }
 
+registered! {
+    [T: Stored] Moved<T> { Self::Kept, Self::Given(value), Self::Lost }
+}
+
+/// TST-5, TST-16. A publication of a fixed composite has a change and, when
+/// every leaf is valid, a whole value. An expectation has just one of the two.
+pub struct PartsRecord<P: EntryParts, D> {
+    change: Option<P::Change>,
+    held: Option<P::Value>,
+    names: PhantomData<fn(D) -> D>,
+}
+
+registered! {
+    [P: EntryParts, D: Described] PartsRecord<P, D> { Self { change, held, names } }
+}
+
+// Deriving these would require the descriptors themselves to be Clone and Default.
+impl<P: EntryParts, D> Clone for PartsRecord<P, D> {
+    fn clone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: self.held.clone(),
+            names: PhantomData,
+        }
+    }
+}
+
+impl<P: EntryParts, D> Default for PartsRecord<P, D> {
+    fn default() -> Self {
+        Self {
+            change: None,
+            held: None,
+            names: PhantomData,
+        }
+    }
+}
+
+impl<P: EntryParts, D: Described> PartsRecord<P, D> {
+    /// Expect the value held at the end of the cycle.
+    pub fn whole(value: P::Value) -> Self {
+        Self {
+            held: Some(value),
+            ..Self::default()
+        }
+    }
+
+    /// Expect the exact change in this cycle.
+    pub fn delta(change: P::Change) -> Self {
+        Self {
+            change: Some(change),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the publication meets the written expectation.
+    pub fn meets(&self, expected: &Self) -> bool {
+        if expected.change.is_some() {
+            self.change == expected.change
+        } else {
+            self.held == expected.held
+        }
+    }
+
+    /// The trace text, omitting a whole that cannot be read (TIME-1).
+    pub fn to_text(&self) -> String {
+        let held = self.held.as_ref().map(|value| P::text(value, D::NAMES));
+        let Some(change) = &self.change else {
+            return held.unwrap_or_default();
+        };
+        let delta = match P::describe_change(change, D::NAMES, true) {
+            Moved::Given(text) => text,
+            _ => format!("delta<{}>()", D::NAMES.ty),
+        };
+        crate::collections::holding(delta, held)
+    }
+
+    /// CEVAL-4. Observe all the result wires together at recorder rank.
+    pub fn record(wiring: &mut crate::Wiring, wires: P::Wires) {
+        let result = wiring.node::<RecordParts<P, D>>((), (wires,));
+        wiring.result(result);
+    }
+}
+
+struct RecordParts<P, D>(PhantomData<crate::replay::Of<P, D>>);
+registered! {
+    [P: EntryParts, D: Described] RecordParts<P, D> { Self(marker) }
+}
+
+impl<P: EntryParts, D: Described> crate::Piece for RecordParts<P, D> {
+    const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
+        name: "record",
+        at: crate::Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (Group<P>,);
+    type Out = PartsRecord<P, D>;
+
+    fn init(_: &()) -> Result<Self, crate::Fault> {
+        Ok(Self(PhantomData))
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (parts,): (P::Views<'_>,),
+        out: &mut Out<'_, Self::Out>,
+        _: &mut crate::Cx<'_>,
+    ) -> Result<(), crate::Fault> {
+        if parts.modified() {
+            out.write(PartsRecord {
+                change: Some(P::moved(&parts)),
+                held: P::read(&parts),
+                names: PhantomData,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The parts go with the whole on each walk of a cycle.
 #[cfg(test)]
 mod tests {

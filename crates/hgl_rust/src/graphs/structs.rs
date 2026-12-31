@@ -866,6 +866,16 @@ impl Writer<'_> {
         let Some(value) = Entries::held(self.lowered.program, ty) else {
             unreachable!("the caller asked what its entries are");
         };
+        let name = self.describe(value);
+        format!(
+            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
+            entries.key,
+            entries.shape.places()
+        )
+    }
+
+    /// A local type carries field names into a test's record (TST-16).
+    pub(super) fn describe(&mut self, value: &Type) -> String {
         let name = format!("Entry{}", self.node_count);
         self.node_count += 1;
         let names = self.names_of(value);
@@ -876,11 +886,33 @@ impl Writer<'_> {
             const NAMES: &'static {PATH}::Names = &{names};
         }}"
         );
-        format!(
-            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
-            entries.key,
-            entries.shape.places()
-        )
+        name
+    }
+
+    /// TST-5. Whole expectations read every part, deltas only the ones named.
+    pub(super) fn expected_parts(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let mut written = Vec::new();
+        for (index, cell) in (0..).zip(cells) {
+            let Some(value) = &cell.value else { continue };
+            let Some(time) = self.cell_time(cell, index, start, TraceUse::Expected) else {
+                continue;
+            };
+            let Some(leaves) = simple::leaves(self.lowered.program, ty, value) else {
+                self.decline(value.at, NO_LITERAL);
+                continue;
+            };
+            let mut path = Vec::new();
+            let (kind, data) = if cell.publication.is_delta() {
+                ("delta", self.moved(ty, &mut path, &leaves, value.at))
+            } else if let Some(whole) = self.plain(ty, &mut path, &leaves, value.at) {
+                ("whole", whole)
+            } else {
+                self.decline(value.at, NO_LITERAL);
+                continue;
+            };
+            written.push(format!("({time}, {PATH}::PartsRecord::{kind}({data}))"));
+        }
+        written.join(", ")
     }
 
     /// The names in the text of a value of `ty`, for the engine.

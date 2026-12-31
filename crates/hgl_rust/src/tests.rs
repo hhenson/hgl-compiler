@@ -829,7 +829,22 @@ fn traces_are_wired_as_written_and_given_by_parameter() {
     );
 }
 
-/// Each other trace, and a result with no text yet, is declined where it stands.
+/// TYPE-14, TST-5, TST-8. Both spellings of null publish, holes do not.
+#[test]
+fn nullable_cells_keep_their_publication_times() {
+    let (tests, said) = evals(
+        "module m
+fn maybe(x: i64?) -> i64? => x
+test nullable {
+    assert eval maybe([null, _, 2]) == [delta<i64?>(), _, delta<i64?>(value: 2)]
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
+}
+
+/// Each other trace is declined where it stands.
 /// The test beside it is written. What the lines above the tests report is left out.
 #[test]
 fn a_trace_of_another_form_is_named() {
@@ -859,7 +874,6 @@ fn a_trace_of_another_form_is_named() {
             "a trace that is not written out",
         ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        ("eval maybe(x: [null])", "the type `i64?`"),
         (
             "eval{length: 1us + 1us} passed(x: [1])",
             "a nonliteral `length` bound",
@@ -872,7 +886,7 @@ fn a_trace_of_another_form_is_named() {
     ];
     let mut source = String::from(
         "module m\nconst N: i64 = 1\nfn passed(x: i64) -> i64 => x\nfn price(x: f64) -> f64 => x\n\
-         fn maybe(x: i64?) -> i64? => x\ntest good { eval passed(x: [1]) }\n",
+         fn maybe(x: i64?) -> i64? => x\ntest good { eval maybe(x: [null]) }\n",
     );
     for (index, (eval, _)) in forms.iter().enumerate() {
         source.push_str(&format!("test t{index} {{ {eval} }}\n"));
@@ -955,7 +969,7 @@ fn test_x(x: i64) -> bool => differs<null>(x)
 }
 
 /// A refusal names the first unsupported form, and reaches a test through
-/// calls of the node. FN-16 and TYPE-14 are outside scalar node emission.
+/// calls of the node. FN-16 remains outside node emission.
 #[test]
 fn written_nodes_name_their_first_unsupported_form() {
     let source = "module m
@@ -983,7 +997,6 @@ fn with_sum(x: i64) -> i64 {
     assert_eq!(
         said,
         [
-            "2: the type `i64?` of the input `maybe`",
             "5: a `ref` result",
             "13: a `stop` hook",
             "19: a `Typed` statement",

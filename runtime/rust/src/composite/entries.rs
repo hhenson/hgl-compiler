@@ -69,7 +69,7 @@ pub enum Kind {
 }
 
 /// A type that stands for the [`Names`] of one HGL type. Generated code has one for
-/// each dictionary of composites that a test records.
+/// each composite result or dictionary of composites that a test records.
 pub trait Described: 'static {
     /// The names of an entry.
     const NAMES: &'static Names;
@@ -111,9 +111,9 @@ impl Edits {
 
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
-pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
+pub trait EntryParts: Placed<Value: Clone + PartialEq + Stored> {
     /// What happened to each of them.
-    type Change: Clone + Default + PartialEq + Send + Sync + 'static;
+    type Change: Clone + Default + PartialEq + Stored;
 
     /// The change that publishes each part of `value`.
     fn given(value: Self::Value) -> Self::Change;
@@ -155,7 +155,12 @@ pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
     fn text(value: &Self::Value, names: &Names) -> String;
     /// The text of a change of it, where that gives any part a value.
     #[doc(hidden)]
-    fn change_text(change: &Self::Change, names: &Names) -> Moved<String>;
+    fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
+        Self::describe_change(change, names, false)
+    }
+    /// At the root of a recorded result a loss alone can leave the whole valid.
+    #[doc(hidden)]
+    fn describe_change(change: &Self::Change, names: &Names, root: bool) -> Moved<String>;
     /// The texts of the members of a struct or a tuple, this one's and those after it.
     #[doc(hidden)]
     fn member_texts(_: &Self::Value, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
@@ -268,7 +273,7 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         out
     }
 
-    fn change_text(change: &Moved<T>, names: &Names) -> Moved<String> {
+    fn describe_change(change: &Moved<T>, names: &Names, _: bool) -> Moved<String> {
         match change {
             Moved::Kept => Moved::Kept,
             Moved::Given(value) => Moved::Given(<Self as EntryParts>::text(value, names)),
@@ -316,7 +321,7 @@ impl EntryParts for () {
         String::new()
     }
 
-    fn change_text((): &(), _: &Names) -> Moved<String> {
+    fn describe_change((): &(), _: &Names, _: bool) -> Moved<String> {
         Moved::Kept
     }
 }
@@ -399,10 +404,10 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         format!("{}({})", names.ty, fields.join(", "))
     }
 
-    fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
+    fn describe_change(change: &Self::Change, names: &Names, root: bool) -> Moved<String> {
         let mut texts = Vec::with_capacity(names.parts.len());
         Self::member_changes(change, names.parts, &mut texts);
-        if let Some(whole) = moved_whole(&texts) {
+        if !root && let Some(whole) = moved_whole(&texts) {
             return whole;
         }
         let mut properties = Vec::new();
@@ -516,12 +521,12 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         format!("[{}]", texts.join(", "))
     }
 
-    fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
+    fn describe_change(change: &Self::Change, names: &Names, root: bool) -> Moved<String> {
         let parts = change.0.iter();
         let texts: Vec<_> = parts
             .map(|part| P::change_text(part, element(names)))
             .collect();
-        if let Some(whole) = moved_whole(&texts) {
+        if !root && let Some(whole) = moved_whole(&texts) {
             return whole;
         }
         let updated = texts.iter().enumerate();
@@ -531,13 +536,10 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
                 Moved::Kept | Moved::Lost => None,
             })
             .collect();
-        // One of them is given, or the list is no update.
+        let updated = (!updated.is_empty()).then(|| dict_literal(&updated));
         let removed = texts.contains(&Moved::Lost);
         let removed = removed.then(|| lost_positions(&texts));
-        let properties = changed([
-            ("updated", Some(dict_literal(&updated))),
-            ("removed", removed),
-        ]);
+        let properties = changed([("updated", updated), ("removed", removed)]);
         Moved::Given(format!("delta<{}>({properties})", names.ty))
     }
 }

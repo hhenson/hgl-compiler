@@ -363,3 +363,62 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
         "{text}"
     );
 }
+
+/// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
+/// each change of a list, including before the list has a whole value.
+#[test]
+fn nullable_and_fixed_results_keep_their_publications() {
+    use hgl_engine::composite::{Kind, Leaf, Moved, Names, Row};
+
+    struct Pair;
+    impl Described for Pair {
+        const NAMES: &'static Names = &Names {
+            ty: "list<i64, 2>",
+            kind: Kind::List,
+            parts: &[(
+                "",
+                Names {
+                    ty: "i64",
+                    kind: Kind::Scalar,
+                    parts: &[],
+                },
+            )],
+        };
+    }
+    type List = PartsRecord<Row<Leaf<i64>, 2>, Pair>;
+    let tests = [Test {
+        name: "parts",
+        body: |test| {
+            test.eval::<Option<i64>>(1, |wiring| {
+                let input = wiring.replay(vec![(0, None), (2, Some(7_i64))]);
+                wiring.result(input);
+            })?;
+            let cells = [
+                (0, List::delta(Row([Moved::Given(1), Moved::Kept]))),
+                (1, List::whole(Row([1, 2]))),
+                (2, List::delta(Row([Moved::Kept, Moved::Given(3)]))),
+            ];
+            let expected = Expected {
+                cells: &cells,
+                negated: false,
+                left: false,
+            };
+            test.evaluate::<List>(2, None, Some(expected), |wiring| {
+                let first = wiring.replay(vec![(0, 1)]);
+                let second = wiring.replay(vec![(1, 2), (2, 3)]);
+                List::record(wiring, [first, second]);
+            })
+        },
+    }];
+    let text = results_of("fixed", Some("--record"), &["parts"], &tests);
+    assert!(text.contains("cell 0 0 null\ncell 0 2 7\n"), "{text}");
+    assert!(
+        text.contains("cell 0 0 delta<list<i64, 2>>(updated: {0: 1})\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("cell 0 2 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]\n"),
+        "{text}"
+    );
+    assert!(text.contains("passed 0\n"), "{text}");
+}

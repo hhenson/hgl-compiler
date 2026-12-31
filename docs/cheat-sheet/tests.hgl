@@ -196,3 +196,11 @@ test of_a_librarys_library {
     assert points_of(flat()) == 300
     assert flat().percent == 3
 }
+
+# TST-5, TYPE-14, TYPE-16. Null publishes. A whole pair includes the held price.
+fn price(value: i64?) -> i64? => value
+fn pair(x: i64, y: i64) -> tuple<i64, i64> => (x, y)
+test result_cells {
+    assert eval price([null, _, 7]) == [null, _, 7]
+    assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]
+}

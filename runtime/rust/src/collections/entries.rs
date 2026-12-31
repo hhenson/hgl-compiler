@@ -250,6 +250,10 @@ mod tests {
             given("delta<m::Quote>(bid: 1, removed: {\"ask\",})")
         );
         assert_eq!(text(Moved::Kept, Moved::Lost), Moved::Lost);
+        // TST-16. At the root a remaining bid keeps this result valid.
+        let lost = change(Moved::Kept, Moved::Lost);
+        let record = crate::composite::PartsRecord::<Quote, Quotes>::delta(lost);
+        assert_eq!(record.to_text(), r#"delta<m::Quote>(removed: {"ask",})"#);
         assert_eq!(text(Moved::Kept, Moved::Kept), Moved::Kept);
         let pair = Names {
             ty: "tuple<i64, i64>",
