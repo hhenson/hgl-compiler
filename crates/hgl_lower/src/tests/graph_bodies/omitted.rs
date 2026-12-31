@@ -21,16 +21,6 @@ fn lifted_graph<'a>(lowered: &'a crate::Lowered, name: &str) -> &'a Lifted {
     lifted(&body.graph.body[0].steps)
 }
 
-fn lifted(steps: &[Step]) -> &Lifted {
-    let [Step::Wire(wire)] = steps else {
-        panic!("expected one wire")
-    };
-    let Wired::Lifted { lifted } = &wire.what else {
-        panic!("expected a lift")
-    };
-    lifted
-}
-
 fn list(scalar: Scalar) -> Type {
     Type::List {
         element: Box::new(Type::Scalar(scalar)),

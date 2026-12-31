@@ -2,7 +2,7 @@
 
 use super::{At, program};
 use crate::selection::{Output, Step};
-use crate::tests::returned;
+use crate::tests::{lifted, returned};
 use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
@@ -335,15 +335,7 @@ fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
     let program = program(&[("m.hgl", source)]);
     for name in ["brackets", "named"] {
         let run = steps(&program, name);
-        let [
-            Step::Wire(Wire {
-                what: Wired::Lifted { lifted },
-                ..
-            }),
-        ] = run.as_slice()
-        else {
-            panic!("{name}: expected only the lifted slice node");
-        };
+        let lifted = lifted(&run);
         let (module, declaration) = lifted.call.callee.declaration().unwrap();
         let candidate = &program.modules[module].declarations[declaration];
         assert_eq!(candidate.name, "slice");
@@ -660,15 +652,7 @@ fn nullable(n: i64) -> i64? => attempt(n)
     let program = program(&[("m.hgl", source)]);
     for (name, reads) in [("whole", 0), ("nullable", 1)] {
         let run = steps(&program, name);
-        let [
-            Step::Wire(Wire {
-                what: Wired::Lifted { lifted },
-                ..
-            }),
-        ] = run.as_slice()
-        else {
-            panic!("{name} needs just a producer")
-        };
+        let lifted = lifted(&run);
         assert!(
             matches!(lifted.result, Some(Type::Result { .. })),
             "{name}: {:?}",
@@ -1318,6 +1302,61 @@ fn inside(x: i64?) -> bool => x != null && ({
         let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
         assert!(
             matches!(run.steps.last(), Some(Step::Selection(_))),
+            "{name}"
+        );
+    }
+}
+
+/// EXPR-3, ERR-12, CTRL-10: a let can bind a block or a conditional. Its
+/// reads are guarded when every connection it can come from is tested.
+#[test]
+fn a_let_is_guarded_when_all_its_sources_are_tested() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn block(q: Quote?) -> bool => q != null && ({
+    let current = { q }
+    current.bid > 3
+})
+fn inner_let(q: Quote?) -> bool => q == null || ({
+    let current = {
+        let inner = q
+        inner
+    }
+    current.bid > 3
+})
+fn projected(q: Quote?) -> bool => q != null && ({
+    let inner = q
+    inner
+}).bid > 3
+fn both(c: bool, a: Quote?, b: Quote?) -> bool => a != null && b != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn one(c: bool, a: Quote?, b: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn absent(c: bool, a: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { null }
+    current.bid > 3
+})
+"#,
+    )]);
+    for (name, guarded) in [
+        ("block", true),
+        ("inner_let", true),
+        ("projected", true),
+        ("both", true),
+        ("one", false),
+        ("absent", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert_eq!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            guarded,
             "{name}"
         );
     }

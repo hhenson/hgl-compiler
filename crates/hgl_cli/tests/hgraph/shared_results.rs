@@ -2,8 +2,8 @@
 //! a nullable in another is one call's. The trace of a run is the same with
 //! two nodes, so these cases count the lines that the producer prints.
 
-use super::formatting::run_test_case;
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+use super::formatting::printed_cases;
+use super::sdk_named;
 
 const SOURCE: &str = r#"module probe.results
 
@@ -123,29 +123,7 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("shared_results");
-    let file = write(&root, "probe.results.hgl", SOURCE);
-    let kept = root.join("build");
-    let kept_at = argument(&kept);
-    let output = hgl_in(
-        &["test", &file, "--target", "hgraph", "--keep", &kept_at],
-        &[],
-        &[],
-    );
-    let stdout = text(&output.stdout);
-    let stderr = text(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(
-        stdout.contains("executable cases: 13 passed, 0 failed, 0 not run\n"),
-        "{stdout}{stderr}"
-    );
-
-    let results = root.join("results");
-    let run = |case: &str| {
-        let out = run_test_case(&kept, &results, "probe.results", case);
-        assert!(out.status.success(), "{case}: {}", text(&out.stderr));
-        text(&out.stdout)
-    };
+    let run = printed_cases("shared_results", "probe.results", SOURCE, 13);
     let once = "open\ncheck 5\ncheck -1\ncheck -1\ncheck 0\ncheck 7\ncheck 8\nclose\n";
     for case in ["direct_case", "reversed_case", "saved_case", "mixed_case"] {
         assert_eq!(run(case), once, "{case}");
