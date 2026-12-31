@@ -1,13 +1,12 @@
 //! Sets and dictionaries: one written out in any value code (EXPR-9), and in a node's
 //! hooks a change of one (TYPE-16), what an input published (END-3), a write of one
-//! entry of `out` or of a part of it (TIME-7) and an `invalidate` of `out` or of an
-//! entry of it (END-11).
+//! part of `out` (TIME-7) and an `invalidate` of `out` or of a part of it (END-11).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
 //! target that reads no typed expression.
 
-use super::{Change, Effect, Place, StatementKind, Step, Value, Values};
+use super::{Change, Effect, Part, Place, StatementKind, Step, Value, Values};
 use crate::endpoints::{self, Root, key_before_parent, read_path};
 use crate::nodes::is_out;
 use hgl_analyser::Type;
@@ -107,6 +106,20 @@ impl Values<'_> {
         })
     }
 
+    /// TIME-7, END-11. A fixed composite output, including the whole.
+    fn output_parts(&self, root: LocalId) -> bool {
+        is_out(self.locals, root)
+            && matches!(
+                self.locals[root].ty,
+                Type::Tuple(_)
+                    | Type::Named {
+                        kind: hgl_analyser::NamedKind::Struct,
+                        ..
+                    }
+                    | Type::List { size: Some(_), .. }
+            )
+    }
+
     /// Whether `local` is `out`, and a dictionary.
     pub(super) fn keyed_out(&self, local: LocalId) -> bool {
         is_out(self.locals, local) && matches!(self.locals[local].ty, Type::Dict { .. })
@@ -131,21 +144,14 @@ impl Values<'_> {
         }
     }
 
-    /// TIME-7: `out[key] = value` and `out[key].field = value`, whose key and indexes
+    /// TIME-7: a part of a fixed output, `out[key] = value` and `out[key].field = value`, whose key and indexes
     /// are evaluated before the value (EXPR-2).
-    pub(super) fn entry_write(&self, place: &Expr, value: &Expr) -> Option<StatementKind> {
-        let path = read_path(place)?;
-        let Root::Local(root) = path.root else {
-            return None;
-        };
-        if !self.keyed_out(root) {
-            return None;
-        }
-        let steps = path.steps.into_iter().map(|step| self.step(step));
-        let steps: Vec<_> = steps.collect::<Option<_>>()?;
-        // An entry of a dictionary in a dictionary has no plan yet.
-        let [Step::Key(_), parts @ ..] = steps.as_slice() else {
-            return None;
+    pub(super) fn part_write(&self, place: &Expr, value: &Expr) -> Option<StatementKind> {
+        let (root, steps) = self.place(place)?;
+        let parts = match steps.as_slice() {
+            [Step::Key(_), parts @ ..] if self.keyed_out(root) => parts,
+            parts if self.output_parts(root) => parts,
+            _ => return None,
         };
         if parts.iter().any(|step| matches!(step, Step::Key(_))) {
             return None;
@@ -162,6 +168,33 @@ impl Values<'_> {
     pub(super) fn invalidation(&self, value: &Expr) -> Option<StatementKind> {
         if !self.reads.plans_parts() {
             return None;
+        }
+        let target = match &value.kind {
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::Invalidate,
+                child,
+            } => self.place(child),
+            ExprKind::Endpoint {
+                operation: EndpointOperation::Invalidate,
+                inputs: Some(inputs),
+            } if inputs.len() == 1 => Some((inputs[0], Vec::new())),
+            _ => None,
+        };
+        if let Some((root, path)) = target
+            && self.output_parts(root)
+        {
+            let part = Part {
+                root,
+                path,
+                asks: Some(EndpointOperation::Invalidate),
+            };
+            return Some(StatementKind::Do {
+                value: Value {
+                    part: Some(Box::new(part)),
+                    ..self.typed(value)
+                },
+                effect: Effect::Void,
+            });
         }
         let value = Value {
             collection: Some(Box::new(self.collection(value)?)),

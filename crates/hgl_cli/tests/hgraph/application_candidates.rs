@@ -28,13 +28,18 @@ fn each_application_runs_with_its_own_candidate_on_the_sdk() {
         )
     };
     let (p, q) = (application("p", 1), application("q", 7));
-    for (name, value) in [("p", 1106), ("q", 1142)] {
+    check_runs(&lib, &p, &q, [1106, 1142]);
+}
+
+/// UNIT-14: launch both entries from the same set of source paths.
+fn check_runs(lib: &str, p: &str, q: &str, [first, second]: [i64; 2]) {
+    for (name, value) in [("p", first), ("q", second)] {
         let run = hgl_in(
             &[
                 "run",
-                &lib,
-                &p,
-                &q,
+                lib,
+                p,
+                q,
                 "--application",
                 name,
                 "--target",
@@ -47,4 +52,32 @@ fn each_application_runs_with_its_own_candidate_on_the_sdk() {
         assert!(run.status.success(), "{stdout}{}", text(&run.stderr));
         assert!(stdout.contains(&format!("  {value}\n")), "{stdout}");
     }
+}
+
+/// UNIT-13, UNIT-14, GEN-5: h(1) is 4 or 22. Calling h() and S()
+/// also checks the parameter and field defaults. The label and generic
+/// argument both read base at compile time (CTRL-6, GEN-8).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn each_application_uses_its_module_values_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("application-values");
+    let lib = write(
+        &root,
+        "lib.hgl",
+        "module lib\n\nexport operator o(x: i64) -> i64\n\nconst fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nconst fn amount<const N: i64>() -> i64 => N\nexport const fn h(x: i64 = o(4)) -> i64 {\n    switch base {\n        case base: return x + amount<base>()\n        default: return 0\n    }\n}\nexport struct S { b: i64 = o(5) }\n",
+    );
+    let application = |name: &str, by: i64| {
+        write(
+            &root,
+            &format!("{name}.hgl"),
+            &format!(
+                "application {name}\n\nuse lib::{{o, h, S}}\n\nimpl const fn o(x: i64) -> i64 => x * {by}\n\nfn g() -> i64 => h(1) * 10000 + h() * 100 + S().b\n\neval g()\n"
+            ),
+        )
+    };
+    let (p, q) = (application("p", 1), application("q", 7));
+    check_runs(&lib, &p, &q, [40705, 224935]);
 }

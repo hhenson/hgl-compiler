@@ -551,6 +551,7 @@ hgl-rust: partial
 analyser: partial
 
 - Left: Check fixed list size as part of the type (#5075).
+- Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths. Shared rows are checked once per expected type position (UNIT-13, `constant_values`, `shared_rows_are_checked_once_per_expected_position`).
 - A present nullable named list checks its actual length at each fixed list dimension, including rows held by name. Null still fits a nullable list (TYPE-14, `constant_values`, `generic_arguments`, #5058).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
 - An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).

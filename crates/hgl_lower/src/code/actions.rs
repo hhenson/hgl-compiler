@@ -70,7 +70,7 @@ impl Lower<'_> {
 
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
     /// what assigns it or a cell, and a loop (EXPR-3, CTRL-12, TIME-6), and a write or an
-    /// `invalidate` of a dictionary's entry (TIME-7, END-11). `None` for another
+    /// `invalidate` of a part of `out` (TIME-7, END-11). `None` for another
     /// assignment of `out`, for a `switch` and for a binding of an
     /// endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
@@ -112,7 +112,7 @@ impl Lower<'_> {
                 operator: None,
                 value,
                 ..
-            } => self.values().entry_write(place, value),
+            } => self.values().part_write(place, value),
             Stmt::Expr(value) => self.values().invalidation(value),
             _ => None,
         };

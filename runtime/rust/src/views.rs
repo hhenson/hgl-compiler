@@ -491,6 +491,15 @@ impl<'c, T> Out<'c, T> {
         self.place.inside()
     }
 
+    /// CTRL-13. An edit that knows how to preserve the old value can do so
+    /// here, even when the output type alone cannot supply a snapshot.
+    pub(crate) fn inside_saving(&mut self, save: impl FnOnce(&mut T) -> T) -> &mut T {
+        if let Some(keep) = self.retain.take() {
+            (keep.save)(keep.mesh, save(&mut self.place.value));
+        }
+        &mut self.place.value
+    }
+
     /// What lies there, valid or not. Only the engine sees it.
     pub(crate) fn inside(&mut self) -> &mut T {
         // The first mutable access starts an in-place edit. A silent
