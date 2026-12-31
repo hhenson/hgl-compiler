@@ -1080,11 +1080,16 @@ impl Typer<'_> {
         let Some(actual) = value.ty() else {
             return fit();
         };
+        // GEN-13a: constant::fit leaves struct arguments to the typer.
+        // Keep walking literal entries down to each applied struct.
         if !self.symbolic_type(actual)
             && !crate::declared::names_parameter(expected)
             && !self.symbolic_type(expected)
         {
-            return fit();
+            let fault = fit();
+            if fault.is_some() || !expected.any_part(&crate::constant::struct_place, &|_| false) {
+                return fault;
+            }
         }
         let mismatch = || {
             (
@@ -1141,13 +1146,18 @@ impl Typer<'_> {
                 let fixed_key = whole(key)
                     && !crate::declared::names_parameter(key)
                     && !self.symbolic_type(key);
+                let check_arguments = key.any_part(&crate::constant::struct_place, &|_| false);
                 let mut settled = Vec::new();
                 for entry in parts {
                     let source = entry.parts.first()?;
-                    if fixed_key && !source.ty().is_some_and(|ty| self.symbolic_type(ty)) {
-                        settled.push(entry.clone());
-                    } else if let Some(fault) = self.symbolic_value_fault(source, key) {
+                    let ready = fixed_key && !source.ty().is_some_and(|ty| self.symbolic_type(ty));
+                    if (!ready || check_arguments)
+                        && let Some(fault) = self.symbolic_value_fault(source, key)
+                    {
                         return Some(fault);
+                    }
+                    if ready {
+                        settled.push(entry.clone());
                     }
                 }
                 // EXPR-9: compare all settled keys after conversion, even

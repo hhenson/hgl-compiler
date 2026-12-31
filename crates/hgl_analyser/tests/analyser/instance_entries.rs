@@ -791,8 +791,8 @@ const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 1.0:
     assert!(duplicate.at.starts_with("m.hgl:4:"), "{}", checked.report);
 }
 
-/// GEN-7, GEN-10, EXPR-9: a supplied dictionary key can still spread
-/// a pack even when its destination is fixed.
+/// GEN-7, GEN-10, GEN-13a, EXPR-9: a fixed dictionary destination
+/// checks the arguments of both open and concrete struct keys.
 #[test]
 fn open_dictionary_keys_are_checked_against_fixed_destinations() {
     let checked = findings(
@@ -801,11 +801,32 @@ const fn take<const M: dict<tuple<i64, str>, tuple<...Ps>>, ...Ps>(xs: tuple<...
 const fn relay<const K: tuple<...Us>, ...Us{2}>(xs: tuple<...Us>) -> bool => take(xs, M: {K: K})
 const fn many<const M: dict<Many<i64, str>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
 const fn bad<const K: Many<str, ...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+const fn concrete<const K: Many<str, str>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+const fn good<const K: Many<i64, str>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+",
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([5, 6]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-8, ERR-9: a bare generic key must not hide evaluation failure
+/// or cause a second diagnostic when the open pack is checked.
+#[test]
+fn a_dependent_dictionary_reports_failed_entries_once() {
+    let checked = findings(
+        "const fn take<const M: dict<i64, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: i64, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {K: (1 // 0,)})
 ",
     );
     assert_eq!(checked.len(), 1, "{checked:?}");
     assert!(
-        checked[0].starts_with("5:") && checked[0].ends_with(" type/type.mismatch"),
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/constant.failure"),
         "{checked:?}"
     );
 }
