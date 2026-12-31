@@ -11,7 +11,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. An `assert` outside a test's own statements, in a helper say, is `assert.position`. The [JSON report](../architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
 | `var lots: list<i64> = [1, 2]`<br>`lots[0] += 4`<br>`var total = 0`<br>`for size in lots { total += size }` | `lots` is `[5, 2]` and `total` is `7`. A test takes `let`, `var`, assignments, `if`, `for`, `while` and `switch`, on hgraph and `hgl-rust`. On `hgl-rust` none assigns a field or a tuple position | [TST-3][tst], [EXPR-3][expr] |
 | `impl const fn lot_size(item: str) -> i64 => 10`, `assert filled(3) == 30` inside one test | The omitted `size: i64 = lot_size("tea")` takes the test's candidate, 10. The constant `TEA_LOT` keeps 100 | [TST-1][tst], [UNIT-8][unit] |
-| `const fn costed() -> i64 => 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. | [UNIT-12][unit], [TST-2][tst] |
+| `const fn costed() -> i64 => 1`, `assert costed() == 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. The declaration alone is reported, not its uses. | [UNIT-12][unit], [TST-2][tst], [ERR-9][err] |
 | `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal numeric, Boolean, text and calendar traces | [TST-6][tst] |
 | `assert eval price([null, _, 7]) == [null, _, 7]` | On both targets, a nullable scalar publishes null, skips a tick, then publishes 7 | [TST-5][tst], [TYPE-14][types] |
@@ -22,6 +22,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
+| `assert (if first { seen } else { other }) == [14, _]` | `hgl check` takes it as a comparison with the chosen trace. Run **not yet**: hgraph reports `target.unsupported` ([#4763][i4763]) | [TST-4][tst], [CTRL-10][ctrl] |
+| `let counted = eval level_count(levels: quotes)` | `type.mismatch` where `quotes` is a trace of `atomic<list<i64>>` and `levels` a `list<i64>?` | [TYPE-9][types], [TYPE-14][types] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `assert raises({ "value.missing_key" }) { assert true }` | The code must be a string literal. A block gives `test.raises_code` | [TST-10][tst] |
 | `assert eval item_seen([stock]) == { [stock] }` | A concrete input can supply an abstract parameter. Expecting its whole value gives `type.mismatch` even in a block. Use a delta or a placeholder | [TST-5][tst] |
@@ -55,6 +57,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | --- | --- | --- | --- |
 | `hgl check --deny missing-docs`, with `/** The lots of one block trade. */` before `export const BLOCK_LOTS: i64 = 100` | Accepted. An export without a comment is [`denied.missing_docs`](../architecture/cli.md#checks-a-project-can-switch-on), and so is its field, enum member or native property without one | off: no comment is needed | [SDOC-1][sdoc], [SDOC-10][sdoc] |
 
+[ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
+[err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
@@ -63,4 +67,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[i4763]: https://github.com/hhenson/hgl-compiler/issues/4763
 [c718]: https://github.com/hhenson/hgl_core/issues/718

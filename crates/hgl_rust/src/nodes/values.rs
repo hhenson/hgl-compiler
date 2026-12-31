@@ -80,7 +80,7 @@ impl Writer<'_> {
                         let from = self.fitted(value, repr.as_ref(), depth);
                         let name = &self.locals[*local];
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
-                    } else if value.has_call_text() {
+                    } else if value.format().is_some() {
                         self.decline(value.at, "a formatter with `Call.text`");
                     } else {
                         self.decline(statement.at, format_args!("the local type `{ty}`"));
@@ -479,6 +479,7 @@ impl Writer<'_> {
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
             K::Call(call) => self.call(call, value, depth),
+            K::Format(Ok(plan)) => self.format(plan, at, depth),
             // END-3, END-9, ERR-14. Only the plain form propagates a
             // missing change. A result place keeps it for the caller.
             K::Typed(_) if let Some(op) = value.result_op.as_ref() => match op {
@@ -508,7 +509,6 @@ impl Writer<'_> {
             K::Typed(_) if self.updated.as_ref().is_some_and(|part| part.at == at) => {
                 self.updated_part(at)
             }
-            K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_)
                 if let Some(of) = &value.part
@@ -526,9 +526,7 @@ impl Writer<'_> {
                     self.make_value(make, value, depth)
                 }
             }
-            K::Typed(_) if value.has_call_text() => {
-                self.missing(at, "a formatter with `Call.text`")
-            }
+            K::Format(Err(_)) => self.missing(at, "a formatter with `Call.text`"),
             K::Typed(_) => self.missing(at, "a `Typed` expression"),
             K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
         };

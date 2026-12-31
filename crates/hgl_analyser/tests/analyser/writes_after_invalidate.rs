@@ -1180,6 +1180,24 @@ fn a_part_that_the_program_does_not_show_invalidated_is_left_to_the_run() {
     );
 }
 
+/// CTRL-6, TIME-7: check the default itself, but merge only possible exits.
+#[test]
+fn an_unreachable_default_cannot_clear_an_invalidation() {
+    for (other, expected) in [("case false: return", vec![10]), ("", vec![])] {
+        let body =
+            format!("switch b {{\ncase true: invalidate(out)\n{other}\ndefault: {{}}\n}}\nout = 1");
+        assert_eq!(in_handler("b: bool", "i64", &body), expected);
+    }
+    assert_eq!(
+        in_handler(
+            "b: bool",
+            "i64",
+            "switch b {\ncase true: return\ncase false: return\ndefault: invalidate(out)\nout = 1\n}"
+        ),
+        [9]
+    );
+}
+
 /// TIME-7, END-4, END-11: a constant key identifies the same entry in
 /// a direct write and in an explicit update. EXPR-9 keeps the last entry.
 #[test]
