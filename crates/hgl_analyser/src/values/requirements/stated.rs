@@ -768,7 +768,82 @@ impl Typer<'_> {
         callee.quantifier() == Some(CollectionMode::Any)
             && own.quantifier() == Some(CollectionMode::All)
             && entry() == Some(true)
-            && self.same_pack_test(&callee, &own, given) == Some(true)
+            && (self.same_pack_test(&callee, &own, given) == Some(true)
+                || self.witness_by_key(&callee, &own, given) == Some(true))
+    }
+
+    /// GEN-7c, GEN-10a: an equality to one literal can excuse at most
+    /// one key. With two entries, another key must satisfy the other arm.
+    fn witness_by_key(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+    ) -> Option<bool> {
+        let (view, pack) = pack_view(callee.iteration_domain()?)?;
+        if self.binding(&view).is_some() || view.bare_name() != Some("types") {
+            return None;
+        }
+        let Binding::Local { at, .. } = self.binding(&pack)? else {
+            return None;
+        };
+        let source = given.pack_given(*at)?;
+        let each = self.pack_predicate(own)?;
+        if each.of_types || each.pack != source || self.given_pack(source).fewest < 2 {
+            return None;
+        }
+        let body = each.body.condition_term();
+        if body.predicate() != Some(Predicate::Or) {
+            return None;
+        }
+        let (left, right) = body.predicate_pair()?;
+        let except_one = |arm: &SourceUse| {
+            let arm = arm.condition_term();
+            if arm.predicate() != Some(Predicate::Equal) {
+                return false;
+            }
+            let Some((a, b)) = arm.predicate_pair() else {
+                return false;
+            };
+            [(&a, &b), (&b, &a)].into_iter().any(|(key, value)| {
+                matches!(self.binding(key), Some(Binding::Local { at, .. }) if *at == each.bound)
+                    && matches!(
+                        self.source_constant(value, None),
+                        Ok(ConstantValue::Int(_) | ConstantValue::Str(_))
+                    )
+            })
+        };
+        let other = if except_one(&left) {
+            right
+        } else if except_one(&right) {
+            left
+        } else {
+            return None;
+        };
+        let bound = Location::new(callee.view().at().file, callee.quantifier_name()?.span);
+        let member = Type::PackMember {
+            pack: source,
+            name: self
+                .env
+                .signature
+                .generics
+                .iter()
+                .find(|p| p.at == source)?
+                .name
+                .clone(),
+            key: Constant {
+                text: each.name.clone(),
+                value: ConstantValue::Parameter {
+                    name: each.name,
+                    at: each.bound,
+                },
+            },
+            by_position: false,
+            sequence: None,
+        };
+        let mut given = given.clone();
+        given.names.push((bound, Argument::Type(member)));
+        Some(self.same_condition(&callee.iteration_body()?, &other, &given))
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are

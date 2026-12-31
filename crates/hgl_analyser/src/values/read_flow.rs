@@ -660,6 +660,11 @@ impl Flow {
         self.symbolic_keys.push((key, pack));
     }
 
+    /// GEN-7c.5: the key bindings whose values a pass will supply.
+    pub(super) fn symbolic_key_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.symbolic_keys.iter().map(|&(key, _)| key)
+    }
+
     /// The pack whose key this iteration binding represents (GEN-17).
     pub(super) fn symbolic_pack(&self, key: Location) -> Option<Location> {
         self.symbolic_keys

@@ -504,7 +504,7 @@ esac
             // Only the gate retries a failed program.
             env.remove("HGL_AI_RETRY_PROGRAMS");
             for (name, trigger, first) in [
-                ("run", "pull-request", "step:check-changed-fixtures"),
+                ("run", "workflow-dispatch", "step:check-changed-fixtures"),
                 ("gate", "workflow-dispatch", "step:check-lists"),
             ] {
                 let own = step(format!("{prefix}{name}-changed-fixtures"));
