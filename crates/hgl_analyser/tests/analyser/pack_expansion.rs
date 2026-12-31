@@ -648,11 +648,47 @@ impl const fn op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwar
 const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
     CONDITION => op_both(xs, f, side: xs[0])
 "#;
-    accepts(&source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#));
+    let named = source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#);
+    accepts(&named);
+    // GEN-17a: a tuple equality supplies types and keeps the callback's keys.
+    let stated = named
+        .replace(", kwargs: ...{Ks}", "")
+        .replace(", side: xs[0]", "")
+        .replace("=> op_both", "&& tuple<...Us> == tuple<i64> => op_both");
+    accepts(&stated);
+    // GEN-17a, EXPR-7: the same naming source survives reconstruction.
+    let rebuilt = stated.replace("op_both(xs, f)", "op_both((xs[0],), f)");
+    accepts(&rebuilt);
+    accepts(&rebuilt.replace(" && tuple<...Us> == tuple<i64>", ""));
+    rejects_with(
+        &rebuilt.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
+    rejects_with(
+        &stated.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
     rejects_with(
         &source.replace("CONDITION", ""),
         "operator/operator.no_candidate",
     );
+    // GEN-7a.1, EXPR-7: the key proves no type. Only the corresponding
+    // member of the forwarded pack is known to fit each input.
+    let other = named
+        .replace("...Us{1}>", "...Us{1}, ...Vs{1}>")
+        .replace("(xs: tuple<...Us>", "(ys: tuple<...Vs>, xs: tuple<...Us>")
+        .replace("side: xs[0]", "side: ys[0]");
+    let pair = named
+        .replace("...Us{1}", "...Us{2}")
+        .replace("side: xs[0]", "side: xs[0], size: xs[1]");
+    accepts(&pair);
+    for wrong in [
+        named.replace("side: xs[0]", "side: 1"),
+        other,
+        pair.replace("size: xs[1]", "size: xs[0]"),
+    ] {
+        rejects_with(&wrong, "operator/operator.no_candidate");
+    }
 }
 
 #[test]
