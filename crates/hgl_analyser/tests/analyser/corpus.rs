@@ -140,15 +140,16 @@ fn example_list(text: &str, arrays: &mut Arrays, name: &str) -> Result<Vec<[Stri
         if !before.trim().is_empty() || after.trim() != "," || written.contains('\n') {
             return Err(format!("{name}: not on a line of its own: {entry}"));
         }
-        // `sort` orders the lines as written. An entry written in two ways, one with
-        // an escape, is still a repeat.
-        if previous > Some(written) {
+        // `sort` orders whole lines, with what stands around the entry. An entry
+        // written in two ways, one with an escape, is still a repeat.
+        let line = &text[place.start - before.len()..place.end + after.len()];
+        if previous > Some(line) {
             return Err(format!("{name}: out of order: {entry}"));
         }
         if !seen.insert(entry) {
             return Err(format!("{name}: repeated: {entry}"));
         }
-        previous = Some(written);
+        previous = Some(line);
         let fields: Vec<String> = entry.splitn(3, " | ").map(str::to_string).collect();
         entries.push(
             fields
@@ -192,6 +193,11 @@ fn a_fault_in_the_example_lists_is_an_error() {
         ("", "]\npending_modules = []", "a list given twice"),
         ("", "]\nothers = []", "an unknown list"),
         ("", "\"d | m | b\",\n\"d | m | a\",\n]", "out of order"),
+        (
+            "",
+            " \"d | m | a\",\n  \"d | m | b\",\n]",
+            "out of order by indent",
+        ),
         ("", "\"d | m | a\",\n\"d | m | a\",\n]", "repeated"),
         (
             "",

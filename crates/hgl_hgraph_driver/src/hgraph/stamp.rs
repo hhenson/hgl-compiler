@@ -782,10 +782,12 @@ fn remove(path: &Path) -> Result<(), String> {
 /// The build key, over source and compiler content in a framed sequence.
 /// Named selectors and other run-only controls are independent of it.
 /// `sources` holds each file's name and bytes, and `roots` each file's root.
+/// `names` has the library names of each file's manifest.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn key(
+pub(super) fn key<'a>(
     sources: &[(String, Vec<u8>)],
     roots: impl Iterator<Item = Root>,
+    names: impl Iterator<Item = &'a BTreeSet<String>>,
     providers: &Files,
     limits: LimitArgs,
     denied: &[Denied],
@@ -834,6 +836,12 @@ pub(super) fn key(
         };
         add(&[kept]);
         add(root.as_bytes());
+    }
+    for names in names {
+        add(&(names.len() as u64).to_le_bytes());
+        for name in names {
+            add(name.as_bytes());
+        }
     }
     // NATIVE-7: what a provider is compiled from. Which modules have one is
     // not known before the program is read, so every tree's files count.
@@ -1035,7 +1043,7 @@ mod tests {
     #[test]
     fn a_source_is_keyed_with_its_providers_root() {
         let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
-        let denied_key = |root: &Root, denied: &[Denied]| {
+        let named_key = |root: &Root, names: &BTreeSet<String>, denied: &[Denied]| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
@@ -1048,6 +1056,7 @@ mod tests {
             super::key(
                 &sources,
                 std::iter::once(root.clone()),
+                std::iter::once(names),
                 &Files::default(),
                 limits,
                 denied,
@@ -1059,6 +1068,8 @@ mod tests {
             )
             .unwrap()
         };
+        let none = BTreeSet::new();
+        let denied_key = |root: &Root, denied: &[Denied]| named_key(root, &none, denied);
         let key = |root: &Root| denied_key(root, &[]);
         let roots = [
             Ok("a".to_string()),
@@ -1069,6 +1080,10 @@ mod tests {
         let keys: BTreeSet<_> = roots.iter().map(key).collect();
         assert_eq!(keys.len(), roots.len());
         assert_eq!(key(&roots[0]), key(&roots[0]));
+
+        // LIB-12: nor is one made while the manifest named another library.
+        let named = BTreeSet::from(["std".to_string()]);
+        assert_ne!(named_key(&roots[0], &named, &[]), key(&roots[0]));
 
         // A build made without `--deny` is not reused for one with it.
         let denied = denied_key(&roots[0], &[Denied::DebugPrint]);

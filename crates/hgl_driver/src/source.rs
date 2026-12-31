@@ -17,12 +17,17 @@ use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
-use crate::tree::{SourcePath, SourceTrees, closeness};
+use crate::tree::{SourcePath, SourceTrees, Tree, closeness};
 
 /// The local code of a module outside the names its manifest gives it, or in
 /// those of a library of the build (LIB-16). The specification catalogues
 /// none: the library rules are not its own.
 pub const MODULE_OWNER: &str = "module.owner";
+
+/// The local code of a `use` of a library's module where the manifest of the
+/// file does not name the library (LIB-12). The specification catalogues
+/// none, as for [`MODULE_OWNER`].
+pub const IMPORT_UNDECLARED_LIBRARY: &str = "import.undeclared_library";
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -79,6 +84,7 @@ pub fn discover_sources(
             {
                 source.tree.clone_from(&root.tree);
             }
+            source.tests |= root.tests;
             index
         } else {
             let index = found.len();
@@ -86,6 +92,7 @@ pub fn discover_sources(
             found.push(SourcePath {
                 path: path.clone(),
                 tree: root.tree.clone(),
+                tests: root.tests,
             });
             index
         };
@@ -506,16 +513,21 @@ fn parse_sources_inner(
         files.push(parsed);
     }
     check_owners(&inputs.trees, &files, &mut diagnostics);
+    // TST-18: a file that owns a rejection case declares its module for that
+    // case alone.
+    let owns_case = |file: &ParsedFile| {
+        excluding_rejections
+            && hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root)
+    };
+    check_uses(&inputs.trees, &files, owns_case, &mut diagnostics);
     // A program that brings its own `module core` is checked with that
     // one: this is how core itself is checked. A file whose `module core`
     // line is annotated owns a rejection case and is omitted from the
     // surviving source (TST-18), so it does not supply Core for surviving
     // files (UNIT-11).
-    let has_core = files.iter().any(|file| {
-        declared_module(file).as_deref() == Some(CORE_MODULE)
-            && (!excluding_rejections
-                || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
-    });
+    let has_core = files
+        .iter()
+        .any(|file| declared_module(file).as_deref() == Some(CORE_MODULE) && !owns_case(file));
     progress::parsed(inputs.files.len(), declared_modules(&files));
     let mut supplied = 0;
     if !has_core && let Some(base) = core() {
@@ -582,6 +594,61 @@ fn check_owners(trees: &SourceTrees, files: &[ParsedFile], diagnostics: &mut Dia
             Diagnostic::error(Category::Module, Code::Local(MODULE_OWNER), at, message)
                 .with_rule("LIB-16"),
         );
+    }
+}
+
+/// LIB-12: a `use` names a module of the file's own manifest, of Core, or of
+/// a library that manifest names. This is the only check: what an exported
+/// declaration reaches is used without an entry, as a file names another
+/// module in a `use` only (UNIT-2, UNIT-3). A module that no file declares is
+/// the analyser's to report, and so is one of a file that `owns_case`: every
+/// other file is read without it. A file under a root given on the command
+/// line has no manifest, and is not checked.
+fn check_uses(
+    trees: &SourceTrees,
+    files: &[ParsedFile],
+    owns_case: impl Fn(&ParsedFile) -> bool,
+    diagnostics: &mut Diagnostics,
+) {
+    let mut owners: HashMap<String, Vec<&Tree>> = HashMap::new();
+    for file in files {
+        if let (Some(tree), Some(module)) = (trees.tree(file.file), declared_module(file))
+            && !owns_case(file)
+        {
+            owners.entry(module).or_default().push(tree);
+        }
+    }
+    for file in files {
+        let Some(tree) = trees.tree(file.file) else {
+            continue;
+        };
+        let tests = trees.in_tests(file.file);
+        let paths = file
+            .root
+            .children()
+            .filter_map(ast::UseDecl::cast)
+            .filter_map(|import| import.path())
+            .filter(ast::ModulePath::is_complete);
+        for path in paths {
+            let module = path.dotted();
+            let Some(owners) = owners.get(&module) else {
+                continue;
+            };
+            // They differ only where `check_owners` has reported one.
+            if module == CORE_MODULE || owners.iter().any(|owner| tree.may_use(owner, tests)) {
+                continue;
+            }
+            let (message, notes) = tree.refusal(&module, owners[0], trees.all());
+            let mut refused = Diagnostic::error(
+                Category::Module,
+                Code::Local(IMPORT_UNDECLARED_LIBRARY),
+                Location::new(file.file, path.syntax().span()),
+                message,
+            )
+            .with_rule("LIB-12");
+            refused.project_lacks_entry = tree.as_library().is_none();
+            diagnostics.emit(notes.into_iter().fold(refused, Diagnostic::with_note));
+        }
     }
 }
 
