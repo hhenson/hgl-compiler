@@ -1,6 +1,6 @@
 module demo.cancelled_whole
 
-# eval-run: compiler, 13 tests: one whole publication across handlers and failures
+# eval-run: compiler, 14 tests: one whole publication across handlers and failures
 # TIME-7, END-4, END-5. A reader with no validity guard exposes every wake.
 fn scalar(cmd: i64) -> i64 {
     inject out
@@ -97,6 +97,19 @@ fn read_maybe(x: i64?) -> i64 {
 }
 fn r_maybe(cmd: i64) -> i64 => read_maybe(maybe(cmd))
 test nullable_wakes { assert eval r_maybe([0, -1, -1, 0, 0, 7]) == [_, -1, -1, -2, _, 7] }
+
+# TIME-1, TIME-7, END-4: read the write before deciding whether to clear it.
+fn clear_null(x: i64?) -> i64? {
+    inject out
+    when {
+        out = x
+        if out == null { invalidate(out) }
+    }
+}
+fn r_clear_null(x: i64?) -> i64 => read_maybe(clear_null(x))
+test nullable_read_back {
+    assert eval r_clear_null([null, 5, null, null, 7]) == [_, 5, -2, _, 7]
+}
 
 # TYPE-9, TIME-7: the atomic struct is a single place.
 struct Fill { quantity: i64 }

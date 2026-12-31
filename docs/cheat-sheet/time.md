@@ -33,6 +33,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `out = delta<set<str>>(added: {name,})`<br>`if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }` | A result read between its writes: `len(out)` counts the name just added | [TIME-1][time], [TIME-7][time], [END-5][end] |
 | `out[name] = price`<br>`out["double"] = out[name] * 2.0` | One entry of a dictionary read after its write: `out[name]` is `price` | [TIME-1][time], [TIME-7][time] |
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A negative price clears the result. On hgraph a reader wakes only if the result held a price on entry.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time], [END-4][end] |
+| `out = price`<br>`if out == null { invalidate(out) }` | On hgraph the test sees the price just written. A null normally publishes a value. This handler clears it instead. | [TIME-1][time], [TIME-7][time], [END-4][end], [TYPE-15][types] |
 | `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | One field's value cleared, as `invalidate(out[1])` does a position's. The others stay | [END-11][end] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |

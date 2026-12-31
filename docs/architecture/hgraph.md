@@ -104,7 +104,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | The same in a graph (TIME-9a.1, EXPR-34) | `hgraph::Port` of that schema is a specialization (`<hglrt/given.h>`) that holds the connection given beside the declared view: `own()`, a source whose schemas are the structs' own, and `facts()`, what no schema says: the struct that a moving key selects, a connection that stands for none, the same of each child, and `parts()` of a dictionary or a growing list that the graph makes. A `GivenSource` is both, and is what a parent's type, a part and a branch are given. `erased()` is the declared view, so any node takes it as it takes another port. `graph_is` and `graph_cast` ask it, and `whole_port` wires its whole value for a lifted call. A selection that takes or gives one is `GivenBranches<S>`: it composes every branch, joins the structs they give, and then closes each on the one they share. A returning selection of this kind is rehearsed as others are. A copy of what follows one takes each binding of its branches through `SettledContinuation`, which joins them as `GivenBranches` joins results (`JoinedStruct`): the rehearsals reach every branch that goes on before the first copy is wired. A branch captures the source around for a connection it is given, and a part of one as it is read. Other inputs made of separate connections have an input at each position (`branch_inputs`). `SelectedStruct` is the one join, `Shape::selected` of `hgl_lower`, and `IndexSource` carries lowering's decision on what a key or an index selects from. `held_back_port` tells a lifted call that a struct is incomplete (FN-11). For a structure query, `structure_held_back_port` checks the declared collection and the concrete fields of its active parts only when the graph can supply a whole value (TIME-9a.3) |
 | A read of one whole, a field read in a hook, `out.bid = value`, a field in a graph (TIME-1, TIME-7, EXPR-7) | `::hglrt::checked_whole(quote)`, checked; the child's view `::hglrt::child<0>(quote)` read as its form reads; the child's publication; `::hglrt::field_port<0>(port)`, and for an atomic struct `::hglrt::atomic_field<0, S>(wiring_, port)` |
 | `all_valid`, a publication, `delta_value` of one (TIME-9, TYPE-16) | `::hglrt::fn_all_valid`, one level deep, an optional field aside; `::hglrt::publish(out_, value);` of a whole value or a delta; `::hglrt::fn_delta_value`, each field that published |
-| A temporal nullable scalar or enum (TYPE-14, TYPE-15) | `TS<Optional<T>>`; read `::hglrt::checked_whole(view)`, an optional, `::hglrt::nullable_payload` where a test has proved it holds a value; published `::hglrt::publish(out_, value);` |
+| A temporal nullable scalar or enum (TYPE-14, TYPE-15) | A null test on `out` reads the latest write through `checked_whole(out_)` (TIME-1, TIME-7). `TS<Optional<T>>`; read `::hglrt::checked_whole(view)`, an optional, `::hglrt::nullable_payload` where a test has proved it holds a value; published `::hglrt::publish(out_, value);` |
 | A temporal value of `set<K>`, `dict<K, V>` (TYPE-9, TIME-1, TIME-7, TIME-9, END-3, END-4) | The `keyed` family: hgraph's `TSS<K>`, `TSD<K, V'>`, `V'` the form of `V`, a scalar, an enum, a `result`, an `error`, a nullable of these, a set, a dictionary, an atomic, whose entry's delta is the whole value (`dict_delta<K, S, S>`, TYPE-16), or a tuple, a struct or a list (the `structs` and `lists` families', an entry read whole as each is), and K a scalar, an enum, a bundled struct, a tuple or a growing list of such, or a set of one, held whole as `::hglrt::set<K>`; read whole with `::hglrt::checked_whole(view)`; `return value`, `out = value` as `::hglrt::publish(view, value)`, hgraph's whole write of a value and its write of a delta (`apply_current_value`, `apply_delta`), or, where an entry is a tuple, a struct or a list at any depth, each entry's own publisher; a node that can write a set, or a dictionary whose nested leaves are one endpoint, more than once in an evaluation uses `KeyedEvaluation`, which holds the writes by key, `out[key] = value` among them (`KeyedPlace`), gives a read of `out` what they have made, whole or of an entry, `out[key]` as `::hglrt::checked_whole(::hglrt::keyed_child(out_, key))` (`KeyedEntry`), and publishes their net change once; it holds an `invalidate(out)` too, and clears the output when the handlers have ended; `delta_value` an `::hglrt::set_delta` or `dict_delta`; `all_valid` of a dictionary `::hglrt::fn_all_valid`; an entry of a dictionary input in a hook, `book[key]`, read checked as `::hglrt::checked_whole(::hglrt::keyed_child(book, key))` (with `read_as::result` into a `result`), and given to `valid`, `modified`, `last_modified` and `delta_value` as `keyed_entry_valid(book, key)` and the like, a key the dictionary does not hold an entry that is not valid; a nested entry, a field or a position of an entry at any depth, `book["a"].bid`, and an entry of a dictionary that a struct, a tuple or a list holds, `desk.quotes["a"]`, is read alone: it follows the `endpoints` family's recursive `keyed_child` view and reads with `checked_whole`, or `read_bound_child` of `checked_whole<::hglrt::read_as::result>` for a bound child, preserving the read's HGL location (TIME-1, EXPR-7, ERR-14); a trace's cell written whole `::hglrt::testing::Whole<T>{...}`, replayed as its change from the cells before it |
 | A temporal value of `atomic<list<T>>`, `atomic<set<K>>`, `atomic<dict<K, V>>`, of an atomic tuple (TYPE-9), which a `burst` gives (SVC-16) | The `wholes` family: hgraph's `TS` of the library's collection, one endpoint with no child; read with `::hglrt::checked_whole(view)`, published with `publish`, its `delta_value` the whole collection; a trace of `::hglrt::atomic_trace` of it. A part of it, `x[0]`, is a part of the value read, and is kept by value (`Emitter::refers`). In a graph an entry of a dictionary, and a part of it, is `::hglrt::atomic_entry<S, ::std::index_sequence<0>>(wiring_, port, key)`, a node that reads the whole as it or the key ticks. An atomic of a nullable composite, `atomic<Quote?>`, is `TS<std::optional<V>>`, published with `publish`, its delta `nullable_delta<V, V>` (TYPE-16) |
 | A constant set or dictionary connection (FN-3) | `::hglrt::constant<T, Schema>` publishes an ordinary value once at graph start. The keyed publisher handles empty and nested supported forms. |
@@ -920,6 +920,7 @@ variant. Compare user plus system CPU time including child processes.
 Ninja's log gives elapsed time per edge. Count compiled objects separately
 from PCH and link steps, including across the full SDK gate.
 
+The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
 invocation (#4228). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
@@ -1414,9 +1415,33 @@ last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its
 own, and at its limit its runs are asked to stop, as a host stops a run in
 real time, and it has failed; one that has not ended five seconds later
-ends the process, with the status 3. Its entry unit can include `host.h`
-alone, which compiles in 0.06 s where `hglrt.h` through the precompiled
-header takes 0.57 s (GCC 15, `-O0`).
+ends the process, with the status 3.
+
+Each test entry includes only `host.h`. The compiler writes a string
+literal for each test identity (TST-15). The host copies that name into
+its registry. Taking the literal as `const char*` keeps `<string_view>`
+out of every entry, which compiles without a precompiled header.
+`tests/host_entry.cpp` builds with `-nostdinc++` to check this.
+
+For #4745, compiling the 22 files in
+`crates/hgl_hgraph/tests/goldens/*/tests/*.cpp` on Linux took the following
+processor seconds (median of three serial passes, user plus system) and
+peak KiB (largest compiler process across the passes). Each pass rebuilt
+all objects with C++23, `-O0 -ffunction-sections -fdata-sections -MD`.
+The host was busy. These figures cover entry compilation alone.
+
+| Compiler | With `<string_view>`, s | Without, s | Peak KiB before | Peak KiB after |
+| --- | ---: | ---: | ---: | ---: |
+| GCC 15.2 | 2.381 | 0.418 | 45,644 | 20,004 |
+| GCC 15.2 with `-g1` | 2.254 | 0.429 | 46,652 | 19,948 |
+| Clang 21.1 | 3.488 | 0.583 | 64,428 | 48,984 |
+
+One serial GCC pass over the 169 test entries emitted for the 17
+`fixtures::` directories in `gate.txt` took 24.26 CPU seconds before
+and 5.54 after. All 582 emitted C++ sources had distinct text, even
+after discounting include lines and quoted HGL filenames. This sample
+measures neither object reuse across the rest of the gate nor total
+gate time.
 
 Built with CMake, once for each SDK. A build is given:
 

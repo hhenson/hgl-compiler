@@ -340,6 +340,12 @@ impl Emitter<'_> {
                                 format!("::{}::checked_whole({name})", runtime::NAMESPACE)
                             })
                     }
+                    // TIME-1, TIME-7: test the current optional, including
+                    // a null staged by an earlier write to the result.
+                    super::nodes::Role::Out => {
+                        scope.acted = true;
+                        self.temporal_read(&scope.body.locals[local].ty, super::nodes::OUT, of.at)
+                    }
                     super::nodes::Role::Config => super::configuration::read(
                         self.program,
                         &scope.body.locals[local].ty,

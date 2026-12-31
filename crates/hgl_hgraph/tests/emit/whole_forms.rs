@@ -38,6 +38,30 @@ export fn twice(x: {ty}) -> {ty} {{
     }
 }
 
+/// TIME-1, TIME-7: a whole read and a null test both use the staged view.
+#[test]
+fn nullable_output_reads_use_the_evaluation() {
+    let unit = module(
+        "module m
+export fn held(x: i64?) -> i64? {
+    inject out
+    when {
+        out = x
+        let saved: i64? = out
+        if out == null { invalidate(out) } else { return saved }
+    }
+}
+",
+    );
+    assert!(unit.contains("whole_evaluation_.run("), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
+    assert!(unit.contains("checked_whole(out_).has_value()"), "{unit}");
+}
+
 /// TIME-7: a return ends its path. Both branches still publish directly.
 #[test]
 fn alternative_scalar_writes_stay_direct() {

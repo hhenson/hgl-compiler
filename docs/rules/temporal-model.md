@@ -280,7 +280,8 @@ hgraph: partial
 - A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
   until the handlers finish, including on failure (END-4, END-5, ERR-8, #4837). An equal write ticks.
   A published null is a value. A write then a clear on an invalid result stays silent.
-- A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
+- A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
+  This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
 - A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where the nested leaves are one endpoint (#4702): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, and of an entry that is or holds a struct, a tuple, a list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
