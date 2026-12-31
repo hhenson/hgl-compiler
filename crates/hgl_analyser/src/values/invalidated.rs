@@ -16,7 +16,7 @@ use crate::hir::{
 };
 use crate::program::LocalKind;
 use crate::types::{Constant, ConstantValue, NamedKind, Type};
-use crate::values::list_extent::{Extent, ListConstant, Step};
+use crate::values::list_extent::{Extent, Key, ListConstant, Step};
 use crate::{codes, error};
 
 /// A place that an `invalidate` took the value of: the steps to it from
@@ -52,7 +52,9 @@ fn leads(first: &[Step], steps: &[Step]) -> bool {
                 (Step::Position { part: Some(a), .. }, Step::Position { part: Some(b), .. }) => {
                     a == b
                 }
-                (Step::Dictionary(Some(a)), Step::Dictionary(Some(b))) => a.equals(b) == Some(true),
+                (Step::Dictionary(Some(a)), Step::Dictionary(Some(b))) => {
+                    a.value.equals(&b.value) == Some(true)
+                }
                 _ => false,
             })
 }
@@ -160,7 +162,7 @@ pub(super) struct Node<'t> {
     /// it is written, where that is a constant (TYPE-16).
     pub(super) constants: &'t HashMap<Location, Option<ListConstant>>,
     /// END-11: read an index or update key with collection equality.
-    pub(super) key: &'t dyn Fn(&Type, &Expr) -> Option<ConstantValue>,
+    pub(super) key: &'t dyn Fn(&Type, &Expr) -> Option<Key>,
     /// The position that an index into a value of a type names, where it is
     /// a constant (EXPR-7).
     pub(super) position: &'t dyn Fn(&Type, &Expr) -> Option<i64>,
@@ -728,11 +730,10 @@ impl Handler<'_> {
         };
         match (&value.kind, not_null(&value.ty)) {
             (ExprKind::Delta { arguments }, Type::Delta(of)) => match step {
-                Step::Dictionary(Some(wanted)) => self
-                    .dictionary_entry(arguments, of, wanted)
-                    .is_some_and(|(entry, part)| {
-                        self.supplies(entry, part, &Extent::unknown(), rest, false)
-                    }),
+                Step::Dictionary(Some(wanted)) => {
+                    let part = held.part(wanted.slot);
+                    self.dictionary_supplies(arguments, of, wanted, &part, rest)
+                }
                 Step::Position { part: Some(at), .. } => self
                     .entry_at(arguments, of, held, *at)
                     .is_some_and(|(entry, part)| {
@@ -755,23 +756,36 @@ impl Handler<'_> {
         }
     }
 
-    /// END-11, EXPR-9: the last update for this key wins. A later
-    /// unknown key may replace it, so leave that case to the run.
-    fn dictionary_entry<'e, 't>(
+    /// END-11, EXPR-9: the last update for this key wins. Each
+    /// possible replacement must supply the place, and one update
+    /// must name the key for certain.
+    fn dictionary_supplies(
         &self,
-        arguments: &'e [Argument],
-        of: &'t Type,
-        wanted: &ConstantValue,
-    ) -> Option<(&'e Expr, &'t Type)> {
+        arguments: &[Argument],
+        of: &Type,
+        wanted: &Key,
+        held: &Extent,
+        rest: &[Step],
+    ) -> bool {
         let Type::Dict { key, value } = of else {
-            return None;
+            return false;
         };
-        for (index, entry) in pairs(property(arguments, 0)?)?.iter().rev() {
-            if (self.node.key)(key, index)?.equals(wanted)? {
-                return Some((entry, value));
+        let Some(entries) = property(arguments, 0).and_then(pairs) else {
+            return false;
+        };
+        for (index, entry) in entries.iter().rev() {
+            let same = (self.node.key)(key, index).and_then(|k| k.value.equals(&wanted.value));
+            if same == Some(false) {
+                continue;
+            }
+            if !self.supplies(entry, value, held, rest, false) {
+                return false;
+            }
+            if same == Some(true) {
+                return true;
             }
         }
-        None
+        false
     }
 
     /// What the delta of a `T`, `of`, written with `arguments`, gives the part
@@ -1032,6 +1046,32 @@ impl Handler<'_> {
     /// `arguments`.
     fn delta_leaves(&self, arguments: &[Argument], of: &Type, held: Extent) -> Extent {
         match of {
+            Type::Dict { key, value } => {
+                let mut held = held;
+                // TYPE-16h: a removal may drop an entry, but cannot
+                // change a list that was already empty.
+                if property(arguments, 1).is_some() {
+                    held.may_drop();
+                }
+                let Some(entries) = property(arguments, 0) else {
+                    return held;
+                };
+                let Some(entries) = pairs(entries) else {
+                    return Extent::unknown();
+                };
+                let before = held.clone();
+                for (index, entry) in entries {
+                    let Some(at) = (self.node.key)(key, index).and_then(|k| k.slot) else {
+                        held.forget_parts();
+                        continue;
+                    };
+                    // EXPR-9: a later definite update replaces any
+                    // earlier one and applies to the original entry.
+                    let after = self.left(entry, value, before.part(Some(at)));
+                    held.put(at, after);
+                }
+                held
+            }
             Type::List { element, size } => {
                 let mut held = match size {
                     Some(_) => held,

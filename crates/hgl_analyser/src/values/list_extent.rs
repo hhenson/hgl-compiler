@@ -26,7 +26,7 @@ pub(super) struct Extent {
     /// The maximum size when paths may disagree on the exact size.
     upper: Option<i64>,
     /// The parts that differ from [`Extent::rest`], by position or by a
-    /// field's place in its struct. A `BTreeMap` keeps them in order, so
+    /// field's place in its struct, or by dictionary key slot. A `BTreeMap` keeps them in order, so
     /// two that say the same compare equal.
     parts: BTreeMap<i64, Extent>,
     /// Whether nothing is known of a part that `parts` does not name; it
@@ -40,7 +40,32 @@ pub(super) enum Step {
     /// A position or field, and whether a list grows to hold it (TYPE-16e).
     Position { part: Option<i64>, grows: bool },
     /// END-11: a dictionary entry, by its collection key where known.
-    Dictionary(Option<ConstantValue>),
+    Dictionary(Option<Key>),
+}
+
+/// END-11: compare keys by collection equality. Only a concrete key can
+/// have a separate slot, since symbolic keys may coincide in an instance.
+#[derive(Clone)]
+pub(super) struct Key {
+    /// The fitted value used to compare two paths.
+    pub(super) value: ConstantValue,
+    /// The child in the enclosing dictionary's extent, when known.
+    pub(super) slot: Option<i64>,
+}
+
+impl Step {
+    /// A dictionary uses the same per-child storage as a tuple. Its
+    /// slots never imply list growth or indexing from the end.
+    fn slot(&self) -> Option<(i64, bool)> {
+        match self {
+            Self::Position {
+                part: Some(at),
+                grows,
+            } if *at >= 0 => Some((*at, *grows)),
+            Self::Dictionary(Some(key)) => Some((key.slot?, false)),
+            _ => None,
+        }
+    }
 }
 
 impl Extent {
@@ -223,11 +248,7 @@ impl Extent {
             *self = written;
             return;
         };
-        let Step::Position {
-            part: Some(at @ 0..),
-            grows,
-        } = *step
-        else {
+        let Some((at, grows)) = step.slot() else {
             *self = Extent::unknown();
             return;
         };
@@ -248,11 +269,7 @@ impl Extent {
             *self = Extent::empty();
             return;
         };
-        let Step::Position {
-            part: Some(at @ 0..),
-            grows,
-        } = *step
-        else {
+        let Some((at, grows)) = step.slot() else {
             *self = Extent::unknown();
             return;
         };
@@ -267,6 +284,7 @@ impl Extent {
     /// What is known of the place that `steps` lead to from here.
     pub(super) fn at(&self, steps: &[Step]) -> Extent {
         steps.iter().fold(self.clone(), |here, step| match step {
+            Step::Dictionary(Some(key)) if key.slot.is_some() => here.part(key.slot),
             Step::Dictionary(_) => Extent::unknown(),
             Step::Position { part, .. } => here.part(*part),
         })

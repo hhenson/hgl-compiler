@@ -891,7 +891,8 @@ analyser: partial
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
   Dictionary entries match by constant key in direct writes and explicit delta updates.
-  Dynamic keys and whole dictionary replacements are left to the run.
+  A dynamic key leaves the check to the run only where it can change whether the write supplies the place (EXPR-9, TIME-7).
+  Whole dictionary replacements are left to the run.
 
 lowering: done
 
