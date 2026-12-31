@@ -654,6 +654,9 @@ impl Typer<'_> {
         // that it is one, which no `i64` parameter takes and a `str` may.
         for pack in &mut known {
             if only_names(program, generics[pack.parameter].at) {
+                // GEN-10b, GEN-17a: expose the representative name only to
+                // binding_sources. The original pack keeps its unknown keys.
+                pack.key_source = None;
                 for key in &mut pack.keys {
                     if matches!(key, PackKey::Position(_)) {
                         *key = PackKey::Name(String::new());

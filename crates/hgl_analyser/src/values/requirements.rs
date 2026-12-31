@@ -1037,6 +1037,12 @@ impl<'a> Typer<'a> {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
+            // GEN-7a.1, GEN-17a: a tuple equality may leave only the
+            // callback keys unproved. Use the call site's rejection, so
+            // a failed public requirement still reports no candidate.
+            None if type_packs.iter().any(|pack| pack.pending_keys.is_some()) => {
+                rejected(self, unmet(program, callee, at, &condition))
+            }
             None => self
                 .unresolved_reflected_result(at, callee, generics)
                 .unwrap_or_else(|| {

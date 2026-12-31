@@ -758,6 +758,16 @@ impl<'a> Typer<'a> {
         if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
             return true;
         }
+        // GEN-7a.1, EXPR-7: fitting the argument must retain the evidence
+        // used to settle a shared pack, including a rebuilt tuple's members.
+        if let (Type::Tuple(places), Type::Tuple(entries)) = (expected, ty)
+            && self.stated_tuple_agrees(places, entries)
+        {
+            return true;
+        }
+        if self.stated_projection_agrees(expected, ty) {
+            return true;
+        }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
         // The rewrite leaves none, so the second reading does not return here.
         if matches!((expected, ty), (Type::Tuple(_), Type::Tuple(_)))
