@@ -302,3 +302,64 @@ fn ordinary_assertions_keep_faults_distinct_from_false() {
         "start 0\npassed 0\nstart 1\nfailed 1 2 the assertion is false\nstart 2\nfailed 2 3 demo.hgl:7: demo.bad\n"
     );
 }
+
+/// TST-4, TST-5. A whole cell is held to what a dictionary holds and a delta to its
+/// change, and the first that is not met is named. Without a record what is held is
+/// observed only where a whole cell asks for it.
+#[test]
+fn a_collection_is_held_to_whole_cells_and_changes() {
+    use hgl_engine::collections::{DictDelta, DictEdit};
+    use hgl_engine::{Dict, collections::DictRecord};
+
+    fn updated(entries: &[(i64, i64)]) -> DictEdit<i64, i64> {
+        DictEdit::Delta(DictDelta {
+            updated: entries.to_vec(),
+            removed: vec![],
+        })
+    }
+    fn holds(test: &mut Running<'_>, last: DictEdit<i64, i64>) -> TestResult {
+        let whole = DictEdit::Whole(vec![(1, 10)]);
+        let cells = [(0, whole.clone()), (1, last)];
+        let expected = Expected {
+            cells: &cells,
+            negated: false,
+            left: false,
+        };
+        test.evaluate::<DictRecord<i64, i64>>(1, None, Some(expected), |wiring| {
+            let trace = vec![(0, whole), (1, updated(&[(2, 20)]))];
+            let made = wiring.replay_edits::<Dict<i64, i64>>(trace);
+            wiring.result(made);
+        })
+    }
+    let tests = [
+        Test {
+            name: "change",
+            body: |test| holds(test, updated(&[(2, 20)])),
+        },
+        Test {
+            name: "whole",
+            body: |test| holds(test, DictEdit::Whole(vec![(2, 20), (1, 10)])),
+        },
+        Test {
+            name: "other",
+            body: |test| holds(test, updated(&[(2, 21)])),
+        },
+    ];
+    let names = ["change", "whole", "other"];
+    let change = "delta<dict<i64, i64>>(updated: [2: 20], removed: [])";
+    let text = results_of("collections", None, &names, &tests);
+    assert!(
+        text.contains("passed 0\n") && text.contains("passed 1\n"),
+        "{text}"
+    );
+    let said = format!(
+        "difference 2 1 the traces differ at 1us from the start: the eval has {change}, and \
+         the trace written out has delta<dict<i64, i64>>(updated: [2: 21], removed: [])\n"
+    );
+    assert!(text.contains(&said), "{text}");
+    let text = results_of("recorded", Some("--record"), &names[..1], &tests);
+    assert!(
+        text.contains(&format!("cell 0 1 {change}, holding [1: 10, 2: 20]\n")),
+        "{text}"
+    );
+}

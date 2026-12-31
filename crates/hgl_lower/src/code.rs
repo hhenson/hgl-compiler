@@ -5,6 +5,7 @@
 mod actions;
 mod bind;
 mod call;
+mod collection;
 mod element;
 mod format;
 mod function;
@@ -16,6 +17,7 @@ pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
     Source, Stop, Target, entries_list,
 };
+pub use collection::{Changes, Collection};
 pub use element::Element;
 pub use format::{Format, FormatArgument, FormatPart};
 pub(crate) use function::locals;
@@ -95,8 +97,9 @@ pub struct Statement {
     /// The action at this point in the block.
     pub kind: StatementKind,
     /// What a typed statement of a hook does, for a target that reads no typed
-    /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3). `None` for one
-    /// that is lowered, and for a form that has no such plan yet.
+    /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3), and a write or an
+    /// `invalidate` of a set or a dictionary that is the result (TIME-7, END-11).
+    /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
 }
 
@@ -218,7 +221,8 @@ pub struct Place {
     /// None means the implicit result, Some names the explicit out local.
     pub root: Option<LocalId>,
     /// Empty for a whole publication.
-    /// A write of a part is still a typed statement.
+    /// A write of a part is still a typed statement. That of an entry of a
+    /// dictionary, one [`Step::Key`], has a [plan](Statement::plan).
     pub path: Vec<Step>,
 }
 
@@ -450,10 +454,13 @@ impl Values<'_> {
             let (statements, tail) = crate::graphs::parts(expr);
             let mut block = self.reads.value_block(statements, self.locals);
             if let Some(value) = tail {
-                let kind = self
-                    .dropped(value)
-                    .unwrap_or_else(|| StatementKind::Typed(Box::new(Stmt::Expr(value.clone()))));
-                block.statements.push(Statement::new(value.at, kind));
+                let kind = self.dropped(value);
+                let plan = kind.is_none().then(|| self.invalidation(value)).flatten();
+                let typed = || StatementKind::Typed(Box::new(Stmt::Expr(value.clone())));
+                block.statements.push(Statement {
+                    plan: plan.map(Box::new),
+                    ..Statement::new(value.at, kind.unwrap_or_else(typed))
+                });
             }
             block
         };

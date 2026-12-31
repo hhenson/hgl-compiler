@@ -5,7 +5,7 @@
 //!
 //! A default is cold: it is read in its defining scope, apart from any
 //! body. A default a selected operator leaves out is read in
-//! `operator_defaults`.
+//! `omitted_defaults`.
 
 use crate::values::operator_defaults::FieldDefaultReads;
 use crate::values::written::OperandUses;

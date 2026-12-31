@@ -539,6 +539,20 @@ export fn quantity_at(snapshot: atomic<PositionSnapshot>, const instrument: str)
     snapshot_quantity(snapshot, instrument)
 ```
 
+The same struct can stay live. Its dictionary is then a connection, and a
+read of one instrument ticks only when that instrument's entry changes
+([TYPE-9][types]).
+
+```hgl
+/** Follow one instrument of a live snapshot, which ticks as its own entry does. */
+export fn live_quantity(snapshot: PositionSnapshot, const instrument: str) -> i64 =>
+    snapshot.quantities[instrument]
+```
+
+The test `one_instrument_of_a_live_snapshot` in `positions.hgl` starts from a
+whole snapshot, changes another instrument, which gives no tick, and then this
+one.
+
 A value function can turn a snapshot into reporting rows. A loop form
 with two names, `[for instrument, quantity in snapshot.quantities: ...]`,
 binds each instrument and its quantity as a `for` statement does
