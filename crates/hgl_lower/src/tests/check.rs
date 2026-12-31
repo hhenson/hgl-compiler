@@ -1410,8 +1410,9 @@ fn unresolved_format_keeps_argument_returns() {
     }
     source.push_str(
         r#"const fn show(a: bool, b: bool) -> str {
-    let result = if a { format(p17 + "{}", if b { return "early" } else { 1 }) } else { "" }
-    return result
+    # LEX-9: result is reserved.
+    let shown = if a { format(p17 + "{}", if b { return "early" } else { 1 }) } else { "" }
+    return shown
 }
 "#,
     );
