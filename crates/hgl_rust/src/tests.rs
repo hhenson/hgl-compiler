@@ -1319,16 +1319,16 @@ fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(
 /// its run diagnostic. The module's own test is registered once.
 #[test]
 fn tests_of_applications_with_distinct_constants() {
-    let lib = "module lib\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
+    let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
     let app = |name: &str, by: i64| {
         format!(
-            "application {name}\nuse lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
+            "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
     let (p, q) = (app("p", 1), app("q", 7));
-    let (output, reports) = written(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let (output, reports) = written(&[("z.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
-    assert_eq!(tests, ["lib::shared", "p::own", "q::own"]);
+    assert_eq!(tests, ["p::own", "q::own", "z::shared"]);
     assert_eq!(
         reports
             .iter()

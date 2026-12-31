@@ -654,7 +654,7 @@ fn named_call<'b>(at: At<'b>, scope: &Scope) -> Option<NamedCall<'b>> {
 
 /// A function or operator whose signature the constant reader can inspect.
 struct Function<'b> {
-    interface: &'b OwnerBody,
+    interface: (OwnerId, &'b OwnerBody),
     owner: OwnerId,
     body: &'b OwnerBody,
     file: FileId,
@@ -669,7 +669,7 @@ impl<'b> Function<'b> {
         let body = body_of(scope.program, owner)?;
         Some(Self {
             owner,
-            interface: body,
+            interface: (owner, body),
             body,
             file: unit.files[declared.file].file,
         })
@@ -711,7 +711,7 @@ impl<'b> Function<'b> {
         if target != call.id {
             // GEN-4: callers use the operator's labels, even when the
             // implementation gives its parameters different names.
-            function.interface = Self::of(scope, call.id)?.body;
+            function.interface = Self::of(scope, call.id)?.interface;
         }
         let body = function.body;
         let conditional =
@@ -732,10 +732,21 @@ impl<'b> Function<'b> {
         )
     }
 
+    /// GEN-6g: the implementation's own default takes precedence. Keep
+    /// the declaring owner so an inherited expression resolves in the operator.
+    fn default_at(&self, slot: usize) -> Option<At<'b>> {
+        [(self.owner, self.body), self.interface]
+            .into_iter()
+            .find_map(|(owner, body)| {
+                let used = default_of(body, body.declaration.parameters.get(slot)?)?;
+                Some(At { owner, body, used })
+            })
+    }
+
     /// EXPR-2: which of `inputs` each parameter is given, by position or by
     /// its name. `None` for one the call leaves to its default.
     fn given(&self, inputs: &[Input]) -> Result<Vec<Option<Use>>, Fault> {
-        let parameters = &self.interface.declaration.parameters;
+        let parameters = &self.interface.1.declaration.parameters;
         if parameters.len() != self.body.declaration.parameters.len() {
             return Err(Fault::NotConstant);
         }
@@ -876,6 +887,9 @@ fn temporal_argument(at: At) -> Option<Scalar> {
 /// A parameter's value, by where it is declared.
 type Local = (Location, Typed);
 
+/// A parameter whose default is still to be evaluated in its declaring body.
+type Omitted<'a> = (Location, Type, At<'a>);
+
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
@@ -896,7 +910,13 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
-    for (parameter, given) in (body.declaration.parameters.iter()).zip(function.given(inputs)?) {
+    for (slot, (parameter, given)) in body
+        .declaration
+        .parameters
+        .iter()
+        .zip(function.given(inputs)?)
+        .enumerate()
+    {
         if parameter.policy != Policy::Parameter
             || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
         {
@@ -913,7 +933,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 }
                 locals.push((declared, read));
             }
-            None => match default_of(body, parameter) {
+            None => match function.default_at(slot) {
                 Some(default) => left_out.push((declared, ty, default)),
                 // UNIT-8: a nullable parameter that is left out is null.
                 None if matches!(ty, Type::Nullable(_)) => {
@@ -928,9 +948,9 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // inside the call, and is counted before it is.
     let nodes = left_out
         .iter()
-        .map(|(_, _, default)| default.at)
-        .chain([root.used.at])
-        .map(|written| body.origin(written).written_node_count as usize)
+        .map(|(_, _, default)| *default)
+        .chain([root])
+        .map(|at| at.body.origin(at.used.at).written_node_count as usize)
         .sum::<usize>()
         + CALL;
     let outer = calls.nodes.get();
@@ -956,7 +976,7 @@ fn passed_on(read: &Typed, result: &Type) -> Typed {
 fn evaluated(
     root: At,
     file: FileId,
-    (mut locals, left_out): (Vec<Local>, Vec<(Location, Type, Use)>),
+    (mut locals, left_out): (Vec<Local>, Vec<Omitted<'_>>),
     result: &Type,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
@@ -969,7 +989,20 @@ fn evaluated(
     };
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
-        let read = defaulted(root.to(default), &ty, &inside)?;
+        let declaring = Scope {
+            file: scope.program.body_tree.files[default.body.key.file as usize].file,
+            ..inside
+        };
+        let read = match defaulted(default, &ty, &declaring) {
+            // GEN-6g: only a type mismatch leaves a nullable parameter
+            // its implicit null. An evaluation failure still propagates.
+            Err(Fault::Mismatch(_))
+                if default.owner != root.owner && matches!(ty, Type::Nullable(_)) =>
+            {
+                Typed::of(ConstantValue::Null, Some(ty))
+            }
+            read => read.map_err(unfit)?,
+        };
         if read.failed || read.needs_offset {
             return Ok(passed_on(&read, result));
         }
@@ -1013,7 +1046,7 @@ fn defaulted(at: At, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
         return Err(Fault::Reported);
     }
     calls.defaults.borrow_mut().push(key);
-    let read = held(at, Some(ty), scope);
+    let read = held_with_fault(at, Some(ty), scope);
     calls.defaults.borrow_mut().pop();
     read
 }
@@ -1306,21 +1339,31 @@ fn given_by(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
 /// The expression `at` as a value of `expected`, its place's type. Braces
 /// that repeat a member or a key fail ([`given_by`]).
 fn held(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    held_with_fault(at, expected, scope).map_err(unfit)
+}
+
+/// GEN-6g: keep a mismatch distinct until a caller has decided whether
+/// the operator's default applies.
+fn held_with_fault(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let read = match value(at, expected, scope) {
         Err(Fault::Duplicate { .. }) => failure(expected),
-        read => read.map_err(unfit)?,
+        read => read?,
     };
-    fitted(read, expected, scope)
+    fit_with_fault(read, expected, scope)
 }
 
 /// `read` as a value of `expected`, which it keeps as its type (EXPR-5).
 fn fitted(read: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    fit_with_fault(read, expected, scope).map_err(unfit)
+}
+
+fn fit_with_fault(read: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let read = read.read_at(expected);
     if read.failed {
         return Ok(failure(expected));
     }
     match expected {
-        Some(expected) => placed(read, expected, scope).map_err(unfit),
+        Some(expected) => placed(read, expected, scope),
         None => Ok(read),
     }
 }

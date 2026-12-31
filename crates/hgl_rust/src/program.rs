@@ -116,6 +116,12 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
             }
         }
     }
+    if !lowered.other_applications.is_empty() {
+        // UNIT-14, TST-15: stable module order in both the inventory
+        // and the host's list of qualified test names.
+        output.tests.sort_by(|a, b| a.module.cmp(&b.module));
+        runs.sort_by(|a, b| a.0.split("::").next().cmp(&b.0.split("::").next()));
+    }
     if !runs.is_empty() {
         let (file, made) = main(&runs);
         output.files.push(file);

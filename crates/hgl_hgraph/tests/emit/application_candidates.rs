@@ -71,3 +71,40 @@ fn a_module_constant_links_with_its_applications_candidate() {
         );
     }
 }
+
+/// UNIT-14, TST-1: a module following both applications keeps its
+/// declaration order and its test links after the inventories are merged.
+#[test]
+fn output_is_in_module_order_across_views() {
+    let lib = "module z\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\ntest last { assert true }\ntest first { assert true }\n";
+    let app = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse z::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => base\neval g()\n"
+        )
+    };
+    let (a, b) = (app("a", 1), app("b", 7));
+    let emitted = emit_with(&[("z.hgl", lib), ("a.hgl", &a), ("b.hgl", &b)], &|_| true);
+    let output = &emitted.output;
+    let tests: Vec<_> = output
+        .tests
+        .iter()
+        .map(hgl_hgraph::Test::identity)
+        .collect();
+    assert_eq!(tests, ["a::own", "b::own", "z::last", "z::first"]);
+    assert!(
+        output
+            .units
+            .is_sorted_by(|a, b| (&a.module, a.test_only) <= (&b.module, b.test_only))
+    );
+    assert!(output.executables.is_sorted_by(|a, b| a.module <= b.module));
+    for test in &output.tests {
+        let entry = &output.executables[test.executable.unwrap()];
+        assert_eq!(entry.module, test.module);
+        assert!(
+            entry
+                .units
+                .iter()
+                .any(|&index| output.units[index].module == test.module)
+        );
+    }
+}

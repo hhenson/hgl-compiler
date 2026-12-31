@@ -606,10 +606,55 @@ fn transpile_with(
             }
         }
     }
+    if !lowered.other_applications.is_empty() {
+        output.order_modules();
+    }
     output
 }
 
+/// Stable sorting keeps declaration order. Return the new position of
+/// each old index so links to the reordered inventory still resolve.
+fn reorder<T>(items: &mut Vec<T>, compare: impl Fn(&T, &T) -> std::cmp::Ordering) -> Vec<usize> {
+    let mut positions = vec![0; items.len()];
+    let mut indexed: Vec<_> = items.drain(..).enumerate().collect();
+    indexed.sort_by(|(_, a), (_, b)| compare(a, b));
+    for (old, item) in indexed {
+        positions[old] = items.len();
+        items.push(item);
+    }
+    positions
+}
+
 impl Output {
+    /// UNIT-14, TST-1: restore the program's module order across views.
+    fn order_modules(&mut self) {
+        let units = reorder(&mut self.units, |a, b| {
+            (&a.module, a.test_only).cmp(&(&b.module, b.test_only))
+        });
+        let providers = reorder(&mut self.providers, |a, b| {
+            a.provider.module.cmp(&b.provider.module)
+        });
+        let entries = reorder(&mut self.executables, |a, b| a.module.cmp(&b.module));
+        self.tests.sort_by(|a, b| a.module.cmp(&b.module));
+        for test in &mut self.tests {
+            test.executable = test.executable.map(|old| entries[old]);
+        }
+        let remap = |linked: &mut [usize], native: &mut [usize]| {
+            for index in linked {
+                *index = units[*index];
+            }
+            for index in native {
+                *index = providers[*index];
+            }
+        };
+        for entry in &mut self.executables {
+            remap(&mut entry.units, &mut entry.providers);
+        }
+        for app in &mut self.applications {
+            remap(&mut app.units, &mut app.providers);
+        }
+    }
+
     /// UNIT-14, TST-1: append an independent application, keeping shared
     /// providers and each module's test entry just once.
     fn append_view(&mut self, other: Output) {

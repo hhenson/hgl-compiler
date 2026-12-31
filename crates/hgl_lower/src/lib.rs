@@ -130,6 +130,8 @@ use crate::wire::readers::{Collector, Readers};
 /// field added later breaks no reader.
 #[non_exhaustive]
 pub struct Lowered<'a> {
+    /// UNIT-14: the caller's inventory, before selecting the first view.
+    inventory: &'a Program,
     /// UNIT-14: the remaining applications when module values differ.
     /// The first application uses the ordinary fields of this record.
     pub other_applications: Vec<Lowered<'a>>,
@@ -189,6 +191,7 @@ pub fn lower<'a>(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
+    let inventory = program;
     let (program, others) = program
         .application_views
         .split_first()
@@ -208,6 +211,7 @@ pub fn lower<'a>(
     let constants = code::Functions::constants(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
+        inventory,
         other_applications: others
             .iter()
             .map(|view| in_view(diagnostics, |local| lower(view, limits, passes, local)))

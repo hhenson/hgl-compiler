@@ -28,13 +28,18 @@ fn each_application_runs_with_its_own_candidate_on_the_sdk() {
         )
     };
     let (p, q) = (application("p", 1), application("q", 7));
-    for (name, value) in [("p", 1106), ("q", 1142)] {
+    check_runs(&lib, &p, &q, [1106, 1142]);
+}
+
+/// UNIT-14: launch both entries from the same set of source paths.
+fn check_runs(lib: &str, p: &str, q: &str, [first, second]: [i64; 2]) {
+    for (name, value) in [("p", first), ("q", second)] {
         let run = hgl_in(
             &[
                 "run",
-                &lib,
-                &p,
-                &q,
+                lib,
+                p,
+                q,
                 "--application",
                 name,
                 "--target",
@@ -74,23 +79,5 @@ fn each_application_uses_its_module_values_on_the_sdk() {
         )
     };
     let (p, q) = (application("p", 1), application("q", 7));
-    for (name, value) in [("p", 40705), ("q", 224935)] {
-        let run = hgl_in(
-            &[
-                "run",
-                &lib,
-                &p,
-                &q,
-                "--application",
-                name,
-                "--target",
-                "hgraph",
-            ],
-            &[],
-            &[],
-        );
-        let stdout = text(&run.stdout);
-        assert!(run.status.success(), "{stdout}{}", text(&run.stderr));
-        assert!(stdout.contains(&format!("  {value}\n")), "{stdout}");
-    }
+    check_runs(&lib, &p, &q, [40705, 224935]);
 }
