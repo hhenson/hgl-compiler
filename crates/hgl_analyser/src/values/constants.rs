@@ -1669,7 +1669,7 @@ impl<'a> Typer<'a> {
             // GEN-3e: only a concrete right operand closes the domain.
             if is
                 && !dependent_types
-                && super::requirements::abstract_struct(self.env.program, ty) != Some(false)
+                && super::fit::abstract_struct(self.env.program, ty) != Some(false)
             {
                 return None;
             }
