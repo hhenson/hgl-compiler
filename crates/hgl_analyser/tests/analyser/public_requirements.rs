@@ -1365,3 +1365,46 @@ fn a_type_condition_can_exclude_the_boxed_integer_reading() {
         assert_eq!(selected(&checked, "u"), ["q(Box<f64>)"]);
     }
 }
+
+/// GEN-1.2, GEN-6d.1. A result-only parameter still has one identity.
+#[test]
+fn repeated_output_parameters_agree_without_a_call() {
+    for (ty, value, valid) in [("i64", "x", true), ("str", "\"a\"", false)] {
+        let checked = module(&format!(
+            "operator pair<R>(x: i64) -> tuple<R, R>\n\
+             impl const fn pair(x: i64) -> tuple<i64, {ty}> => (x, {value})\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        assert_eq!(
+            checked.findings.len(),
+            usize::from(!valid),
+            "{}",
+            checked.report
+        );
+        if !valid {
+            assert_eq!(checked.findings[0].code, "operator/impl.result");
+        }
+    }
+}
+
+/// GEN-3c, GEN-6d.1. The element type can stay open while the list
+/// already rules out a scalar result.
+#[test]
+fn dependent_equalities_constrain_the_candidate_result_shape() {
+    for (ty, value, valid) in [("A", "x", true), ("i64", "0", false)] {
+        let checked = module(&format!(
+            "operator keep<T, U>(x: T, y: U) -> T\n\
+             impl const fn keep<A, B>(x: A, y: B) -> {ty} requires A == list<B> => {value}\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        assert_eq!(
+            checked.findings.len(),
+            usize::from(!valid),
+            "{}",
+            checked.report
+        );
+        if !valid {
+            assert_eq!(checked.findings[0].code, "operator/impl.result");
+        }
+    }
+}

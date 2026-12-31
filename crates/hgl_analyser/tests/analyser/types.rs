@@ -3106,3 +3106,61 @@ fn a_large_open_key_is_reported_in_either_order() {
         );
     }
 }
+
+/// GEN-7s.2, GEN-7p. The call makes the bad instance, and the related
+/// label identifies the unstable selector written in its body.
+#[test]
+fn a_generic_local_key_reports_the_unstable_selector() {
+    let text = r#"module m
+struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id, .rate}> = {x,}
+    return len(held)
+}
+const fn bad(x: Bond) -> i64 => count(x)
+"#;
+    let mut sources = hgl_source::SourceMap::new();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let files = common::files_with_core(&mut sources, &[("m.hgl", text)], &mut diagnostics);
+    hgl_analyser::analyse(&files, &mut diagnostics);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(error.code.as_str(), "key.unstable");
+    assert_eq!(
+        error.primary.span.start as usize,
+        text.rfind("count(x)").unwrap()
+    );
+    assert!(
+        error
+            .related
+            .iter()
+            .any(|label| &text[label.location.span.range()] == ".rate"),
+        "{error:?}"
+    );
+}
+
+/// GEN-7s.1, TYPE-25.3,10. A generic local keeps its selected key
+/// when T becomes a struct with an unstable field outside the key.
+#[test]
+fn a_generic_local_key_can_select_only_the_stable_field() {
+    let checked = module(
+        r#"struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id}> = {x,}
+    return len(held)
+}
+test stable_part {
+    assert count(Bond(id: "a", rate: 1.5)) == 1
+}
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

@@ -1214,3 +1214,19 @@ fn keys_and_types_can_rank_witnesses_differently() {
         &["m.hgl:9:65 type/generic.unresolved GEN-8"],
     );
 }
+
+/// GEN-3c.1–4, GEN-13c, GEN-15a.1. Both signs compare equal, but only
+/// the positive zero offer passes the negated type identity test.
+#[test]
+fn a_filter_can_decide_between_equal_zero_offers_in_either_order() {
+    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+        let checked = module(&format!(
+            "struct Z<const k: f64> {{ v: i64 }}\n\
+             const fn pick<const k: f64>() -> i64\n    requires {offers} && !(Z<k> == Z<-0.0>) => 7\n\
+             const fn use_it() -> i64 => pick()\n\
+             test picked {{ assert use_it() == 7 }}\n"
+        ));
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+    }
+}

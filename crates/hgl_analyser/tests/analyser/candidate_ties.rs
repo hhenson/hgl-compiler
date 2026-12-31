@@ -3921,3 +3921,33 @@ export fn exact() -> str => g((1, 2))"#,
         checked.report
     );
 }
+
+/// GEN-6e, GEN-6h.2. The declaration warning needs a call that supplies
+/// both required generic options together.
+#[test]
+fn two_required_generic_options_can_tie() {
+    let declarations = concat!(
+        "operator pick(x: i64) -> i64\n",
+        "impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64 => 1\n",
+        "impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64 => 2\n",
+    );
+    let called = module(&format!(
+        "{declarations}const fn f() -> i64 => pick{{a: false, b: false}}(1)\n"
+    ));
+    assert_eq!(called.front_end_errors, 0, "{}", called.report);
+    assert!(
+        called
+            .findings
+            .iter()
+            .any(|finding| finding.code == "operator/operator.ambiguous"),
+        "{}",
+        called.report
+    );
+    let checked = module(declarations);
+    assert_eq!(
+        warnings(&checked),
+        ["m.hgl:3", "m.hgl:4"],
+        "{}",
+        checked.report
+    );
+}
