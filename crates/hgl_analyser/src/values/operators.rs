@@ -2869,6 +2869,8 @@ impl<'a> Typer<'a> {
                 argument.value.ty = ty.clone();
                 argument.explicit = Some(ty);
                 argument.by_place = false;
+                // TYPE-10: null has no entries that can supply an extent.
+                argument.retried = false;
                 continue;
             }
             // GEN-8: the explicit pattern alone does not prove that the

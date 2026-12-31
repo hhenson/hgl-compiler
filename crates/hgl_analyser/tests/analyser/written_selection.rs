@@ -262,6 +262,19 @@ fn a_written_null_excludes_an_incompatible_candidate() {
     );
 }
 
+/// GEN-1c, GEN-5, TYPE-10, TYPE-14: a null with a written unsized list
+/// type has no entries that could satisfy a candidate's fixed extent.
+#[test]
+fn a_written_null_keeps_its_unsized_list_type() {
+    assert_eq!(
+        codes(
+            "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: list<i64, 2>?) -> i64 => 1\n",
+            "const fn rejected() -> i64 => mk<list<i64>>(null)",
+        ),
+        ["operator.no_candidate"],
+    );
+}
+
 /// ERR-12, GEN-5k, GEN-8: when no candidate takes the nullable
 /// operand whole, its written type still permits a payload read.
 #[test]
