@@ -236,7 +236,7 @@ value the result holds after its cycle. The result's type says which:
 | `atomic<V>`, V not nullable | The value, once | `[1, 2]` |
 | `atomic<W?>`, where W is such a type | As `W?` | `7`, `null` |
 | `atomic<W?>`, any other W | The delta and the value held | `delta<atomic<list<i64>?>>(value: [2]), holding [2]`, `delta<atomic<list<i64>?>>(), holding null` |
-| A struct, a tuple, a list, a set, a dictionary, or a nullable one | The delta and the value held | `delta<tuple<i64, str>>(updated: (2, "a")), holding (2, "a")` |
+| A struct, a tuple, a list, a set, a dictionary, or a nullable one | The delta and the value held | `delta<tuple<i64, str>>(updated: (2, "a")), holding (2, "a")`, `delta<set<i64>>(added: {3,}), holding {1, 3}` |
 | `rolling_window<V, ...>` | What arrived, as an `atomic<V>` has it, and never a value held | `7` |
 
 - A value held whose parts are not all valid is left out, `, holding ` with it:
@@ -334,8 +334,8 @@ hgraph's record of it. A test that needs Cargo compares the two targets.
 
 ```text
 demo.recorded::a_lost_key: line 43, at 1us
-    left:  cell 1 delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])
-    right: cell 1 delta<dict<str, i64>>(updated: ["c": 4], removed: ["b"])
+    left:  cell 1 delta<dict<str, i64>>(updated: {"c": 3}, removed: {"b",})
+    right: cell 1 delta<dict<str, i64>>(updated: {"c": 4}, removed: {"b",})
 tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accepted, 0 pending
 ```
 

@@ -345,11 +345,11 @@ TEST_CASE("a recorded text is exact and in a fixed order") {
                          "ended 0",
                          "eval 0 " + line,
                          "cell 0 0 delta<tuple<list<set<str>>, dict<i64, set<str>>>>(), holding "
-                         R"(([["a", "b", "c", "d"], ["a", "b", "c", "d"]], )"
-                         R"([-1: [], 10: ["a", "b", "c", "d"], 9: ["a", "b", "c", "d"]]))",
+                         R"(([{"a", "b", "c", "d"}, {"a", "b", "c", "d"}], )"
+                         R"({-1: {,}, 10: {"a", "b", "c", "d"}, 9: {"a", "b", "c", "d"}}))",
                          "ended 0",
                          "eval 0 " + line,
-                         R"(cell 0 0 delta<test.structs::Quote>(bid: 1, removed: ["a", "b", "c", "d"]))",
+                         R"(cell 0 0 delta<test.structs::Quote>(bid: 1, removed: {"a", "b", "c", "d"}))",
                          "ended 0",
                          "passed 0"});
 }
@@ -363,7 +363,7 @@ TEST_CASE("a publication that holds a value with no text is a cell of its own") 
     CHECK(lines_of("record.cases::no_text_in_an_any") ==
           Lines{"start 0", "eval 0 " + line, "cell 0 0 7", "cell 0 1 ?", "cell 0 2 any()", "cell 0 3 ?",
                 R"(cell 0 4 "a")", "ended 0", "eval 0 " + line, "cell 0 0 ?",
-                R"(cell 0 1 delta<dict<str, any>>(updated: ["b": 8], removed: []))", "ended 0", "passed 0"});
+                R"(cell 0 1 delta<dict<str, any>>(updated: {"b": 8}))", "ended 0", "passed 0"});
     CHECK(lines_of("record.cases::no_text_in_an_abstract_struct") ==
           Lines{"start 0", "eval 0 " + line, "cell 0 0 test.record::Round(radius: 1)", "cell 0 1 ?",
                 "cell 0 2 test.record::Round(radius: 3)", "ended 0", "eval 0 " + line, "cell 0 0 ?",

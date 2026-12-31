@@ -20,8 +20,23 @@ See the [generic stats example](../../examples/generic-stats/README.md).
   tables and each path library's dependencies (LIB-10). Projects with no
   dependencies can omit the lock. A path entry uses the local directory.
   Other entries use the locked commit in the library cache (LIB-11).
-  A stale or required but missing lock, or a missing tree, calls for
-  `hgl fetch`. Automatic fetching remains open (#1929).
+  Each library's own `[dependencies]` are held to the lock too (LIB-9).
+  They are read from the project outwards, those in the cache first, so a
+  tree is fetched only where a manifest already checked names it.
+  A stale or required but missing lock calls for `hgl fetch`.
+- A locked tree that is not in the cache is fetched at the commit the lock
+  holds, never at another, and a line on standard error says so unless
+  `--quiet` is given (LIB-11). Only a tree the command reads is fetched, and
+  nothing in the project is written. With `--offline` the command stops and
+  calls for `hgl fetch`. `hgl_fetch::locked` does this for every command here
+  and for [`hgl libraries`](#listing-libraries).
+- Each module of a library is the library's name or begins with it and a dot:
+  `pricing` has `pricing.curve` and not `pricingx.curve` (LIB-16). The
+  project adds no module, part or test to those names, also where the library
+  has no source file. A project with a
+  `[library]` table is held to its own name in its `source` and not in its
+  `tests`. A breach is `module/module.owner`, a local code, at the path of
+  the `module` line. Roots given on the command line are not checked.
 - Each root carries its tree: the manifest's directory, the library's name
   where it has one, and whether it is the project, a path library or a
   fetched one (`hgl_driver::tree`). Discovery gives each source file the
@@ -520,8 +535,8 @@ Only `hgl add` and `hgl update` choose releases by compiler version
 The commands list release tags with `git ls-remote`, order them numerically
 (LIB-8), then read each tagged `hgl.toml` from newest down. They stop at
 the first library whose `compiler` is absent or at most the installed
-release (FND-12). A missing manifest file or a library with dependencies
-of its own (#1928) fails selection before either file changes. The manifest
+release (FND-12). A missing manifest file or a library that names a local
+directory fails selection before either file changes. The manifest
 editor uses TOML source ranges to keep comments and order. It refuses
 to replace a symbolic link to a manifest. Fetch resolves the exact text
 checked after the edit, so a change of address cannot inherit a commit
@@ -551,9 +566,27 @@ wrote hgl.lock
   directory beside the trees and renamed into place, and one in place is
   never changed.
 - Each library's manifest is checked before the lock is written (LIB-7):
-  a `[library]` table with the entry's name, and in this slice no
-  `[dependencies]` (#1928). A release whose tag is at another commit than
+  a `[library]` table with the entry's name. That name is an identifier, and
+  no reserved word (LIB-16), in the project's own manifest too. A release whose tag is at another commit than
   the lock holds for it is refused, naming both (LIB-10).
+- A library's own `[dependencies]` are resolved with the project's, and its
+  `[test-dependencies]` are not used (LIB-9). The greatest release that any
+  manifest names is used (LIB-3). A release that is not used still counts
+  with what it names, so each named release is fetched and the result does
+  not depend on their order. So do two releases that the project's two tables
+  name. With A1 and B1 named by the project, A2 by B1,
+  C2 by A1 and C1 by A2, the lock holds A2, B1 and C2. Only the releases used
+  are printed and locked, with the libraries that they reach.
+- The project's own `rev` or `path` for a library decides it, whatever its
+  libraries name. Otherwise two addresses, two commits, two directories, or a
+  release and a `rev` or `path` for one library are refused, naming both
+  entries (LIB-9). The lock marks a library `test` where only the project's
+  `[test-dependencies]` reach it (LIB-10).
+- A relative directory that a path library names starts at that library, and
+  the lock holds it from the project, as in `local/../rates` (LIB-7). A
+  fetched library that names a `path` or a relative directory is refused, as
+  the cache has no such directory. So is a library that names the project's
+  own library, also where a lock from before holds it.
 - Where the lock is in step, it is kept as it is: a missing tree is
   fetched at the commit the lock holds (LIB-11), and with every tree in
   the cache git is not run. Otherwise the manifests are resolved anew,
@@ -582,8 +615,7 @@ wrote hgl.lock
   repository (`GIT_DIR` and others) cleared. Where git fails, the message
   names the library, the address and git's last line.
 - A library's name is a directory of the cache, so a name other than ASCII
-  letters, digits and `_` is refused. Whether it is one module-path name
-  (LIB-16) is #1933's check.
+  letters, digits and `_` is refused.
 - `std = "RELEASE"` uses std's address, `STD_ADDRESS` (LIB-14). The hidden
   `--std-address ADDRESS` fetches std from another address, for tests; the
   lock still holds std's own.
@@ -593,6 +625,40 @@ wrote hgl.lock
 | 0 | Every library is in the cache and the lock is written or in step |
 | 1 | A manifest, a library's tree or the lock is refused |
 | 2 | No `hgl.toml` was found, manifest lookup failed, git failed, `--offline` would fetch, or a file could not be written |
+
+## Listing libraries
+
+`hgl libraries` lists the libraries the lock holds, those for tests too
+(LIB-12). It reads the manifests, the lock and the cache, and fetches and
+writes nothing.
+
+```text
+$ hgl libraries
+pricing 2026.11.2  https://example.org/pricing
+  named by   hgl.toml [dependencies]
+  commit     1f0c…
+  directory  …/hgl/libraries/pricing/1f0c…
+  state      cached
+std 2026.12.1  https://github.com/hhenson/hgl_std
+  named by   pricing
+  …
+```
+
+`--json` writes `{"version": 1, "libraries": [...]}`, in the lock's order:
+
+| Key | Value |
+| --- | --- |
+| `name` | The library's name |
+| `namedBy` | Each manifest of the build that names it: `library`, `null` for the project, and `table`, `dependencies` or `test-dependencies` |
+| `source` | `kind`, with `release` and `git`, `rev` and `git`, or `path` as the lock holds it |
+| `commit` | The locked commit, or `null` for a path library |
+| `directory` | Where its tree is, or would be |
+| `state` | `cached`, `missing` from the cache, or `path` for one read where it lies |
+| `test` | Whether only the tests reach it |
+
+What a missing library names cannot be told: it is in no `namedBy`, and
+standard error says so. The status is 0 also then. It is 2 with no
+`hgl.toml`, or with a lock or manifest that a build command would refuse.
 
 ## Native application debug launch
 
