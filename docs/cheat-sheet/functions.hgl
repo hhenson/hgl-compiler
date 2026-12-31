@@ -160,7 +160,21 @@ operator extent<T>(values: T) -> str
 impl const fn extent(values: list<i64, 2>) -> str => "pair"
 impl const fn extent<const n: i64>(values: list<i64, n>) -> str => "sized"
 
+# GEN-2, GEN-8: the two entries supply N.
+operator price_change<T, const N: i64>(prices: list<T, N>) -> T
+impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
+
+# GEN-8, FN-17: the candidate supplies M and the result takes N = M.
+operator sampled<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn sampled(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, 3> {
+    when { return x }
+}
+const fn oldest(prices: list<f64>) -> f64 => prices[0]
+fn first_sample(x: f64) -> f64 => oldest(sampled(fn(xs) => xs[0], x))
+
 test written_size {
+    assert price_change<f64>([1.5, 2.5]) == 1.0
     assert extent([1, 2]) == "pair"
     assert extent([1, 2, 3]) == "sized"
 }
@@ -230,6 +244,15 @@ const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}
     requires !(!associative(f)) => folded(f, ...args)
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
+
+# GEN-7c, GEN-18b: the second alternative suffices.
+const fn apply_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) || each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+
+const fn pass_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => apply_values(f, ...args)
+
+test a_stated_alternative { assert pass_values(add_<i64>, 2, 3) == 5 }
 
 # GEN-8b, GEN-18b: `true` is for `law`, as a named pack takes no written argument.
 const fn by_law<...As, const law: bool = associative(f)>(
