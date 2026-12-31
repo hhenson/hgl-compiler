@@ -1016,6 +1016,35 @@ fn an_operators_equality_decides_a_parameter_only_its_result_names() {
     }
 }
 
+/// GEN-3, GEN-5 A6: the candidate's equality takes the output element
+/// type from the argument, and the operator's condition checks that type.
+#[test]
+fn an_operators_condition_checks_a_type_resolved_by_its_candidate() {
+    let check = |argument| {
+        module(&format!(
+            "operator empty<U, T>(x: U) -> list<T> requires T == str\n\
+             impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n\
+             const fn use_empty() -> i64 {{\n    let found = empty({argument})\n    return 1\n}}\n"
+        ))
+    };
+
+    let refused = check("1");
+    assert_eq!(
+        refused.summary(),
+        ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+        "{}",
+        refused.report
+    );
+    assert!(
+        refused.report.contains("the operator's requires condition"),
+        "{}",
+        refused.report
+    );
+
+    let admitted = check("\"sample\"");
+    assert!(admitted.findings.is_empty(), "{}", admitted.report);
+}
+
 /// GEN-6f, GEN-16: the same of a temporal candidate and of a requirement;
 /// a result place that asks another type, and a condition that names no one
 /// type, select nothing.

@@ -144,6 +144,20 @@ const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
 }
 ```
 
+A desk can also start a money-only batch from a single sample. The candidate
+infers the element type from the sample, and the operator checks that it
+is `Money` ([GEN-3][generics], [GEN-5][generics]).
+
+```hgl
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
+}
+```
+
 `Summary<T>` is a generic struct ([TYPE-3][types]); different arguments
 produce distinct nominal types (`Summary<i64>`, `Summary<f64>`,
 `Summary<Money>`):

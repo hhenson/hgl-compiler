@@ -2,6 +2,7 @@
 //! candidate for its requested output (GEN-5, GEN-7, GEN-12).
 
 use super::*;
+use crate::values::operands::DeclarationOperands;
 
 /// What a call asks of the operator's candidates once its arguments are
 /// read: [`Requested`], with its defaults and packs taken.
@@ -574,12 +575,25 @@ impl<'a> Typer<'a> {
                 None
             };
             let diagnostic = missing.unwrap_or_else(|| {
-                self.no_one_candidate(
+                let diagnostic = self.no_one_candidate(
                     (name.text.as_ref(), at),
                     public,
                     (given, wanted),
                     (!candidates.is_empty(), &selected),
-                )
+                );
+                // GEN-5 A6: a candidate for a generic result also has
+                // to satisfy the operator's own condition.
+                if selected.is_empty()
+                    && !candidates.is_empty()
+                    && public.result.as_ref().is_some_and(names_parameter)
+                    && let Some(requirement) = self.env.program.modules[operator.module]
+                        .declarations[operator.declaration]
+                        .requirement(self.env.program)
+                {
+                    diagnostic.with_related(requirement.at(), "the operator's requires condition")
+                } else {
+                    diagnostic
+                }
             });
             let diagnostic = if selected.is_empty() {
                 let of = (operator.module, operator.declaration);
