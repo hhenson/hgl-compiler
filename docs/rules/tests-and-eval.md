@@ -104,6 +104,7 @@ analyser: partial
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
 - Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14), one of an `atomic<T>` that is kept, as of a list, at neither. An `atomic<i64>` is `i64` (TYPE-9).
+- A constructor with written type arguments and a local in a block cell hold ordinary values even when their types contain `atomic` (TYPE-9, #4139).
 - Cells and timed keys must be available before replay starts. A connection in either reports `connection.as_constant`.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
 - A cell is written as a `return` is: a T whole or a `delta<T>`, each by its type, for a list, a set, a dictionary, a struct and a tuple; a tuple that is a T is the whole tuple, a null position a published null, and one that is no T, `(null, 3)` of a `tuple<i64, i64>`, its delta, a tuple of its positions; a window's cell is the V that arrived, its delta (TYPE-16), a generic target's window once its arguments are known

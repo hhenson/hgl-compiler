@@ -238,6 +238,10 @@ For `Money`, `summary<Money>` supplies the generic argument explicitly
 `compare_` candidates. In `is_one_pound`, the comparison takes the field names
 from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
 
+The last `eval` starts a new summary with the largest amount from a
+two-payment summary. In the trace cell, `Summary<atomic<Money>>`
+takes ordinary `Money` values ([TYPE-9][types], [TST-5][tests]).
+
 ```hgl
 fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
 
@@ -251,6 +255,10 @@ test summary_runs_for_money {
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
         Summary(count: 3, total: Money(currency: "GBP", minor: 500), largest: c),
     ]
+    # TYPE-9, TST-5. Start a new summary with the largest previous amount.
+    assert eval summary<Money>(value: [
+        Summary<atomic<Money>>(count: 2, total: c, largest: a).largest
+    ]) == [Summary(count: 1, total: a, largest: a)]
 }
 ```
 

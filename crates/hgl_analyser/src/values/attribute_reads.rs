@@ -176,7 +176,14 @@ impl<'a> Typer<'a> {
                 && !matches!(base.kind, ExprKind::Unread)
                 && generics.is_none()
                 && matches!(&read, MemberName::Field(_));
+            // GEN-19b, TIME-9: a constant selector naming a dependent
+            // endpoint follows the same child path as a dot.
+            let endpoint = self.modes.naming().is_some()
+                && matches!(read, MemberName::Field(_))
+                && (matches!(base.ty, Type::Parameter { .. } | Type::PackMember { .. })
+                    || super::children::dependent_projection(&base));
             if !guarded
+                && !endpoint
                 && !unsettled
                 // GEN-7, TIME-9: a hook's child of a pack entry waits for the
                 // entry's type, as the dot form does.
@@ -295,7 +302,11 @@ impl<'a> Typer<'a> {
             (key, None)
         };
         let base = self.projection_base_with_hint(container, owner);
-        if !indexes(&base.ty) {
+        // GEN-19d, TIME-9: preserve brackets on a dependent child
+        // when naming an endpoint. Its instance checks the actual key.
+        let endpoint =
+            self.modes.naming().is_some() && super::children::dependent_projection(&base);
+        if !indexes(&base.ty) && !endpoint {
             self.take_back(mark, false);
             // GEN-7b, GEN-7e, GEN-19d: leave admission to the operator.
             // Each instance must classify the read again before selecting

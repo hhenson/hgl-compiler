@@ -1555,6 +1555,13 @@ impl<'a> Questions<'a> {
     /// The answer known so far. A new question is listed, and is answered in
     /// the next [`Questions::look`].
     fn ask(&self, ty: &Type, other: &Type, asked: Question) -> Option<bool> {
+        // GEN-3, ERR-9: a failed constant in a type is incomparable,
+        // even with itself. Such a question could never match its own
+        // entry and would be enqueued again on every pass.
+        let unresolved = |ty: &Type| ty.any_part(&|_| false, &|c| c.value.same(&c.value).is_none());
+        if unresolved(ty) || unresolved(other) {
+            return None;
+        }
         let mut questions = self.asked.borrow_mut();
         let known = (questions.iter())
             .find(|known| known.asked == asked && known.ty == *ty && known.other == *other);

@@ -1308,8 +1308,12 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::TypeOf => {
             let location = at.location(scope.file);
             let read = |known: QueryType| match known {
+                // TYPE-18, GEN-3: even a known constructor type can
+                // carry a value parameter supplied by this trial.
                 QueryType::Resolved(ty) => Ok(Typed::of(
-                    ConstantValue::Type(Box::new(ty)),
+                    ConstantValue::Type(Box::new(
+                        scope.program.specialize_type(&ty, scope.arguments),
+                    )),
                     Some(Type::TypeValue),
                 )),
                 QueryType::InstanceDependent(bindings) => {
@@ -4648,19 +4652,10 @@ pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> boo
     }
 }
 
-/// Whether a constant is an unknown placeholder or holds one in a list or tuple.
+/// GEN-8, GEN-18b: a pending law can occur inside a type constant
+/// or any other composite offered for an omitted argument.
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::BoxRead(_, value) | ConstantValue::Boxed(_, value, _) => {
-            contains_unknown(value)
-        }
-        ConstantValue::Unknown => true,
-        ConstantValue::List(values)
-        | ConstantValue::Tuple(values)
-        | ConstantValue::Set(values, _)
-        | ConstantValue::Dict(values, _) => values.iter().any(contains_unknown),
-        _ => false,
-    }
+    contains_query(value, &|part| matches!(part, ConstantValue::Unknown))
 }
 
 /// Why the constant written at `used` of `owner`, which is not

@@ -261,7 +261,7 @@ impl<'a> Typer<'a> {
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
         let written_place = expected;
-        let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
+        let ordinary = (!self.in_composition() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         // ERR-12, ERR-15: try the type as written before its singleton bound.

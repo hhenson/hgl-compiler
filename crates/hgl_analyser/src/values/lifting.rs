@@ -1451,6 +1451,14 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         | (Type::Set(current), Type::Set(inferred))
         | (Type::Atomic(current), Type::Atomic(inferred))
         | (Type::Delta(current), Type::Delta(inferred)) => fill_type(current, *inferred),
+        // TYPE-11, GEN-2, FN-17: a temporal callback can supply part of
+        // the window's element type. Keep the bounds from the template.
+        (
+            Type::RollingWindow { value, .. },
+            Type::RollingWindow {
+                value: inferred, ..
+            },
+        ) => fill_type(value, *inferred),
         // TYPE-9: a payload that settles to a whole publication can
         // lose its provisional atomic wrapper.
         (current @ Type::Atomic(_), inferred) => {

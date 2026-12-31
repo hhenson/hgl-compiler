@@ -91,7 +91,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `checked_sum(add_counts, ...args)` | An unrestricted pack cannot prove that each entry matches the corresponding input of `add_counts`. The call rejects where declared | none | [GEN-7c][gen], [FN-19b][fn] |
 | `increment_entry` with two `each` alternatives | A generic body can pass a reflected member to an integer-only function when both alternatives restrict every member to `i64` | none | [GEN-7c][gen], [GEN-10][gen], [GEN-17][gen] |
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
-| `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack gives `combined` to `regrouped`, whose required law is checked at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
+| `law_flag(combined)` | The law default supplies `law` in `k == type(Flagged<law>(value: 1))` | none | [GEN-8][gen], [GEN-18b][gen], [TYPE-18][types] |
+| `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack and the direct call `regrouped<T>(combined<T>, a, b)` under `i64 == T` both check the law at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
+| `let y = mapped(x, describe<T>)` under `requires T == i64` | The selected operator returns `str`, so `y` has type `str` without an annotation | none | [GEN-2][gen], [GEN-7c][gen], [FN-17][fn] |
+| `let pairs = mapped_window(x, recent_pair)` under `requires T == i64` | For `x: T`, the operator supplies `str` in `rolling_window<tuple<T, str>, 3>`. The minimum defaults to 3 | none | [GEN-2][gen], [GEN-7c][gen], [FN-17][fn], [TYPE-11][types] |
 | `check_lots(one_more)`, `count: bool = is_count<Ps[lots_key]>(null)` | `true`. The operator default reads the type of the forwarded callback’s `lots` input, which is `i64` | none | [GEN-17][gen], [GEN-6g][gen] |
 | `passed_on(apply_to, one_more, 2)` | 3: a pack can hold a function and pass it on | none | [FN-8][fn], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |

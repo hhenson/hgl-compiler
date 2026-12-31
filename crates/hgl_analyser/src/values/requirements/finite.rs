@@ -271,7 +271,10 @@ impl Typer<'_> {
                 present.push(member);
                 continue;
             }
-            let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+            let written = |node: &SourceUse| {
+                let node = node.ungrouped();
+                self.env.written_of(node.owner, node.used)
+            };
             if relation.predicate() == Some(Predicate::Equal) {
                 let (Some(left), Some(right)) = (written(&left), written(&right)) else {
                     continue;

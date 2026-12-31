@@ -540,18 +540,24 @@ impl Typer<'_> {
         {
             return None;
         }
-        self.instance_value_with_keys(constant.view(), expected, bindings, keys)
-            .ok()
-            .filter(|value| {
-                !crate::constant::contains_unknown(value)
-                    && crate::constant::worked_out(value)
-                    && !value.names_one_of(own)
+        self.instance_value_with_keys(
+            crate::values::part_equalities::core_equality,
+            constant.view(),
+            expected,
+            bindings,
+            keys,
+        )
+        .ok()
+        .filter(|value| {
+            !crate::constant::contains_unknown(value)
+                && crate::constant::worked_out(value)
+                && !value.names_one_of(own)
+        })
+        .map(|value| {
+            Argument::Constant(Constant {
+                text: constant.text().trim().to_string(),
+                value,
             })
-            .map(|value| {
-                Argument::Constant(Constant {
-                    text: constant.text().trim().to_string(),
-                    value,
-                })
-            })
+        })
     }
 }

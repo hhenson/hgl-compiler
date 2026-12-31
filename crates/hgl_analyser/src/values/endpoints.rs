@@ -1121,6 +1121,9 @@ impl Typer<'_> {
         self.requirement_facts().iter().find_map(|facts| {
             let mut types = self.child_types(child, facts).into_iter();
             types.find(|ty| match ty {
+                // GEN-17, FN-19: the instance supplies the type of a
+                // pack entry recovered through a dependent child.
+                Type::PackMember { .. } => false,
                 Type::Parameter { at, .. } => {
                     !self.parameter_takes_all_valid(ty, *at, std::slice::from_ref(facts))
                 }
