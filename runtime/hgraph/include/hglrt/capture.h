@@ -55,14 +55,22 @@ hgraph::Port<Field> captured_field(const hgraph::Port<captured<S, E>>& boundary,
 /// and no failure."
 template <class S>
 hgraph::Port<S> captured_value(const hgraph::Port<captured<S>>& boundary) {
-    return detail::captured_field<S>(boundary, 0);
+    if constexpr (detail::plain_abstract<S>) {
+        return field_port<0>(boundary);
+    } else {
+        return detail::captured_field<S>(boundary, 0);
+    }
 }
 
 /// `seen.error` of the capture `boundary` (ERR-7): a connection of `error`,
 /// which ticks with each failure of an evaluation the boundary covers.
 template <class S>
 hgraph::Port<hgraph::TS<error>> captured_error(const hgraph::Port<captured<S>>& boundary) {
-    return detail::captured_field<hgraph::TS<error>>(boundary, 1);
+    if constexpr (detail::plain_abstract<S>) {
+        return field_port<1>(boundary);
+    } else {
+        return detail::captured_field<hgraph::TS<error>>(boundary, 1);
+    }
 }
 
 /// `seen.error` of a capture of a call with no result, whose boundary is the
@@ -107,7 +115,7 @@ struct CaptureTick {
     static void eval(hgraph::In<"previous", CaptureKey, hgraph::InputValidity::Unchecked> previous,
                      hgraph::In<"input", S, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<CaptureKey> out) {
-        if (fn_modified(input) || fn_modified(previous)) {
+        if (crossing_modified<S>(input) || fn_modified(previous)) {
             out.set(i64{1});
         }
     }
@@ -605,6 +613,109 @@ auto capture_with_restart(hgraph::Wiring& wiring, bool restart, const Args&... a
 template <class G, class... Args>
 auto capture(hgraph::Wiring& wiring, const Args&... args) {
     return capture_with_restart<G>(wiring, true, args...);
+}
+
+namespace detail {
+/// ERR-7: leave configurations and ordinary ports in their usual slots.
+template <class P>
+struct CaptureSlot {
+    using Type = P;
+    template <class A>
+    const A& send(hgraph::Wiring&, const A& value) const { return value; }
+    template <class A>
+    decltype(auto) receive(hgraph::Wiring&, A&& value) const { return std::forward<A>(value); }
+};
+
+template <plain_abstract S>
+struct CaptureSlot<hgraph::Port<S>> : Crossing<S> {
+    using Type = hgraph::Port<Delivery>;
+};
+
+/// TIME-9a.1, ERR-8.3: both hosts take the same typed slots. The schema
+/// of each is wiring data, scoped to this composition even for recursion.
+template <class G, class Signature = decltype(&G::compose)>
+struct GivenCapture;
+
+/// FN-16: an unchanged result slot still returns the original designation.
+/// A delivery slot is an internal sample, never a reference to that sample.
+template <class G, class R>
+struct CaptureRoutes : named<G> {};
+
+template <class G, class R>
+    requires (std::is_same_v<typename CaptureSlot<R>::Type, R> && requires { G::returns_designation; })
+struct CaptureRoutes<G, R> : named<G> {
+    static constexpr bool returns_designation = G::returns_designation;
+    static constexpr bool passes_designation(std::size_t index)
+        requires requires { G::passes_designation(index); }
+    {
+        return G::passes_designation(index);
+    }
+};
+
+template <class G, class R, class... P>
+struct GivenCapture<G, R (*)(hgraph::Wiring&, P...)> : CaptureRoutes<G, R> {
+    inline static thread_local GivenCapture* current = nullptr;
+    GivenCapture* outer = std::exchange(current, this);
+    std::tuple<CaptureSlot<P>...> inputs;
+    CaptureSlot<R> output;
+    ~GivenCapture() { current = outer; }
+
+    static constexpr bool capture_ignores(std::size_t index) {
+        if constexpr (requires { G::capture_ignores(index); }) {
+            return G::capture_ignores(index);
+        }
+        return false;
+    }
+
+    static constexpr bool capture_watches_value(std::size_t index) {
+        if constexpr (requires { G::capture_watches_value(index); }) {
+            return G::capture_watches_value(index);
+        }
+        return false;
+    }
+
+    static typename CaptureSlot<R>::Type compose(hgraph::Wiring& wiring, typename CaptureSlot<P>::Type... values) {
+        auto& frame = *current;
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            if constexpr (std::is_void_v<R>) {
+                G::compose(wiring, std::get<I>(frame.inputs).receive(wiring, values)...);
+            } else {
+                auto port = G::compose(wiring, std::get<I>(frame.inputs).receive(wiring, values)...);
+                return frame.output.send(wiring, port);
+            }
+        }(std::index_sequence_for<P...>{});
+    }
+
+    template <class... A>
+    auto wire(hgraph::Wiring& wiring, bool restart, const A&... args) {
+        // FN-16: a forwarded argument may designate another endpoint.
+        // Decoding its samples would make a saved reference follow the copy.
+        if constexpr (!std::is_same_v<typename CaptureSlot<R>::Type, R> && requires { G::returns_designation; }) {
+            if (CaptureBranches<G>::gives_reference(wiring, args...)) {
+                fail_uncoded("capture of a reference to a plain abstract struct is not written yet",
+                             std::source_location::current());
+            }
+        }
+        auto result = [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return capture_with_restart<GivenCapture>(wiring, restart, std::get<I>(inputs).send(wiring, args)...);
+        }(std::index_sequence_for<P...>{});
+        if constexpr (!std::is_same_v<typename CaptureSlot<R>::Type, R>) {
+            using Boundary = captured<typename R::schema>;
+            const auto value = output.receive(wiring, captured_value(result));
+            return hgraph::Port<Boundary>{wiring, structural_given(hgraph::schema_descriptor<Boundary>::ts_meta(),
+                                                                    {value.given(), captured_error(result).erased()})};
+        } else {
+            return result;
+        }
+    }
+};
+} // namespace detail
+
+/// ERR-7: the boundary of a graph that takes or gives a plain abstract struct.
+template <class G, class... A>
+auto given_capture(hgraph::Wiring& wiring, bool restart, const A&... args) {
+    detail::GivenCapture<G> frame;
+    return frame.wire(wiring, restart, args...);
 }
 
 } // namespace hglrt

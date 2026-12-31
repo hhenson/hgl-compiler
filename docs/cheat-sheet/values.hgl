@@ -1010,6 +1010,62 @@ fn both_radii(left: Round, right: Round) -> dict<str, f64> {
 }
 fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 
+fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
+fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
+
+# TIME-9a, CTRL-14: each result keeps its concrete fields.
+fn chosen_radius(side: bool, a: Round, b: Round) -> f64 {
+    let xs: list<Shape, 1> = [a]
+    let ys: list<Shape, 1> = [b]
+    let chosen = if side { xs } else { ys }
+    return radius(chosen[0])
+}
+fn radius_difference(side: bool, a: Round, b: Round) -> f64 {
+    var x: Shape = a
+    var y: Shape = b
+    if side {
+        x = b
+        y = a
+    }
+    return radius(x) - radius(y)
+}
+
+# RED-5, TIME-9a: all members and the seed are rounds.
+fn take_shape(total: Shape, item: Shape) -> Shape => item
+fn last_radius(a: Round, b: Round) -> f64 {
+    let row: list<Shape> = [a, b]
+    let seed: Shape = a
+    return radius(reduce(take_shape, row, seed))
+}
+
+# IDX-7, FN-11: a moving write extends a list of plain shapes.
+const fn sum_radii(row: list<Shape>) -> f64 => held_radius(row[0]) + held_radius(row[1])
+fn extended_radius(i: i64, a: Round, b: Round) -> f64 {
+    var row: list<Shape> = [a]
+    row[i] = b
+    return sum_radii(row)
+}
+
+# TIME-9a.1, IDX-7: either producer of the first position is a round.
+fn first_radius(side: bool, again: bool, i: i64, a: Round, b: Round) -> f64 {
+    let original: list<Shape> = [a]
+    var row = original
+    row[i] = b
+    let chosen = if side { row } else { original }
+    let final_row = if again { chosen } else { original }
+    return radius(final_row[0])
+}
+
+# FN-3, FN-11: a constant and a lifted whole argument.
+fn sample_radius(sample: ShapeSample) -> f64 => radius(sample.shape)
+fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)
+const fn measure(sample: ShapeSample) -> f64 => held_radius(sample.shape)
+fn lifted_radius(circle: Round) -> f64 => measure(ShapeSample(label: "a", shape: circle))
+
+# EXPR-34.9: a complete connection cast to its abstract parent.
+fn has_shape(shape: Shape?) -> bool => shape != null
+fn cast_parent(circle: Round) -> bool => has_shape(circle as Shape)
+
 test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
@@ -1019,6 +1075,16 @@ test the_struct_a_graph_is_given {
     assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
     assert eval both_radii(left: [circle], right: [Round(area: 3.0, radius: 1.0)]) == [{"left": 2.0, "right": 1.0}]
     assert eval fixed_radius(shape: circle) == [2.0]
+    assert eval checked_circle(circle: [circle]) == [2.0]
+    let dot = Round(area: 3.0, radius: 1.0)
+    assert eval chosen_radius(side: [true, false], a: [circle], b: [dot]) == [2.0, 1.0]
+    assert eval radius_difference(side: [true, false], a: [circle], b: [dot]) == [-1.0, 1.0]
+    assert eval first_radius(side: [true], again: [true, false, true], i: [0], a: [circle], b: [dot]) == [1.0, 2.0, 1.0]
+    assert eval extended_radius(i: [1], a: [circle], b: [dot]) == [3.0]
+    assert eval last_radius(a: [circle], b: [dot]) == [1.0]
+    assert eval fixed_sample(sample: ShapeSample(label: "a", shape: circle)) == [2.0]
+    assert eval lifted_radius(circle: [circle]) == [2.0]
+    assert eval cast_parent(circle: [circle]) == [true]
 }
 
 const BID: str = "bid"

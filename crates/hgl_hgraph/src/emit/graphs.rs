@@ -1010,8 +1010,12 @@ impl<'a> Printer<'a> {
             Step::Block(block) => Self::block(emitter, scope, block, demand)?,
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
             Step::Reduction(fold)
-                if emitter.keeps_given(&fold.member)
-                    || emitter.keeps_given(fold.gives.ty(&scope.body.locals)) =>
+                if [&fold.member, fold.gives.ty(&scope.body.locals)]
+                    .iter()
+                    .any(|ty| {
+                        emitter.keeps_given(ty)
+                            && (!emitter.plain_abstract(ty) || fold.gaps_as_null)
+                    }) =>
             {
                 Ports::single(emitter.missing_reason(fold.at, &reasons::PLAIN_ABSTRACT))
             }
@@ -1259,18 +1263,6 @@ impl<'a> Printer<'a> {
             },
             Wired::Lifted { lifted, .. } => {
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
-            }
-            // TIME-9a.1: what crosses an error boundary keeps its struct, which
-            // the boundary's nodes do not carry yet.
-            Wired::Capture { capture, .. }
-                if capture
-                    .inputs
-                    .iter()
-                    .any(|input| emitter.keeps_given(&input.ty))
-                    || (capture.child.gives.iter())
-                        .any(|output| emitter.keeps_given(output.ty(&scope.body.locals))) =>
-            {
-                Some(emitter.missing_reason(at, &reasons::PLAIN_ABSTRACT))
             }
             Wired::Capture { capture, .. } => {
                 let port = emitter.capture_step(scope, self, at, capture, wire.sequenced)?;
