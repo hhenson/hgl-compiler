@@ -3,8 +3,8 @@
 //! A const parameter can also be read at run time. Only a check that
 //! needs its value during analysis adds its slot to the instance inputs.
 
-use crate::instance::InstanceDefaults;
 use crate::instance::InstanceReads;
+use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::known_constants::KnownBindings;
 use crate::layout_queries::LayoutChecks;
 use crate::program_tables::{
@@ -13,6 +13,7 @@ use crate::program_tables::{
 };
 use crate::store_keys::StoreKeys;
 use crate::values::CallPackInputs;
+use crate::values::OperatorDefaultReads;
 use crate::values::SelectingTerms;
 use easy_ext::ext;
 use std::cell::RefCell;
@@ -267,22 +268,35 @@ impl Program {
                         return Err(Unread);
                     }
                     reader.read_input(&given.value, INPUT_DEPTH, &[])?
-                } else if let Some(default) = self.inherited_default(
-                    callee,
-                    slot,
-                    &crate::types::Parameter {
+                } else if let Some((taken, default)) = {
+                    let taken = crate::types::Parameter {
                         ty: self.checked_layout_type(&parameter.ty, &generics),
                         ..parameter.clone()
-                    },
-                ) {
+                    };
+                    self.inherited_default(callee, slot, &taken)
+                        .map(|default| (taken, default))
+                } {
+                    let mut in_tests = None;
                     if let Callee::Candidate {
                         operator,
                         operator_generics,
+                        operator_type_packs,
                         ..
                     } = callee
                         && let Some(Detail::Callable(public)) =
                             self.modules[operator.0].details.get(operator.1)
                     {
+                        let packs = self.operator_default_packs(
+                            *operator,
+                            operator_generics,
+                            operator_type_packs,
+                        );
+                        let given = DefaultInputs {
+                            generics: operator_generics,
+                            type_packs: &packs,
+                            test_candidates: callee.test_candidates(),
+                        };
+                        in_tests = self.default_in_tests(default, *operator, given, &taken)?;
                         generics = public
                             .generics
                             .iter()
@@ -290,7 +304,8 @@ impl Program {
                             .map(|(parameter, value)| (parameter.at, value))
                             .collect();
                     }
-                    reader.read_input(&default.value, INPUT_DEPTH, &generics)?
+                    let value = in_tests.as_ref().unwrap_or(&default.value);
+                    reader.read_input(value, INPUT_DEPTH, &generics)?
                 } else if let Some(default) = owner
                     .defaults
                     .get(declaration)
@@ -298,7 +313,20 @@ impl Program {
                     .and_then(Option::as_ref)
                 {
                     let selected;
-                    let value = if demand != Demand::StoreKey
+                    let given = DefaultInputs {
+                        generics: callee.generics(),
+                        type_packs: callee.type_packs(),
+                        test_candidates: callee.test_candidates(),
+                    };
+                    let taken = crate::Parameter {
+                        ty: self.checked_layout_type(&parameter.ty, &generics),
+                        ..parameter.clone()
+                    };
+                    let in_tests =
+                        self.default_in_tests(default, (module, declaration), given, &taken)?;
+                    let value = if let Some(value) = &in_tests {
+                        value
+                    } else if demand != Demand::StoreKey
                         && !callee.type_packs().is_empty()
                         && default.needs_pack_specialization()
                     {
@@ -367,6 +395,28 @@ impl Program {
         known
     }
 
+    /// TST-1: `default`, which `owner` writes, as a call in a test's view
+    /// takes it for `parameter`. `None` where it is the same in every view.
+    pub(crate) fn default_in_tests(
+        &self,
+        default: &crate::hir::DefaultExpr,
+        owner: (usize, usize),
+        given: DefaultInputs<'_>,
+        parameter: &crate::Parameter,
+    ) -> Result<Option<Expr>, ConstInputFault> {
+        if given.tests_view(default).is_none() {
+            return Ok(None);
+        }
+        let mut reports = Diagnostics::new();
+        let read =
+            self.specialize_parameter_default(default, owner, given, parameter, &mut reports);
+        // The omitted-default check reports failures at the call.
+        if reports.has_errors() {
+            return Err(ConstInputFault::Unread);
+        }
+        Ok(Some(read.value))
+    }
+
     /// UNIT-8, CTRL-16, FMT-3: the declaration holds a deferred guard.
     /// Select its arm with this call's keys before the bounded input read.
     pub(crate) fn pack_format_default(
@@ -387,8 +437,11 @@ impl Program {
         let selected = self.specialize_parameter_default(
             default,
             callee.declaration().ok_or(Unread)?,
-            callee.generics(),
-            packs,
+            DefaultInputs {
+                generics: callee.generics(),
+                type_packs: packs,
+                test_candidates: callee.test_candidates(),
+            },
             &crate::Parameter {
                 ty: self.checked_layout_type(&parameter.ty, generics),
                 ..parameter.clone()
