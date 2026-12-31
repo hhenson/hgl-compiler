@@ -46,8 +46,10 @@ mod stated_types;
 mod type_pass;
 mod type_tests;
 mod unmatched;
+use super::equal_types::combinations;
 use crate::body::OwnerId;
 use crate::body::Use;
+pub(super) use crate::substitution::strip_null_where_resolved;
 use applied::{
     applied_packs, arguments_by_slot, open_parameters, packed_struct, struct_applications,
 };
@@ -71,9 +73,7 @@ use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use part_reads::{HasPart, PartUse};
-pub(super) use solving::{
-    PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
-};
+pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
     matching_requirement,
@@ -85,7 +85,7 @@ pub(crate) use unmatched::warn_unmatched;
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
-use finite::{FiniteDomains, combinations};
+use finite::FiniteDomains;
 pub(in crate::values) use instances::unmet_reported;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,

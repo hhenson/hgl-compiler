@@ -49,13 +49,6 @@ pub(in crate::values) fn strip_null(ty: Type) -> Option<Type> {
     without_strip_null(ty, false)
 }
 
-/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
-/// other left as it is written. A requirement as stated and a query of
-/// it are both read so before they are compared (GEN-7).
-pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
-    without_strip_null(ty.clone(), true).unwrap_or(ty)
-}
-
 /// `argument` with each `strip_null(T)` of a resolved T read (GEN-3d).
 pub(super) fn resolved_argument(argument: Argument) -> Argument {
     match argument {

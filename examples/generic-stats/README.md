@@ -64,6 +64,9 @@ function compares two values of any struct field by field.
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
+- `start_shared_batch` puts readings of two feeds in one list. Its two
+  equalities, `Batch == list<Backup> && Batch == list<Primary>`, make the
+  feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`

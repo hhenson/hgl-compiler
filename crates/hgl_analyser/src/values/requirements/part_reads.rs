@@ -115,13 +115,13 @@ impl<'a> Typer<'a> {
             return HasPart::No;
         };
         let left = self.finite_part_types(part.of);
-        let mut said = self.types_say(left, judge);
+        let mut said = self.types_say(left, part, judge);
         if !matches!(said, Said::Has | Said::ReadOnly) {
-            // Where the types left are known, one that a single condition lists
-            // may be ruled out by another.
+            // One that a single condition lists may be ruled out by another: it
+            // is, where the types left are known and none of them is read-only.
             let settled = said != Said::Nothing;
             let mut listed = |typer: &mut Self, ty: &Type| match judge(typer, ty) {
-                HasPart::ReadOnly if settled => HasPart::No,
+                HasPart::ReadOnly if settled || !typer.leaves_type(part.of, ty) => HasPart::No,
                 has => has,
             };
             said = said.both_say(self.term_says(&condition, part.of, part, &mut listed));
@@ -195,9 +195,16 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-3b.5: whether every one of `types` has the part. An empty list, or
-    /// a type of which nothing is known, supplies no evidence.
-    fn types_say(&mut self, types: Vec<Type>, judge: &mut Judge<'_, 'a>) -> Said {
-        if types.is_empty() || types.iter().any(bare_parameter) {
+    /// a type of which nothing is known, supplies no evidence. Beside such a
+    /// type, one that is only read still decides an assignment (GEN-20b).
+    fn types_say(
+        &mut self,
+        types: Vec<Type>,
+        part: &PartUse<'_>,
+        judge: &mut Judge<'_, 'a>,
+    ) -> Said {
+        let open = types.is_empty() || types.iter().any(bare_parameter);
+        if open && !part.assigned {
             return Said::Nothing;
         }
         let mut said = Said::Has;
@@ -209,7 +216,17 @@ impl<'a> Typer<'a> {
                 HasPart::No => said = Said::Lacks,
             }
         }
-        said
+        if open { Said::Nothing } else { said }
+    }
+
+    /// GEN-3b.5: whether the whole `requires` leaves `ty` for the type `of`, as
+    /// the `bytes` of `T in {bytes, U} && T != bytes` is not left. Nothing is
+    /// ruled out for a member of a pack here.
+    fn leaves_type(&self, of: &Type, ty: &Type) -> bool {
+        match of {
+            Type::Parameter { at, .. } => self.admits_trial(&[(*at, Argument::Type(ty.clone()))]),
+            _ => true,
+        }
     }
 
     /// GEN-3b: the types that the whole `requires` leaves for `of`, without
@@ -325,7 +342,7 @@ impl<'a> Typer<'a> {
             }
             _ => None,
         };
-        self.types_say(types.unwrap_or_default(), judge)
+        self.types_say(types.unwrap_or_default(), part, judge)
     }
 
     /// GEN-10: an `each` over the types or the keys of the pack that the type

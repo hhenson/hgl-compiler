@@ -263,6 +263,12 @@ fn an_assigned_part_asks_for_the_setter() {
             "const fn {name}<T>(value: T) -> i64{bound} {{ var kept = value\n    {change}\n    return 1 }}\n"
         )
     };
+    // The other types that `T` may be are open, or come from `U`.
+    let open = |name: &str, bound: &str| {
+        format!(
+            "const fn {name}<T, U, V>(value: T, like: U, other: V) -> i64 requires {bound} && getitem_(T, i64) -> i64 {{ var kept = value\n    kept[0] += 1\n    return 1 }}\n"
+        )
+    };
     let bodies = [
         body(
             "read_only",
@@ -343,7 +349,11 @@ fn an_assigned_part_asks_for_the_setter() {
             " requires T in {list<i64>, bytes} && T != bytes && getitem_(T, i64) -> i64",
             "kept[0] += 1",
         ),
-        "const fn wrapped<T, U>(value: T, like: U) -> i64 requires T == U? && U == bytes && getitem_(T, i64) -> i64 { var kept = value\n    kept[0] += 1\n    return 1 }\n".to_string(),
+        open("wrapped", "T == U? && U == bytes"),
+        open("beside_open", "T in {bytes, U}"),
+        open("either_open", "(T == bytes || T == U)"),
+        open("open_ruled_out", "T in {list<i64>, bytes, U} && T != bytes"),
+        open("through_another", "T in {U, V} && U == bytes"),
     ]
     .concat();
     let declared = format!(
@@ -381,6 +391,9 @@ fn an_assigned_part_asks_for_the_setter() {
             "m.hgl:65:10 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:68:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:74:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:77:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:80:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:86:5 operator/operator.no_candidate GEN-7, GEN-20",
         ],
         "{report}"
     );
