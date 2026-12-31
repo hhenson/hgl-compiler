@@ -1,5 +1,5 @@
 module demo.shared_calls
-# eval-run: compiler, 41 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
+# eval-run: compiler, 45 tests: exercise hgraph wiring paths and binding order across generated wrappers (FN-3, TIME-10)
 
 fn pick(second: bool, a: i64, b: i64) -> ref i64 {
     when modified(second) {
@@ -433,4 +433,100 @@ test abstract_part_distinct {
         x: [Disc(name: "x", size: 7), _, Disc(name: "x", size: 8)],
         y: [Disc(name: "y", size: 7), _, Disc(name: "y", size: 9)],
     ) == [7, 7, 9]
+}
+
+# IDX-7, TIME-9a.1, FN-3. What says which write a live read takes is shared too.
+fn written_figures(open: bool, second: bool, original: list<Figure>, z: Disc, at: i64, i: i64, j: i64) -> i64 {
+    var row = original
+    row[at] = z
+    return grown_figures(open, second, row, row, i, j)
+}
+fn written_first(open: bool, second: bool, z: Disc, at: i64, i: i64) -> i64 =>
+    written_figures(open, second, [], z, at, i, i)
+fn written_over(open: bool, second: bool, x: Disc, y: Disc, z: Disc, at: i64, i: i64, j: i64) -> i64 =>
+    written_figures(open, second, [x, y], z, at, i, j)
+fn written_book(open: bool, second: bool, x: Disc, y: Disc, z: Disc, at: i64, i: i64, j: i64) -> i64 {
+    var book: dict<i64, Figure> = {0: x, 1: y}
+    book[at] = z
+    return keyed_figures(open, second, book, book, i, j)
+}
+fn written_over_same(open: bool, second: bool, x: Disc, y: Disc, z: Disc, at: i64, i: i64) -> i64 =>
+    written_over(open, second, x, y, z, at, i, i)
+fn written_book_same(open: bool, second: bool, x: Disc, y: Disc, z: Disc, at: i64, i: i64) -> i64 =>
+    written_book(open, second, x, y, z, at, i, i)
+test written_part_alias {
+    assert eval written_first(
+        open: [true], second: [false, true, _], at: [0], i: [0],
+        z: [Disc(name: "z", size: 7), _, Disc(name: "z", size: 8)],
+    ) == [7, _, 8]
+    assert eval written_over_same(
+        open: [true], second: [false, true, _], at: [0], i: [0],
+        z: [Disc(name: "z", size: 7), _, Disc(name: "z", size: 8)],
+        x: [Disc(name: "x", size: 7)], y: [Disc(name: "y", size: 7), _, Disc(name: "y", size: 9)],
+    ) == [7, _, 8]
+    assert eval written_book_same(
+        open: [true], second: [false, true, _], at: [0], i: [0],
+        z: [Disc(name: "z", size: 7), _, Disc(name: "z", size: 8)],
+        x: [Disc(name: "x", size: 7)], y: [Disc(name: "y", size: 7), _, Disc(name: "y", size: 9)],
+    ) == [7, _, 8]
+}
+test written_part_distinct {
+    assert eval written_over(
+        open: [true], second: [false, true, _], at: [0], i: [0], j: [1],
+        z: [Disc(name: "z", size: 7), _, Disc(name: "z", size: 8)],
+        x: [Disc(name: "x", size: 7)], y: [Disc(name: "y", size: 7), _, Disc(name: "y", size: 9)],
+    ) == [7, 7, 9]
+    assert eval written_book(
+        open: [true], second: [false, true, _], at: [0], i: [0], j: [1],
+        z: [Disc(name: "z", size: 7), _, Disc(name: "z", size: 8)],
+        x: [Disc(name: "x", size: 7)], y: [Disc(name: "y", size: 7), _, Disc(name: "y", size: 9)],
+    ) == [7, 7, 9]
+}
+
+# SET-1, FN-3. A dictionary in the element also wakes its reader as its keys
+# change. What wakes it is shared by the dictionaries it watches.
+struct Crate {
+    figure: Figure
+    items: dict<i64, i64>
+    rows: dict<i64, dict<i64, i64>>
+}
+fn count_items(items: dict<i64, i64>) -> i64 { when modified(items) { return len(items) } }
+fn count_rows(rows: dict<i64, dict<i64, i64>>) -> i64 { when modified(rows) { return len(rows) } }
+fn crate_items(open: bool, second: bool, a: list<Crate, 2>, b: list<Crate, 2>, i: i64, j: i64) -> i64 {
+    if open { tick(pick(second, mark(count_items(a[i].items)), mark(count_items(b[j].items)))) }
+}
+fn crate_rows(open: bool, second: bool, a: list<Crate, 2>, b: list<Crate, 2>, i: i64, j: i64) -> i64 {
+    if open { tick(pick(second, mark(count_rows(a[i].rows)), mark(count_rows(b[j].rows)))) }
+}
+fn crated_items(open: bool, second: bool, x: Disc, p: dict<i64, i64>, q: dict<i64, i64>,
+                r: dict<i64, dict<i64, i64>>, i: i64, j: i64, const same_index: bool) -> i64 {
+    let crates: list<Crate, 2> = [Crate(figure: x, items: p, rows: r), Crate(figure: x, items: q, rows: r)]
+    return crate_items(open, second, crates, crates, i, if same_index { i } else { j })
+}
+fn crated_rows(open: bool, second: bool, x: Disc, p: dict<i64, dict<i64, i64>>, q: dict<i64, dict<i64, i64>>,
+               r: dict<i64, i64>, i: i64, j: i64, const same_index: bool) -> i64 {
+    let crates: list<Crate, 2> = [Crate(figure: x, items: r, rows: p), Crate(figure: x, items: r, rows: q)]
+    return crate_rows(open, second, crates, crates, i, if same_index { i } else { j })
+}
+test keyed_part_alias {
+    assert eval crated_items(
+        open: [true], second: [false, true, _], x: [Disc(name: "x", size: 7)], i: [0], j: [1], same_index: true,
+        p: [{1: 0}, _, {1: 0, 2: 0}], q: [{1: 0}, _, {1: 0, 2: 0, 3: 0}], r: [{1: {1: 0}}],
+    ) == [1, _, 2]
+    assert eval crated_rows(
+        open: [true], second: [false, true, _], x: [Disc(name: "x", size: 7)], i: [0], j: [1], same_index: true,
+        p: [{1: {1: 0}}, _, {1: {1: 0}, 2: {1: 0}}],
+        q: [{1: {1: 0}}, _, {1: {1: 0}, 2: {1: 0}, 3: {1: 0}}], r: [{1: 0}],
+    ) == [1, _, 2]
+}
+test keyed_part_distinct {
+    assert eval crated_items(
+        open: [true], second: [false, true, _], x: [Disc(name: "x", size: 7)], i: [0], j: [1], same_index: false,
+        p: [{1: 0}, _, {1: 0, 2: 0}], q: [{1: 0}, _, {1: 0, 2: 0, 3: 0}], r: [{1: {1: 0}}],
+    ) == [1, 1, 3]
+    assert eval crated_rows(
+        open: [true], second: [false, true, _], x: [Disc(name: "x", size: 7)], i: [0], j: [1], same_index: false,
+        p: [{1: {1: 0}}, _, {1: {1: 0}, 2: {1: 0}}],
+        q: [{1: {1: 0}}, _, {1: {1: 0}, 2: {1: 0}, 3: {1: 0}}], r: [{1: 0}],
+    ) == [1, 1, 3]
 }

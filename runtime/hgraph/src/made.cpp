@@ -253,8 +253,9 @@ hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const GivenChoice& con
                            ? *condition.keys
                            : condition.selector;
     // FN-3: a child given one connection twice has a boundary for each, which
-    // hgraph would take for two sources.
-    const auto selected = Calls::reuse<ChosenLeaf>(
+    // hgraph would take for two sources. hgraph itself wires a new node, as it
+    // finds the type of `Field` from the inputs.
+    const auto selected = Calls::lookup<ChosenLeaf>(
         [&] {
             return hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition.selector},
                                             hgraph::Port<void>{wiring, inputs}, hgraph::Port<void>{wiring, wake},

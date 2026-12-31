@@ -186,7 +186,11 @@ ports. Each map gives repeated splits of the same source one member number.
 A nested map assigns its own number because it can select a different key
 of that source (MAP-2, MAP-7).
 List designation counters, nullable comparisons and reference adapters
-use that same lookup. An ordered reduction carries its capture origins through
+use that same lookup. So do the nodes that say which write a live read takes
+and the key ticks of a dictionary (IDX-7, SET-1). `Calls::lookup` takes what
+wires the node, for one whose schemas hgraph finds from its inputs and for the
+map that gives the key ticks inside a dictionary's values. The child of that
+map has a table of its own. An ordered reduction carries its capture origins through
 both the step and the branch for a present member (RED-5, FN-14).
 The lookup table ends when composition returns.
 The target's own names in this code all end with `_` (`wiring_`,

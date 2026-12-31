@@ -226,7 +226,9 @@ hgraph: partial
 - Reads of one list at one live index, of one dictionary at one key, and of one part of
   an entry of an atomic dictionary share the node that selects it, also in a child graph
   that is given the collection twice (FN-3, #4372, #4582). So do the fields of the struct
-  given for an abstract element (TIME-9a.1). Tested in `demo.shared_calls`.
+  given for an abstract element (TIME-9a.1), also after a write at a live index or key
+  (IDX-7), and the key changes that wake a dictionary among them (SET-1). Tested in
+  `demo.shared_calls`.
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
 - Writes a position of an atomic tuple, and an element of an atomic list, as a node
