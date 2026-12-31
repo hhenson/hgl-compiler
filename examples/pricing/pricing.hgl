@@ -287,7 +287,12 @@ export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
     return map(notional, marks)
 }
 
+# ERR-7, TIME-9a: the captured graph still sees the size of the trade.
+fn checked_value(mark: Mark) -> f64 => capture(notional, mark).value
+fn checked_trade(trade: Trade) -> f64 => checked_value(trade)
+
 test each_venue_values_its_own_trade {
+    assert eval checked_trade(trade: [Trade(price: 100.0, size: 50), delta<Trade>(size: 20)]) == [5000.0, 2000.0]
     assert eval traded_value(new_york: [Trade(price: 100.0, size: 50)], london: [Trade(price: 99.0, size: 10)]) ==
         [{"XNYS": 5000.0, "XLON": 990.0}]
 }

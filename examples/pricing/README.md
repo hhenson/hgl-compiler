@@ -471,6 +471,10 @@ export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
 }
 ```
 
+`checked_trade` calls `notional` through `capture`. A change to size alone
+updates the value from 5000 to 2000 even though only `Trade` declares size
+([TIME-9a][temporal]).
+
 A desk prices many instruments with one skew. `map` runs `shifted` once for
 each entry of `mids`, with that entry's mid and the skew they all share
 ([MAP-2][mapping]). A new mid reprices its own instrument, a new skew reprices

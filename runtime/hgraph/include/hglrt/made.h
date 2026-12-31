@@ -199,6 +199,10 @@ inline std::unordered_map<std::type_index, StructConstant>& struct_constants() {
 
 } // namespace detail
 
+/// FN-3, TIME-9a.1: split an ordinary composite at its abstract children.
+template <class S, class V>
+hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value);
+
 /// Has `given_constant` wire the struct of the schema `Leaf` (TIME-9a.1). The
 /// compiler calls it as the program starts, in each unit that makes one.
 template <class Leaf>
@@ -207,7 +211,7 @@ bool register_constant() {
     detail::struct_constants().try_emplace(
         std::type_index{typeid(T)}, +[](hgraph::Wiring& wiring, const void* held) {
             detail::register_given<Leaf>();
-            return GivenSource{own_source(constant<T, Leaf>(wiring, *static_cast<const T*>(held)))};
+            return GivenSource{own_source(composite_constant<Leaf>(wiring, *static_cast<const T*>(held)))};
         });
     return true;
 }
@@ -236,7 +240,7 @@ struct NullableStruct {
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
                      hgraph::Scalar<"hgl.caller", Caller> caller, hgraph::Out<Form> out) {
         if (detail::admits_whole(fields)) {
-            hglrt::publish(out, std::optional<detail::struct_of_schema_t<S>>{detail::value_of(fields)});
+            hglrt::publish(out, std::optional<schema_value_t<S>>{detail::value_of(fields)});
         } else if (fn_valid(fields)) {
             fail_uncoded("a cast connection of a struct that is valid and not all valid is not written yet",
                          caller.value().where);
@@ -254,7 +258,13 @@ hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
     // Condition 3: a type that is no struct is never present.
     if constexpr (!std::is_void_v<detail::struct_of_schema_t<R>>) {
         if (cast.present()) {
-            return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+            if constexpr (detail::plain_abstract<R>) {
+                using Whole = hgraph::TS<detail::struct_of_schema_t<R>>;
+                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(
+                    wiring, whole_port(wiring, cast.value(), where), Caller{where});
+            } else {
+                return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+            }
         }
     }
     // TYPE-14: the type of the null is that of `Form`, as S can be nullable.
@@ -321,6 +331,127 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
         made.set_parts(std::move(given), &detail::PartPresent<hgraph::TSL<C>, hgraph::TS<i64>>::wire);
     }
     return made;
+}
+
+template <class S, class V>
+hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
+    if constexpr (!detail::holds_abstract<S>) {
+        return constant<schema_value_t<S>, S>(wiring, value);
+    } else if constexpr (detail::plain_abstract<S>) {
+        return given_constant<S>(wiring, value);
+    } else if constexpr (detail::bundle<S>) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            const auto field = [&]<std::size_t J>() {
+                using C = typename detail::field_of<J, S>::schema;
+                const auto& part = detail::held_part<J>(value);
+                if constexpr (detail::may_be_left_out<V, J>()) {
+                    if (!part) {
+                        return never<C>(wiring);
+                    }
+                    return composite_constant<C>(wiring, *part);
+                } else {
+                    return composite_constant<C>(wiring, part);
+                }
+            };
+            return made<S>(wiring, field.template operator()<I>()...);
+        }(std::make_index_sequence<detail::field_count<S>>{});
+    } else if constexpr (detail::list_schema<S>::value) {
+        using C = typename detail::list_schema<S>::element;
+        std::vector<GivenSource> parts;
+        for (const auto& part : value) {
+            parts.push_back(composite_constant<C>(wiring, part).given());
+        }
+        if constexpr (detail::list_schema<S>::growing) {
+            return made_list<C>(wiring, std::move(parts));
+        } else {
+            return detail::structural<S>(wiring, std::move(parts));
+        }
+    } else {
+        using C = typename detail::dict_schema<S>::entry;
+        auto result = constant<schema_value_t<S>, S>(wiring, value);
+        detail::GivenParts parts;
+        for (const auto& [key, entry] : value) {
+            parts.emplace_back(hgraph::Value{key}, composite_constant<C>(wiring, entry).given());
+        }
+        result.set_parts(std::move(parts), &detail::PartPresent<S, hgraph::TS<typename V::key_type>>::wire);
+        return result;
+    }
+}
+
+namespace detail {
+/// FN-11: read the children of a lifted argument after each abstract
+/// child has been wired as its concrete value. The tuple is internal to
+/// this node and never changes the declared shape seen by a user node.
+template <class S, class Parts>
+struct CompositeValue {
+    static constexpr auto name = "hgl.whole_parts";
+    using Value = schema_value_t<S>;
+
+    static void eval(hgraph::In<"parts", Parts, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::Out<hgraph::TS<Value>> out) {
+        if (admits_whole(parts)) {
+            if constexpr (bundle<S> && !tuple_schema<S>) {
+                Value held{};
+                [&]<std::size_t... I>(std::index_sequence<I...>) {
+                    ((held_part<I>(held) = value_of(child<I>(parts))), ...);
+                }(std::make_index_sequence<field_count<S>>{});
+                hglrt::publish(out, held);
+            } else {
+                hglrt::publish(out, value_of(parts));
+            }
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class S>
+using WholeChild = std::conditional_t<holds_abstract<S>, hgraph::TS<schema_value_t<S>>, S>;
+} // namespace detail
+
+/// TIME-9a.2: a lifted value function needs each concrete field, including
+/// fields invisible to a reader of the declared structure.
+template <class S>
+hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                 std::source_location where) {
+    if constexpr (!detail::holds_abstract<S>) {
+        return port;
+    } else if constexpr (detail::plain_abstract<S>) {
+        return whole_port(wiring, port, where);
+    } else {
+        if (port.stands_for_none()) {
+            return never<detail::WholeChild<S>>(wiring);
+        }
+        if (!detail::is_whole(port.given())) {
+            fail(codes::struct_unknown, "a connection has no whole value to give", where);
+        }
+        if constexpr (detail::bundle<S>) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                using Parts = hgraph::UnNamedTSB<hgraph::Field<detail::position_name<I>,
+                    detail::WholeChild<typename detail::field_of<I, S>::schema>>...>;
+                auto parts = made<Parts>(wiring, composite_port(wiring, field_port<I>(port), where)...);
+                return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
+            }(std::make_index_sequence<detail::field_count<S>>{});
+        } else if constexpr (detail::list_schema<S>::value) {
+            using List = detail::list_schema<S>;
+            using C = detail::WholeChild<typename List::element>;
+            std::vector<hgraph::WiringPortRef> children;
+            const auto count = List::growing && port.parts() ? port.parts()->size() : List::size;
+            for (std::size_t i = 0; i < count; ++i) {
+                children.push_back(composite_port(wiring, element_port(port, static_cast<i64>(i)), where).erased());
+            }
+            if constexpr (List::growing) {
+                auto parts = made_list<C>(wiring, std::move(children));
+                return hgraph::wire<detail::CompositeValue<S, hgraph::TSL<C>>>(wiring, parts);
+            } else {
+                using Parts = hgraph::TSL<C, List::size>;
+                auto parts = detail::structural<Parts>(wiring, std::move(children));
+                return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
+            }
+        } else {
+            fail_uncoded("a whole dictionary with abstract entries is not written yet", where);
+        }
+    }
 }
 
 /// MAP-2, SET-1: a dictionary within a position can gain a key without a

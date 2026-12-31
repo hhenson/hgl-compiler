@@ -30,6 +30,7 @@
 
 #include <exception>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -56,7 +57,12 @@ hgraph::Port<hgraph::REF<S>> selection_reference(const hgraph::Port<S>& source) 
 template <std::size_t I, class S>
 auto selection_field(const hgraph::Port<S>& bundle) {
     const auto field = field_port<I>(bundle);
-    return selection_reference(field).template as<typename decltype(field)::schema>();
+    if constexpr (detail::holds_abstract<S>) {
+        // CTRL-14: GivenBranches already sampled the concrete output.
+        return field;
+    } else {
+        return selection_reference(field).template as<typename decltype(field)::schema>();
+    }
 }
 
 // ---- A branch that never ticks (CTRL-3, CTRL-13) --------------------------
@@ -148,12 +154,111 @@ struct StructureGuard {
 };
 
 namespace detail {
+/// ERR-7, ERR-8.3, RED-2: a reused child cannot capture a port of
+/// its first host. Send a snapshot on each publication, with the changed
+/// fields marked so that subsequent deliveries preserve sibling silence.
+/// A fresh host samples every valid field. No endpoint escapes its graph.
+struct FieldSample {
+    virtual ~FieldSample() = default;
+};
+using Delivery = hgraph::TS<configured<std::shared_ptr<const FieldSample>>>;
+
+template <class S>
+struct SampleOf final : FieldSample {
+    using Writer = std::function<void(const hgraph::Out<S>&, bool)>;
+    Writer write;
+};
+
+template <class S, class E>
+auto sample_fields(const E& input) {
+    if constexpr (bundle<S>) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            auto fields = std::tuple{sample_fields<typename field_of<I, S>::schema>(child<I>(input))...};
+            return [fields = std::move(fields)](const auto& output, bool first) {
+                (std::get<I>(fields)(child<I>(output), first), ...);
+            };
+        }(std::make_index_sequence<field_count<S>>{});
+    } else {
+        const auto value = whole<S>::read(input);
+        return [value, changed = fn_modified(input)](const auto& output, bool first) {
+            if (value && (first || changed || !fn_valid(output))) {
+                publisher<S>::whole(output, *value, std::source_location::current());
+            } else if (!value && fn_valid(output)) {
+                invalidated(output);
+            }
+        };
+    }
+}
+
+template <class S>
+struct SendFields {
+    static constexpr auto name = "hgl.send_fields";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<Delivery> out) {
+        if (fn_valid(fields)) {
+            auto sample = std::make_shared<SampleOf<S>>();
+            sample->write = [write = sample_fields<S>(fields), fresh = !out.valid()](const auto& output, bool first) {
+                write(output, first || fresh);
+            };
+            out.set(configured<std::shared_ptr<const FieldSample>>{std::move(sample)});
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class S>
+struct ReceiveFields {
+    static constexpr auto name = "hgl.receive_fields";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"sample", Delivery, hgraph::InputValidity::Unchecked> sample, hgraph::Out<S> out) {
+        if (sample.valid()) {
+            const auto held = endpoint_read<Delivery>::delta(sample);
+            dynamic_cast<const SampleOf<S>&>(*held).write(out, !fn_valid(out));
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+template <class S>
+hgraph::WiringPortRef send_fields(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    return hgraph::wire<SendFields<S>>(wiring, hgraph::Port<S>{wiring, port}).erased();
+}
+
+template <class S>
+hgraph::WiringPortRef receive_fields(hgraph::Wiring& wiring, const hgraph::WiringPortRef& port) {
+    return hgraph::wire<ReceiveFields<S>>(wiring, hgraph::Port<Delivery>{wiring, port}).erased();
+}
+
+/// TIME-9a.1: the schema travels at composition time. Only the samples
+/// cross as temporal inputs. A declared abstract source stays abstract.
+template <class S>
+struct Crossing {
+    const SchemaMeta* own = hgraph::schema_descriptor<S>::ts_meta();
+    GivenFactsRef facts;
+
+    hgraph::Port<Delivery> send(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+        own = port.own().schema;
+        facts = port.facts();
+        auto encode = own == hgraph::schema_descriptor<S>::ts_meta() ? send_fields<S> : struct_wiring(own).send;
+        return {wiring, encode(wiring, port.own())};
+    }
+
+    hgraph::Port<S> receive(hgraph::Wiring& wiring, const hgraph::Port<Delivery>& port) const {
+        auto decode = own == hgraph::schema_descriptor<S>::ts_meta() ? receive_fields<S> : struct_wiring(own).receive;
+        return {wiring, GivenSource{decode(wiring, port.erased()), facts}};
+    }
+};
+
 template <class S>
 void register_given() {
     static const bool once = [] {
         register_struct_wiring(
             hgraph::schema_descriptor<S>::ts_meta(),
-            {[](hgraph::Wiring& wiring) { return never<S>(wiring).erased(); },
+            {send_fields<S>, receive_fields<S>, [](hgraph::Wiring& wiring) { return never<S>(wiring).erased(); },
              [](hgraph::Wiring& wiring, const hgraph::WiringPortRef& own, const std::type_info& as) {
                  hgraph::WiringPortRef whole;
                  using T = struct_of_schema_t<S>;

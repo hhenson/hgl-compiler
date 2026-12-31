@@ -394,7 +394,7 @@ fn a_returning_selection_over_an_abstract_struct_is_rehearsed() {
 
 /// CTRL-14, TIME-9a.1: each copy of what follows a returning selection takes a
 /// binding of its branches as the one connection that it is there. One of a type
-/// that only holds an abstract struct is not written yet, as an `if` that gives one.
+/// that only holds an abstract struct is not settled yet.
 #[test]
 fn a_binding_after_a_returning_selection_is_settled() {
     let types = concat!(
@@ -690,34 +690,40 @@ fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
     assert_eq!(tests, 1);
 }
 
-/// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
-/// connection is reported where it is, and blocks its callers alone.
+/// TIME-9a.1–2, EXPR-34.9, CTRL-14, ERR-7, RED-2: each boundary
+/// has to retain the concrete fields before a later cast or whole read.
 #[test]
-fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
-    let emitted = emit(&[(
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "abstract struct Shape { name: str }\n",
-            "struct Round : Shape { radius: f64 }\n",
-            "fn radius(shape: Shape) -> f64 {\n",
-            "    let round = shape as Round\n",
-            "    if round == null { return 0.0 }\n",
-            "    return round.radius\n",
-            "}\n",
-            "fn step(total: f64, shape: Shape) -> f64 => radius(shape)\n",
-            "fn summed(shapes: list<Shape>) -> f64 => reduce(step, shapes, 0.0)\n",
-            "test independent { assert true }\n",
-        ),
-    )]);
-    let form = "this use of a connection that has a plain abstract struct in it yet";
-    assert_eq!(
-        emitted.reported,
-        [format!(
-            "m.hgl:10:42 the hgraph target does not write {form}"
-        )]
+fn plain_abstract_connections_cross_graph_boundaries() {
+    let shapes =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.shapes.hgl");
+    let cases = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.boundaries.hgl"
     );
-    assert_eq!(emitted.blocked("independent"), None);
+    let emitted = super::emit_with(
+        &[
+            ("given.shapes.hgl", shapes),
+            ("given.boundaries.hgl", cases),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for helper in [
+        "GivenBranches<outputs_, true>",
+        "::hglrt::given_capture<",
+        "::hglrt::given_list_reduce<",
+        "::hglrt::composite_port(",
+        "::hglrt::composite_constant<",
+        "::hglrt::branch_cast(",
+    ] {
+        assert!(
+            emitted
+                .output
+                .files
+                .iter()
+                .any(|file| file.text.contains(helper)),
+            "missing {helper}"
+        );
+    }
 }
 
 /// TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18, hgl-compiler#3061: `abstract_atomic`

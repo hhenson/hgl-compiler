@@ -152,6 +152,9 @@ impl Emitter<'_> {
         let function = if reduction.gaps_as_null {
             let tree = reduction.tree;
             format!("nullable_list_reduce<{name}, {member_schema}, {tree}>")
+        } else if self.plain_abstract(&reduction.member) || self.plain_abstract(accumulator) {
+            // RED-2, TIME-9a.1: each step needs the common member schema.
+            format!("given_list_reduce<{name}, {accumulator_schema}, {member_schema}>")
         } else {
             format!("ordered_list_reduce<{name}>")
         };

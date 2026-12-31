@@ -780,6 +780,23 @@ impl Emitter<'_> {
         // with. One the call also projects crosses on both routes.
         let routes =
             hgl_lower::references::capture_references(program, self.instances, scope.body, capture);
+        // ERR-7, TIME-9a.1: a single compilation is shared by the
+        // initial and restart hosts. Pass concrete fields in the input slots.
+        let mut carried = false;
+        for ty in capture.inputs.iter().map(|input| &input.ty).chain(
+            capture
+                .child
+                .gives
+                .iter()
+                .map(|output| output.ty(&scope.body.locals)),
+        ) {
+            if self.keeps_given(ty) {
+                if !self.plain_abstract(ty) {
+                    return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+                }
+                carried = true;
+            }
+        }
         let mut given = Vec::new();
         let mut references = Vec::new();
         let mut designations = Vec::new();
@@ -966,7 +983,12 @@ impl Emitter<'_> {
             context.lifted.push(text);
         }
         self.piece.capture = true;
-        let boundary = if capture.restart.is_some() {
+        let boundary = if carried {
+            if capture.restart.is_none() {
+                outer.insert(1, "true".to_string());
+            }
+            "given_capture"
+        } else if capture.restart.is_some() {
             "capture_with_restart"
         } else {
             "capture"

@@ -5,6 +5,7 @@
 
 #include <hglrt/endpoints.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/made.h>
 
 #include <hgraph/types/generated.h>
 
@@ -43,6 +44,9 @@ template <class S>
 hgraph::Port<S> entered(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
     auto inner = wiring.capture_outer_source(port.erased());
     Calls::inherit(port.erased(), inner);
+    if constexpr (detail::holds_abstract<S>) {
+        return detail::given_inside<S>(wiring, inner, [port] { return port.own(); }, port.facts());
+    }
     return {wiring, std::move(inner)};
 }
 
@@ -230,6 +234,97 @@ hgraph::Port<Accumulator> ordered_list_reduce(
         zero.erased(), hgraph::compiled::ReduceOrder::Ordered
     );
     return {wiring, std::move(result)};
+}
+
+namespace ordered_reduce_detail {
+/// RED-2, TIME-9a.1: the SDK compiles one callback for every position.
+/// Its ports carry the common concrete fields, including the seed's.
+template <class S>
+using Slot = std::conditional_t<detail::plain_abstract<S>, detail::Delivery, S>;
+
+template <class Combiner, class A, class M, class... Captures>
+struct GivenStep {
+    inline static thread_local GivenStep* current = nullptr;
+    GivenStep* outer = std::exchange(current, this);
+    detail::Crossing<A> accumulator;
+    detail::Crossing<M> member;
+    ~GivenStep() { current = outer; }
+
+    template <class S>
+    static auto read(hgraph::Wiring& wiring, const detail::Crossing<S>& crossing, const hgraph::Port<Slot<S>>& input) {
+        if constexpr (detail::plain_abstract<S>) {
+            return crossing.receive(wiring, input);
+        } else {
+            return input;
+        }
+    }
+
+    static hgraph::Port<Slot<A>> compose(hgraph::Wiring& wiring, hgraph::Port<Slot<A>> total,
+                                         hgraph::Port<Slot<M>> part, hgraph::Scalar<"captures", Captures>... captures) {
+        auto& step = *current;
+        auto result = Combiner::compose(wiring, read(wiring, step.accumulator, total),
+                                        read(wiring, step.member, part), captures...);
+        if constexpr (detail::plain_abstract<A>) {
+            if (result.own().schema != step.accumulator.own) {
+                fail_uncoded("a reduction with different seed and step structs is not written yet",
+                     std::source_location::current());
+            }
+            return step.accumulator.send(wiring, result);
+        } else {
+            return result;
+        }
+    }
+
+    auto seed(hgraph::Wiring& wiring, const hgraph::Port<A>& zero) {
+        if constexpr (detail::plain_abstract<A>) {
+            return accumulator.send(wiring, zero);
+        } else {
+            return zero;
+        }
+    }
+
+    auto positions(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<M>>& items) {
+        if constexpr (detail::plain_abstract<M>) {
+            detail::SelectedStruct selected{hgraph::schema_descriptor<M>::ts_meta()};
+            if (items.parts() && !items.facts()->open_parts && !items.facts()->moving_parts) {
+                for (const auto& part : *items.parts()) {
+                    selected.take(part.second);
+                }
+            }
+            if (!selected.common()) {
+                return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
+            }
+            std::vector<hgraph::WiringPortRef> parts;
+            for (std::size_t at = 0; at < items.parts()->size(); ++at) {
+                const auto value = element_port(items, static_cast<i64>(at));
+                if (value.own().schema != selected.common()) {
+                    return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
+                }
+                parts.push_back(member.send(wiring, value).erased());
+            }
+            auto values = detail::structural_list<Slot<M>>(wiring, std::move(parts));
+            return std::optional{hgraph::Port<hgraph::TSL<Slot<M>>>{
+                wiring, detail::grown_list(wiring, values.erased(), nullptr)}};
+        } else {
+            return std::optional{items};
+        }
+    }
+};
+} // namespace ordered_reduce_detail
+
+/// RED-5: run the ordinary guarded fold, crossing each step through the
+/// same schema. Where no common struct exists the declared fields remain.
+template <class Combiner, class A, class M, class... Captures>
+hgraph::Port<A> given_list_reduce(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSL<M>> items, hgraph::Port<A> zero,
+                                   const Captures&... captures) {
+    using Step = ordered_reduce_detail::GivenStep<Combiner, A, M, Captures...>;
+    Step step;
+    const auto positions = step.positions(wiring, items);
+    if (!positions) {
+        return ordered_list_reduce<Combiner>(wiring, items, zero, captures...);
+    }
+    const auto result = ordered_list_reduce<Step>(wiring, *positions, step.seed(wiring, zero), captures...);
+    return Step::read(wiring, step.accumulator, result);
 }
 
 /// RED-2: normalize positions before the validity guard. A published

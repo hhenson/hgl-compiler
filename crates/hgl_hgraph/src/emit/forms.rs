@@ -339,6 +339,13 @@ impl Emitter<'_> {
     /// `value` of `ty` wired as a constant connection
     /// ([`Family::constant`]); one no family writes is reported at `at`.
     pub(super) fn temporal_constant(&mut self, ty: &Type, value: &str, at: Location) -> String {
+        if self.keeps_given(ty)
+            && !self.plain_abstract(ty)
+            && !matches!(ty, Type::Nullable(_))
+            && let Some(port) = self.composite_constant(ty, value)
+        {
+            return port;
+        }
         match FAMILIES
             .iter()
             .find_map(|family| family.constant(self, ty, value))

@@ -230,6 +230,10 @@ struct GivenChoice {
 
 /// What is wired for a struct known only as its graph is built.
 struct StructWiring {
+    /// ERR-7, RED-2: cross a boundary whose parameter types are fixed
+    /// before the concrete schema is known.
+    hgraph::WiringPortRef (*send)(hgraph::Wiring&, const hgraph::WiringPortRef&);
+    hgraph::WiringPortRef (*receive)(hgraph::Wiring&, const hgraph::WiringPortRef&);
     /// A connection of it that never ticks.
     hgraph::WiringPortRef (*never)(hgraph::Wiring&);
     /// A connection of `atomic<A>`, `A` an abstract struct it inherits from, of
@@ -322,6 +326,25 @@ struct GivenFacts {
     /// A fixed read after a moving write needs the concrete fields of the
     /// current source. Wire them only for the keys the graph actually reads.
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
+};
+
+/// TIME-9a.1: the common struct of each position. Different positions
+/// of a fixed list can require different schemas across the same switch.
+struct SelectionShape {
+    const SchemaMeta* declared;
+    const SchemaMeta* own;
+    const SchemaMeta* transport;
+    GivenFactsRef facts;
+    std::vector<SelectionShape> children;
+    // An open collection travels in slot zero. The following slots carry
+    // the separate producers of its keys where the graph knows them.
+    std::vector<hgraph::Value> keys{};
+    decltype(GivenFacts::present) present = nullptr;
+
+    static SelectionShape join(const SchemaMeta* declared, const std::vector<GivenSource>& sources);
+    hgraph::WiringPortRef pack(hgraph::Wiring& wiring, GivenSource source) const;
+    using Sample = std::function<hgraph::WiringPortRef(hgraph::WiringPortRef, i64)>;
+    GivenSource unpack(const hgraph::WiringPortRef& source, const Sample& sample, bool several, i64 index = 0) const;
 };
 
 /// `facts` of a connection in a child graph, which reaches a part by `reach` as
@@ -571,6 +594,12 @@ struct GraphCast {
     /// The connection, on a path where a null test proves one.
     [[nodiscard]] const hgraph::Port<R>& value() const { return *given; }
 };
+
+/// EXPR-34.9: reassemble a cast inside a branch without reading its fields.
+template <class R>
+GraphCast<R> branch_cast(const hgraph::Port<R>& port, bool present) {
+    return present ? GraphCast<R>{port} : GraphCast<R>{};
+}
 
 template <class R, class S>
 GraphCast<R> graph_cast(const hgraph::Port<S>& port, std::source_location where = std::source_location::current()) {
