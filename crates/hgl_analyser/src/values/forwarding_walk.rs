@@ -779,7 +779,7 @@ pub(super) fn check_instances(
                         );
                         let mut default_reports = hgl_diagnostics::Diagnostics::new();
                         let before_defaults = discovered.len();
-                        super::operator_defaults::check_forwarded_default(
+                        super::omitted_defaults::check_forwarded_default(
                             program,
                             value,
                             discovered,
