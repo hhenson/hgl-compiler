@@ -251,8 +251,11 @@ impl<'a> Typer<'a> {
         if matches!(
             crate::values::fit::not_null(Some(&pattern)),
             Some(Type::Parameter { .. })
-        ) && let Some(shape) = (self.symbolic_conversion_types(&pattern).into_iter())
-            .find(|shape| whole(shape) && aggregate_pattern(shape))
+        ) && let Some(equal) = self.flow.equal_types()
+            && let Some(shape) = equal
+                .projections([&pattern])
+                .map(|[ty]| ty)
+                .find(|shape| whole(shape) && aggregate_pattern(shape))
         {
             self.results.defer_type_fit();
             return shape;
@@ -699,6 +702,7 @@ impl<'a> Typer<'a> {
                     && let Some(Some(schema)) = brace_schemas.get(slot)
                 {
                     let fit = self.written_brace_fit(operator, public, slot, said, call_at);
+                    let fit = self.public_input_fit(candidates, fit);
                     let mut given = self.give_in(key, node, Some((schema, fit)));
                     // TYPE-5, FN-17: during a callback probe the schema makes
                     // shorthand readable without fixing neighboring literals.
@@ -719,7 +723,10 @@ impl<'a> Typer<'a> {
                     }
                 } else {
                     let hint = written_branch_collection(self, public, said, &key, &node);
-                    self.give_in(key, node, hint.as_ref().map(|ty| (ty, ExpressionFit::InputPattern)))
+                    let hint = hint.as_ref().map(|ty| {
+                        (ty, self.public_input_fit(candidates, ExpressionFit::InputPattern))
+                    });
+                    self.give_in(key, node, hint)
                 }
             })
             .collect()
@@ -993,6 +1000,27 @@ impl<'a> Typer<'a> {
         self.give_in(key, node, None)
     }
 
+    /// GEN-5c.6: before selection a public input must allow the reading
+    /// of a value candidate. Each candidate still checks its own input.
+    fn public_input_fit(&self, candidates: &[Candidate<'_>], fit: ExpressionFit) -> ExpressionFit {
+        if self.in_composition()
+            && candidates.iter().any(|&(module, index, _)| {
+                self.env.program.modules[module].declarations[index]
+                    .kind
+                    .role()
+                    == Some(crate::program::Role::Value)
+            })
+        {
+            match fit {
+                ExpressionFit::OperatorInput(at) => ExpressionFit::LiftedPattern(Some(at)),
+                ExpressionFit::InputPattern => ExpressionFit::LiftedPattern(None),
+                _ => fit,
+            }
+        } else {
+            fit
+        }
+    }
+
     /// GEN-2b, GEN-8: a brace schema can fit written public input types
     /// on the first read, before the candidate is selected.
     fn written_brace_fit(
@@ -1107,6 +1135,7 @@ impl<'a> Typer<'a> {
         public: &Signature,
         (explicit, pack): (&[Option<Argument>], Option<&hir::TypePackArgument>),
         given: &mut [Given],
+        candidates: &[Candidate<'_>],
     ) -> bool {
         let inputs = written_input_slots(public, explicit, pack, given);
         if inputs.is_empty() {
@@ -1184,7 +1213,7 @@ impl<'a> Typer<'a> {
                     self.read_source_with_fit(
                         argument.source(),
                         argument_place(&ty, argument.source()),
-                        pattern,
+                        self.public_input_fit(candidates, pattern),
                     )
                 } else {
                     argument.value.clone()

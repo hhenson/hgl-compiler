@@ -437,7 +437,13 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         let said = (request.explicit.as_slice(), request.pack.as_ref());
-        if !self.written_operator_inputs_fit((name, operator), public, said, &mut given) {
+        if !self.written_operator_inputs_fit(
+            (name, operator),
+            public,
+            said,
+            &mut given,
+            &request.candidates,
+        ) {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
         // MAP-2, FN-17: core's private `at_position` is selected by the
@@ -626,6 +632,16 @@ impl<'a> Typer<'a> {
                 &mut explicit,
             );
         if named_generics && self.results.diagnostics.len() == reported {
+            // GEN-13a: a braced option forwards the same domain as an explicit argument.
+            self.misforwarded_in(
+                &name.text,
+                &public.generics,
+                &super::inference::known_arguments(&public.generics, &explicit, None),
+                written.iter().filter_map(|(key, node, _)| {
+                    let slot = key.generic_parameter(public)?;
+                    Some((slot, explicit[slot].as_ref()?, move || node.at()))
+                }),
+            );
             self.type_named_generic_values(public, &explicit, &mut written);
         }
         written.extend(self.values_after_name(public, &sources, &explicit));

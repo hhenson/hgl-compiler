@@ -444,6 +444,13 @@ fn a_box_is_a_known_type_in_operations_and_constants() {
              const fn crash() -> i64 => pick<A>()",
             "type/type.mismatch",
         ),
+        // ERR-12, UNIT-13: even with an uncomputed argument the return
+        // place reads the nullable box before the call discards its value.
+        (
+            "const fn boxed(s: str, v: any?) -> any => v\n\
+             const BAD: any = boxed(\"x\" * 2, null)",
+            "type/constant.failure",
+        ),
         (
             "const MISSING: any? = null\nconst BAD: any = MISSING",
             "type/constant.failure",
