@@ -215,9 +215,19 @@ fn a_pool_with_settings_that_none_has_fails_as_a_constant_does() {
         r#"module m
 channel wire() -> bytes
 const SIZE: i64 = 1_024
-const fn zero() -> i64 => 0
+# CTRL-11: a local may be assigned after its declaration.
+const fn zero() -> i64 {
+    var n: i64
+    n = 0
+    return n
+}
+const fn from_null() -> i64 {
+    var n: i64?
+    return if n == null { 0 } else { 1 }
+}
 const fn size(n: i64) -> i64 => n
 const UNUSED: BufferPool = make_buffer_pool{buffer_size: zero()}() #! type/constant.failure UNIT-13
+const NULL_SIZE: BufferPool = make_buffer_pool{buffer_size: from_null()}() #! type/constant.failure UNIT-13
 const VALID: BufferPool = make_buffer_pool{buffer_size: size(1)}()
 const SMALL: BufferPool = make_buffer_pool{buffer_size: 0}() #! type/constant.failure UNIT-13
 const LOW: BufferPool = make_buffer_pool{low_water_mark: -1}() #! type/constant.failure UNIT-13

@@ -35,9 +35,11 @@ hgraph: partial
   registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
-  header. Test objects include their own applied generic leaf registrations
-  when needed, including those reached through another module. The emitter
-  has defensive reports for a missing test block and a return in a test.
+  header. Units that define test bodies include `hglrt/testing.h` for assertions
+  and statement markers (TST-3). Test objects include their own applied generic
+  leaf registrations when needed, including those reached through another
+  module. The emitter has defensive reports for a missing test block and a
+  return in a test.
 
 ## TST-3
 
@@ -57,7 +59,8 @@ analyser: partial
 
 hgl-rust: partial
 
-- Executes statements in order through the first failure. This includes ordinary assertions. Test bindings remain unsupported.
+- Executes statements in order through the first failure. This includes ordinary assertions, `let`, `var`, assignments, expression statements, `if`, `for`, `while` and `switch`, with assertions and evals inside them (#4682).
+- Left: a `let` of a trace, a `bind`, and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
 
 ## TST-4
 
@@ -164,7 +167,7 @@ hgl-rust: partial
 
 analyser: done
 
-- A timed trace's keys are all durations or all datetimes; constant duration and datetime keys, including results of value calls, strictly increase (`trace.key_order`), comparing datetime keys by their UTC instants on inputs and expectations; it has no `_` (`trace.placeholder`); an eval's traces and its expectation share dense or timed notation (`trace.style`), and separate timed traces can use absolute or relative keys
+- A timed trace's keys are all durations or all datetimes; constant duration and datetime keys, including calls to generic value functions, strictly increase (`trace.key_order`), comparing datetime keys by their UTC instants on inputs and expectations; it has no `_` (`trace.placeholder`); an eval's traces and its expectation share dense or timed notation (`trace.style`), and separate timed traces can use absolute or relative keys
 
 runner: planned
 
@@ -231,7 +234,8 @@ runner: planned
 
 hgl-rust: partial
 
-- Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary assertion can match. Test bindings remain unsupported.
+- Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary statement or assertion of the block can match.
+- Left: the statements and types that TST-3 names.
 
 ## TST-11
 
@@ -246,7 +250,8 @@ runner: planned
 
 hgl-rust: partial
 
-- Rejects nested assertion failures, panics and failed cleanup as matches. Ordinary lexical bindings remain unsupported.
+- Rejects nested assertion failures, panics and failed cleanup as matches, also inside the ordinary statements of the block (#4682).
+- Left: the statements and types that TST-3 names.
 
 ## TST-12
 

@@ -290,7 +290,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Like [`Self::source_constant`], following value calls when needed for
-    /// a named generic argument (GEN-8c) or a timed trace key (TST-7).
+    /// a named generic argument (GEN-8c).
     pub(super) fn computed_constant(
         &self,
         node: &SourceUse,

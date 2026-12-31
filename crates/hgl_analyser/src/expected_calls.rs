@@ -321,7 +321,7 @@ enum Provider {
 }
 
 /// UNIT-13: evaluate a constant argument with the selected value functions
-/// and their defaults, for both FN-20 conditions and CAP-9 pool settings.
+/// and their defaults for FN-20 conditions, CAP-9 pool settings and TST-7 keys.
 pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<Expr> {
     constant_argument(program, &Calls(program), value)
 }

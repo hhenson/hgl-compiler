@@ -394,6 +394,7 @@ analyser: done
 
 - In value functions and hooks, tracks assignment after conditionals and loops,
   ignoring paths that return. An uninitialized `var` written `T?` starts as null.
+- Constant evaluation resets a local declared without an initializer on each pass. A nullable local starts as null and other locals wait for assignment (`buffer_pools`).
 - After a `switch` whose coverage only an instance knows, by its labels or by its selector's type, the instance judges the assignment (CTRL-6, GEN-7).
 
 ## CTRL-12

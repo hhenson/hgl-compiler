@@ -58,6 +58,32 @@ test order {
     );
 }
 
+/// GEN-7, TST-7: the selected instance can give a constant key on either side.
+#[test]
+fn generic_calls_in_timed_keys_use_their_instance() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+const fn keep<T>(x: T) -> T => x
+fn pass(x: i64) -> i64 => x
+test order {
+    eval pass([keep(1us): 7, 1us: 9])
+    assert eval pass([0us: 7]) == [keep(1us): 7, 1us: 9]
+    eval pass([keep(1us): 7, keep(2us): 9])
+    let dynamic = 1us
+    eval pass([keep(dynamic): 7, 1us: 9])
+}
+"#,
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:30 type/trace.key_order TST-7",
+            "m.hgl:6:50 type/trace.key_order TST-7",
+        ]
+    );
+}
+
 /// TST-7: keys strictly increase in inputs and expectations, using
 /// instant ordering for datetimes rather than their written local time.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]

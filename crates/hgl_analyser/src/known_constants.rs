@@ -107,8 +107,9 @@ impl Program {
     }
 }
 
-/// The parameters and locals of value code being run, each with its value.
-type Frame = Vec<(LocalId, Rc<Expr>)>;
+/// Parameters and locals of the running function. A declaration without an
+/// initializer has a slot but no expression until assigned (CTRL-11).
+type Frame = Vec<(LocalId, Option<Rc<Expr>>)>;
 
 /// FN-17: the functions that the parameters of one declaration hold, by slot.
 /// `Rc` lets each lambda written there share them.
@@ -224,7 +225,12 @@ pub(crate) fn condition_value(
             (*slot, supplied)
         });
     reader.functions = Rc::new(functions.collect());
-    reader.frame = Some(values);
+    reader.frame = Some(
+        values
+            .into_iter()
+            .map(|(id, value)| (id, Some(value)))
+            .collect(),
+    );
     reader.value_calls = Some(calls);
     match reader.scalar(condition, INPUT_DEPTH, generics) {
         Ok(ConstantValue::Bool(value)) => Evaluated::Value(value),
@@ -567,7 +573,7 @@ impl<'a> Reader<'a> {
         {
             return self.configured_result(id, arguments, next, generics);
         }
-        if self.frame.is_some() {
+        if let Some(frame) = &self.frame {
             match &expression.kind {
                 // LEX-12: the run's provider checks the zone a literal
                 // names, and finds the offset one leaves out.
@@ -586,7 +592,17 @@ impl<'a> Reader<'a> {
                     return Ok(expression.clone());
                 }
                 ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                    let value = self.frame_value(*local).ok_or(Unread)?;
+                    let (_, value) = frame.iter().find(|(id, _)| id == local).ok_or(Unread)?;
+                    // CTRL-11: only a nullable declaration starts with null.
+                    let Some(value) = value else {
+                        return match expression.ty {
+                            Type::Nullable(_) => {
+                                Ok(null_value(expression.ty.clone(), expression.at))
+                            }
+                            _ => Err(Unread),
+                        };
+                    };
+                    let value = Rc::clone(value);
                     return self.read(&value, next, &[]);
                 }
                 ExprKind::Block {
@@ -1475,13 +1491,6 @@ impl<'a> Reader<'a> {
         Ok(text)
     }
 
-    /// The value bound to `local` in the frame being run.
-    fn frame_value(&self, local: LocalId) -> Option<Rc<Expr>> {
-        let frame = self.frame.as_ref()?;
-        let (_, value) = frame.iter().find(|(id, _)| *id == local)?;
-        Some(Rc::clone(value))
-    }
-
     /// The function that the parameter at `slot` holds, where the code being
     /// run can name it.
     fn supplied(&self, slot: LocalId) -> Option<Supplied> {
@@ -1490,7 +1499,8 @@ impl<'a> Reader<'a> {
     }
 
     /// Binds `local` in the frame being run, in place of what it held.
-    fn bind(&mut self, local: LocalId, value: Rc<Expr>) {
+    fn bind(&mut self, local: LocalId, value: Option<Expr>) {
+        let value = value.map(Rc::new);
         let Some(frame) = &mut self.frame else { return };
         match frame.iter_mut().find(|(id, _)| *id == local) {
             Some((_, held)) => *held = value,
@@ -1627,7 +1637,7 @@ impl<'a> Reader<'a> {
                 if matches!(value.kind, ExprKind::StaticCallable(_)) {
                     functions.push((slot, Supplied::closed(Rc::clone(&value))));
                 }
-                frame.push((slot, value));
+                frame.push((slot, Some(value)));
             }
         }
         let caller = self.frame.replace(frame);
@@ -1668,7 +1678,7 @@ impl<'a> Reader<'a> {
                 };
                 functions.push((slot, supplied));
             }
-            frame.push((slot, value));
+            frame.push((slot, Some(value)));
         }
         Ok((frame, functions))
     }
@@ -1714,6 +1724,11 @@ impl<'a> Reader<'a> {
         for statement in statements {
             self.step()?;
             let returned = match statement {
+                // CTRL-11: reset the slot on every entry, including in loops.
+                Stmt::Declare { local, value: None } => {
+                    self.bind(*local, None);
+                    None
+                }
                 Stmt::Declare {
                     local,
                     value: Some(value),
@@ -1721,7 +1736,7 @@ impl<'a> Reader<'a> {
                 // A compound assignment's value holds its operator.
                 | Stmt::Assign { local, value, .. } => {
                     let value = self.read(value, next, generics)?;
-                    self.bind(*local, Rc::new(value));
+                    self.bind(*local, Some(value));
                     None
                 }
                 Stmt::Return {
@@ -1849,7 +1864,7 @@ impl<'a> Reader<'a> {
                     Type::Scalar(Scalar::I64),
                     sequence.at,
                 );
-                self.bind(name, Rc::new(value));
+                self.bind(name, Some(value));
                 if let Some(returned) = self.run(body, depth, generics)? {
                     return Ok(Some(returned));
                 }
@@ -1862,7 +1877,7 @@ impl<'a> Reader<'a> {
         };
         for entry in entries {
             self.step()?;
-            self.bind(name, Rc::new(entry));
+            self.bind(name, Some(entry));
             if let Some(returned) = self.run(body, depth, generics)? {
                 return Ok(Some(returned));
             }
