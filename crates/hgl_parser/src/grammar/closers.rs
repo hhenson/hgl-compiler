@@ -234,11 +234,11 @@ impl Parser<'_> {
         None
     }
 
-    /// GEN-14, GEN-14c: in `f<x<3>() >(y)`, the call ending just before
-    /// the outer closer can instead belong to `f` if `x` compares. Return
+    /// GEN-14, GEN-14c: in `f<x<3>() >(y)`, the inner call can belong
+    /// to `f` even with operators before the outer closer. Return
     /// the name deciding that reading and the earlier closer.
     pub(super) fn shorter_call(&self, open: usize, outer: usize) -> Option<(usize, usize)> {
-        if self.context.no_gt || self.input.kind(outer - 1) != RParen {
+        if self.context.no_gt {
             return None;
         }
         let mut inner = Angles::get(&self.angles.next_closer, open);

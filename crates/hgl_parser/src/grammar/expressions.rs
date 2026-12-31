@@ -408,11 +408,16 @@ impl Parser<'_> {
         let mark = self.mark();
         let start = self.position;
         let capture = self.at_word("capture");
-        let mut bare_fn = self.primary_expr();
+        let bare_fn = self.primary_expr();
         if self.position == start {
             // No operand, so nothing for a suffix to apply to.
             return false;
         }
+        self.postfix_tail(mark, bare_fn, capture.then_some(start + 1))
+    }
+
+    /// EXPR-1: continue a primary or a shorter generic call with its suffixes.
+    fn postfix_tail(&mut self, mark: Mark, mut bare_fn: bool, capture_at: Option<usize>) -> bool {
         while self.comparison_end != Some(self.position) {
             let Some(mut kind) = self.postfix_kind_at(0) else {
                 break;
@@ -423,7 +428,7 @@ impl Parser<'_> {
                 bare_fn = false;
             }
             match kind {
-                CallExpr => self.configured_suffix(capture && self.position == start + 1),
+                CallExpr => self.configured_suffix(capture_at == Some(self.position)),
                 IndexExpr => {
                     self.attached(Bracket::Index);
                     if self.index_suffix().is_some() {
@@ -986,6 +991,7 @@ impl Parser<'_> {
             let applications = self.applications.len();
             let stop = self.comparison_end.replace(end);
             let expression = self.mark();
+            let primary = self.mark();
             let call = self.mark();
             self.name();
             self.start(GenericArgs);
@@ -993,10 +999,14 @@ impl Parser<'_> {
             self.finish();
             self.call_suffix();
             self.wrap(call, TypedConstructor);
-            if self.position == outer && self.errors == errors {
-                self.binary_tail(expression, COMPARISON, false, false);
+            let after_call = self.position;
+            if after_call <= outer && self.errors == errors {
+                // EXPR-1: keep the intervening operators on the call
+                // result. Only the nested call itself guards the choice.
+                self.postfix_tail(primary, false, None);
+                self.binary_tail(expression, 1, false, false);
                 if self.position == end && self.errors == errors {
-                    self.retain_comparison(&snapshot, false, Some((name, outer)));
+                    self.retain_comparison(&snapshot, false, Some((name, after_call)));
                 }
             }
             self.comparison_end = stop;
@@ -1068,15 +1078,16 @@ impl Parser<'_> {
         self.name();
         self.called_generic_args();
         self.note_application(start);
-        let kind = if verdict == Verdict::Both {
+        self.call_suffix();
+        let shorter = self.shorter_run(start);
+        if verdict == Verdict::Both {
+            self.undecided(start);
+        }
+        let kind = if verdict == Verdict::Both || shorter {
             UndecidedConstructor
         } else {
             TypedConstructor
         };
-        self.call_suffix();
-        if verdict == Verdict::Both {
-            self.undecided(start);
-        }
         self.wrap(mark, kind);
     }
 

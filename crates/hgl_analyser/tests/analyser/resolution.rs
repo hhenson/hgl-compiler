@@ -1387,24 +1387,34 @@ fn many_attached_comparisons_leave_the_closer_to_the_argument_list() {
 fn a_comparison_after_a_generic_call_keeps_its_parenthesized_operand() {
     use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt};
 
-    let checked = module(concat!(
-        "const limit: i64 = 2\n",
-        "const fn count_of<const on: bool>() -> i64 => 1\n",
-        "const fn tight(other: i64) -> bool => count_of<limit<3>() >(other)\n",
-    ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let Some(Stmt::Return {
-        value: Some(value), ..
-    }) = common::body(&checked, "tight").statements.last()
-    else {
-        panic!("expected a return")
-    };
-    let (operator, left, _) = value.kind.binary().expect("outer comparison");
-    assert_eq!(operator, BinaryOperator::Greater);
-    let ExprKind::Call { arguments, .. } = &left.kind else {
-        panic!("expected count_of")
-    };
-    assert!(arguments.is_empty());
+    // EXPR-1: arithmetic before the comparison belongs to its left operand.
+    for tail in ["", " + 1", " + (1)"] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+        const fn count_of<const on: bool>() -> i64 => 1\n\
+        const fn tight(other: i64) -> bool => count_of<limit<3>(){tail} >(other)\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = common::body(&checked, "tight").statements.last()
+        else {
+            panic!("expected a return")
+        };
+        let (operator, left, _) = value.kind.binary().expect("outer comparison");
+        assert_eq!(operator, BinaryOperator::Greater);
+        let call = if tail.is_empty() {
+            left
+        } else {
+            let (operator, call, _) = left.kind.binary().expect("sum before comparison");
+            assert_eq!(operator, BinaryOperator::Add);
+            call
+        };
+        let ExprKind::Call { arguments, .. } = &call.kind else {
+            panic!("expected count_of")
+        };
+        assert!(arguments.is_empty());
+    }
 
     // GEN-8: a generic inner call stays an application. Its value is
     // not worked out as a constant argument.

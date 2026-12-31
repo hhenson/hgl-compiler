@@ -2816,6 +2816,34 @@ fn quantified_keys_of_a_forwarded_tuple_pack_use_its_admitted_lengths() {
 }
 
 #[test]
+fn a_computed_pack_position_uses_the_callees_value_argument() {
+    // GEN-3, GEN-7c, GEN-10a, GEN-17b: the default selects position 1.
+    // The caller's own M must not change which position is required.
+    let source = |pack: &str, condition: &str, stated: &str| {
+        format!(
+            "module m\n\
+             const fn need<...Ts, const M: i64 = 0>(rest: tuple<...Ts>) -> i64\n\
+                 requires {condition} => 1\n\
+             const fn relay<{pack}>(rest: tuple<...Us>) -> i64 {stated} => need(rest)\n"
+        )
+    };
+    for condition in [
+        "any k in arg_keys(Ts) { k == M + 1 }",
+        "!(each k in arg_keys(Ts) { M + 1 != k })",
+    ] {
+        each_is(&[
+            (source("...Us{2}", condition, ""), true),
+            (source("...Us{1}", condition, ""), false),
+            (source("...Us{2}, const M: i64 = 1", condition, ""), true),
+            (
+                source("...Us", condition, "requires 1 in arg_keys(Us)"),
+                true,
+            ),
+        ]);
+    }
+}
+
+#[test]
 fn nested_key_quantifiers_cannot_use_a_forwarded_marker_as_a_witness() {
     // GEN-7c, GEN-10a, GEN-17c: the outer key is symbolic until its pack
     // supplies an entry. An empty outer pack has no passes at all.

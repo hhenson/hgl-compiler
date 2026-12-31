@@ -488,9 +488,10 @@ impl<'a> Parser<'a> {
                 snapshot.position,
                 self.position,
                 snapshot.context.comma_list,
-                nested_call,
+                nested_call.is_some(),
             ),
             Trial {
+                nested_call,
                 events,
                 split,
                 nested,
@@ -502,8 +503,19 @@ impl<'a> Parser<'a> {
     pub(crate) fn undecided(&mut self, start: usize) {
         self.runs.push((
             self.events.len(),
-            (start, self.position, self.context.comma_list, None),
+            (start, self.position, self.context.comma_list, false),
         ));
+    }
+
+    /// GEN-14c: register the shorter reading at the enclosing call so
+    /// additive restrictions reach it even when its own name cannot compare.
+    pub(crate) fn shorter_run(&mut self, start: usize) -> bool {
+        let key = (start, self.position, self.context.comma_list, true);
+        if self.comparisons.contains_key(&key) {
+            self.runs.push((self.events.len(), key));
+            return true;
+        }
+        false
     }
 
     /// EXPR-9: a comma can stand inside a nested comparison trial.

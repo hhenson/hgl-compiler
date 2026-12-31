@@ -754,6 +754,8 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "(T in {E<i64>, E<A>} && T == E<U> && U != i64) || T == C",
         // GEN-3b.5, GEN-7q, TIME-9: narrowing V also narrows U and E<U>.
         "(T == E<U> && U in {i64, A} && V in {i64, B} && V != B && U != V) || T == C",
+        // GEN-3b.5, GEN-7q, TIME-9: neither V can coexist with U = i64.
+        "(T == E<U> && U in {i64, A} && V in {i64, E<i64>} && U != V && T != V) || T == C",
         "(T == E<U> && T in {E<A>, E<C>}) || T == C",
     ] {
         let checked = checked(requires, "");

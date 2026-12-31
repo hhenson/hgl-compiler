@@ -16,9 +16,9 @@ use crate::{HasSpan, Limits, SyntaxKind as K, SyntaxNode};
 
 /// A probe's significant token range and whether its context admits
 /// another expression after a comma (GEN-14).
-/// For a shorter call, the last field identifies the nested call whose
-/// name decides which reading to use.
-pub(crate) type RangeKey = (usize, usize, bool, Option<(usize, usize)>);
+/// The last flag distinguishes a shorter call from a comparison
+/// starting at the same name.
+pub(crate) type RangeKey = (usize, usize, bool, bool);
 
 /// Successful probes before event replay.
 pub(crate) type Trials = HashMap<RangeKey, Trial>;
@@ -26,6 +26,8 @@ pub(crate) type Trials = HashMap<RangeKey, Trial>;
 /// A comma can belong to this reading or to another undecided run
 /// exposed only under this reading (GEN-14, EXPR-9).
 pub(crate) struct Trial {
+    /// GEN-14c: the name and end of the nested call deciding the closer.
+    pub(crate) nested_call: Option<(usize, usize)>,
     pub(crate) events: Vec<Event>,
     pub(crate) split: bool,
     /// Runs exposed by this comparison at the same delimiter level.
@@ -71,7 +73,7 @@ impl Comparisons {
     pub(crate) fn build(input: &Input<'_>, file: FileId, limits: Limits, trials: Trials) -> Self {
         let mut readings = Self::default();
         let span = |start, end: usize| Span::new(input.span(start).start, input.span(end - 1).end);
-        for ((start, end, comma_list, nested), trial) in trials {
+        for ((start, end, comma_list, _), trial) in trials {
             let fragment = event::replay(
                 input,
                 &trial.events,
@@ -81,7 +83,7 @@ impl Comparisons {
                 &mut Vec::new(),
             );
             let outer = span(start, end);
-            if let Some((name, after)) = nested {
+            if let Some((name, after)) = trial.nested_call {
                 readings.1.insert(span(name, after), (outer, fragment));
             } else {
                 readings
@@ -95,7 +97,13 @@ impl Comparisons {
     /// GEN-14c: whether resolving this call's name can change the closer
     /// of the generic argument list around it.
     pub fn decides_closer(&self, run: &SyntaxNode) -> bool {
-        run.kind() == K::TypedConstructor && self.1.contains_key(&run.span())
+        // EXPR-16, GEN-3: restrict_runs settles the enclosing call in
+        // additive positions, leaving the inner call intact.
+        run.kind() == K::TypedConstructor
+            && self.1.get(&run.span()).is_some_and(|(outer, _)| {
+                run.ancestors()
+                    .any(|node| node.kind() == K::UndecidedConstructor && node.span() == *outer)
+            })
     }
 
     fn trial(&self, run: &SyntaxNode) -> Option<&(GreenNode, bool)> {
@@ -155,6 +163,9 @@ impl Comparisons {
             let slot = run.ancestors().find(|node| node.span() == *outer)?;
             (slot, fragment.clone(), false)
         } else {
+            if run.kind() != K::UndecidedConstructor {
+                return None;
+            }
             let (fragment, split) = self.trial(run)?;
             (run.clone(), fragment.clone(), *split)
         };
@@ -573,10 +584,13 @@ fn split_list(slot: &SyntaxNode, fragment: GreenNode) -> Option<(SyntaxNode, Gre
     Some((parent, replacement))
 }
 
-/// What `text` parses to as statements, its first undecided constructor and
+/// What `text` parses to as statements, its first matching run and
 /// what the lexer and the parser reported.
 #[cfg(test)]
-fn first_run(text: &str) -> (crate::Parse, SyntaxNode, hgl_diagnostics::Diagnostics) {
+fn first_run(
+    text: &str,
+    matches: impl Fn(&Comparisons, &SyntaxNode) -> bool,
+) -> (crate::Parse, SyntaxNode, hgl_diagnostics::Diagnostics) {
     let mut sources = hgl_source::SourceMap::new();
     let file = sources.add("angles.hgl", text).unwrap();
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
@@ -592,7 +606,7 @@ fn first_run(text: &str) -> (crate::Parse, SyntaxNode, hgl_diagnostics::Diagnost
     let run = parsed
         .syntax()
         .descendants()
-        .find(|node| node.kind() == K::UndecidedConstructor)
+        .find(|node| matches(&parsed.comparisons, node))
         .unwrap();
     (parsed, run, diagnostics)
 }
@@ -601,26 +615,9 @@ fn first_run(text: &str) -> (crate::Parse, SyntaxNode, hgl_diagnostics::Diagnost
 /// comparison. Its left operand stops before the second greater-than.
 #[test]
 fn the_inner_name_can_leave_the_second_closer_for_a_comparison() {
-    let mut sources = hgl_source::SourceMap::new();
-    let file = sources
-        .add("angles.hgl", "let x = f<n<3>() >(y)\n")
-        .unwrap();
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = crate::parse(
-        &sources,
-        file,
-        &tokens,
-        crate::Entry::Statements,
-        Limits::default(),
-        &mut diagnostics,
-    );
+    let (parsed, run, diagnostics) =
+        first_run("let x = f<n<3>() >(y)\n", Comparisons::decides_closer);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    let run = parsed
-        .syntax()
-        .descendants()
-        .find(|node| parsed.comparisons.decides_closer(node))
-        .unwrap();
     assert_eq!(run.to_string(), "n<3>()");
     let fork = parsed.comparisons.fork(&run).unwrap();
     assert_eq!(fork.constructor.to_string(), "f<n<3>() >(y)");
@@ -635,7 +632,9 @@ fn the_inner_name_can_leave_the_second_closer_for_a_comparison() {
 /// the second statement establishes that the braces hold a block.
 #[test]
 fn list_probe_and_block_keep_distinct_comparison_trials() {
-    let (parsed, run, diagnostics) = first_run("let x = { a<b<c,d>(e)>(f)\ntrue }\n");
+    let (parsed, run, diagnostics) = first_run("let x = { a<b<c,d>(e)>(f)\ntrue }\n", |_, node| {
+        node.kind() == K::UndecidedConstructor
+    });
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let trials = &parsed.comparisons;
     assert!(trials.0[&(run.span(), true)].1);
@@ -654,7 +653,8 @@ fn list_probe_and_block_keep_distinct_comparison_trials() {
 #[test]
 fn an_operator_around_a_lambda_is_no_argument() {
     let entry = |text: &str| {
-        let (parsed, run, diagnostics) = first_run(text);
+        let (parsed, run, diagnostics) =
+            first_run(text, |_, node| node.kind() == K::UndecidedConstructor);
         let fork = parsed.comparisons.entry_fork(&run);
         (diagnostics.is_empty(), fork.map(|(_, list)| list.kind()))
     };
