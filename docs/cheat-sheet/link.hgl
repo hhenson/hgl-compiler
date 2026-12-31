@@ -24,6 +24,9 @@ native const fn trim(value: str) -> str
 # NATIVE-2, GEN-3, GEN-8. The provider repeats the conjuncts by generic position.
 native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
 
+# NATIVE-2, GEN-36. The bid and ask must have different types.
+native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires T != U
+
 export feed latest() -> f64
 
 fn again(status: channel_status) -> bool {
