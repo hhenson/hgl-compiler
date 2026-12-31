@@ -128,7 +128,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     ///
     /// The SDK replaces an exception inside the node that threw it, so nothing
     /// tells which of two held matches it was, or whether it was the counted
-    /// one. No place is given then, as a wrong one would mislead.
+    /// one. No place is given then, as a wrong one would mislead (#5032).
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
         const Raised* ended = nullptr;
         const Raised* held = nullptr;
