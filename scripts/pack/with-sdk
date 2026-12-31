@@ -5,6 +5,17 @@ root=$(cd "$(dirname "$0")" && pwd -P)
 export HGL_HGRAPH_SDK="$root/sdk"
 export HGL_HGRAPH_DEPS="$HGL_SDK_HGRAPH_DEPS"
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+# Only a Linux pack has a linker (#4676), and none of an older recipe does.
+# The log says which `ld.lld` hgl finds: that of the host, and then that of the pack.
+if [ "$(uname -s)" = Linux ]; then
+  echo "with-sdk: ld.lld of the host: $(command -v ld.lld || echo none)" >&2
+fi
+if [ -d "$root/lld" ]; then
+  export PATH="$root/lld/bin/gcc-ld:$PATH"
+  # By its path: a lookup would pass over one that is missing and name the host's.
+  version=$("$root/lld/bin/gcc-ld/ld.lld" --version)
+  echo "with-sdk: ld.lld of the pack: $version" >&2
+fi
 if [ -d "$root/runtime" ]; then
   export HGL_RUNTIME_TESTS="$root/runtime"
   export CTEST_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-1}"

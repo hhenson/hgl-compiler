@@ -28,6 +28,7 @@ use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
 pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
+use hgl_lower::types::is_nullable;
 
 use super::Emitter;
 use super::forms::Family;
@@ -779,19 +780,6 @@ impl Emitter<'_> {
     }
 }
 
-/// True where an admitted read of the child `value` is null while the child is
-/// not valid, and is written as `::hglrt::checked_whole<::hglrt::read_as::admitted_value>` (TIME-9): its type
-/// is `T?` or `atomic<T?>` (TYPE-4). The mark of a signal's or a window's type
-/// affects omission alone (TYPE-14). This may be a dictionary's own entry: a
-/// helper that captured the child (FN-14) does not say here whether it is.
-/// The library knows, and fails the read of an entry that is not valid
-/// (`Child::entry`, TIME-1).
-pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
-    declared_child(emitter, scope, value)
-        .as_ref()
-        .is_some_and(endpoints::optional_child)
-}
-
 /// True where `value` is a part of what an atomic or a window of its path
 /// holds, which is read of that value and is no endpoint (TYPE-9, TYPE-11).
 pub(super) fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
@@ -800,7 +788,11 @@ pub(super) fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) ->
 
 /// The library's reader of a child, in the form of a `result` or as the value
 /// (ERR-14). TIME-9: where `all_valid` of its parent admits it, or a guard of
-/// its own does (`admitted`), an optional child that is not valid is null.
+/// its own does (`admitted`), an optional child that is not valid is null: one
+/// of a type `T?` or `atomic<T?>` (TYPE-4), or a field whose `?` says that it may
+/// be left out (TYPE-14). The child may be a dictionary's own entry: a helper
+/// that captured it (FN-14) does not say here whether it is. The library knows,
+/// and fails the read of an entry that is not valid (`Child::entry`, TIME-1).
 /// Every family chooses the reader of a child here.
 pub(super) fn checked_reader(
     emitter: &Emitter,
@@ -810,19 +802,20 @@ pub(super) fn checked_reader(
     result: bool,
 ) -> &'static str {
     let declared = declared_child(emitter, scope, read);
-    if admitted && declared.as_ref().is_some_and(endpoints::omitted_atomic) {
-        return if result {
-            "optional_whole<::hglrt::read_as::result>"
-        } else {
-            "optional_whole"
-        };
-    }
-    let optional = declared.as_ref().is_some_and(endpoints::optional_child);
-    match (admitted && optional, result) {
-        (true, true) => "checked_whole<::hglrt::read_as::admitted_result>",
-        (true, false) => "checked_whole<::hglrt::read_as::admitted_value>",
-        (false, true) => "checked_whole<::hglrt::read_as::result>",
-        (false, false) => "checked_whole",
+    // TYPE-14, FN-14: where `valid` of a captured input proves it given, the read
+    // is of what it holds, and no nullable.
+    let omitted =
+        is_nullable(&read.ty) && declared.as_ref().is_some_and(endpoints::omitted_payload);
+    let optional = omitted || declared.as_ref().is_some_and(endpoints::optional_child);
+    match (omitted, admitted && optional, result) {
+        (true, true, true) => "optional_whole<::hglrt::read_as::admitted_result>",
+        (true, true, false) => "optional_whole<::hglrt::read_as::admitted_value>",
+        (true, false, true) => "optional_whole<::hglrt::read_as::result>",
+        (true, false, false) => "optional_whole",
+        (false, true, true) => "checked_whole<::hglrt::read_as::admitted_result>",
+        (false, true, false) => "checked_whole<::hglrt::read_as::admitted_value>",
+        (false, false, true) => "checked_whole<::hglrt::read_as::result>",
+        (false, false, false) => "checked_whole",
     }
 }
 

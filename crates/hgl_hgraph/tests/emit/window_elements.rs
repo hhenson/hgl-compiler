@@ -183,11 +183,11 @@ fn a_field_left_out_reads_as_null_on_each_path() {
         for (read, reader) in [
             (
                 format!("return {path}.xs == null"),
-                "::hglrt::optional_whole(",
+                "::hglrt::optional_whole<::hglrt::read_as::admitted_value>(",
             ),
             (
                 format!("let xs = {path}.xs\n        return xs == null"),
-                "::hglrt::optional_whole<::hglrt::read_as::result>(",
+                "::hglrt::optional_whole<::hglrt::read_as::admitted_result>(",
             ),
         ] {
             let emitted = emit(&[(
@@ -210,6 +210,69 @@ fn lacks(row: {row}) -> bool {{
             emitted.writes(&[reader]);
         }
     }
+}
+
+/// ERR-14, TYPE-14: a selector known only as the program runs admits nothing, and
+/// the read is still of a `V?`.
+#[test]
+fn a_field_at_a_computed_selector_is_read_as_a_nullable() {
+    for (rows, key) in [("list<Row>", "i64"), ("dict<str, Row>", "str")] {
+        for field in ["atomic<list<i64>>?", "rolling_window<i64, 3, 1>?"] {
+            let emitted = emit(&[(
+                "m.hgl",
+                &format!(
+                    "module m
+struct Row {{
+    tag: i64
+    xs: {field}
+}}
+fn lacks(rows: {rows}, at: {key}) -> bool {{
+    when {{ return rows[at].xs == null }}
+}}
+"
+                ),
+            )]);
+            assert_eq!(emitted.reported, [] as [&str; 0], "{rows} {field}");
+            emitted.writes(&["::hglrt::optional_whole("]);
+        }
+    }
+}
+
+/// TIME-9, TYPE-14: `all_valid` of the struct admits a window left out as null.
+#[test]
+fn an_admitted_optional_window_reads_as_a_nullable() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Book {
+    bid: f64
+    prices: rolling_window<f64, 3, 1>?
+}
+fn lacks(book: Book) -> bool {
+    when all_valid(book) { return book.prices == null }
+}
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&["::hglrt::optional_whole<::hglrt::read_as::admitted_value>("]);
+}
+
+/// TYPE-14, FN-14: `valid` of a captured window proves it given, and the read is
+/// of its list, no nullable.
+#[test]
+fn a_captured_window_proved_given_reads_as_its_list() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+const fn applied(f: const fn() -> f64) -> f64 => f()
+fn first(t: i64, w: rolling_window<f64, 3, 1>?) -> f64 {
+    when modified(t) && valid([]) { return applied(fn() => if valid(w) { w[0] } else { 0.0 }) }
+}
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&["::hglrt::checked_whole<::hglrt::read_as::result>("]);
+    assert!(!emitted.module_cpp("m").contains("::hglrt::optional_whole"));
 }
 
 /// TYPE-9 (#2732): hgraph projects a held form of a tuple from its `Tuple`.

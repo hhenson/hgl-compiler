@@ -517,18 +517,23 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
     }
 }
 
-/// Read whole a field declared `atomic<V>?`, whose endpoint is the V's and whose
-/// value is a `V?` (TYPE-14, TYPE-6): null where it is not valid and its parent
-/// holds it (TIME-9). `As` is `value` or `result`, as its place takes it (ERR-14).
+/// Read whole a field whose `?` says only that it may be left out, an `atomic<V>?`
+/// or a window's. The endpoint is that of what is under the mark, and the value a
+/// nullable of what that holds (TYPE-14, TYPE-6). In an admitted form it is null
+/// where it is not valid and its parent holds it (TIME-9). Otherwise an unset
+/// one fails, or gives an err, as `checked_whole` does (ERR-14).
 template <read_as As = read_as::value, class E>
 auto optional_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
     using N = typename nullable_of<schema_value_t<schema_of<E>>>::type;
-    using R = std::conditional_t<As == read_as::result, result<N>, N>;
-    if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
-        return R{N{}};
+    constexpr bool as_result = As == read_as::result || As == read_as::admitted_result;
+    using R = std::conditional_t<as_result, result<N>, N>;
+    if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
+        if (detail::present(endpoint) && !detail::entry(endpoint) && !fn_valid(endpoint)) {
+            return R{N{}};
+        }
     }
-    if constexpr (As == read_as::result) {
-        auto read = checked_whole<As>(endpoint, where);
+    if constexpr (as_result) {
+        auto read = checked_whole<read_as::result>(endpoint, where);
         return read.has_value() ? R{N{*std::move(read)}} : R{std::unexpected(std::move(read).error())};
     } else {
         return R{checked_whole(endpoint, where)};

@@ -64,7 +64,7 @@ use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
 use super::composites::indirect_payload;
-use super::endpoints::{checked_reader, declared_child, optional_child};
+use super::endpoints::{checked_reader, declared_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::keyed::{id, keyable, keyed_by_set};
@@ -1201,9 +1201,10 @@ impl Family for Structs {
                 }
                 scope.read = true;
                 scope.acted = true;
-                // TIME-9: an optional child that is not valid is null.
-                if optional_child(emitter, scope, value) {
-                    let native = checked_reader(emitter, scope, value, true, false);
+                // TIME-9: an optional child that is not valid is null. Any other
+                // is read as its form is, which is reported where it has none.
+                let native = checked_reader(emitter, scope, value, true, false);
+                if native != "checked_whole" {
                     return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 }
                 let ty = child_type(emitter, scope, value);

@@ -1,6 +1,6 @@
 module demo.omitted_fields
 
-# eval-run: compiler, 9 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (TYPE-5, TYPE-14, #2871)
+# eval-run: compiler, 11 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (TYPE-5, TYPE-14, #2871)
 # TYPE-5, TYPE-14: null leaves such a field out, and a connected null is a value.
 
 struct Depth {
@@ -212,4 +212,69 @@ test windows_of_lists_of_tuples {
     assert eval null_fills([1.0]) == [false]
     assert eval some_fills(bid: [1.0, 2.0], fill: [_, [(1, 2)]]) == [false, true]
     assert eval arrived_fills(bid: [1.0, 2.0, 3.0], fill: [_, [(1, 2)], [(3, 4), (5, 6)]]) == [_, [(1, 2)], [(3, 4), (5, 6)]]
+}
+
+# ERR-14: no guard proves a selector known only as the program runs. A child with
+# no value fails the read, and one that has a value reads as a `list<i64>?`.
+fn lacks_at(rows: list<Row>, i: i64) -> bool { when { return rows[i].xs == null } }
+fn count_at(rows: list<Row>, i: i64) -> i64 {
+    when {
+        let xs: result<list<i64>?, error> = rows[i].xs
+        if is_err(xs) { return -1 }
+        if xs.value == null { return -2 }
+        return len(xs.value)
+    }
+}
+fn admitted_at(rows: list<Row>, i: i64) -> bool { when all_valid(rows[i]) { return rows[i].xs == null } }
+fn lacks_key(book: dict<str, Row>, key: str) -> bool { when { return book[key].xs == null } }
+fn two_rows(n: i64) -> list<Row> { when { return [Row(tag: n), Row(tag: n, xs: [n, n])] } }
+fn lacks_in(n: i64, i: i64) -> bool => lacks_at(two_rows(n), i)
+fn count_in(n: i64, i: i64) -> i64 => count_at(two_rows(n), i)
+fn admitted_in(n: i64, i: i64) -> bool => admitted_at(two_rows(n), i)
+fn lacks_entry(n: i64, key: str) -> bool => lacks_key(rows(n), key)
+test at_a_computed_selector {
+    assert eval lacks_in(n: [4], i: [1]) == [false]
+    assert raises("value.unset_read") { eval lacks_in(n: [4], i: [0]) }
+    assert eval count_in(n: [4], i: [1]) == [2]
+    assert eval count_in(n: [4], i: [0]) == [-1]
+    assert eval admitted_in(n: [4], i: [1]) == [false]
+    assert raises("value.unset_read") { eval admitted_in(n: [4], i: [0]) }
+    assert eval lacks_entry(n: [4], key: ["a"]) == [false]
+    assert raises("value.unset_read") { eval lacks_entry(n: [0], key: ["a"]) }
+}
+
+# TIME-9, TYPE-11: `all_valid` of the struct admits a window left out as null. A
+# window that has a value is read once it holds its minimum.
+struct Warm {
+    bid: f64
+    prices: rolling_window<f64, 3, 2>?
+}
+fn keep_warm(price: f64) -> rolling_window<f64, 3, 2> { when { return price } }
+fn warm(bid: f64, price: f64) -> Warm => Warm(bid: bid, prices: keep_warm(price))
+fn warm_count(warm: Warm) -> i64 {
+    when all_valid(warm) {
+        if warm.prices == null { return -1 }
+        return len(warm.prices)
+    }
+}
+fn no_window(book: Book) -> bool { when all_valid(book) { return book.prices == null } }
+fn bound_window(book: Book) -> i64 {
+    when all_valid(book) {
+        let prices = book.prices
+        if prices == null { return -1 }
+        return len(prices)
+    }
+}
+fn left_window(bid: f64) -> bool => no_window(no_prices(bid))
+fn given_window(bid: f64, price: f64) -> bool => no_window(priced(bid, price))
+fn left_bound(bid: f64) -> i64 => bound_window(no_prices(bid))
+fn given_bound(bid: f64, price: f64) -> i64 => bound_window(priced(bid, price))
+fn warmed(bid: f64, price: f64) -> i64 => warm_count(warm(bid, price))
+test admitted_windows {
+    assert eval left_window([1.0]) == [true]
+    assert eval given_window(bid: [1.0, 2.0], price: [_, 5.0]) == [true, false]
+    assert eval left_bound([1.0]) == [-1]
+    assert eval given_bound(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [-1, 1, 2]
+    assert eval warmed(bid: [1.0], price: [_]) == [-1]
+    assert raises("value.unset_read") { eval warmed(bid: [1.0], price: [5.0]) }
 }

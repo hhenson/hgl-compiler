@@ -129,7 +129,9 @@ impl Count<'_> {
         }
         let before = self.known_locals.len();
         let result = match &value.kind {
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.statements(statements, sites);
                 value
                     .as_deref()
