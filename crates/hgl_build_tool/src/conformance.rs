@@ -120,11 +120,15 @@ impl Layout {
         for file in parsed.files.iter().filter(|f| !f.compiler_supplied) {
             let source = parsed.sources.file(file.file);
             let first = Path::new(source.name());
-            let module = cases::module(&file.root, |at| {
+            let module = cases::module(&file.root, |boundary| {
                 parsed.diagnostics.as_slice().iter().any(|d| {
+                    let at = d.primary.span.start;
                     d.primary.file == file.file
-                        && d.rule == Some("LEX-5")
-                        && d.primary.span.start == at
+                        && match d.rule {
+                            Some("LEX-2") => at < boundary && d.code.as_str() == "comment.unclosed",
+                            Some("LEX-5") => at == boundary,
+                            _ => false,
+                        }
                 })
             })
             .map_err(|e| {
@@ -401,6 +405,58 @@ mod tests {
             ),
         )?;
         assert_eq!(layout.cases(root)?[0].suite, REJECTED);
+        Ok(())
+    }
+
+    #[test]
+    fn plain_docs_do_not_hide_earlier_metadata() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let layout: Layout = toml::from_str(LAYOUT)?;
+        fs::create_dir_all(root.join("cases/live"))?;
+        let file = root.join("cases/live/a.hgl");
+        let prefix = "module live\n# Rules:\n# ABC-1\n# Status:\n# agreed\n/** Helper. */\n";
+        for (tail, error) in [
+            ("const fn helper() -> i64 => 1\n", "non-case"),
+            ("", "unattached"),
+            ("test a { assert true }\n", "missing Rules:/Status:"),
+        ] {
+            fs::write(&file, format!("{prefix}{tail}"))?;
+            assert!(layout.cases(root).unwrap_err().to_string().contains(error));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unclosed_comments_in_header_trivia_and_rejection_bodies() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let layout: Layout = toml::from_str(LAYOUT)?;
+        fs::create_dir_all(root.join("cases/live"))?;
+        let file = root.join("cases/live/a.hgl");
+        // LEX-2: the comment can swallow cases even after a line break.
+        for tail in [" /*", "\n/** hidden\ntest a { assert true }\n"] {
+            fs::write(&file, format!("module live{tail}"))?;
+            assert!(
+                layout
+                    .cases(root)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("malformed module")
+            );
+        }
+        fs::write(&file, "module live /* closed */\n")?;
+        // TST-12: the same lexer error in a later owner belongs to the case.
+        fs::create_dir_all(root.join("cases/no"))?;
+        fs::write(
+            root.join("cases/no/b.hgl"),
+            concat!(
+                "module no\n# Rules:\n# LEX-2\n# Status:\n# agreed\n",
+                "# expect-error(parse, \"comment.unclosed\")\n",
+                "fn broken() { /* never closed"
+            ),
+        )?;
+        assert_eq!(layout.cases(root)?[0].name, "no::broken");
         Ok(())
     }
 

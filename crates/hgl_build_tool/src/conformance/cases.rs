@@ -19,7 +19,9 @@ pub(super) struct Case {
     pub value_only: bool,
 }
 
-fn metadata(text: &str) -> Result<Option<(Vec<String>, bool)>> {
+type Metadata = (Vec<String>, bool);
+
+fn metadata(text: &str) -> Result<Option<Metadata>> {
     if text.is_empty() {
         return Ok(None);
     }
@@ -50,7 +52,9 @@ fn metadata(text: &str) -> Result<Option<(Vec<String>, bool)>> {
 
 #[derive(Default)]
 struct Comments {
-    docs: BTreeMap<u32, (Vec<String>, bool)>,
+    // A key records that some comment carried metadata. Its value is
+    // absent when the last attached doc comment had none of its own.
+    docs: BTreeMap<u32, Option<Metadata>>,
     calls: Vec<(u32, K)>,
 }
 
@@ -60,6 +64,7 @@ impl Comments {
         // A contiguous group of # lines is one record. Only a group with
         // metadata can supersede a doc comment. A new doc always supersedes it.
         let mut attached = Ok(None);
+        let mut has_record = false;
         let mut block = false;
         let mut lines = String::new();
         let mut breaks = 0;
@@ -87,6 +92,7 @@ impl Comments {
             }
             let group = metadata(&lines);
             if !matches!(group, Ok(None)) {
+                has_record = true;
                 attached = group;
                 block = false;
             }
@@ -99,6 +105,7 @@ impl Comments {
                         .trim_start_matches("/**")
                         .trim_end_matches("*/");
                     attached = metadata(text);
+                    has_record |= !matches!(attached, Ok(None));
                     block = true;
                 }
                 K::LineComment if annotation && block => {
@@ -106,8 +113,9 @@ impl Comments {
                 }
                 k if k.is_trivia() => {}
                 k => {
-                    if let Some(doc) = attached? {
-                        result.docs.insert(at, doc);
+                    if has_record {
+                        result.docs.insert(at, attached?);
+                        has_record = false;
                     }
                     attached = Ok(None);
                     block = false;
@@ -117,7 +125,7 @@ impl Comments {
                 }
             }
         }
-        if metadata(&lines)?.is_some() || attached?.is_some() {
+        if has_record || metadata(&lines)?.is_some() {
             return Err("unattached Rules:/Status:".into());
         }
         Ok(result)
@@ -125,7 +133,7 @@ impl Comments {
 }
 
 // UNIT-1: use the parser's path segments, including across continuations.
-pub(super) fn module(root: &SyntaxNode, missing_break: impl Fn(u32) -> bool) -> Result<String> {
+pub(super) fn module(root: &SyntaxNode, header_error: impl Fn(u32) -> bool) -> Result<String> {
     let decl = root
         .first_child()
         .and_then(ModuleDecl::cast)
@@ -142,17 +150,28 @@ pub(super) fn module(root: &SyntaxNode, missing_break: impl Fn(u32) -> bool) -> 
         .path()
         .filter(|p| p.is_complete())
         .ok_or("invalid module path")?;
-    // LEX-5: recovery leaves a complete path even when another token
-    // follows it on the same logical line. Ignore errors in later items.
+    // LEX-2, LEX-5: header trivia extends up to the next item or EOF.
+    // An unclosed comment can consume every remaining line of the file.
     let end = decl.syntax().span().end;
-    if let Some(next) = root
+    let mut boundary = root.span().end;
+    let mut same_line = true;
+    for token in root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())
         .skip_while(|t| t.span().start < end)
-        .take_while(|t| t.kind() != K::Newline)
-        .find(|t| !t.kind().is_trivia() || t.kind() == K::Unknown)
-        && (next.kind() == K::Unknown || missing_break(next.span().start))
     {
+        if token.kind() == K::Newline {
+            same_line = false;
+        }
+        if same_line && token.kind() == K::Unknown {
+            return Err("malformed module declaration".into());
+        }
+        if !token.kind().is_trivia() {
+            boundary = token.span().start;
+            break;
+        }
+    }
+    if header_error(boundary) {
         return Err("malformed module declaration".into());
     }
     Ok(path.dotted())
@@ -242,6 +261,7 @@ pub(super) fn read(
         let (rules, agreed) = comments
             .docs
             .remove(&decl.span.start)
+            .flatten()
             .ok_or_else(|| format!("{name}: missing Rules:/Status:"))?;
         let suite = if suite == REJECTED && !decl.rejected {
             if !program {
