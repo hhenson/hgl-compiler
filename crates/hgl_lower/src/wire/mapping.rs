@@ -104,7 +104,8 @@ pub struct Reduction {
     pub gives: Output,
 }
 
-fn problem(issue: KeyedMapProblem) -> Unwritten {
+/// The refusal of a map that is one of core's, and cannot be bound.
+pub(super) fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
         KeyedMapProblem::ConstantKey(at) => Unwritten::ruled_out(at, "MAP-9"),
         KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
@@ -426,7 +427,9 @@ impl Builder<'_, '_> {
             // is last, and is no input.
             let first = given.len();
             for (position, argument) in arguments.iter().enumerate().skip(first) {
-                if names_path(site.program, callee, argument) {
+                if names_path(site.program, callee, argument)
+                    || matches!(argument.value.kind, ExprKind::StaticCallable(_))
+                {
                     continue;
                 }
                 let value = &argument.value;

@@ -1144,6 +1144,32 @@ fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
     );
 }
 
+/// GEN-8, GEN-13. Check the value emitted for each computed generic argument.
+fn check_float_argument(expression: &str, expected: &str) {
+    let (text, said) = module(&format!(
+        "module m\n\
+         const fn val<const X: f64>() -> f64 => X\n\
+         test t {{ assert val<{expression}>() > 0.0 }}\n"
+    ));
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
+fn generic_argument_positive_infinity() {
+    check_float_argument("1.0 / 0.0", "f64::INFINITY");
+}
+
+#[test]
+fn generic_argument_negative_infinity() {
+    check_float_argument("-1.0 / 0.0", "f64::NEG_INFINITY");
+}
+
+#[test]
+fn generic_argument_nan() {
+    check_float_argument("0.0 / 0.0", "f64::NAN");
+}
+
 /// EXPR-2, EXPR-13, ERR-9. The left operand of a configured `==` is written
 /// before its tolerance, and is refused first.
 #[test]
@@ -1179,14 +1205,13 @@ fn a_failed_default_returns_from_construction() {
     assert_eq!(text.matches(exit).count(), 2, "{text}");
 }
 
-/// MAP-1: a form that lowering does not write is reported with the issue that
+/// RED-4: a form that lowering does not write is reported with the issue that
 /// tracks it, as the hgraph target reports it (#4758).
 #[test]
 fn a_refusal_of_lowering_names_its_issue() {
     let source = "module m
-fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
-fn same(x: i64) -> i64 => x
-fn g(xs: dict<str, i64>) -> dict<str, i64> => map(applied, xs, same)
+const fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
 ";
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     lowered(&[("m.hgl", source)], |lowered| {
@@ -1195,7 +1220,7 @@ fn g(xs: dict<str, i64>) -> dict<str, i64> => map(applied, xs, same)
         let reports = diagnostics.as_slice();
         let refused = reports.iter().find(|report| report.notes == [issue]);
         assert!(
-            refused.is_some_and(|report| report.message.contains("a keyed map passing a function")),
+            refused.is_some_and(|report| report.message.contains("this form of core's `reduce`")),
             "{reports:?}"
         );
     });

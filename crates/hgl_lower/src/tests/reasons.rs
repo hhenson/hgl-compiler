@@ -9,7 +9,7 @@ use hgl_source::{SourceMap, Span};
 use super::{LIMITS, PASSES, program, program_without_core};
 use crate::codes::local::COMPILER_FAULT;
 use crate::print;
-use crate::reasons::{EACH, MAP_FUNCTION, RULED_OUT, RUNS, SELECTION, WIRE, WIRE_CHILD};
+use crate::reasons::{EACH, MAP_KEYS, RULED_OUT, RUNS, SELECTION, WIRE, WIRE_CHILD};
 
 /// A reason and a program of module `m` that is refused with it.
 const PROGRAMS: &[(&str, &str)] = &[
@@ -19,13 +19,6 @@ const PROGRAMS: &[(&str, &str)] = &[
         "native const fn applied(f: const fn(i64) -> i64, x: i64) -> i64
 const fn same(x: i64) -> i64 => x
 fn g(x: i64) -> i64 => applied(same, x)",
-    ),
-    // ERR-7, MAP-1.
-    (
-        "CAPTURE_FORM",
-        "fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
-fn same(x: i64) -> i64 => x
-fn g(xs: dict<str, i64>) -> dict<str, i64> => capture(map, applied, xs, same).value",
     ),
     // ERR-7, RED-5.
     (
@@ -38,6 +31,13 @@ fn g(xs: list<i64>) -> i64 => capture(reduce, sum, xs, 0).value",
         "CAPTURE_CALL",
         "native fn doubled(x: i64) -> i64
 fn g(x: i64) -> i64 => capture(doubled, x).value",
+    ),
+    // ERR-7, NATIVE-7, UNIT-8: the call inside is refused, and gives the cause.
+    (
+        "CAPTURE_CALL",
+        "operator scaled(x: i64, by: i64 = 2) -> i64
+native impl fn scaled(x: i64, by: i64) -> i64
+fn g(x: i64) -> i64 => capture(scaled, x).value",
     ),
     // ERR-7, SVC-2.
     (
@@ -66,12 +66,12 @@ fn g(x: i64) -> i64 => capture(applied, same, x).value",
         "WIRE_CHILD",
         "fn g(xs: atomic<list<i64>>, i: i64) -> i64 => xs[i]",
     ),
-    // MAP-1.
+    // MAP-2, FN-17.
     (
         "MAP_FUNCTION",
-        "fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
-fn same(x: i64) -> i64 => x
-fn g(xs: dict<str, i64>) -> dict<str, i64> => map(applied, xs, same)",
+        "fn same(x: i64) -> i64 => x
+fn g(xs: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(x: i64, f: fn(i64) -> i64) => f(x), xs, same)",
     ),
     // MAP-5.
     (
@@ -87,6 +87,7 @@ fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(s
     return x
 }",
     ),
+    // TYPE-8, TYPE-14.
     ("WIRE_WIDEN", "fn g(x: i64?) -> list<any, 1> => [x]"),
     // CTRL-5.
     (
@@ -126,6 +127,13 @@ fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(s
         "native fn doubled(x: i64) -> i64
 fn g(x: i64) -> i64 => doubled(x)",
     ),
+    // NATIVE-7, UNIT-8: a candidate that is not given all that it takes.
+    (
+        "WIRE_NATIVE",
+        "operator scaled(x: i64, by: i64 = 2) -> i64
+native impl fn scaled(x: i64, by: i64) -> i64
+fn g(x: i64) -> i64 => scaled(x)",
+    ),
     // RED-4.
     (
         "COLLECTION_CALL",
@@ -140,13 +148,6 @@ fn g(x: i64) -> i64 {
     let held = capture(same, x)
     return (fn(a: i64) => a + held.value)(x)
 }",
-    ),
-    // MAP-1.
-    (
-        "MAP_FIXED_FUNCTION",
-        "fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
-fn same(x: i64) -> i64 => x
-fn g(xs: list<i64, 3>) -> list<i64, 3> => map(applied, xs, same)",
     ),
     // GEN-2, FN-17.
     (
@@ -196,15 +197,17 @@ const APART: [&str; 3] = [
 /// The analyser accepts each program, and lowering refuses it by its name.
 #[test]
 fn each_reason_has_a_program_it_refuses() {
+    let mut missed = Vec::new();
     for (reason, source) in PROGRAMS {
         let program = program(&[("m.hgl", &format!("module m\n{source}\n"))]);
         let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
         let printed = print::graphs(&lowered, program.module_index("m"));
-        assert!(
-            printed.contains(&format!("unwritten({reason} ")),
-            "{reason}: {printed}"
-        );
+        if !printed.contains(&format!("unwritten({reason} ")) {
+            let found = printed.lines().filter(|line| line.contains("unwritten("));
+            missed.push(format!("{reason}: {:?}", found.collect::<Vec<_>>()));
+        }
     }
+    assert!(missed.is_empty(), "{missed:#?}");
     let tried = PROGRAMS.iter().map(|(name, _)| *name).chain(APART);
     let listed = WIRE.iter().chain(RUNS).map(|reason| reason.name);
     assert_eq!(tried.collect::<BTreeSet<_>>(), listed.collect());
@@ -249,11 +252,11 @@ fn somewhere() -> Location {
 #[test]
 fn a_report_gives_the_issue_that_tracks_its_form() {
     let at = somewhere();
-    let form = MAP_FUNCTION.form(None);
-    let report = MAP_FUNCTION.report("some", "target.unsupported", at, form);
+    let form = MAP_KEYS.form(None);
+    let report = MAP_KEYS.report("some", "target.unsupported", at, form);
     assert_eq!(
         report.message,
-        "the some target does not write a keyed map passing a function argument to its child yet"
+        "the some target does not write a keyed map with a nullable keys connection yet"
     );
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     assert_eq!(report.notes, [issue]);

@@ -3,7 +3,7 @@
 
 use super::calls::{Order, Placed, core_collection};
 use super::dispatch::Public;
-use super::mapping::{asks, names_path};
+use super::mapping::{asks, names_path, problem};
 use super::{
     Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, anonymous_signature,
     reader_inner, reader_operand,
@@ -71,7 +71,7 @@ impl Builder<'_, '_> {
         named: Location,
         restart: Option<&Expr>,
     ) -> Result<Operand, Unwritten> {
-        let unknown = || Unwritten::new(value.at, &reasons::CAPTURE_FORM);
+        let unknown = || Unwritten::ruled_out(value.at, "ERR-7");
         let ExprKind::Call {
             callee, arguments, ..
         } = &call.kind
@@ -92,7 +92,14 @@ impl Builder<'_, '_> {
                 .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
             (&anonymous, &bound, !function.template.value)
         } else {
-            let (module, declaration) = origin.ok_or_else(unknown)?;
+            // A call that the analyser still defers has no declaration.
+            let (module, declaration) = origin.ok_or_else(|| {
+                let reason = match core_collection(site.program, callee) {
+                    Some(_) => &reasons::CAPTURE_FORM,
+                    None => &reasons::CAPTURE_CALL,
+                };
+                Unwritten::new(value.at, reason)
+            })?;
             let unit = &site.program.modules[module];
             let Some(Detail::Callable(declared)) = unit.details.get(declaration) else {
                 return Err(unknown());
@@ -125,7 +132,7 @@ impl Builder<'_, '_> {
         // static and the split collections are inputs of the whole part.
         let mapping = keyed_map_call(site.program, call)
             .transpose()
-            .map_err(|_| unknown())?;
+            .map_err(problem)?;
         // GEN-39e: a dispatch is no instance, and with no block has no body
         // to make one of. Its own signature says what crosses the boundary.
         let public = Public::of(site.program, callee, arguments);
@@ -346,7 +353,7 @@ impl Builder<'_, '_> {
             )?
         };
         let Operand::Temp { name } = target else {
-            return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
+            return Err(unknown());
         };
         let [producers @ .., Step::Wire(last)] = child.steps.as_mut_slice() else {
             unreachable!("the child ends in a call")
@@ -354,8 +361,14 @@ impl Builder<'_, '_> {
         debug_assert_eq!(name.0 as usize, producers.len());
         last.gives = result.cloned().map(Output::Returned);
         let gives = last.gives.iter().cloned().collect();
-        if matches!(last.what, Wired::Alias { of: Err(_), .. }) {
-            return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
+        // The boundary has the cause that its call has. A native with no wiring
+        // is named as what is captured.
+        if let Wired::Alias { of: Err(error) } = &last.what {
+            return Err(if error.reason == &reasons::WIRE_NATIVE {
+                Unwritten::new(value.at, &reasons::CAPTURE_CALL)
+            } else {
+                error.clone()
+            });
         }
         let child = Graph {
             captures: Rc::new(captures),

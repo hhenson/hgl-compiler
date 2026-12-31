@@ -155,16 +155,6 @@ pub const WIRE_INSTANCE: Reason = Reason {
     untracked: Some("a bound of the compiler: a call past its limits on specialization (FN-17)"),
 };
 
-/// MAP-1: core's `map` of a fixed list, whose HGL body has no instance for a
-/// function that it passes on.
-pub const MAP_FIXED_FUNCTION: Reason = Reason {
-    name: "MAP_FIXED_FUNCTION",
-    text: "a map of a fixed-size list passing a function argument to its child",
-    rule: Some("MAP-1"),
-    issue: None,
-    untracked: Some("no issue known: #370 is of core's native candidates, and this one is HGL"),
-};
-
 /// TYPE-10: a fixed-size list's connection given to an unsized temporal input.
 pub const WIRE_FIXED_LIST: Reason = Reason {
     name: "WIRE_FIXED_LIST",
@@ -192,16 +182,17 @@ pub const CAPTURE_SERVICE: Reason = Reason {
     untracked: Some("no issue known"),
 };
 
-/// ERR-7, NATIVE-7: a capture of a native that has no wiring.
+/// ERR-7, NATIVE-7: a capture of a native that has no wiring, whatever
+/// provides it: #519 is of the choice among providers (NATIVE-4).
 pub const CAPTURE_CALL: Reason = Reason {
     name: "CAPTURE_CALL",
     text: "a `capture` of a call of this",
     rule: Some("ERR-7"),
-    issue: Some(519),
-    untracked: None,
+    issue: None,
+    untracked: Some("no issue known: a native that a graph has no wiring for (NATIVE-7)"),
 };
 
-/// ERR-7: a `capture` of core's `map` or `reduce` of a form with no wiring.
+/// ERR-7: a `capture` of core's `map` or `reduce`, of a form with no wiring.
 pub const CAPTURE_FORM: Reason = Reason {
     name: "CAPTURE_FORM",
     text: "a `capture` of this",
@@ -249,13 +240,14 @@ pub const WIRE_FIELD_DEFAULT: Reason = Reason {
     untracked: None,
 };
 
-/// MAP-1: a keyed map passing a function argument to its child.
+/// MAP-2, FN-17: a keyed map that gives a function to a child written in place,
+/// or one that the analyser still defers. A named child takes it (#2720).
 pub const MAP_FUNCTION: Reason = Reason {
     name: "MAP_FUNCTION",
     text: "a keyed map passing a function argument to its child",
-    rule: Some("MAP-1"),
-    issue: Some(370),
-    untracked: None,
+    rule: Some("MAP-2"),
+    issue: None,
+    untracked: Some("no issue known: a child written in place has no instance to hold a function"),
 };
 
 /// MAP-5: a keyed map with a nullable keys connection.
@@ -287,13 +279,15 @@ pub const UNREAD_CALL: Reason = Reason {
     untracked: Some("no issue known: its body reads a `capture` of the graph around it"),
 };
 
-/// NATIVE-7: this call of connections, of a native with no provider.
+/// NATIVE-7: this call of connections, of a native whose signature or arguments
+/// a graph has no wiring for. Lowering does not ask whether one is provided,
+/// which the target does: #519 is of the choice among providers (NATIVE-4).
 pub const WIRE_NATIVE: Reason = Reason {
     name: "WIRE_NATIVE",
     text: "this call of connections",
     rule: Some("NATIVE-7"),
-    issue: Some(519),
-    untracked: None,
+    issue: None,
+    untracked: Some("no issue known: a native that a graph has no wiring for"),
 };
 
 /// FN-3: this connection.
@@ -412,7 +406,6 @@ pub const WIRE: &[&Reason] = &[
     &COLLECTION_CALL,
     &UNREAD_CALL,
     &WIRE_INSTANCE,
-    &MAP_FIXED_FUNCTION,
     &WIRE_FIXED_LIST,
     &CONNECTION_HERE,
     &PLACE_ASSIGNMENT,

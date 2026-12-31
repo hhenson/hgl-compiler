@@ -159,7 +159,7 @@ lowering: partial
   says of which (#2111).
 - A temporal branch takes `.value` and `.error` of a capture around it as
   connections of their own types (`hgl_lower::selection`, #2134).
-- Left: a `capture` of a service (`CAPTURE_SERVICE`), of a native with no provider (`CAPTURE_CALL`, #519), of a native that takes a function or a pack (`CAPTURE_INSTANCE`), and of an ordered `reduce` or a map that passes a function on (`CAPTURE_FORM`, #370) are reported, and a function written in place that reads a capture (`UNREAD_CALL`).
+- Left: a `capture` of a service (`CAPTURE_SERVICE`), of a native with no wiring (`CAPTURE_CALL`), of a native that takes a function or a pack (`CAPTURE_INSTANCE`), and of an ordered `reduce` (`CAPTURE_FORM`, #370) are reported, and a function written in place that reads a capture (`UNREAD_CALL`).
 
 hgraph: partial
 
