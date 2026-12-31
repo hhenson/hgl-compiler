@@ -1282,3 +1282,58 @@ fn a_default_with_no_consistent_operand_binding_rejects_at_declaration() {
         );
     }
 }
+
+/// UNIT-8, TYPE-10, TYPE-14: the same fixed list fits both nullable
+/// inputs, regardless of which parameter names its extent first.
+#[test]
+fn a_default_can_use_the_common_fixed_list_in_either_order() {
+    for (x, y) in [
+        ("list<i64>?", "list<i64, 2>?"),
+        ("list<i64, 2>?", "list<i64>?"),
+    ] {
+        let declared = format!(
+            "operator probe<A, B>(x: A, y: B) -> bool\n\
+             impl const fn probe(x: {x}, y: {y}) -> bool => true\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || probe(nothing<T>(), nothing<T>())>() -> bool => on\n"
+        );
+        let good = module(&format!(
+            "{declared}const fn good() -> bool => n<list<i64, 2>>()\n"
+        ));
+        assert!(good.findings.is_empty(), "{x}, {y}\n{}", good.report);
+        let bad = module(&format!(
+            "{declared}const fn bad() -> bool => n<list<i64, 3>>()\n"
+        ));
+        assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+        assert_eq!(bad.findings[0].code, "operator/operator.no_candidate");
+        assert!(bad.findings[0].at.starts_with("m.hgl:6:"), "{}", bad.report);
+    }
+}
+
+/// UNIT-8, GEN-5e: crossing inputs tie for every matching T unless
+/// another substitution selects a unique candidate.
+#[test]
+fn a_default_needs_a_unique_winner_for_some_operand_type() {
+    let tied = "\
+operator probe<A, B, C>(v: A, x: B, y: C) -> bool
+impl const fn probe(v: i64?, x: i64, y: any) -> bool => true
+impl const fn probe(v: i64?, x: any, y: i64) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn n<T, const on: bool = true || probe(nothing<T>(), 1, 1)>() -> bool => on
+";
+    // ERR-9: an omission that matches neither candidate adds no second error.
+    for suffix in ["", "const fn missing() -> bool => n<str>()\n"] {
+        let checked = module(&format!("{tied}{suffix}"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+        assert_eq!(checked.findings[0].primary, "probe");
+    }
+
+    let possible = format!("{tied}impl const fn probe(v: str?, x: i64, y: i64) -> bool => true\n");
+    let good = module(&format!("{possible}const fn good() -> bool => n<str>()\n"));
+    assert!(good.findings.is_empty(), "{}", good.report);
+    let bad = module(&format!("{possible}const fn bad() -> bool => n<i64>()\n"));
+    assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "operator/operator.ambiguous");
+    assert!(bad.findings[0].at.starts_with("m.hgl:8:"), "{}", bad.report);
+}

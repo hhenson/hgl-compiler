@@ -349,37 +349,69 @@ pub(in crate::values) type Implementation<'c> = (
 );
 
 impl<'a> Typer<'a> {
-    /// UNIT-8, GEN-5: test an open operand against each candidate in
-    /// isolation. Infer one binding per enclosing parameter, then try the
-    /// whole call with those bindings, including its fixed inputs and result.
+    /// UNIT-8, GEN-2: infer a possible enclosing substitution from one
+    /// candidate. The whole call must still fit after substitution.
+    fn default_bindings(&self, signature: &Signature, given: &[Given]) -> Vec<Option<Argument>> {
+        let generics = &self.env.signature.generics;
+        let mut found = vec![None; generics.len()];
+        let mut types = HashMap::<Location, Type>::new();
+        for arg in given {
+            let Some(slot) = arg.key.input_parameter(signature) else {
+                continue;
+            };
+            // TYPE-10: an unsized list accepts a fixed list. Keep the
+            // narrower binding across all occurrences, in either order.
+            crate::substitution::infer_type_occurrences(
+                arg.ty(),
+                &signature.parameters[slot].ty,
+                generics,
+                &mut found,
+                &mut |at, ty| {
+                    types
+                        .entry(at)
+                        .and_modify(|previous| {
+                            if fixed_list_for_parameter(previous, ty)
+                                || self.admits(previous, ty) && !self.admits(ty, previous)
+                            {
+                                *previous = ty.clone();
+                            }
+                        })
+                        .or_insert_with(|| ty.clone());
+                },
+            );
+        }
+        for (generic, binding) in generics.iter().zip(&mut found) {
+            if let Some(ty) = types.remove(&generic.at) {
+                *binding = Some(Argument::Type(ty));
+            }
+        }
+        found
+    }
+
+    /// UNIT-8, GEN-5e: each candidate proposes bindings, but a proposal
+    /// must select a unique winner among all candidates. Keep a tie only
+    /// if none of the other substitutions resolves the call.
     pub(in crate::values) fn default_operand_can_fit(
         &self,
-        operator: OperatorRef,
+        (operator, public): (OperatorRef, &Signature),
+        site: (&str, Location),
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-    ) -> bool {
+    ) -> Result<bool, Box<Diagnostic>> {
         use crate::type_facts::mentions_any;
         use crate::values::inference::known_arguments;
 
         if !given.iter().any(|arg| mentions_any(arg.ty())) {
-            return false;
+            return Ok(false);
         }
         let generics = &self.env.signature.generics;
-        candidates.iter().any(|candidate| {
-            let signature = candidate.2;
-            let mut found = vec![None; generics.len()];
-            // GEN-2: infer in reverse, from a candidate's parameter to the
-            // enclosing declaration's T or N in the supplied operand.
-            for arg in given {
-                if let Some(slot) = arg.key.input_parameter(signature) {
-                    crate::substitution::infer(
-                        arg.ty(),
-                        &signature.parameters[slot].ty,
-                        generics,
-                        &mut found,
-                    );
-                }
+        let mut tie = None;
+        let mut tried = Vec::new();
+        for &(_, _, signature) in candidates {
+            let found = self.default_bindings(signature, given);
+            if tried.contains(&found) {
+                continue;
             }
             let map = known_arguments(generics, &found, None);
             let project = |ty: &Type| substitute_within(ty, &map);
@@ -414,18 +446,41 @@ impl<'a> Typer<'a> {
                 lifted: None,
                 callback: None,
             };
-            let mut fits = false;
-            self.judge_apart(
+            // Speculative ranking must leave no diagnostics or selection
+            // records in the declaration's reader.
+            let _apart = self.env.program.read_apart();
+            let selecting = RefCell::default();
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut probe = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+            probe.flow = self.flow.clone();
+            probe.modes = self.modes.clone();
+            probe.checking_defaults.clone_from(&self.checking_defaults);
+            let ((selected, untold), _) = probe.with_call_requirements(
                 operator,
-                std::iter::once(candidate),
-                (&inputs, &request),
-                AdmissionOptions::default(),
-                |_, ((selected, untold), _)| {
-                    fits = *untold || !selected.is_empty();
-                },
+                &inputs,
+                &request,
+                site.1,
+                |reader, frame| reader.admitted(operator, candidates, &inputs, &request, frame),
             );
-            fits
-        })
+            match selected.as_slice() {
+                [winner] if probe.selection_fault(winner, site.1).is_none() => return Ok(true),
+                [] if untold => return Ok(true),
+                [_, _, ..] if tie.is_none() => {
+                    tie = Some(Box::new(probe.no_one_candidate(
+                        site,
+                        public,
+                        (given, wanted),
+                        (true, &selected),
+                    )));
+                }
+                _ => {}
+            }
+            tried.push(found);
+        }
+        match tie {
+            Some(report) => Err(report),
+            None => Ok(false),
+        }
     }
 
     /// The default a candidate takes, and how far what the call says reads
@@ -851,12 +906,22 @@ impl Typer<'_> {
                                     .diagnostics
                                     .as_slice()
                                     .iter()
-                                    .map(|d| (d.primary, d.code.clone()))
+                                    // ERR-9: a declaration tie can become a missing
+                                    // candidate for one call. Report the site once.
+                                    .filter(|d| {
+                                        matches!(
+                                            d.code,
+                                            hgl_diagnostics::Code::Catalogued(
+                                                codes::OPERATOR_AMBIGUOUS
+                                                    | codes::OPERATOR_NO_CANDIDATE
+                                            )
+                                        )
+                                    })
+                                    .map(|d| d.primary)
                                     .collect::<Vec<_>>()
                             })
                         })
-                        .iter()
-                        .any(|(at, code)| *at == report.primary && *code == report.code)
+                        .contains(&report.primary)
                 })
             })
             .cloned()

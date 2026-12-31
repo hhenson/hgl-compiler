@@ -331,13 +331,27 @@ impl<'a> Typer<'a> {
         if selected.len() != 1
             && (self.results.part() == crate::selections::Part::Default
                 || !self.checking_defaults.is_empty())
-            && self.default_operand_can_fit(operator, &candidates, &given, &wanted)
         {
-            self.report_per_instance(at);
-            return (
-                self.unselected(given, Form::Named),
-                output.requested.unwrap_or(Type::Unknown),
-            );
+            match self.default_operand_can_fit(
+                (operator, public),
+                (name.text.as_ref(), at),
+                &candidates,
+                &given,
+                &wanted,
+            ) {
+                Ok(true) => {
+                    self.report_per_instance(at);
+                    return (
+                        self.unselected(given, Form::Named),
+                        output.requested.unwrap_or(Type::Unknown),
+                    );
+                }
+                Err(report) => {
+                    self.report_rejected_selection(*report);
+                    return (self.unselected(given, Form::Named), Type::Unknown);
+                }
+                Ok(false) => {}
+            }
         }
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
