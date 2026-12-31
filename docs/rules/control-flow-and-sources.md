@@ -505,7 +505,8 @@ hgraph: partial
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
 - Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
-  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. A position
+  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
+  loss is expected for a first empty dictionary, which these cases do not exercise. A position
   following its own source keeps an empty update when that source republishes an unchanged set. The reader
   needs the position's index in the list even when the position forwards, and whether that index held a
   value at the start of the cycle. hgraph's previous size only tells which indices existed. The library's
