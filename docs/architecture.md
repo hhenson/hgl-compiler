@@ -242,6 +242,17 @@ refuses dangling output links. Exit 1 indicates a validation failure and
 2 an input or output error. To compare with the pinned script, run
 `CONFORMANCE_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts conformance_matches_python_on_pin_and_unknown_rule -- --ignored`.
 
+`hgl_build_tool check-spec-accepted CHAPTERS MANIFEST --core-dir SOURCES [--hgl HGL]`
+reads Markdown pages directly in CHAPTERS. JSON `fragments` keys use the
+directory name, page and one-based selected fence number, as in
+`pages/example.md#2`. A scope supplies prefix and suffix lines and a body
+of declarations, statements or expressions. Each example goes through
+`hgl check --json`. Unsupported examples must still fail with exactly
+the listed codes and fragment lines. When `supported_excludes` lists
+lines, a second check must pass without them. Exit 1 reports a mismatch
+and 2 an input or compiler invocation error. Compare with the pinned script
+using `CONFORMANCE_ROOT="$PWD/spec/hgl_core" HGL_BIN=target/release/hgl cargo test -p hgl_build_tool --test scripts accepted_matches_python_on_pin_and_rejected_module -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do

@@ -458,3 +458,56 @@ fn conformance_matches_python_on_pin_and_unknown_rule() {
         assert!(!map.exists());
     }
 }
+
+// #5167. Keep the pinned pages unchanged and add one invalid accepted module.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT and HGL_BIN with Python 3 available"]
+fn accepted_matches_python_on_pin_and_rejected_module() {
+    use std::{fs, path::PathBuf};
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap());
+    let hgl = std::env::var_os("HGL_BIN").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = tmp.path().join("spec");
+    fs::create_dir(&pages).unwrap();
+    for entry in fs::read_dir(pin.join("spec")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|s| s == "md") {
+            fs::copy(&path, pages.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let manifest = pin.join("scripts/spec_accepted_fragments.json");
+    for fault in [false, true] {
+        if fault {
+            fs::write(pages.join("seed.md"), "```hgl\nmodule seed\nlet =\n```\n").unwrap();
+        }
+        let mut reference = Command::new("python3");
+        reference
+            .arg("-B")
+            .arg(pin.join("scripts/check_spec_accepted.py"))
+            .arg("--repo-root")
+            .arg(tmp.path())
+            .arg("--manifest")
+            .arg(&manifest);
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.arg("check-spec-accepted").arg(&pages).arg(&manifest);
+        let run = |mut cmd: Command| {
+            let output = cmd
+                .arg("--hgl")
+                .arg(&hgl)
+                .arg("--core-dir")
+                .arg(pin.join("hgl"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(i32::from(fault)), "{output:?}");
+            if fault {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("seed.md:3:"),
+                    "{output:?}"
+                );
+            }
+            output.stdout
+        };
+        assert_eq!(run(reference), run(tool));
+    }
+}
