@@ -161,6 +161,33 @@ fn a_dead_tail_after_a_generic_switch_is_no_value() {
     }
 }
 
+/// CTRL-5, CTRL-10, CTRL-16 (#4425): each pass of a graph's loop has a branch
+/// of its own. One that returns in one pass is null in the other, whichever
+/// is read last, and that null makes the result a `T?`.
+#[test]
+fn a_branch_that_returns_in_one_pass_is_null_in_another() {
+    let sample = |pass: i64, result: &str| {
+        module(&format!(
+            "fn apply<R>(f: fn(i64) -> R, x: i64) -> R => f(x)\n\
+             fn sample(const open: bool, x: i64) -> {result} {{\n\
+             let y = apply(fn(v) {{\nfor i in 0..<2 {{\n\
+             return if open {{\nif i == {pass} {{ return 3 }}\nnull\n\
+             }} else {{ return 4 }}\n}}\nreturn v\n}}, x)\nreturn y\n}}"
+        ))
+    };
+    for pass in [0, 1] {
+        let checked = sample(pass, "i64?");
+        assert!(checked.findings.is_empty(), "{pass}: {}", checked.report);
+        let checked = sample(pass, "str");
+        assert_eq!(checked.findings.len(), 1, "{pass}: {}", checked.report);
+        assert!(
+            checked.findings[0].message.contains("`i64?`"),
+            "{pass}: {}",
+            checked.report
+        );
+    }
+}
+
 /// CTRL-10, ERR-9 (#4425): a branch of statements alone has no value, and nor
 /// has one whose `switch` leaves a value out (CTRL-6). That is one error, and
 /// the missing `else` beside it is no second one.

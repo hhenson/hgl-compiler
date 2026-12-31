@@ -927,6 +927,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } if statements.is_empty() => self.connection(tail, &expr.ty),
             ExprKind::Call { callee, .. } if temporal(site.program, callee) => {
                 self.call(expr, Held::default())
@@ -952,6 +953,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                     ExprKind::Block {
                         statements,
                         value: Some(tail),
+                        ..
                     } => return Ok(self.block(expr, statements, tail)),
                     ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
                     ExprKind::Call { .. } => &reasons::WIRE_NATIVE,

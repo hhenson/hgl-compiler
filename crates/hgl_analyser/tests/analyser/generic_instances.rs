@@ -1893,6 +1893,7 @@ fn wrong_element() -> f64 => nonliteral(1)"#,
                     ExprKind::Block {
                         statements,
                         value: Some(tail),
+                        ..
                     } => {
                         assert!(matches!(statements.as_slice(), [Stmt::Declare { .. }]));
                         let ExprKind::Block {
@@ -1968,6 +1969,7 @@ fn invalid() -> i64 => bad(3)"#,
                 if let ExprKind::Block {
                     statements,
                     value: Some(tail),
+                    ..
                 } = &entries[1].kind
                 {
                     assert!(matches!(statements.as_slice(), [Stmt::Declare { .. }]));

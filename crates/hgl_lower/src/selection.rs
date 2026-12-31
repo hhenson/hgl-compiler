@@ -549,6 +549,7 @@ pub(crate) fn statement(
                     kind: ExprKind::Block {
                         statements,
                         value: None,
+                        returns: false,
                     },
                     ty: whole.ty.clone(),
                     at: whole.at,
@@ -630,6 +631,7 @@ pub(crate) fn statement(
                         kind: ExprKind::Block {
                             statements,
                             value: None,
+                            returns: false,
                         },
                         ty: Type::Unknown,
                         category: ValueCategory::Value,
@@ -939,6 +941,7 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         kind: ExprKind::Block {
             statements,
             value: None,
+            returns: false,
         },
         ty: Type::Unknown,
         category: ValueCategory::Value,

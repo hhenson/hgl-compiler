@@ -57,7 +57,9 @@ pub fn alternative_statements(otherwise: Option<&Expr>) -> Vec<Stmt> {
     match otherwise {
         None => Vec::new(),
         Some(Expr {
-            kind: ExprKind::Block { statements, value },
+            kind: ExprKind::Block {
+                statements, value, ..
+            },
             ..
         }) => {
             let mut all = statements.clone();
@@ -273,6 +275,7 @@ pub(crate) fn block_arm(statement: &Stmt) -> Option<(Location, Vec<Stmt>)> {
     let ExprKind::Block {
         statements,
         value: Some(tail),
+        ..
     } = &block.kind
     else {
         return None;
@@ -580,7 +583,9 @@ pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
 /// The last expression of a statement block can itself be a block or an `if`.
 pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block { statements, value } => match value {
+        ExprKind::Block {
+            statements, value, ..
+        } => match value {
             Some(tail) => expression_always_returns(program, tail),
             None => always_returns(program, statements),
         },
@@ -600,7 +605,9 @@ pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool 
 /// used: a block's, or an `else if`, which is the value of its `else`.
 pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
     match &branch.kind {
-        ExprKind::Block { statements, value } => (statements, value.as_deref()),
+        ExprKind::Block {
+            statements, value, ..
+        } => (statements, value.as_deref()),
         _ => (&[], Some(branch)),
     }
 }
@@ -628,6 +635,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
         ExprKind::Block {
             statements,
             value: Some(last),
+            ..
         } => {
             let mut all = statements.clone();
             all.extend(value_statements(last)?);
@@ -659,6 +667,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
                     kind: ExprKind::Block {
                         statements: value_statements(branch)?,
                         value: None,
+                        returns: false,
                     },
                     ty: branch.ty.clone(),
                     at: branch.at,
@@ -694,6 +703,7 @@ pub fn plain(branch: &Expr) -> bool {
         ExprKind::Block {
             statements,
             value: Some(value),
+            ..
         } => statements.is_empty() && plain(value),
         ExprKind::Block { value: None, .. } => false,
         ExprKind::If {

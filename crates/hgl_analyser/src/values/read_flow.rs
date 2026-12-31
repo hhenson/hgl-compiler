@@ -43,8 +43,7 @@ pub(super) struct Flow {
     temporal: Option<usize>,
     /// For a switch or a conditional whose tail would return on every
     /// path, the switches whose enum coverage must still be proved
-    /// (CTRL-6, CTRL-14). A block whose value is used is here too where it
-    /// returns, with none to prove where it has returned (CTRL-5).
+    /// (CTRL-6, CTRL-14).
     returning_tails: HashMap<Location, Vec<Location>>,
     /// Names of active graph range passes with constant bounds (CTRL-16).
     unrolled_range_bindings: Vec<LocalId>,
@@ -254,12 +253,6 @@ impl Flow {
     /// The switches each tail's return waits for (CTRL-6, CTRL-14).
     pub(super) fn returning_tails(&self) -> &HashMap<Location, Vec<Location>> {
         &self.returning_tails
-    }
-
-    /// CTRL-5, CTRL-10: whether the block at `at`, whose value is used, came
-    /// to a return when it was read, and so gives no value.
-    pub(super) fn returns_at(&self, at: Location) -> bool {
-        self.returning_tails.contains_key(&at)
     }
 
     /// The names of the graph range passes being read (CTRL-16).

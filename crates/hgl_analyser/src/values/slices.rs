@@ -474,7 +474,16 @@ impl<'a> Typer<'a> {
                 let waits = self.waits_for_its_place(written, element);
                 let statements = Vec::new();
                 let value = Some(Box::new(base.clone()));
-                return waits.map(|ty| (ExprKind::Block { statements, value }, ty));
+                return waits.map(|ty| {
+                    (
+                        ExprKind::Block {
+                            statements,
+                            value,
+                            returns: false,
+                        },
+                        ty,
+                    )
+                });
             }
         };
         // What is no constant is no fault here, so nothing is reported.
@@ -630,6 +639,7 @@ impl<'a> Typer<'a> {
         ExprKind::Block {
             statements,
             value: Some(Box::new(made(kind, ty.clone(), at))),
+            returns: false,
         }
     }
 
@@ -868,7 +878,14 @@ impl<'a> Typer<'a> {
             return Some((kind, ty));
         }
         let value = Some(Box::new(made(kind, ty.clone(), at)));
-        Some((ExprKind::Block { statements, value }, ty))
+        Some((
+            ExprKind::Block {
+                statements,
+                value,
+                returns: false,
+            },
+            ty,
+        ))
     }
 
     /// Whether `value` is written out, and so is the same wherever it stands.

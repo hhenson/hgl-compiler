@@ -19,7 +19,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
-use super::read_flow::{Flow, StatedOf};
+use super::read_flow::StatedOf;
 use super::read_state::{
     ChildPath, DeferredProof, EntryKey, Step, WrittenStep, opposite_sign_possible_length,
 };
@@ -1583,29 +1583,29 @@ fn reads_delta(value: &Expr) -> bool {
 
 /// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
 /// no evidence for T. TYPE-14: point to the literal when one is written.
-pub(super) fn null_site(flow: &Flow, value: &Expr, implicit: bool) -> Option<Location> {
+pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
     /// A returning branch contributes no value. Stop at any other value,
     /// and at a branch that ends with none, which is reported (CTRL-10).
-    fn only_null(flow: &Flow, value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
+    fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
         match &value.kind {
             ExprKind::Literal(Value::Null) => {
                 at.get_or_insert(value.at);
                 true
             }
             // CTRL-5: a tail after a `return` is not the block's value.
-            ExprKind::Block { .. } if flow.returns_at(value.at) => true,
+            ExprKind::Block { returns: true, .. } => true,
             ExprKind::Block {
                 value: Some(tail), ..
-            } => only_null(flow, tail, implicit, at),
+            } => only_null(tail, implicit, at),
             ExprKind::Block { value: None, .. } => false,
             ExprKind::If {
                 then, otherwise, ..
             } => {
-                if !only_null(flow, then, implicit, at) {
+                if !only_null(then, implicit, at) {
                     return false;
                 }
                 if let Some(otherwise) = otherwise {
-                    return only_null(flow, otherwise, implicit, at);
+                    return only_null(otherwise, implicit, at);
                 }
                 if implicit {
                     at.get_or_insert(value.at);
@@ -1619,15 +1619,13 @@ pub(super) fn null_site(flow: &Flow, value: &Expr, implicit: bool) -> Option<Loc
         return None;
     }
     let mut at = None;
-    only_null(flow, value, implicit, &mut at)
-        .then_some(at)
-        .flatten()
+    only_null(value, implicit, &mut at).then_some(at).flatten()
 }
 
 /// CTRL-10: in an explicit `return if ...`, a returning branch gives
 /// no value and the missing else gives null on the false path.
-pub(super) fn null_alone(flow: &Flow, value: &Expr) -> Option<Location> {
-    null_site(flow, value, true)
+pub(super) fn null_alone(value: &Expr) -> Option<Location> {
+    null_site(value, true)
 }
 
 /// FN-17c, TYPE-14: the null returns of one callback. The walk visits
@@ -1641,12 +1639,12 @@ pub(super) struct NullReturns {
 
 impl NullReturns {
     /// Record a return that gives only null and say whether it did.
-    pub(super) fn record(&mut self, flow: &Flow, value: &Expr) -> bool {
-        let Some(at) = null_alone(flow, value) else {
+    pub(super) fn record(&mut self, value: &Expr) -> bool {
+        let Some(at) = null_alone(value) else {
             return false;
         };
         self.fallback.get_or_insert(at);
-        if let Some(literal) = null_site(flow, value, false)
+        if let Some(literal) = null_site(value, false)
             && self.literal.is_none_or(|first| literal.span < first.span)
         {
             self.literal = Some(literal);
@@ -2337,9 +2335,11 @@ fn widened_branch(program: &Program, branch: &Expr) -> Expr {
         ExprKind::Block {
             statements,
             value: Some(value),
+            returns,
         } => ExprKind::Block {
             statements: statements.clone(),
             value: Some(Box::new(widened_branch(program, value))),
+            returns: *returns,
         },
         ExprKind::If {
             condition,
