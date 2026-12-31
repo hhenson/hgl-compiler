@@ -503,9 +503,8 @@ impl Typer<'_> {
 
     /// TYPE-8: fitting records the contained type in the constant itself.
     fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
-        let expected = super::fit::whole(ty).then_some(ty);
-        let read = self.typed_value(node, expected).ok()?;
-        crate::constant::fit(read, expected, self.env.program).ok()
+        // EXPR-9, UNIT-13: a value call on constants can repeat a literal.
+        self.checked_value(node, Some(ty)).ok()
     }
 
     fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {

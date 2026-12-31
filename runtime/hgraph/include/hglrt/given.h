@@ -541,11 +541,14 @@ class hgraph::Port<S> {
 namespace hglrt {
 
 /// `shape is Round` of a plain connection in a graph (EXPR-34, condition 8), an
-/// ordinary `bool` known as the graph is built. `R` is the schema of the struct
-/// asked for.
+/// ordinary `bool` known as the graph is built. `R` is the schema of the type
+/// asked for. A generic graph can ask for one that is no struct, which no
+/// connection of a struct is (condition 3).
 template <class R, class S>
 bool graph_is(const hgraph::Port<S>& port, std::source_location where = std::source_location::current()) {
-    if constexpr (detail::holds_abstract<S>) {
+    if constexpr (std::is_void_v<detail::struct_of_schema_t<R>>) {
+        return false;
+    } else if constexpr (detail::holds_abstract<S>) {
         if (port.stands_for_none()) {
             return false;
         }
@@ -574,7 +577,9 @@ GraphCast<R> graph_cast(const hgraph::Port<S>& port, std::source_location where 
     if (!graph_is<R>(port, where)) {
         return {};
     }
-    if constexpr (detail::given_as<S, R>) {
+    if constexpr (std::is_void_v<detail::struct_of_schema_t<R>>) {
+        return {};
+    } else if constexpr (detail::given_as<S, R>) {
         // A `Round` as a `Shape` is given for one, as where a call widens it.
         return {hgraph::Port<R>{port}};
     } else {

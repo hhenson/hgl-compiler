@@ -142,6 +142,8 @@ pub(crate) struct Piece {
     pub(crate) text: String,
     /// Whether this piece wires a fixed child for capture (ERR-8).
     pub(crate) capture: bool,
+    /// MAP-7: the SDK resolves private stop inputs from the actual map ports.
+    pub(crate) stop_readers: bool,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
     /// Whether the piece uses the library's header of services (SVC-4 to
@@ -483,7 +485,7 @@ impl Emitter<'_> {
 
     /// Reports a catalogued refusal and omits the broken piece.
     fn refuse<'a>(&mut self, at: Location, refusal: impl Into<reasons::Refusal<'a>>) {
-        self.report_unsupported(at, refusal.into());
+        self.record(refusal.into().report(at));
     }
 
     /// Reports an uncatalogued refusal and gives a stand-in for the expression.
@@ -502,9 +504,13 @@ impl Emitter<'_> {
         "0".to_string()
     }
 
-    /// Records the diagnostic for the current piece and deduplicates reports.
+    /// [`Emitter::unsupported`] of what is put together at the site.
     fn report_unsupported(&mut self, at: Location, what: impl std::fmt::Display) {
-        let diagnostic = unsupported(at, what);
+        self.record(unsupported(at, what));
+    }
+
+    /// Records the diagnostic for the current piece and deduplicates reports.
+    fn record(&mut self, diagnostic: Diagnostic) {
         if self.piece.reach.broken.is_none() {
             self.piece.reach.broken = Some(diagnostic.clone());
         }
@@ -642,4 +648,42 @@ pub(crate) fn restore_after(text: &mut String, written: &str) {
     }
     text.push_str(RESTORE);
     text.push('\n');
+}
+
+/// The program of the module `m` that `source` is, with core.
+#[cfg(test)]
+fn analysed(source: &str) -> Program {
+    use hgl_analyser::{CORE_FILES, ParsedFile, analyse};
+    use hgl_diagnostics::render;
+    use hgl_lexer::lex;
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    let mut sources = SourceMap::new();
+    let mut diagnostics = Diagnostics::new();
+    let mut trees = Vec::new();
+    for (name, text) in std::iter::once(("m.hgl", source)).chain(CORE_FILES) {
+        let file = sources.add(name, text).expect("add a file");
+        let tokens = lex(&sources, file, &mut diagnostics);
+        let tree = parse(
+            &sources,
+            file,
+            &tokens,
+            Entry::SourceFile,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        trees.push((file, tree));
+    }
+    let parsed: Vec<ParsedFile> = trees
+        .iter()
+        .map(|(file, tree)| ParsedFile::new(*file, tree).with_source(sources.file(*file).clone()))
+        .collect();
+    let program = analyse(&parsed, &mut diagnostics);
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    program
 }

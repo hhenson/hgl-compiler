@@ -1,6 +1,84 @@
 //! Temporal forms that are one endpoint, and where another form holds them.
 
-use super::emit;
+use super::{emit, module};
+
+/// TIME-7, END-5: both writes target the same staged output.
+#[test]
+fn repeated_whole_writes_share_an_evaluation() {
+    for ty in ["i64", "i64?", "atomic<Meter>", "Side", "result<i64, error>"] {
+        let unit = module(&format!(
+            "module m
+struct Meter {{ total: i64 }}
+enum Side {{ buy, sell }}
+export fn twice(x: {ty}) -> {ty} {{
+    inject out
+    when {{
+        out = x
+        return x
+    }}
+}}
+"
+        ));
+        assert_eq!(
+            unit.matches("::hglrt::WholeEvaluation<").count(),
+            1,
+            "{unit}"
+        );
+        let (before, rest) = unit
+            .split_once("whole_evaluation_.run([&](auto& out_) {")
+            .unwrap_or_else(|| panic!("{unit}"));
+        let (body, after) = rest
+            .split_once("\n        }")
+            .unwrap_or_else(|| panic!("{unit}"));
+        assert_eq!(body.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
+        assert!(
+            !before.contains("publish(out_") && !after.contains("publish(out_"),
+            "{unit}"
+        );
+    }
+}
+
+/// TIME-1, TIME-7: a whole read and a null test both use the staged view.
+#[test]
+fn nullable_output_reads_use_the_evaluation() {
+    let unit = module(
+        "module m
+export fn held(x: i64?) -> i64? {
+    inject out
+    when {
+        out = x
+        let saved: i64? = out
+        if out == null { invalidate(out) } else { return saved }
+    }
+}
+",
+    );
+    assert!(unit.contains("whole_evaluation_.run("), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
+    assert!(unit.contains("checked_whole(out_).has_value()"), "{unit}");
+}
+
+/// TIME-7: a return ends its path. Both branches still publish directly.
+#[test]
+fn alternative_scalar_writes_stay_direct() {
+    let unit = module(
+        "module m
+export fn once(x: i64) -> i64 {
+    inject out
+    when {
+        if x > 0 { return x }
+        out = 0
+    }
+}
+",
+    );
+    assert!(!unit.contains("WholeEvaluation"), "{unit}");
+    assert_eq!(unit.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
+}
 
 /// TIME-7, END-4, END-11: the forwarded delta must reach the same mark
 /// as a whole publication, including when only a field was invalidated.
@@ -1011,6 +1089,24 @@ fn written(program: &str) -> String {
         .iter()
         .map(|file| file.text.as_str())
         .collect()
+}
+
+/// EXPR-34.3,9: a generic graph's cast to a type that is no struct is written
+/// with that type's own form, for which the runtime gives a null.
+#[test]
+fn a_graph_cast_to_no_struct_is_written() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "fn probe<S>(x: Round) -> S? => x as S\n",
+        "fn number(x: Round) -> i64? => probe<i64>(x)\n",
+    ));
+    assert!(
+        unit.contains("::hglrt::graph_cast<::hgraph::TS<::hgraph::Int>>("),
+        "{unit}"
+    );
+    assert!(unit.contains("::hglrt::cast_port<::hgraph::TS<"), "{unit}");
 }
 
 /// EXPR-34.3,9, TYPE-14: S and the result S? can both be i64?.

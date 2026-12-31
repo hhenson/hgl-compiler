@@ -92,8 +92,7 @@ impl Emitter<'_> {
         let Some(field_types) = program.field_types(&value.ty) else {
             return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
-        self.note_constructed_leaf(&value.ty);
-        self.note_struct_value(&value.ty);
+        self.note_constructed_leaf(&value.ty, true);
         let one_field = read.members.len() == 1;
         let mut given = Vec::new();
         for argument in arguments {

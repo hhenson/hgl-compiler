@@ -55,6 +55,10 @@ impl Emitter<'_> {
         let mut key_name = String::new();
         // TIME-9a.1: the inputs that say in the child what they were given.
         let mut held_given = Vec::new();
+        let stop_readers =
+            hgl_lower::references::map_stop_readers(self.program, self.instances, scope.body, map);
+        let mut stop_ports = Vec::new();
+        let mut stop_bindings = String::new();
         let mut split = Vec::new();
         let mut given = Vec::new();
         // The designations of inputs on both routes follow every other
@@ -175,6 +179,45 @@ impl Emitter<'_> {
                     }
                     if split_source {
                         split.push(input_ports.len());
+                        // MAP-7, MAP-8. The original dictionary can already have
+                        // changed when a failure prevents the map from gathering.
+                        if stop_readers.contains(&position)
+                            && matches!(ty, Type::Scalar(_))
+                            && let Some(key) =
+                                super::keyed::key_connection(self.program, &source.binding.ty)
+                        {
+                            let Some(book) = self.temporal_schema(&source.binding.ty, at) else {
+                                return "0".to_string();
+                            };
+                            if key_parameter.is_none() && stop_ports.is_empty() {
+                                let Some(key) = self.temporal_schema(&key, at) else {
+                                    return "0".to_string();
+                                };
+                                key_name = "stop_key_".to_string();
+                                key_parameter = Some(format!("::hgraph::Port<{key}> {key_name}"));
+                            }
+                            let key_name = map
+                                .inputs
+                                .iter()
+                                .position(|arg| matches!(arg.source, MapSource::Key))
+                                .map_or_else(|| "stop_key_".to_string(), |i| format!("input_{i}_"));
+                            let whole = format!("stop_book_{position}_");
+                            stop_ports.push((
+                                format!("{}.erased()", parent_name(source.position)),
+                                format!("::hgraph::Port<{book}> {whole}"),
+                            ));
+                            let direct = if split_refs.contains(&position) {
+                                format!(
+                                    "::hglrt::split_reference<{schema}>({WIRING}, {child_name}).as<{refs}>()"
+                                )
+                            } else {
+                                child_name.clone()
+                            };
+                            let reference = split_refs.contains(&position);
+                            stop_bindings.push_str(&format!(
+                                "{INDENT}{INDENT}::hglrt::Calls::map_entry({direct}.erased(), {whole}.erased(), {key_name}.erased(), {reference});\n"
+                            ));
+                        }
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
                         // from the same stable dictionary for each split.
                         if split_refs.contains(&position) {
@@ -223,7 +266,7 @@ impl Emitter<'_> {
             }
             given.push((position, read));
         }
-        for (port, parameter) in designations {
+        for (port, parameter) in designations.into_iter().chain(stop_ports) {
             origins.push(format!("{name}inputs_[{}]", input_ports.len()));
             input_ports.push(port);
             runtime_parameters.push(parameter);
@@ -338,7 +381,7 @@ impl Emitter<'_> {
             "// MAP-9: hgraph supplies the key first, whatever its callback slot.\n\
              struct {name}\n{{\n{label}\
              {INDENT}static {child_result} compose({})\n\
-             {INDENT}{{\n{held_before}{before}{INDENT}{INDENT}{call};\n{INDENT}}}\n}};\n",
+             {INDENT}{{\n{stop_bindings}{held_before}{before}{INDENT}{INDENT}{call};\n{INDENT}}}\n}};\n",
             parameters.join(", ")
         ));
         let child = match gives {

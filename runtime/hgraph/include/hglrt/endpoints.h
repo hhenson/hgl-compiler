@@ -302,7 +302,7 @@ namespace detail {
 
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
 /// says of the schema, or as the output says itself, which holds the write until
-/// its evaluation ends (`KeyedEvaluation`).
+/// its evaluation ends (`KeyedEvaluation` or `WholeEvaluation`).
 template <class O, class S>
 struct publisher_of {
     using type = publisher<S>;
@@ -1241,6 +1241,102 @@ class Invalidation {
     /// The parts of the result that were invalidated alone.
     std::vector<std::vector<i64>> places_{};
 };
+
+namespace detail {
+
+/// Give `handlers` the evaluation, then `commit` what it holds. A failure is
+/// passed on once what came before it is committed (ERR-8).
+template <class E, class F, class C>
+void run_and_commit(E& evaluation, F& handlers, const C& commit) {
+    try {
+        handlers(evaluation);
+    } catch (...) {
+        commit();
+        throw;
+    }
+    commit();
+}
+
+} // namespace detail
+
+/// TIME-7, END-4, END-5: a result published whole has just one place.
+/// The outer optional records a write, including a published null (TYPE-15).
+template <class O>
+class WholeEvaluation {
+  public:
+    using schema = schema_of<O>;
+    using Value = schema_value_t<schema>;
+    using Delta = typename endpoint_read<schema>::delta_type;
+
+    explicit WholeEvaluation(const O& output) : output_(output) {}
+
+    /// TIME-9, TIME-1: reads see earlier actions in this evaluation.
+    bool valid() const { return held_.has_value() || (!cleared_ && fn_valid(output_)); }
+
+    std::optional<Value> staged_whole() const {
+        return held_ || cleared_ ? held_ : whole<schema>::read(output_);
+    }
+
+    void invalidate() {
+        held_.reset();
+        cleared_ = true;
+    }
+
+    /// Use the same publication dispatch as a staged dictionary entry.
+    struct staged_publisher {
+        static void whole(WholeEvaluation& out, const Value& value, std::source_location where) {
+            if (out.cleared_) {
+                Invalidation mark;
+                mark.mark();
+                mark.admit(out, value, where);
+            }
+            out.held_.emplace(value);
+        }
+
+        static void change(WholeEvaluation& out, const Delta& delta, std::source_location where) {
+            // TYPE-16: only a nullable has a distinct delta. A composite
+            // payload applies that delta to the value staged so far.
+            if constexpr (std::is_same_v<Value, Delta>) {
+                whole(out, delta, where);
+            } else if constexpr (std::is_same_v<Value, decltype(delta.value)>) {
+                whole(out, delta.value, where);
+            } else {
+                publisher<schema>::change(out, delta, where);
+            }
+        }
+    };
+
+    /// ERR-8: settle the declared result and any contextual projection
+    /// together, including when a later expression failed.
+    template <class F, class P>
+    void run(F&& handlers, P&& project) {
+        detail::run_and_commit(*this, handlers, [&] {
+            if (held_) {
+                hglrt::publish(output_, *held_);
+                project(held_);
+            } else if (cleared_ && fn_valid(output_)) {
+                fn_invalidate(output_);
+                project(held_);
+            }
+        });
+    }
+
+    template <class F>
+    void run(F&& handlers) {
+        run(handlers, [](const auto&) {});
+    }
+
+  private:
+    const O& output_;
+    std::optional<Value> held_;
+    bool cleared_{};
+};
+
+/// END-4: discard this evaluation's writes and mark the result cleared.
+template <class O>
+void fn_invalidate(WholeEvaluation<O>& out) {
+    out.invalidate();
+}
 
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current
 /// activity of the node's direct input, whether a publication of it wakes

@@ -186,6 +186,8 @@ test a_steady_sensor_averages_its_reading {
 }
 
 test a_full_window_drops_its_oldest {
+    # TST-16. The trace shows arrivals, even before the average is ready.
+    assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
 }
 

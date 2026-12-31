@@ -62,7 +62,7 @@ test a_nullable_beside_a_written_collection {
     assert book != {"b": 1}
 }
 
-# GEN-5g condition 9: the list a literal's entries make is preferred to
+# GEN-5g condition 2: the list a literal's entries make is preferred to
 # the fixed-size list another argument decided.
 operator same<L, R>(lhs: L, rhs: R) -> i64
 impl const fn same<T>(lhs: T, rhs: T) -> i64 => 1

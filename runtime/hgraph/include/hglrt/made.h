@@ -247,10 +247,14 @@ struct NullableStruct {
 template <class Form, class R>
 hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
                              std::source_location where = std::source_location::current()) {
-    if (!cast.present()) {
-        return constant<std::optional<detail::struct_of_schema_t<R>>, Form>(wiring, std::nullopt);
+    // Condition 3: a type that is no struct is never present.
+    if constexpr (!std::is_void_v<detail::struct_of_schema_t<R>>) {
+        if (cast.present()) {
+            return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+        }
     }
-    return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+    // TYPE-14: the type of the null is that of `Form`, as S can be nullable.
+    return constant<schema_value_t<Form>, Form>(wiring, schema_value_t<Form>{});
 }
 
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
