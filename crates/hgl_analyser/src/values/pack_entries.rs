@@ -147,8 +147,10 @@ impl<'a> Typer<'a> {
     }
 
     /// Follow value operands, including fields, indices, call arguments, the
-    /// entries of a literal, each statement of a block, a `switch` and the
-    /// body of an anonymous function. A constant expression reads no runtime
+    /// entries of a literal, each statement of a block, the value a statement
+    /// stores, a loop, a `switch` and the body of an anonymous function. An
+    /// `if` whose condition has no value here counts when its condition or
+    /// both of its arms do. A constant expression reads no runtime
     /// binding in any of them (FN-1, FN-19a.3).
     /// `keys` are the names a pass and a called anonymous function's
     /// arguments bind to constants, which can select an arm.
@@ -210,11 +212,26 @@ impl<'a> Typer<'a> {
                     Ok(selected) => expression
                         .branch(selected)
                         .is_some_and(|arm| self.reads_runtime_binding(&arm, keys)),
-                    Err(_) => self.reads_runtime_binding(&guard, keys),
+                    Err(_) => {
+                        self.reads_runtime_binding(&guard, keys)
+                            || [true, false].into_iter().all(|yes| {
+                                expression
+                                    .branch(yes)
+                                    .is_some_and(|arm| self.reads_runtime_binding(&arm, keys))
+                            })
+                    }
                 }
             }
+            // The place of a store is written, not read (EXPR-3).
+            Term::Apply {
+                head: Head::Primitive(Primitive::Store),
+                ..
+            } => expression
+                .operand(Operand::Value)
+                .is_some_and(|value| self.reads_runtime_binding(&value, keys)),
             Term::Region { .. }
             | Term::Bind { .. }
+            | Term::Iterate { .. }
             | Term::Lambda { .. }
             | Term::Leave { .. }
             | Term::Select {
@@ -224,6 +241,8 @@ impl<'a> Typer<'a> {
                 head:
                     Head::Primitive(
                         Primitive::Aggregate(_)
+                        | Primitive::Range
+                        | Primitive::Assert
                         | Primitive::Predicate(Predicate::Is | Predicate::Cast),
                     ),
                 ..

@@ -3973,7 +3973,9 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
 /// TYPE-16a: whether a part of `actual` fits its open `delta<delta<T>>` in
 /// `expected` for no T. The inner delta is a scalar, a delta of its own or,
 /// by an atomic, a composite whole. The delta of that is the scalar, that
-/// delta or the composite's delta: never a composite whole.
+/// delta or the composite's delta: never a composite whole. A tuple whose
+/// every element is nullable can be what the `updated` of a tuple's delta
+/// holds, which that delta admits (TYPE-16c, TYPE-16d), so it is not refused.
 /// [`with_open_deltas`] keeps no trace of this limit.
 pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     let under_null = |ty: &Type| match ty {
@@ -3989,7 +3991,9 @@ pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
             matches!(under_null(of), Type::Delta(_))
                 && of.any_part(&|part| *part == Type::Unknown, &|_| false)
                 && match under_null(actual) {
-                    Type::Tuple(elements) => !elements.is_empty(),
+                    Type::Tuple(elements) => {
+                        (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
+                    }
                     Type::List { .. } | Type::Set(_) | Type::Dict { .. } => true,
                     Type::Named { kind, .. } => kind == NamedKind::Struct,
                     _ => false,

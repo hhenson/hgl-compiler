@@ -317,6 +317,10 @@ test amounts_carry_their_currency {
     assert pounds.minor == 400
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
 # expect-error(type, "type.mismatch")
@@ -584,8 +588,13 @@ const fn bin_edges<const Edges: i64, const Bins: i64>(
 /** Start a batch of the same type as its first reading (GEN-7d). */
 const fn start_batch<Batch, T>(reading: T) -> Batch requires Batch == list<T> => [reading]
 
+/** Start a batch that the backup feed's readings can join (GEN-7d). */
+const fn start_shared_batch<Batch, Primary, Backup>(reading: Primary, backup: Backup) -> Batch
+    requires Batch == list<Backup> && Batch == list<Primary> => [reading, backup]
+
 test begins_batches_with_the_first_reading {
     assert start_batch<list<f64>, f64>(2.5) == [2.5]
+    assert start_shared_batch<list<f64>, f64, f64>(2.5, 2.75) == [2.5, 2.75]
 }
 
 /** The width of the first batch that has more than one reading. */
@@ -713,6 +722,16 @@ test a_batch_size_is_computed_from_the_venues {
     assert mean(quiet) == 2.5
 }
 
+# GEN-14c: the first `>` closes the list, so the `<` in `VENUES<3` compares.
+/** Label a desk's report. `single` is settled as the program is compiled. */
+const fn report_label<const single: bool>() -> str =>
+    if single { "one page" } else { "page per venue" }
+
+test a_report_is_labelled_by_its_venue_count {
+    assert report_label<VENUES<3>() == "one page"
+    assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
+}
+
 /** The leading label of an audit row: the name of its first value. */
 export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
     requires any key in arg_keys(Ts) { label == key } => label
@@ -790,4 +809,16 @@ test a_scaled_reading_takes_every_factor {
     let dozens = Scaled(unit: "lots", factor: 12.0, source_reading: count)
     let gross = Scaled(unit: "lots", factor: 12.0, source_reading: dozens)
     assert eval reading_size(sample: [count, gross]) == [3.0, 432.0]
+}
+
+# GEN-7c, GEN-13b. An audit count has an integer value and a string label.
+const fn count_row<T, Name>(value: T) -> tuple<str, T>
+    requires T == i64 && type(Name) == str => (Name, value)
+
+const fn audit_count<U, Label>(value: U) -> tuple<str, U>
+    requires U in {i64} && type(Label) == str => count_row<U, Label>(value)
+
+test labels_an_audit_count {
+    let row = audit_count<i64, "fills">(3)
+    assert row[0] == "fills" && row[1] == 3
 }

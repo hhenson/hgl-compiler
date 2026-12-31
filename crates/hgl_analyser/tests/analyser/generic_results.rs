@@ -781,7 +781,8 @@ fn open_delta_findings(call: &str) -> Vec<(String, String)> {
          const fn sized<const N: i64, const M: i64>(pair: tuple<Sized<N>, Sized<N + M>>) -> i64 => 1\n\
          const fn caller(n: i64, xs: list<i64>, ms: list<list<i64>?>, xss: list<list<i64>>, d: dict<str, i64>, b: Box<i64>,\n\
              t: tuple<i64, list<i64, 3>>, w: tuple<i64, list<str, 3>>,\n\
-             s: tuple<Sized<1>, Sized<3>>, p: tuple<i64, i64>, m: i64?) -> i64 => {call}\n"
+             s: tuple<Sized<1>, Sized<3>>, p: tuple<i64, i64>,\n\
+             u: tuple<i64?, i64?>, m: i64?) -> i64 => {call}\n"
     ));
     checked
         .findings
@@ -800,6 +801,8 @@ fn a_plain_value_leaves_a_nested_delta_parameter_unresolved() {
         ("opt", "m"),
         ("inner", "n"),
         ("twice", "n"),
+        // TYPE-16d: the `updated` of a `delta<tuple<i64, i64>>`.
+        ("twice", "u"),
         ("twices", "xs"),
         ("each", "xs"),
         ("keyed", "d"),
@@ -827,6 +830,7 @@ fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
         "opt<i64>(m)",
         "inner<i64>(n)",
         "twice<i64>(n)",
+        "twice<tuple<i64, i64>>(u)",
         "each<i64>(xs)",
         "keyed<str, i64>(d)",
         "boxed<i64>(b)",

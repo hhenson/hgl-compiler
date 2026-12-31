@@ -670,11 +670,14 @@ fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
         "(true, c > 0)[0]",
         "[xs[k] > 0][0]",
         "({ let q = c > 0\n        true })",
+        "({ var q = true\n        q = c > 0\n        true })",
+        "({ for i in 0..<c { }\n        true })",
         "({ switch c { default: true } })",
         "(fn() -> bool => c > 0)()",
         "(fn(a: bool) -> bool => if a { c > 0 } else { true })(true)",
         "(fn(a: bool) -> bool => if a { true } else { c > 0 })(false)",
         "(fn(a: i64, b: i64) -> bool => if a > b { c > 0 } else { true })(b: 1, a: 2)",
+        "(fn(a: bool) -> bool => if a { c > 0 } else { c < 0 })(pos(1))",
         "(s is Round)",
         "((s as Round) != null)",
     ] {
@@ -682,6 +685,7 @@ fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
             "abstract struct Shape {{ v: i64 }}\n\
              struct Round : Shape {{ r: i64 }}\n\
              const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn pos(n: i64) -> bool => n > 0\n\
              const fn g<...Ts>(c: i64, s: Shape, xs: ...{{Ts}}) -> i64 =>\n\
                  one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
              const fn use_g(c: i64, s: Shape) -> i64 => g(c, s, b: 1)\n"
@@ -727,6 +731,7 @@ fn a_guard_of_constants_is_not_a_runtime_read() {
         "pos(d)",
         "[d > 0][0]",
         "(fn(a: i64) -> bool => a > 0)(1)",
+        "(fn(a: bool) -> bool => if a { d > 0 } else { d < 0 })(pos(1))",
     ] {
         let checked = module(&format!(
             "const fn one(b: i64 = 7) -> i64 => b\n\
