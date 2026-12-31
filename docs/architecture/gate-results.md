@@ -26,7 +26,7 @@ For the source tree at `3d018e870`, the **gate-core plan covers 1,458
 executable cases on macOS and 1,724 on Linux**. The difference is 266
 documentation examples. **The 17 gate-sdk fixture folders selected 1,883 executable
 cases** on each platform's common plan. The other SDK harness entries
-need separate capture. All roster and file counts below refer to that revision.
+need separate capture. The counts in this section refer to that revision.
 
 I ran `hgl test ROOT --results-json FILE` on macOS without a target for
 each root and counted rows by `kind` (TST-15). The Linux count applies
@@ -180,8 +180,7 @@ the pilot for lookup, storage and its share of audit runs. Enable reuse only
 with at least 10% net CPU savings and complete agreement.
 
 Daily, run both complete gate selections on each host on the same main
-revision with result reads
-and object sharing disabled, from clean workspaces. Compare fresh and
+revision from clean workspaces with result reads and object sharing disabled. Compare fresh and
 predicted inventories, records and outcomes before publishing. Sample
 hits on landings too. On disagreement disable reads, quarantine the
 affected key generation, retain both manifests and reports, and rerun
@@ -190,18 +189,58 @@ invalidate old entries before resuming.
 
 ## Which files to take to Core
 
-Apply [CONF-1 through CONF-4](../../spec/hgl_core/spec/testing-and-eval.md).
-Start with the accepted and rejected rows. Preserve case expectations,
-check for existing Core coverage, isolate competing candidates and keep
-multi-module language programs under their own program roots. Keep
-`q695.a` and `q695.z` with `q695.b`, and the parent declarations with
-`audit.parent_order.rejected`. Split files with expected errors by case.
-Move observable `eval` traces to runtime. In `demo.candidate_anonymous`
-only the first two tests use traces. The other two test FN-17 selection.
-Likewise separate the value cases from the trace checks in `audit.unmatched`
-and `demo.generic_bracket_bases`. Take the latter's helper part with it.
-Split the rejection in `given.held` from its TIME-9a traces.
-Keep the GEN-39g basket expectation limited to what it actually exercises.
+Apply [CONF-1 through CONF-4](../../spec/hgl_core/spec/testing-and-eval.md)
+to each expectation. The [fixture mark](hgraph.md#pull-request-checks)
+records why the compiler exercises a file. Even a C++ golden can use an
+ordinary HGL program whose expected results belong in Core.
+
+- **Value** goes to language/accepted for results fixed before a run.
+  Preserve module roots, imports and parts for multi-module cases (CONF-3).
+- **Reject** goes to language/rejected for declarations and tests with
+  `# expect-error`. Preserve the category and code. Rejection takes
+  precedence even when the rejected source contains `eval`.
+- **Trace** goes to runtime for observable `eval` behaviour (TST-5 to TST-9),
+  including errors and assertions on a saved recording. Keep setup and
+  dependent assertions together. Split independent value assertions out
+  even within one test, as in `demo.generic_bracket_bases`. Its helper
+  part also has an accepted test of its own.
+- **Part** supplies declarations to a consumer. Keep `q695.a` and
+  `q695.z` with `q695.b`, for example. Keep the parent declarations with
+  `audit.parent_order.rejected` and isolate competing candidates.
+
+In `demo.callable_block_defaults`, take `value_defaults` to accepted
+and `graph_defaults` to runtime (UNIT-7, UNIT-8). In
+`demo.reflected_eval_inputs`, take `scalar_cells` and `fixed_list_cells`
+to runtime and `wrong_cell` to rejected with `type.mismatch` (GEN-17,
+TST-5). Separate the rejected declaration in `given.held` from its four
+TIME-9a traces. Keep the GEN-39g basket expectation limited to what it
+actually exercises.
+
+### What stays here
+
+Retain the generated headers, C++ name and offset checks, golden comparisons
+and SDK harness checks here (CONF-4). The table identifies HGL expectations
+to share. For example, `full/modules` checks imported types and legal HGL
+names (UNIT-6, UNIT-12), while header collisions are specific to the
+compiler. In `demo.temporal` share the traces and keep the emitted C++
+golden here. Check existing Core coverage first, especially the result
+and nullable cases in `demo.lifting` and `demo.nullable_branches`.
+Update compiler tests to read shared sources before deleting any inputs.
+
+**Extract trace** means only the following portions are candidates.
+
+- In [the nullable delta harness](../../crates/hgl_cli/tests/hgraph/nullable_delta_expectations.rs),
+  take `scalar_null` and `atomic_null` (TYPE-16, TST-5). Keep the four
+  deliberately wrong expectations and the unsupported payload report here.
+- In `demo.service_replies` leave `a_direct_timeout` here for its exact
+  message. Take the other ten traces. In contrast, FN-20 specifies the
+  message in `audit.expect_guards`.
+- Take `stubbed` in `examples.services.wire` with its HGL echo adaptor.
+  Leave the unused native socket declaration here (SVC-3, CONF-2).
+
+**Local** covers `demo.unread_null_input` (runtime wording and the ERR-12
+gap in #2157), the two `full/operators` files (replacement Core with a
+native equality binding), and both integration tests (no `run`, CONF-3).
 
 Run the same Core expectations on each target. Track unsupported cases by
 qualified name and reason in [hgraph's list](../../crates/hgl_hgraph/ci/unsupported_cases.toml)
@@ -209,92 +248,163 @@ and [Rust's list](../../runtime/rust/ci/unsupported_cases.toml).
 Fail on missing cases, changed reasons, unexpected failures or stale
 exceptions. [CoreTarget](../../crates/hgl_build_tool/src/core_target.rs)
 does not yet offer hgl-rust for the whole suite. Enable that runner before
-claiming cross-target coverage. Retain compiler-specific checks and update
-their source references before deleting any shared input.
+claiming cross-target coverage.
 
 ### File survey
 
-Paths are relative to `crates/hgl_cli/tests/hgraph/fixtures/`.
-A scan found 286 compiler marks, one golden and 102 unmarked files.
-The following command reproduces the initial grouping, including the
-reason to inspect each marked file.
+At `cccfc626b` the 391 files under `crates/hgl_cli/tests/hgraph/fixtures/`
+contain 3,469 ordinary test declarations. **373 files offer candidate
+expectations**. Of these, 76 have value checks alone, two rejections alone,
+204 traces alone, 88 need splitting between packs or accepted and rejected
+cases, and three need extraction as above. The remaining 13 supporting
+files and five local files are listed too. The 17 gate folders contain
+171 candidate files with 1,933 ordinary test declarations before extraction.
+These are source counts, separate from the earlier case inventory.
+
+To reproduce the first pass, list test boundaries, expected errors and
+uses of `eval` together. Check each match against the enclosing declaration
+or test, including assertions that depend on a recording. The table groups
+the reviewed results by directory. A plus sign identifies a split.
 
 ```sh
 find crates/hgl_cli/tests/hgraph/fixtures -name '*.hgl' -type f |
 LC_ALL=C sort | while IFS= read -r file; do
-    awk '/^# eval-run:/ { mark=$0 }
-         /^test / { tests++ }
-         /# expect-error/ { errors++ }
-         END { print FILENAME, tests+0, errors+0, mark }' "$file"
+    awk 'FNR == 1 { print FILENAME }
+         /^(integration_)?test |# expect-error/ { print FNR, $0; next }
+         { sub(/#.*/, "") }
+         /(^|[^[:alnum:]_])eval([^[:alnum:]_]|$)/ { print FNR, $0 }' "$file"
 done
 ```
 
-The table groups the scan by directory after reviewing exceptions.
-**95 candidates** comprise 65 accepted, two rejected, 12 to split at
-expected errors and 16 with traces. Of these, 26 files with 111 ordinary
-test declarations are in the 17 gate folders. These are proposed
-expectations for Core review.
-A compiler mark can cover a portable assertion such as distinguishing
-a published null from silence (TYPE-16, TST-5). Conversely an unmarked
-file can exercise C++ header names. The ten part files need their
-consumers. Keep the 22 listed local files for naming, native bindings,
-target coverage or integration tests without a `run` (CONF-3).
-Two compare runtime message text. Keep `demo.unread_null_input` local
-under CONF-4 and separate the timeout wording in `demo.service_replies`
-before considering its other traces.
-All 262 files omitted from the table carry a compiler or golden mark.
-Leave them in place pending individual review, especially those marked
-only with a baseline date. A mark alone cannot establish portability.
-
-| Disposition | Directory | Files |
+| Directory | Disposition | Files |
 | --- | --- | --- |
-| accepted | `calls_and_types` | `audit.abstract_one_field.hgl`, `audit.boxed_places.hgl`, `audit.nullable_constants.hgl`, `audit.pany_values.hgl`, `audit.recursive_parent_conversions.hgl`, `audit.required_box_equality.hgl`, `demo.equality.hgl`, `demo.type_values.hgl`, `demo.var_places.hgl` |
-| accepted | `collections` | `demo.atomic_deltas.hgl` |
-| accepted | `full/atomic` | `demo.atomic_constructors.hgl`, `demo.atomic_members.hgl` |
-| accepted | `full/collections` | `demo.fixed_list_arguments.hgl` |
-| accepted | `full/constraints` | `examples.tuple_specificity.hgl` |
-| accepted | `full/formatting` | `demo.conversion.hgl`, `demo.flags.hgl`, `demo.spin_both.hgl`, `demo.spin_inner.hgl`, `demo.spin_other.hgl`, `demo.spin_outer.hgl`, `forwarded_patterns.hgl`, `keyed_format.hgl`, `q695.b.hgl` |
-| accepted | `full/generics` | `demo.callable_specialization.hgl`, `demo.field_defaults.hgl`, `demo.forwarded_callback_contexts.hgl`, `demo.generic_call_defaults.hgl`, `demo.inherited_defaults.hgl` |
-| accepted | `full/keyed` | `demo.dictionary_loops.hgl`, `probe.keyed_keyword_const_miscompile.hgl` |
-| accepted | `full/nullable` | `audit.abstract_recursive.hgl`, `audit.nullable_ancestor.hgl`, `audit.nullable_delta.hgl`, `audit.nullable_wider.hgl`, `audit.one_field_recursive.hgl`, `audit.recursive_nullable.hgl`, `demo.declared_part_equality.hgl` |
-| accepted | `full/packs` | `demo.pack_signatures.hgl` |
-| accepted | `full/places` | `audit.pvar_alias.hgl`, `audit.pvar_bit.hgl`, `audit.var_abstract.hgl`, `audit.var_dictionary.hgl`, `demo.computed_pack_passes.hgl`, `demo.mutable_places.hgl`, `demo.pack_member_facts.hgl`, `demo.string_append.hgl` |
-| accepted | `full/types` | `audit.nested_requested_decl.hgl`, `audit.parent_candidates.hgl`, `audit.parent_order.hgl`, `audit.parent_test_candidates.hgl`, `audit.parent_test_types.hgl`, `demo.empty_tuples.hgl`, `demo.instance_obligations.hgl`, `demo.tagged_bounds.hgl`, `demo.tagged_dict.hgl`, `demo.tagged_failure.hgl`, `demo.tagged_field.hgl`, `demo.tagged_list.hgl`, `is_tests.configured_proofs.hgl`, `is_tests.types.hgl` |
-| accepted | `operators` | `demo.adapting_literals.hgl` |
-| accepted | `struct_connections` | `is_values.proved.hgl` |
-| accepted | `values` | `demo.block_constants.hgl`, `demo.collections.hgl`, `demo.conditional_types.hgl` |
-| keep | `full/graph` | `demo.unread_null_input.hgl` |
-| keep | `full/keyed` | `demo.colliding_hash.hgl` |
-| keep | `full/modules` | `cycle.left.hgl`, `cycle.right.hgl`, `demo.inner.hgl`, `demo.left.hgl`, `demo.named.hgl`, `demo.names.hgl`, `demo.outer.hgl`, `demo.right.hgl`, `demo.std.hgl`, `m.two.ex_tra.hgl`, `m.two.hgl`, `other.hgl`, `point.hgl` |
-| keep | `full/operators` | `core.hgl`, `demo.required_symbol_configuration.hgl` |
-| keep | `integration` | `core_conformance.named_test_helpers.hgl`, `demo.configured.hgl` |
-| keep | `services` | `demo.service_replies.hgl` |
-| keep | `values` | `demo.composites.hgl`, `demo.values.hgl` |
-| part | `calls` | `demo.callback_library.hgl`, `demo.instance_selection_library.hgl` |
-| part | `full/branches` | `review.across.widened.hgl` |
-| part | `full/formatting` | `q695.a.hgl`, `q695.z.hgl` |
-| part | `full/packs` | `demo.generic_bracket_bases.helpers.hgl`, `demo.packdepends.hgl` |
-| part | `full/services` | `a.hgl`, `b.hgl` |
-| part | `struct_connections` | `given.shapes.hgl` |
-| rejected | `full/generics` | `demo.option_declarations_rejections.hgl` |
-| rejected | `full/types` | `audit.parent_order.rejected.hgl` |
-| split | `elements` | `examples.elements.hgl` |
-| split | `full/candidates` | `demo.candidate_callable_options.hgl` |
-| split | `full/collections` | `demo.fixed_reads.hgl` |
-| split | `full/constraints` | `demo.tuple_text_requirements.hgl` |
-| split | `full/generics` | `demo.named_law_requirements.hgl` |
-| split | `full/nullable` | `demo.delta_tuple_comparison.hgl` |
-| split | `full/places` | `demo.reflected_pack_followups.hgl` |
-| split | `full/types` | `demo.tagged_places.hgl`, `is_tests.conditions.hgl` |
-| split | `operators` | `demo.any_laws.hgl` |
-| split | `struct_connections` | `given.held.hgl`, `given.instances.hgl` |
-| trace | `calls_and_types` | `audit.one_field_any.hgl` |
-| trace | `captures` | `demo.fold.hgl` |
-| trace | `elements` | `demo.selected_list.hgl`, `demo.zero_size_list.hgl` |
-| trace | `full/atomic` | `demo.dispatch.hgl`, `demo.dispatch_default.hgl`, `demo.dispatch_state.hgl` |
-| trace | `full/candidates` | `demo.candidate_anonymous.hgl` |
-| trace | `full/graph` | `audit.unmatched.hgl`, `demo.deltas.hgl` |
-| trace | `full/packs` | `demo.generic_bracket_bases.hgl` |
-| trace | `full/places` | `demo.last.hgl`, `demo.rebind_place.hgl` |
-| trace | `selection` | `demo.dispatch_basket.hgl`, `demo.widened_branch.hgl` |
-| trace | `services` | `demo.service_eval.hgl` |
+| `.` | extract trace | `demo.nullable_delta_expectations.hgl` |
+| `branches` | trace | `review.anonymous_routes.hgl`, `review.made_references.hgl`, `review.routes.hgl` |
+| `calls` | trace | `demo.bare_callback_templates.hgl`, `demo.nullable_children.hgl`, `demo.shared_calls.hgl` |
+| `calls` | value + reject + trace | `demo.callback_alternatives.hgl` |
+| `calls` | value + trace | `demo.callback_results.hgl`, `demo.checked_calls.hgl`, `demo.function_arguments.hgl`, `demo.given_functions.hgl`, `demo.inherited_defaults.hgl`, `demo.instance_selection.hgl` |
+| `calls` | value + trace | `demo.member_calls.hgl`, `demo.packs.hgl` |
+| `calls` | part | `demo.callback_library.hgl`, `demo.instance_selection_library.hgl` |
+| `calls_and_types` | trace | `probe.captured_list.hgl`, `probe.captured_names.hgl`, `probe.same_state.hgl` |
+| `calls_and_types` | value | `audit.abstract_one_field.hgl`, `audit.boxed_places.hgl`, `audit.nullable_constants.hgl`, `audit.pany_values.hgl`, `audit.recursive_parent_conversions.hgl`, `audit.required_box_equality.hgl` |
+| `calls_and_types` | value | `demo.equality.hgl`, `demo.type_values.hgl`, `demo.var_places.hgl` |
+| `calls_and_types` | value + trace | `audit.expect_guards.hgl`, `audit.expect_instances.hgl`, `audit.joined_box_comparisons.hgl`, `audit.one_field_any.hgl`, `demo.type_argument_kinds.hgl`, `probe.fixed_list_parameters.hgl` |
+| `captures` | trace | `audit.boxed_captures.hgl`, `demo.fold.hgl`, `demo.ordered_captures.hgl`, `review.capture_restart_arguments.hgl`, `review.capture_results.hgl`, `review.capture_routes.hgl` |
+| `captures` | trace | `review.capture_samples.hgl`, `review.ref_start.hgl` |
+| `collections` | trace | `demo.delta_arguments.hgl`, `demo.delta_results.hgl`, `demo.lists.hgl`, `demo.lists.overflow.hgl`, `demo.made_of_connections.hgl`, `guarded_index.hgl` |
+| `collections` | value | `demo.atomic_deltas.hgl` |
+| `collections` | value + trace | `demo.atomic_arguments.hgl` |
+| `elements` | trace | `demo.selected_list.hgl`, `demo.zero_size_list.hgl`, `examples.composition_elements.hgl`, `m.hgl` |
+| `elements` | value + reject | `examples.elements.hgl` |
+| `elements` | value + trace | `demo.elements.hgl` |
+| `full/atomic` | trace | `demo.atomic_constants.hgl`, `demo.atomic_fields.hgl`, `demo.atomic_forms.hgl`, `demo.atomic_struct_dict.hgl`, `demo.dispatch.hgl`, `demo.dispatch_default.hgl` |
+| `full/atomic` | trace | `demo.dispatch_state.hgl`, `demo.guarded_lets.hgl`, `demo.inner_values.hgl`, `demo.loop_items.hgl`, `demo.nullable_payloads.hgl`, `demo.result_forms.hgl` |
+| `full/atomic` | value | `demo.atomic_constructors.hgl`, `demo.atomic_members.hgl` |
+| `full/atomic` | value + trace | `demo.abstract_boundaries.hgl`, `demo.atomic_abstract.hgl` |
+| `full/branches` | trace | `audit.covered_switch_loop_return.hgl`, `audit.discarded_graph_call.hgl`, `audit.loop_nonlocal.hgl`, `audit.multiple_bindings.hgl`, `audit.temporal_loop_return.hgl`, `audit.unselected_ordinary_failures.hgl` |
+| `full/branches` | trace | `audit.var_and_value.hgl`, `audit.wiring_switch_in_temporal_arm.hgl`, `demo.child_construction.hgl`, `demo.deferred_arms.hgl`, `demo.shared_continuation.hgl`, `review.across.hgl` |
+| `full/branches` | value + trace | `audit.disambiguated_locals.hgl`, `demo.constant_parts.hgl` |
+| `full/branches` | part | `review.across.widened.hgl` |
+| `full/candidates` | value + reject | `demo.candidate_callable_options.hgl` |
+| `full/candidates` | value + reject + trace | `demo.candidate_function_arguments.hgl` |
+| `full/candidates` | value + trace | `demo.candidate_anonymous.hgl`, `demo.candidate_names.hgl`, `demo.exact_candidates.hgl`, `demo.instance_result_context.hgl`, `demo.instance_result_shapes.hgl`, `demo.operator_configuration.hgl` |
+| `full/candidates` | value + trace | `demo.operator_symbols.hgl`, `demo.option_declarations.hgl` |
+| `full/collections` | reject + trace | `demo.comprehension_phases.hgl` |
+| `full/collections` | trace | `demo.list_positions.hgl`, `demo.nested_collections.hgl`, `demo.resized_lists.hgl`, `demo.staged_leaves.hgl` |
+| `full/collections` | value | `demo.fixed_list_arguments.hgl` |
+| `full/collections` | value + reject | `demo.fixed_reads.hgl` |
+| `full/collections` | value + trace | `demo.fixed_list_candidates.hgl`, `demo.slices.hgl` |
+| `full/constraints` | value | `examples.tuple_specificity.hgl` |
+| `full/constraints` | value + reject | `demo.tuple_text_requirements.hgl` |
+| `full/constraints` | value + reject + trace | `demo.categories.hgl` |
+| `full/formatting` | value | `demo.conversion.hgl`, `demo.flags.hgl`, `demo.spin_both.hgl`, `demo.spin_inner.hgl`, `demo.spin_other.hgl`, `demo.spin_outer.hgl` |
+| `full/formatting` | value | `forwarded_patterns.hgl`, `keyed_format.hgl`, `q695.b.hgl` |
+| `full/formatting` | value + trace | `anonymous_const_keys.hgl`, `module_helper_patterns.hgl` |
+| `full/formatting` | part | `q695.a.hgl`, `q695.z.hgl` |
+| `full/generics` | reject | `demo.option_declarations_rejections.hgl` |
+| `full/generics` | value | `demo.callable_specialization.hgl`, `demo.field_defaults.hgl`, `demo.forwarded_callback_contexts.hgl`, `demo.generic_call_defaults.hgl`, `demo.inherited_defaults.hgl` |
+| `full/generics` | value + reject | `demo.named_law_requirements.hgl` |
+| `full/generics` | value + reject + trace | `demo.call_roles.hgl`, `demo.instance_literals.hgl` |
+| `full/generics` | value + trace | `demo.callable_block_defaults.hgl`, `demo.configuration_parameters.hgl`, `demo.generic_null_defaults.hgl` |
+| `full/graph` | trace | `audit.raise_temporal_branch.hgl`, `demo.deltas.hgl`, `demo.keyed.hgl`, `demo.lifting.hgl`, `demo.nested.hgl`, `demo.nullable_branches.hgl` |
+| `full/graph` | trace | `demo.ordered_nullable_accumulator.hgl`, `demo.structs.hgl` |
+| `full/graph` | value + reject + trace | `examples.configured_values.hgl` |
+| `full/graph` | value + trace | `audit.unmatched.hgl` |
+| `full/graph` | local | `demo.unread_null_input.hgl` |
+| `full/keyed` | trace | `demo.composite_entries.hgl`, `demo.composite_entry_parts.hgl`, `demo.keyed_field_configuration.hgl`, `demo.keyed_field_graphs.hgl`, `demo.keyed_field_kinds.hgl`, `demo.keyed_field_places.hgl` |
+| `full/keyed` | trace | `demo.keyed_fields.hgl`, `demo.keyed_forms.hgl` |
+| `full/keyed` | value | `demo.colliding_hash.hgl`, `demo.dictionary_loops.hgl`, `probe.keyed_keyword_const_miscompile.hgl` |
+| `full/modules` | value | `cycle.right.hgl`, `demo.named.hgl`, `demo.names.hgl`, `demo.outer.hgl`, `demo.right.hgl`, `demo.std.hgl` |
+| `full/modules` | value | `other.hgl` |
+| `full/modules` | value + trace | `m.two.ex_tra.hgl`, `m.two.hgl` |
+| `full/modules` | part | `cycle.left.hgl`, `demo.inner.hgl`, `demo.left.hgl`, `point.hgl` |
+| `full/nullable` | trace | `audit.pnullable_default.hgl`, `audit.pnullable_generic.hgl` |
+| `full/nullable` | value | `audit.abstract_recursive.hgl`, `audit.nullable_ancestor.hgl`, `audit.nullable_delta.hgl`, `audit.nullable_wider.hgl`, `audit.one_field_recursive.hgl`, `audit.recursive_nullable.hgl` |
+| `full/nullable` | value | `demo.declared_part_equality.hgl` |
+| `full/nullable` | value + reject | `demo.delta_tuple_comparison.hgl` |
+| `full/operators` | local | `core.hgl`, `demo.required_symbol_configuration.hgl` |
+| `full/packs` | trace | `demo.pack_child_operations.hgl`, `demo.pack_endpoint_guards.hgl` |
+| `full/packs` | value | `demo.generic_bracket_bases.helpers.hgl`, `demo.pack_signatures.hgl` |
+| `full/packs` | value + reject + trace | `demo.pack_reads.hgl`, `examples.pack_forms.hgl` |
+| `full/packs` | value + trace | `demo.forwarded_packs.hgl`, `demo.generic_bracket_bases.hgl`, `demo.pack_key_conditions.hgl`, `demo.packdepends_tests.hgl` |
+| `full/packs` | part | `demo.packdepends.hgl` |
+| `full/places` | trace | `demo.last.hgl`, `demo.rebind_place.hgl` |
+| `full/places` | value | `audit.pvar_alias.hgl`, `audit.pvar_bit.hgl`, `audit.var_abstract.hgl`, `audit.var_dictionary.hgl`, `demo.computed_pack_passes.hgl`, `demo.mutable_places.hgl` |
+| `full/places` | value | `demo.pack_member_facts.hgl`, `demo.string_append.hgl` |
+| `full/places` | value + reject | `demo.reflected_pack_followups.hgl` |
+| `full/places` | value + reject + trace | `demo.written_pack_types.hgl` |
+| `full/places` | value + trace | `demo.nullable_places.hgl` |
+| `full/services` | trace | `demo.publish_composites.hgl`, `demo.publish_struct_literal.hgl`, `demo.publish_types.hgl`, `demo.publish_windows.hgl`, `demo.publishes.hgl`, `demo.service_captures.hgl` |
+| `full/services` | trace | `demo.service_choice.hgl`, `demo.service_keys.hgl`, `demo.unused_binding.hgl`, `m.hgl` |
+| `full/services` | part | `a.hgl`, `b.hgl` |
+| `full/timing` | reject + trace | `demo.reflected_eval_inputs.hgl` |
+| `full/timing` | trace | `demo.activity.hgl`, `demo.store.child_start.hgl`, `demo.timing.hgl`, `demo.wake_sources.hgl`, `probes.run_lifecycle.hgl`, `probes.store_keys.hgl` |
+| `full/types` | reject | `audit.parent_order.rejected.hgl` |
+| `full/types` | value | `audit.nested_requested_decl.hgl`, `audit.parent_candidates.hgl`, `audit.parent_order.hgl`, `audit.parent_test_candidates.hgl`, `audit.parent_test_types.hgl`, `demo.empty_tuples.hgl` |
+| `full/types` | value | `demo.instance_obligations.hgl`, `demo.tagged_bounds.hgl`, `demo.tagged_dict.hgl`, `demo.tagged_failure.hgl`, `demo.tagged_field.hgl`, `demo.tagged_list.hgl` |
+| `full/types` | value | `is_tests.configured_proofs.hgl`, `is_tests.types.hgl` |
+| `full/types` | value + reject | `demo.tagged_places.hgl`, `is_tests.conditions.hgl` |
+| `full/types` | value + trace | `demo.inherited_packs.hgl`, `demo.membership_conversions.hgl`, `demo.requires_parent.hgl`, `demo.struct_arguments.hgl`, `demo.struct_sizes.hgl`, `demo.tuple_fields.hgl` |
+| `full/types` | value + trace | `demo.unbundled_structs.hgl`, `demo.written_selection.hgl`, `is_tests.bodies.hgl` |
+| `full/validity` | trace | `audit.own_validity.hgl`, `demo.active_losses.hgl`, `demo.key_wakes.hgl`, `demo.lifted_admission.hgl`, `demo.list_child_guards.hgl`, `demo.net_dictionary.hgl` |
+| `full/validity` | trace | `demo.net_writes.hgl`, `demo.ref_children.hgl`, `demo.restored_entries.hgl`, `demo.result_marks.hgl`, `demo.signal_inputs.hgl`, `demo.window_children.hgl` |
+| `full/validity` | trace | `demo.window_places.hgl`, `review.own_tick.hgl`, `review.write_after_invalidate.hgl` |
+| `full/validity` | value + trace | `review.lost_children.hgl` |
+| `full/wakes` | trace | `demo.lifted_functions.hgl`, `demo.sized_entries.hgl`, `demo.unbounded.hgl`, `demo.wake_guard.hgl` |
+| `integration` | local | `core_conformance.named_test_helpers.hgl`, `demo.configured.hgl` |
+| `literals` | value + trace | `demo.made_by_candidates.hgl` |
+| `map_children` | reject + trace | `demo.live_map.hgl` |
+| `map_children` | trace | `demo.map_boundaries.hgl`, `demo.map_child_changes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_start.hgl` |
+| `map_children` | trace | `demo.map_over_sets.hgl`, `demo.map_switches.hgl`, `demo.selected_map_lists.hgl` |
+| `operators` | value | `demo.adapting_literals.hgl` |
+| `operators` | value + reject | `demo.any_laws.hgl` |
+| `operators` | value + reject + trace | `demo.operator_literal_options.hgl` |
+| `outputs` | trace | `audit.run_entry_order.hgl`, `audit.stop_activity.hgl`, `demo.cancelled_keyed.hgl`, `demo.generic_window_fields.hgl`, `demo.mapped_windows.hgl`, `demo.source_yields.hgl` |
+| `outputs` | trace | `demo.window_invalidation.hgl` |
+| `outputs` | value + reject + trace | `audit.collection_operations.hgl` |
+| `selection` | trace | `demo.dictionary_selection.hgl`, `demo.dispatch_across.hgl`, `demo.dispatch_basket.hgl`, `demo.dispatch_options.hgl`, `demo.dispatch_parts.hgl`, `demo.live_list_index.hgl` |
+| `selection` | trace | `demo.ordered_bindings.hgl`, `demo.saved_entries.hgl`, `demo.widened_branch.hgl`, `probe.list_branch_entry.hgl`, `probe.list_whole_selection.hgl`, `returning_readers.hgl` |
+| `selection` | trace | `review.first_written_fields.hgl`, `review.moved_collections.hgl`, `review.moved_members.hgl`, `review.moved_readers.hgl`, `review.split_inputs.hgl` |
+| `selection` | value + trace | `demo.dispatch_generic_child.hgl`, `demo.negative_list_indices.hgl` |
+| `services` | trace | `demo.atomic_collections.hgl`, `demo.channels.hgl`, `demo.service_eval.hgl`, `demo.service_timing.hgl`, `demo.service_windows.hgl`, `demo.services.hgl` |
+| `services` | trace | `demo.window_samples.hgl`, `examples.services.desk.hgl` |
+| `services` | extract trace | `demo.service_replies.hgl`, `examples.services.wire.hgl` |
+| `struct_connections` | reject + trace | `given.held.hgl` |
+| `struct_connections` | trace | `given.checked_children.hgl`, `given.continued.hgl`, `given.empty_writes.hgl`, `given.graphs.hgl`, `given.iteration.hgl`, `given.kept.hgl` |
+| `struct_connections` | trace | `given.lifted.hgl`, `given.loops.hgl`, `given.nodes.hgl`, `given.outputs.hgl`, `given.own_kind.hgl`, `given.parts.hgl` |
+| `struct_connections` | trace | `given.split.hgl`, `given.widened.hgl`, `given.windows.hgl` |
+| `struct_connections` | value | `is_values.proved.hgl` |
+| `struct_connections` | value + reject | `given.instances.hgl` |
+| `struct_connections` | value + reject + trace | `examples.is_test.hgl` |
+| `struct_connections` | part | `given.shapes.hgl` |
+| `temporal` | trace | `demo.atomic_entries.hgl`, `demo.atomic_inference.hgl`, `demo.atomic_positions.hgl`, `demo.atomic_traces.hgl`, `demo.branch_samples.hgl`, `demo.constant_connections.hgl` |
+| `temporal` | trace | `demo.map_no_result.hgl`, `demo.map_no_result_services.hgl`, `demo.no_child.hgl`, `demo.references.hgl`, `demo.temporal.hgl`, `demo.trace_choices.hgl` |
+| `validity` | trace | `audit.optional_children.hgl`, `demo.absent_children.hgl`, `demo.absent_children_in_a_call.hgl`, `demo.absent_children_of_a_pack.hgl`, `demo.dictionary_child_guards.hgl`, `demo.input_bindings.hgl` |
+| `validity` | trace | `demo.optional_children_at_an_index.hgl`, `demo.result_children_and_null.hgl`, `demo.whole_reads_and_null.hgl`, `demo.whole_reads_in_a_function.hgl`, `demo.whole_success.hgl` |
+| `values` | trace | `demo.captured_endpoints.hgl`, `demo.compound_null_tests.hgl`, `demo.configurations.hgl`, `demo.control.hgl`, `demo.left_out_inputs.hgl`, `demo.places_in_out.hgl` |
+| `values` | value | `demo.block_constants.hgl`, `demo.collections.hgl`, `demo.composites.hgl`, `demo.conditional_types.hgl`, `demo.values.hgl` |
+| `values` | value + trace | `demo.date_parts.hgl`, `demo.direct_graph_calls.hgl`, `demo.returning_values.hgl` |
+| `windows` | reject + trace | `demo.struct_window_trace.hgl` |
+| `windows` | trace | `demo.empty_window_lists.hgl`, `demo.own_window_reads.hgl`, `demo.window_elements.hgl`, `demo.window_outputs.hgl`, `demo.window_trace.hgl`, `demo.window_withdrawal.hgl` |
+| `windows` | trace | `demo.windows.hgl` |
+| `windows` | value + trace | `demo.window_arguments.hgl` |
