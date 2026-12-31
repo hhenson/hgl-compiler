@@ -150,9 +150,12 @@ pub(super) struct Flow {
 }
 
 /// One combination of what a `requires` leaves for the parameters it bounds,
-/// each where it is declared. Rc shares each choice both within its group
-/// and across the product of independent groups (GEN-7d, GEN-10).
+/// each where it is declared. Rc shares choices within a group (GEN-7d, GEN-10).
 pub(super) type Trial = Vec<(Location, Rc<Argument>)>;
+
+/// A conversion map borrows each argument from its group so independent
+/// choices can reuse even a large constant across the product (GEN-7d).
+type BorrowedTrial<'a> = Vec<(Location, &'a Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -393,23 +396,29 @@ impl Flow {
     /// GEN-7d, GEN-3b.5: each combination that the `requires` leaves for the
     /// parameters `named`, with those related to them. `None` where it bounds
     /// none of them, or where there are more than can be tried.
-    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<Trial>> {
+    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<BorrowedTrial<'_>>> {
         // Every trial of a group gives the same parameters.
         let groups = self
             .stated_trials
             .iter()
             .filter(|trials| (trials.iter().take(1).flatten()).any(|(at, _)| named.contains(at)));
-        let mut all: Option<Vec<Trial>> = None;
+        let mut all: Option<Vec<BorrowedTrial<'_>>> = None;
         for group in groups {
             let so_far = all.unwrap_or_else(|| vec![Vec::new()]);
-            if so_far.len().saturating_mul(group.len()) > crate::INSTANCES {
+            let count = so_far.len().saturating_mul(group.len());
+            if count > crate::INSTANCES {
                 return None;
             }
-            all = Some(
-                (so_far.iter())
-                    .flat_map(|trial| group.iter().map(move |more| [&trial[..], more].concat()))
-                    .collect(),
-            );
+            let mut combined = Vec::with_capacity(count);
+            for trial in &so_far {
+                for more in group {
+                    let mut map = Vec::with_capacity(trial.len() + more.len());
+                    map.extend_from_slice(trial);
+                    map.extend(more.iter().map(|(at, given)| (*at, given.as_ref())));
+                    combined.push(map);
+                }
+            }
+            all = Some(combined);
         }
         all
     }
@@ -1183,7 +1192,11 @@ mod tests {
         flow.state_trials(Some(vec![vec![vec![(p, Rc::clone(&tag))]], choices]));
         let trials = flow.stated_trials(&[p, t]).unwrap();
         assert_eq!(trials.len(), 2);
-        assert!(trials.iter().all(|trial| Rc::ptr_eq(&trial[0].1, &tag)));
+        for (trial, choice) in trials.iter().zip(&flow.stated_trials[1]) {
+            assert_eq!(trial.len(), 2);
+            assert!(std::ptr::eq(trial[0].1, tag.as_ref()));
+            assert!(std::ptr::eq(trial[1].1, choice[0].1.as_ref()));
+        }
     }
 
     // CTRL-5, CTRL-11, EXPR-5 and TIME-8: a reread can keep effects on

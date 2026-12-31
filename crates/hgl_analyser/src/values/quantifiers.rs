@@ -1330,7 +1330,7 @@ fn first_possible_alternative(
         .zip(found)
         .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
         .collect();
-    let written = |node: &SourceUse| -> Option<Type> {
+    let projected = |node: &SourceUse| -> Option<Type> {
         let ty = &program.written_of(node.owner, node.used)?.ty;
         let mut map: Vec<_> = generics
             .iter()
@@ -1338,7 +1338,10 @@ fn first_possible_alternative(
             .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
             .collect();
         map.extend_from_slice(keys);
-        let projected = super::requirements::strip_null(packs.project(ty, &map).ok()?)?;
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    };
+    let written = |node: &SourceUse| {
+        let projected = projected(node)?;
         (!names_parameter(&projected)
             && !super::inference::mentions(&projected, &own)
             && whole(&projected))
@@ -1359,7 +1362,9 @@ fn first_possible_alternative(
                 return Some(0);
             };
             right.parts().position(|part| {
-                written(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
+                // GEN-10b.5: same_type opens type parameters, so a
+                // list<K> can still be ruled out for an integer.
+                projected(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
             })
         }
         _ => Some(0),
