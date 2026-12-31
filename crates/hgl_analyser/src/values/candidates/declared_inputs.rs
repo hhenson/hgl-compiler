@@ -19,7 +19,8 @@ pub(in crate::values) enum InputMismatch<'a> {
     Type {
         parameter: &'a Parameter,
         given: &'a Parameter,
-        expected: Type,
+        /// Boxed, as a `Type` is much larger than the references beside it.
+        expected: Box<Type>,
     },
 }
 
@@ -161,7 +162,7 @@ fn check<'a>(
         (!fits).then_some(InputMismatch::Type {
             parameter,
             given,
-            expected,
+            expected: Box::new(expected),
         })
     })
 }
