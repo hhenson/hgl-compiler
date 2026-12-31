@@ -13,12 +13,19 @@ socket{host: str} serves venue
 channel book(symbols: atomic<set<str>>) -> dict<str, f64>
 native adaptor feeder serves book
 
+# CSVC-20.7, TYPE-16a: a delta is itself a value.
+channel wire_changes(send: delta<set<i64>>) -> delta<set<i64>>
+native adaptor relay serves wire_changes
+
 native type Symbol { text: str }
 native const fn symbol_of(text: str) -> Symbol
 native const fn trim(value: str) -> str
 
 # NATIVE-2, GEN-3, GEN-8. The provider repeats the conjuncts by generic position.
 native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
+
+# NATIVE-2, GEN-36. The bid and ask must have different types.
+native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires T != U
 
 export feed latest() -> f64
 

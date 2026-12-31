@@ -1699,20 +1699,21 @@ hgraph: done
 
 lowering: partial
 
-- Gives the supplied lifecycle keys, and the join of several splits without explicit keys (`hgl_lower::wire::mapping`).
+- Keeps supplied keys and every written join in source order (EXPR-2, #4818) (`hgl_lower::wire::mapping`).
 - Left: nullable `keys` connections, which need nullable set publications to switch the key set (#370).
 
 hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
+- A written join runs once during wiring even with explicit keys or a single split (DBG-3, #4818).
 - A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
 
-- An inner or an outer join of two dictionaries (#4736).
-- Left: `.left`, `keys`, and a join that only wiring knows.
+- All three literal joins of one dictionary use its keys (#4818). Two dictionaries support inner and outer joins (#4736).
+- Left: `.left` with two dictionaries, `keys`, and a join that only wiring knows.
 
 ## MAP-6
 
@@ -1723,6 +1724,7 @@ lowering: done
 hgraph: done
 
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
+- A growing list returned by a keyed child keeps its positions on entry, loss of the last value and size-only changes, even while invalid. A positional map of a selected list observes the designation as well as the list (TIME-7, TIME-10, #4818).
 - The result over positions is a copy that HGL's own node writes (`published_map_positions` for one split, `position_list` for several), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
 - For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. Tests in `docs/cheat-sheet/options.hgl` cover all three.
 
@@ -1730,7 +1732,7 @@ hgraph: done
 
 hgraph: partial
 
-- A fixed-size map composes a child for each position at build time. A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
+- A fixed-size map composes each position in the caller’s graph. Equal calls share one node (FN-3, #4818). A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
 - A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - A reference split loses validity when its source is invalid and has no
@@ -2004,6 +2006,10 @@ analyser: partial
 analyser: done
 
 - The pattern is split into literal text and positional or named places. Doubled braces become literal braces.
+
+lowering: done
+
+- Both writers receive literal text and places bound to evaluated arguments in `Value::format`. The plan records payloads, marks, options and clock sources (FMT-7 to FMT-9).
 
 ## FMT-3
 
@@ -2619,9 +2625,10 @@ hgraph: partial
 
 ## CSVC-20
 
-hgraph: done
+hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
+- CSVC-20.7: `emit/provider/adaptors.rs` and `emit/channels.rs` pass a delta value in either direction with its own change shape, including a dictionary of window samples. The provider still excludes tuple deltas and generic structs.
 - The whole-value test of a send.
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
 - `emit/channels.rs` writes what uses it for a native adaptor, and gives the queue the form of the result, by which it joins.

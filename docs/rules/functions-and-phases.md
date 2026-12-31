@@ -73,7 +73,8 @@ hgraph: partial
 
 - Within a wiring lifetime, equal declared nodes, sources, sinks, lifts and constants
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
-  capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
+  capture, fixed reduction or live map child gets a table of its own. Fixed map
+  positions share the caller’s table (MAP-7, #4818). The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
@@ -315,6 +316,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- List recovery preserves a named function starting on the next line.
 - An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
@@ -627,7 +629,7 @@ analyser: partial
 - Follows concrete calls in parameter and field defaults and anonymous bodies. Struct fields bind by name, and positional entries reject (TYPE-5). An enum constructor with a spread reports the argument during analysis (TYPE-7).
 - The forwarding validation walk memoizes typed callable source graphs, retaining generic, constant, pack, selected-target and capture contexts. Repeated runtime copies of the same checked callback graph add no type obligation; the complete callable HIR remains available to later stages (GEN-7, FN-14/17).
 - Checks where a pack comprehension is held and requires its iterable to name a type pack's keys. At the declaration it checks condition chains for runtime bindings, including those read through projections and through call arguments, assignments to the iteration key, and ordinary reads of a type pack or callback. In an instance an inline computed spread visits the concrete keys, reads only each selected branch, and omits keys whose chain selects no entry (GEN-7, CTRL-16).
-- A guard that reads a runtime binding rejects with `type.mismatch` in a spread or a `let` comprehension. When the guard contains a conditional, only its selected arm contributes to the guard's value. Selection that needs the key waits for the concrete pass (FN-19, CTRL-16, tested in `reflected_packs.rs`).
+- A guard that reads a runtime binding rejects with `type.mismatch` in a spread or a `let` comprehension. When the guard contains a conditional, only its selected arm contributes to the guard's value. Selection that needs the key waits for the concrete pass (FN-19, CTRL-16, tested in `reflected_packs.rs`). Every other part counts, whether or not the value uses it: each entry of a literal, each statement of a block and the value it stores, what selects the place it stores to (`q[c] = false`), a loop, a `switch`, the value an `is` tests or an `as` casts, and the body of an anonymous function that the guard calls, where the arguments it is given select an `if` as the key does. An `if` whose condition is not evaluated counts when both arms read a runtime binding (FN-1, #4387, tested in `pack_key_loops.rs`). Left: a guard that is a constant by a value function's call, a block or an entry of a literal, `pos(1)`, is accepted but not evaluated, so its spread stays unread (#4776).
 - A standalone `for key in arg_keys(Ps)` is read the same way: the iterable names a type pack, and each instance unrolls one pass per key in the pack's order, with the key as its constant and `Ps[key]` as the member type (GEN-7, GEN-17).
 - Reads a declared function's written arguments, including its configuration, through their parameter types before the computed entries are known.
 - Keeps the compile-time key comparison in anonymous bodies that capture a concrete key. A key differs from a constant of the other kind (FN-14, GEN-17).
