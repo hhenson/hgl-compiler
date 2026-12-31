@@ -4109,13 +4109,33 @@ fn separate_guards_can_require_joint_overrides() {
         for (one, two) in [(left, right), (right, left)] {
             check_guarded_tie(one, two, arguments);
         }
-        let tied = [left, right];
-        for (first, second, expected) in [
-            (disjoint, tied, ["m.hgl:5", "m.hgl:6"]),
-            (tied, disjoint, ["m.hgl:3", "m.hgl:4"]),
-        ] {
-            check_guarded_candidates(first.into_iter().chain(second), arguments, expected);
-        }
+        check_tie_with_unrelated_pair([left, right], disjoint, arguments);
+    }
+}
+
+/// GEN-6h.2. The unrelated joint product has 256 calls, none of which
+/// can satisfy both guards. The four z,w calls must still get a turn.
+#[test]
+fn small_required_product_precedes_unrelated_joint_product() {
+    let tied = [("const z: bool, const w: bool", " requires z && w"); 2];
+    let options = format!("{EIGHT_BOOLEAN_OPTIONS}, const i: bool, const j: bool");
+    let disjoint = [
+        (options.as_str(), " requires a == true && c"),
+        (options.as_str(), " requires b == true && !c"),
+    ];
+    check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
+}
+
+fn check_tie_with_unrelated_pair(
+    tied: [(&str, &str); 2],
+    disjoint: [(&str, &str); 2],
+    arguments: &str,
+) {
+    for (first, second, expected) in [
+        (disjoint, tied, ["m.hgl:5", "m.hgl:6"]),
+        (tied, disjoint, ["m.hgl:3", "m.hgl:4"]),
+    ] {
+        check_guarded_candidates(first.into_iter().chain(second), arguments, expected);
     }
 }
 

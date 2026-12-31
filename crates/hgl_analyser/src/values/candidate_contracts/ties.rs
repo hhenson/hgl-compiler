@@ -1661,10 +1661,18 @@ fn record_tied_call<'t>(
     }
     // GEN-6h.2: finish products that fit before spending trials on
     // incomplete calls. Large products still get the remaining budget.
-    let (complete, large): (Vec<_>, Vec<_>) = joint_products
+    let (mut complete, large): (Vec<_>, Vec<_>) = joint_products
         .into_iter()
         .chain(products)
         .partition(|product| product_fits(product.iter(), product.len()));
+    // A joint product can spend the entire budget. Try smaller products
+    // first, counting fixed keys as one choice. These sizes already fit.
+    complete.sort_by_cached_key(|product| {
+        product
+            .iter()
+            .map(|(_, _, values)| values.len())
+            .product::<usize>()
+    });
     for product in complete {
         if !option_combinations(declaration.at, &product, product.len(), |inputs| {
             judge(typer, inputs)
