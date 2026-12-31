@@ -3171,3 +3171,91 @@ const fn used() -> i64 => relay((1,), one_a, add_<i64>)
         rejected.report
     );
 }
+
+/// GEN-8b, GEN-7c: a named pack takes no written argument, so the first one
+/// a call writes is the next parameter's.
+#[test]
+fn a_written_argument_passes_over_a_named_pack_where_a_pack_is_given_on() {
+    let law = "const fn need<...As, const law: bool = associative(f)>(\
+               f: const fn(i64, i64) -> i64, args: ...{As}) -> bool => law\n\
+               const fn relay<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> bool => ";
+    let bound = "const fn need<A, ...Ks, T>(kwargs: ...{Ks}) -> i64 \
+                 requires A == str && T == i64 => 0\n\
+                 const fn relay<...Ks>(kwargs: ...{Ks}) -> i64 => ";
+    for (declared, call, code) in [
+        (law, "need<true>(f, ...args)", None),
+        (
+            law,
+            "need(f, ...args)",
+            Some("type/generic.unresolved GEN-8"),
+        ),
+        (bound, "need<str, i64>(...kwargs)", None),
+        (
+            bound,
+            "need<str, str>(...kwargs)",
+            Some("constraint/requires.unmet GEN-3"),
+        ),
+        (
+            bound,
+            "need<i64, i64>(...kwargs)",
+            Some("constraint/requires.unmet GEN-3"),
+        ),
+    ] {
+        let read = check(&[("m.hgl", &format!("module m\n{declared}{call}\n"))]);
+        let found = read.summary();
+        assert_eq!(found.len(), usize::from(code.is_some()), "{}", read.report);
+        assert!(
+            (found.iter().zip(code)).all(|(found, code)| found.ends_with(code)),
+            "{}",
+            read.report
+        );
+    }
+}
+
+/// GEN-7c, FN-19b: a pack of a stated number of entries fills the fixed
+/// parameters, and the callee's pack has those that are left, from key 0.
+#[test]
+fn the_entries_a_fixed_parameter_leaves_of_a_pack_are_known() {
+    let keyed = "any k in arg_keys(Ts) { N == k }";
+    let all = "each T in types(Ts) { T == i64 }";
+    let stated = " requires each U in types(Us) { U == i64 }";
+    for (asked, width, stated, holds) in [
+        (keyed, "2", "", true),
+        // `head` takes the one entry.
+        (keyed, "1", "", false),
+        // How many are left is not stated.
+        (keyed, "1:3", "", false),
+        ("0 in arg_keys(Ts)", "2", "", true),
+        ("1 in arg_keys(Ts)", "2", "", false),
+        ("1 in arg_keys(Ts)", "3", "", true),
+        ("!(1 in arg_keys(Ts))", "2", "", true),
+        (all, "1", "", true),
+        (all, "2", stated, true),
+        (all, "2", "", false),
+    ] {
+        let source = format!(
+            "module m\nconst fn need<const N: i64 = 0, ...Ts>(head: i64, rest: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us{{{width}}}>(xs: ...Us) -> i64{stated} => need(...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    // Several packs given on are one, in the order written.
+    for (key, holds) in [(1, true), (2, false)] {
+        let source = format!(
+            "module m\nconst fn need<...Ts>(head: i64, rest: ...Ts) -> i64 requires {key} in arg_keys(Ts) => 1\n\
+             const fn relay<...Us{{1}}>(xs: ...Us) -> i64 => need(...xs, ...xs, ...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+    // No entry under a position is one of the named pack.
+    for (call, holds) in [("need(...xs, a: 1)", true), ("need(...xs, b: 1)", false)] {
+        let source = format!(
+            "module m\nconst fn need<...Ts, ...Ks>(head: i64, rest: ...Ts, kw: ...{{Ks}}) -> i64 requires \"a\" in arg_keys(Ks) => 1\n\
+             const fn relay<...Us{{1:3}}>(xs: ...Us) -> i64 => {call}\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}

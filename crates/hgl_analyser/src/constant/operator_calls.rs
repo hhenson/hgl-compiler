@@ -66,10 +66,12 @@ struct Written {
     whole: bool,
 }
 
-/// One argument of a call and the parameter that takes it.
+/// The place of the operator that takes one argument of a call. A candidate
+/// has the operator's parameters in the same order, under names of its own
+/// (GEN-4), and its configuration by the same names (GEN-6a).
 enum Place<'b> {
     Position(usize),
-    Name(&'b str),
+    Option(&'b str),
 }
 
 /// A candidate that may take a call.
@@ -92,6 +94,9 @@ pub(super) fn selectable(
 ) -> Vec<Id> {
     let body = program.body_tree.owner(owner);
     let given = arguments(program, (owner, body), used, operator);
+    let positions = (given.iter())
+        .filter(|(place, _)| matches!(place, Place::Position(_)))
+        .count();
     // GEN-8: the type of the constant is the output its call is asked for.
     let expected = constant_expression(body)
         .filter(|root| walk::ungrouped(body, *root).term == used.term)
@@ -121,14 +126,14 @@ pub(super) fn selectable(
         }
         // GEN-5k: a `T?` taken whole ranks before a candidate that reads its
         // T, so an argument that may be null is of no exact type here.
-        let mut exact = !given.is_empty() && candidate.declaration.parameters.len() == given.len();
+        let declaration = &candidate.declaration;
+        let mut exact = !given.is_empty() && declaration.parameters.len() == positions;
         let fits = given.iter().all(|(place, value)| {
-            let parameters = &candidate.declaration.parameters;
             let parameter = match place {
-                Place::Position(index) => parameters.get(*index),
-                Place::Name(name) => parameters.iter().find(|parameter| {
-                    (parameter.name.as_ref()).is_some_and(|own| *own.text == **name)
-                }),
+                Place::Position(index) => declaration.parameters.get(*index),
+                Place::Option(name) => {
+                    named(&declaration.configuration, name).map(|(_, option)| option)
+                }
             };
             let taken = parameter
                 .filter(|parameter| parameter.policy != Policy::Pack)
@@ -309,21 +314,25 @@ fn names_generic(program: &Program, operator: Id, body: &OwnerBody, used: Use) -
     };
     inputs.iter().any(|input| match &input.role {
         Role::Labelled(label) | Role::Configuration(label) => {
-            !names_ordinary(program, operator, &label.text)
+            labelled(program, operator, &label.text).is_none()
         }
         _ => false,
     })
 }
 
-/// Whether `label` names a parameter or an option of the operator, and no
-/// generic parameter.
-fn names_ordinary(program: &Program, operator: Id, label: &str) -> bool {
-    let Some(of) = program.modules[operator.0].declarations[operator.1].owner else {
-        return true;
-    };
+/// The one of `binders` that is named `name`, with its position.
+fn named<'b>(binders: &'b [Binder], name: &str) -> Option<(usize, &'b Binder)> {
+    (binders.iter().enumerate())
+        .find(|(_, binder)| (binder.name.as_ref()).is_some_and(|own| *own.text == *name))
+}
+
+/// The parameter or the option of the operator that `label` names; `None`
+/// for a generic parameter.
+fn labelled<'b>(program: &Program, operator: Id, label: &'b str) -> Option<Place<'b>> {
+    let of = program.modules[operator.0].declarations[operator.1].owner?;
     let public = &program.body_tree.owner(of).declaration;
-    (public.parameters.iter().chain(&public.configuration))
-        .any(|parameter| (parameter.name.as_ref()).is_some_and(|own| *own.text == *label))
+    (named(&public.parameters, label).map(|(index, _)| Place::Position(index)))
+        .or_else(|| named(&public.configuration, label).map(|_| Place::Option(label)))
 }
 
 /// The type of each argument of the call `used` of `operator`, with its
@@ -345,8 +354,13 @@ fn arguments<'b>(
                 next += 1;
                 Place::Position(next - 1)
             }
-            Role::Labelled(label) if !names_ordinary(program, operator, &label.text) => continue,
-            Role::Labelled(label) => Place::Name(&label.text),
+            // GEN-4: a call names the operator's parameters.
+            Role::Labelled(label) | Role::Configuration(label) => {
+                match labelled(program, operator, &label.text) {
+                    Some(place) => place,
+                    None => continue,
+                }
+            }
             Role::Operand(Operand::Left | Operand::Sole | Operand::Base) => Place::Position(0),
             Role::Operand(Operand::Right | Operand::Key) => Place::Position(1),
             // FN-19: how many arguments a spread gives is not written.

@@ -1173,3 +1173,78 @@ fn a_box_in_a_skipped_side_is_compared_and_not_computed_with() {
         assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
     }
 }
+
+/// GEN-4, GEN-6a: an option and a label of a call are the operator's, and
+/// the candidate they leave is asked for the literal (LEX-12).
+#[test]
+fn an_option_and_a_label_select_by_the_names_of_the_operator() {
+    let used = "const fn pick<const n: i64>() -> i64 => n\n\
+                const fn use_it() -> i64 => pick<H>()\n";
+    let option = |call: &str| {
+        format!(
+            "operator op<T>{{mode: T}}(x: f64) -> i64\n\
+             impl const fn op{{mode: i64}}(x: i64) -> i64 => 1\n\
+             impl const fn op{{mode: str}}(x: f64) -> i64 => {AT}.hour\n\
+             const H: i64 = {call}\n{used}"
+        )
+    };
+    // The second candidate has the operator's `x` under another name, and an
+    // `x` of its own in another place.
+    let label = |call: &str| {
+        format!(
+            "operator step<A, B>(x: A, y: B) -> i64\n\
+             impl const fn step(prev: i64, x: i64) -> i64 => 1\n\
+             impl const fn step(prev: str, x: i64) -> i64 => {AT}.hour\n\
+             const H: i64 = {call}\n{used}"
+        )
+    };
+    for source in [
+        option("op{mode: \"a\"}(1)"),
+        label("step(\"a\", 1)"),
+        label("step(x: \"a\", y: 1)"),
+        label("step(y: 1, x: \"a\")"),
+        label("step(\"a\", y: 1)"),
+    ] {
+        says_to_write_the_offset(&source, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+    }
+    // Only the candidate that is not selected reads it.
+    for source in [
+        option("op{mode: 1}(1)"),
+        label("step(1, 1)"),
+        label("step(x: 1, y: 1)"),
+        label("step(y: 1, x: 1)"),
+    ] {
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+    }
+}
+
+/// EXPR-6, GEN-2d.8: the side that a default skips may be a call.
+#[test]
+fn a_default_may_skip_a_call_that_reads_the_literal() {
+    let late = "const fn late(at: zoned_datetime) -> bool => true\n";
+    for value in [
+        format!("true || late({AT})"),
+        format!("false && late({AT})"),
+        format!("true || !late({AT})"),
+    ] {
+        let source = format!(
+            "{}const fn given() -> bool => n<false>()\nconst fn left() -> bool => n()\n",
+            defaulted(late, &value)
+        );
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+    }
+    // One that is read, and one that is no `bool`.
+    let text = "const fn late(at: zoned_datetime) -> str => \"a\"\n";
+    for (declared, value) in [
+        (late, format!("false || late({AT})")),
+        (late, format!("true && late({AT})")),
+        (text, format!("true || late({AT})")),
+    ] {
+        says_to_write_the_offset(
+            &defaulted(declared, &value),
+            "m.hgl:3:29 type/generic.argument_constant GEN-8",
+        );
+    }
+}

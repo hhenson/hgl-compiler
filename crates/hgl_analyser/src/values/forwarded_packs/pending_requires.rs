@@ -108,6 +108,10 @@ struct GivenOn {
     types: Option<(Location, String)>,
 }
 
+/// How many entries of the packs a call gives on are told apart. A body may
+/// state any width (GEN-10), and each entry is a type here.
+const ENTRIES: usize = 256;
+
 /// What a call writes for one parameter of its callee.
 enum WrittenInput {
     /// The body's own function parameter, whose laws the body states or not.
@@ -436,10 +440,10 @@ impl Typer<'_> {
         let is_pack = |slot: usize| matches!(generics[slot].kind, GenericKind::Pack { .. });
         let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
         let explicit = given.into_iter().flat_map(|given| &given.arguments);
-        for (slot, (_, argument)) in explicit.enumerate() {
-            if slot >= generics.len() || is_pack(slot) {
-                break;
-            }
+        // GEN-8b: a named pack takes no written argument, and another pack
+        // takes every one from its place on.
+        let written = (signature.written_generics().into_iter()).take_while(|&slot| !is_pack(slot));
+        for (slot, (_, argument)) in written.zip(explicit) {
             found[slot] = Some(argument.clone());
         }
         let unit = &self.env.program.modules[callee.0];
@@ -714,9 +718,11 @@ impl Typer<'_> {
         }
         let dependent = dependent_slot(unit, signature);
         let listed = matches!(role, Some(Role::Value));
+        let in_order = self.entries_in_order(&spreads);
         // Whether an entry may have gone to a fixed parameter.
         let mut fills = false;
-        let mut position = 0;
+        // How many fixed parameters have been left to the packs so far.
+        let mut position: i64 = 0;
         for (index, (parameter, value)) in
             (signature.parameters.iter().zip(&entries.inputs)).enumerate()
         {
@@ -726,9 +732,9 @@ impl Typer<'_> {
                 }
                 fills = true;
                 // GEN-17: the entry's type is the pack's, under its key.
+                position += 1;
                 let (source, key) = match &spreads[..] {
                     [source] if source.kind == Pack::Positional => {
-                        position += 1;
                         (source, ConstantValue::Int(position - 1))
                     }
                     [source] => (source, ConstantValue::Str(parameter.name.clone())),
@@ -737,18 +743,8 @@ impl Typer<'_> {
                 if parameter.has_default {
                     continue;
                 }
-                if let Some((pack, name)) = &source.types {
-                    let member = Type::PackMember {
-                        pack: *pack,
-                        name: name.clone(),
-                        key: Constant {
-                            text: key.key().unwrap_or_default(),
-                            value: key,
-                        },
-                        by_position: false,
-                        sequence: None,
-                    };
-                    infer(&parameter.ty, &member, generics, found);
+                if let Some(types) = &source.types {
+                    infer(&parameter.ty, &entry_type(types, key), generics, found);
                 }
                 continue;
             };
@@ -756,12 +752,22 @@ impl Typer<'_> {
                 continue;
             };
             let named = kind == Pack::Named;
-            if fills {
-                continue;
-            }
             // FN-18: the pack of a function takes entries with no name too. Which
             // of its inputs each is only the function says.
             let all = dependent == Some(index);
+            // FN-19b: a pack given on whose entries are of the other kind has
+            // none for this one, whatever the fixed parameters took of it.
+            if fills && (all || spreads.iter().any(|spread| spread.kind == kind)) {
+                // Those left are known where their number is. A call that
+                // leaves a fixed parameter writes no argument by position.
+                if let Some(rest) = (in_order.as_ref().filter(|_| !all && !named))
+                    .and_then(|entries| entries.get(position as usize..))
+                {
+                    let rest = rest.iter().map(|ty| (None, ty.clone())).collect();
+                    packs[slot] = Some(given_pack(slot, rest, Vec::new(), false));
+                }
+                continue;
+            }
             let unnamed = (entries.positional_left.iter())
                 .filter(|_| all || !named)
                 .map(|value| (None, value));
@@ -804,5 +810,43 @@ impl Typer<'_> {
             }
             packs[slot] = Some(given_pack(slot, given, sources, keeps));
         }
+    }
+
+    /// FN-19b: the type of each entry that `spreads` give, in the order that
+    /// they are bound in. `None` where one gives entries by name, which a fixed
+    /// parameter anywhere may take, or where the body does not state how many
+    /// an instance gives it.
+    fn entries_in_order(&self, spreads: &[GivenOn]) -> Option<Vec<Type>> {
+        let mut entries = Vec::new();
+        for spread in spreads {
+            let types = spread.types.as_ref()?;
+            let (fewest, most) = self.stated_widths(types.0);
+            let count = usize::try_from(fewest).ok()?;
+            if spread.kind != Pack::Positional
+                || most != Some(fewest)
+                || entries.len().saturating_add(count) > ENTRIES
+            {
+                return None;
+            }
+            entries.extend(
+                (0..count as i64).map(|position| entry_type(types, ConstantValue::Int(position))),
+            );
+        }
+        Some(entries)
+    }
+}
+
+/// GEN-17: the type of the entry under `key` of a pack of the body whose
+/// types are `types`.
+fn entry_type((pack, name): &(Location, String), key: ConstantValue) -> Type {
+    Type::PackMember {
+        pack: *pack,
+        name: name.clone(),
+        key: Constant {
+            text: key.key().unwrap_or_default(),
+            value: key,
+        },
+        by_position: false,
+        sequence: None,
     }
 }
