@@ -1,0 +1,52 @@
+module layout.blocks
+
+const fn size(lots: i64) -> str {
+    if lots < 10 { return "small" } else if lots < 100 { return "medium" } else { return "large" }
+}
+
+const fn sign(side: Side) -> i64 {
+    switch side {
+    case .buy:
+        return 1
+    case .sell: return -1
+    }
+}
+
+const fn as_written(order: Order?) -> i64 {
+    if order == null { return 0 }
+    if order.quantity == 0 {
+        return 0
+    }
+    for fill in order.fills { if fill.quantity == 0 { return fill.sequence_number_of_the_venue + order.sequence_number } }
+    while running { }
+    return 1
+}
+
+const fn values(a: i64, b: i64) -> i64 {
+    let least = if a < b { a } else { b }
+    let longer = if a < b { first_of_the_two_values(a, b) } else { second_of_the_two_values(a, b) + correction(a, b) }
+    let three = if a < b { first_of_the_values(a, b) } else if a > b { second_of_the_values(a, b) } else { neither(a, b) }
+    # If one arm takes lines, all do.
+    if a < b { return a } else {
+        log(b)
+        return b
+    }
+}
+
+const fn labels(kind: Kind) -> i64 {
+    switch kind {
+        case .one:
+            let half = 1
+            return half
+        default:
+            log(kind)
+            return 0
+    }
+}
+
+struct Point { x: i64 }
+struct Line {
+    from: Point
+    to: Point
+}
+native fn written(value: i64) { inject out; start; when; }

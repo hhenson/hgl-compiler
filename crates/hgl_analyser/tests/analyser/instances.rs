@@ -1305,7 +1305,7 @@ fn a_provisional_result_does_not_make_an_independent_instance() {
 
     let node = format!(
         "{definitions}\
-         fn with_endpoint<T, U>(value: T, extra: U) -> i64 {{\n\
+         fn with_endpoint<T, U>(value: T, extra: U) -> i64 requires U == tuple<i64, i64> {{\n\
              when all_valid(extra) {{\n\
                  let read = extra\n\
                  let items = items_of(value)\n\
@@ -2319,6 +2319,8 @@ fn requests_are_judged_by_the_arguments_written() {
     let checked = module(
         r#"const fn fn_op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a != b => x + b
 instantiate fn_op<3>
+const fn packed<T, ...Ts, const n: i64 = 3>(x: T, rest: ...Ts) -> T requires n != 3 => x
+instantiate packed<i64, str, bool>
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

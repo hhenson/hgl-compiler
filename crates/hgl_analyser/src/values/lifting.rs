@@ -6,6 +6,7 @@ pub(super) use crate::constant::sequence_element;
 use crate::layout_queries::LayoutChecks;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -88,6 +89,20 @@ impl ReachedLocals {
             None
         }
     }
+}
+
+/// What is known beside the locals where a category is asked.
+#[derive(Clone, Copy, Default)]
+struct CategoryFacts<'a> {
+    /// The functions given for the function parameters (FN-17).
+    functions: &'a [(usize, Callee)],
+    /// What the captures of each are together.
+    callback_captures: &'a [ValueCategory],
+    evaluated: Option<ImmediateValues<'a>>,
+    reached: Option<&'a ReachedLocals>,
+    /// The deferred pack reads known to be connections
+    /// ([`Typer::pack_connections`]).
+    pack_connections: Option<&'a HashSet<Location>>,
 }
 
 impl<'a> ImmediateValues<'a> {
@@ -298,17 +313,22 @@ impl<'a> Typer<'a> {
         (given, at): (ValueCategory, Location),
         inside: bool,
     ) {
-        if self.flow.locals()[local].category == ValueCategory::Unsettled && !inside {
+        let binding = &self.flow.locals()[local];
+        let unsettled = binding.category == ValueCategory::Unsettled;
+        // FN-19: a `var` whose first value is a pack read known to be a
+        // connection keeps that category, though an instance settles it.
+        let connected = unsettled && self.pack_connections.contains(&binding.at);
+        if unsettled && !inside && !(connected && given == ValueCategory::Value) {
             self.flow.settle_category(local, given);
+        }
+        let mut binding = Cow::Borrowed(&self.flow.locals()[local]);
+        if connected {
+            binding.to_mut().category = ValueCategory::Connection;
         }
         // Declared before the nearest `if` selected at runtime.
         let chosen_at_runtime = self.flow.temporal().is_some_and(|outside| local < outside);
-        if let Some(report) = assignment_category(
-            &self.flow.locals()[local],
-            (given, at),
-            inside,
-            chosen_at_runtime,
-        ) {
+        if let Some(report) = assignment_category(&binding, (given, at), inside, chosen_at_runtime)
+        {
             self.results.diagnostics.emit(report);
         }
     }
@@ -334,15 +354,38 @@ impl<'a> Typer<'a> {
         known: Option<ImmediateValues<'_>>,
         reached: Option<&ReachedLocals>,
     ) -> ValueCategory {
-        category_with_functions(
-            self.env.program,
-            locals,
-            value,
-            self.env.inputs.pack_functions,
-            &self.selection.callback_captures,
-            known,
+        let facts = CategoryFacts {
+            functions: self.env.inputs.pack_functions,
+            callback_captures: &self.selection.callback_captures,
+            evaluated: known,
             reached,
-        )
+            pack_connections: None,
+        };
+        category_with_facts(self.env.program, locals, value, facts)
+    }
+
+    /// What `value` is where a constant is required (FN-3). A read of a
+    /// temporal pack awaits its instance, and [`Typer::category`] leaves it
+    /// unsettled, as its type and its call can be. That it is a connection
+    /// is known all the same, whatever entries the pack is given (FN-19).
+    pub(super) fn constant_place_category(&self, value: &Expr) -> ValueCategory {
+        let facts = CategoryFacts {
+            pack_connections: Some(&self.pack_connections),
+            ..CategoryFacts::default()
+        };
+        category_with_facts(self.env.program, self.flow.locals(), value, facts)
+    }
+
+    /// Records whether what is written at `at`, a call that gives a pack or
+    /// a local's name, is a connection whatever the pack holds. A later
+    /// reading of the same place, as of an anonymous function's body with
+    /// other inputs, replaces what an earlier one said.
+    pub(super) fn record_pack_connection(&mut self, at: Location, connects: bool) {
+        if connects {
+            self.pack_connections.insert(at);
+        } else {
+            self.pack_connections.remove(&at);
+        }
     }
 
     /// FN-3: "Where a constant is required ... a `const` parameter's
@@ -354,6 +397,7 @@ impl<'a> Typer<'a> {
             self.env.program,
             self.flow.locals(),
             kind,
+            Some(&self.pack_connections),
             self.results.diagnostics,
         );
     }
@@ -481,8 +525,14 @@ fn check_const_arguments(
     program: &Program,
     locals: &[Local],
     kind: &ExprKind,
+    pack_connections: Option<&HashSet<Location>>,
     diagnostics: &mut Diagnostics,
 ) {
+    let facts = CategoryFacts {
+        pack_connections,
+        ..CategoryFacts::default()
+    };
+    let category = |value: &Expr| category_with_facts(program, locals, value, facts);
     // GEN-7, SVC-3a, MESH-9: check each option at its source. The copies
     // passed as hidden arguments have no slot in the declared signature.
     if let ExprKind::StaticCallable(callee) = kind
@@ -496,7 +546,7 @@ fn check_const_arguments(
         let target = &program.modules[*module].declarations[*declaration];
         let mesh = target.kind == DeclarationKind::Mesh;
         let mut check = |name: &str, option: &Expr| {
-            if category(program, locals, option) == ValueCategory::Connection {
+            if category(option) == ValueCategory::Connection {
                 diagnostics.emit(reference_connection(&target.name, mesh, name, option.at));
             }
         };
@@ -512,7 +562,7 @@ fn check_const_arguments(
         restart: Some(option),
         ..
     } = kind
-        && category(program, locals, option) == ValueCategory::Connection
+        && category(option) == ValueCategory::Connection
     {
         diagnostics.emit(error(
             Category::Phase,
@@ -568,9 +618,7 @@ fn check_const_arguments(
             continue;
         };
         // What is not settled is not judged: it may be a value.
-        if parameter.constant
-            && category(program, locals, &argument.value) == ValueCategory::Connection
-        {
+        if parameter.constant && category(&argument.value) == ValueCategory::Connection {
             diagnostics.emit(error(
                 Category::Phase,
                 codes::CONNECTION_AS_CONSTANT,
@@ -593,7 +641,7 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
     let mut reports = Diagnostics::new();
     walk_statement_nodes(&body.statements, &mut |node| match node {
         Node::Expression(value) => {
-            check_const_arguments(program, &body.locals, &value.kind, &mut reports);
+            check_const_arguments(program, &body.locals, &value.kind, None, &mut reports);
         }
         Node::Statement(Stmt::While {
             condition: Some(condition),
@@ -669,7 +717,7 @@ fn gives_a_value(value: &Expr) -> bool {
 /// as it reads ([`Typer::category`]), and [`record`] writes its answer
 /// on each expression for the stages after the analyser.
 pub(crate) fn category(program: &Program, locals: &[Local], value: &Expr) -> ValueCategory {
-    category_with_functions(program, locals, value, &[], &[], None, None)
+    category_with_facts(program, locals, value, CategoryFacts::default())
 }
 
 fn skips_right(operator: BinaryOperator, left: &Expr, known: ImmediateValues<'_>) -> bool {
@@ -679,31 +727,34 @@ fn skips_right(operator: BinaryOperator, left: &Expr, known: ImmediateValues<'_>
     )
 }
 
-fn category_with_functions(
+fn category_with_facts(
     program: &Program,
     locals: &[Local],
     value: &Expr,
-    functions: &[(usize, Callee)],
-    callback_captures: &[ValueCategory],
-    evaluated: Option<ImmediateValues<'_>>,
-    reached: Option<&ReachedLocals>,
+    facts: CategoryFacts<'_>,
 ) -> ValueCategory {
     use ValueCategory::{Connection, Unsettled, Value};
-    let category = |value: &Expr| {
-        category_with_functions(
-            program,
-            locals,
-            value,
-            functions,
-            callback_captures,
-            evaluated,
-            reached,
-        )
+    let CategoryFacts {
+        functions,
+        callback_captures,
+        evaluated,
+        reached,
+        pack_connections,
+    } = facts;
+    let category = |value: &Expr| category_with_facts(program, locals, value, facts);
+    // FN-19: a pack read that awaits its instance, or a local bound to one.
+    let pack_read = |at: Location| match pack_connections {
+        Some(connections) if connections.contains(&at) => Connection,
+        _ => Unsettled,
     };
     let local_category = |id| {
         reached
             .and_then(|reached| reached.category(id))
-            .unwrap_or_else(|| locals.get(id).map_or(Value, |local| local.category))
+            .unwrap_or_else(|| match locals.get(id) {
+                Some(local) if local.category == Unsettled => pack_read(local.at),
+                Some(local) => local.category,
+                None => Value,
+            })
     };
     // EXPR-6, EXPR-20: a configured link is a call. Its configuration
     // and right operand both count even when the left is known.
@@ -722,7 +773,8 @@ fn category_with_functions(
         | ExprKind::Narrowed(local)
         | ExprKind::DeferredPresent(local)
         | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
-        ExprKind::DeferredPackRead | ExprKind::DeferredPackCondition => Unsettled,
+        ExprKind::DeferredPackRead => pack_read(value.at),
+        ExprKind::DeferredPackCondition => Unsettled,
         // EXPR-16: a range has ordinary bounds. Its loop variable does
         // not become a connection even when a bound was reported.
         ExprKind::Range { .. } => Value,
@@ -811,12 +863,12 @@ fn category_with_functions(
                 Callee::Parameter { temporal: true, .. } | Callee::UnreadWithConnection => {
                     Connection
                 }
+                // A direct anonymous call given a pack is not read either (FN-7).
+                Callee::DeferredPackCall | Callee::Unread => join(given, pack_read(value.at)),
                 // An operation awaiting selection may choose a temporal candidate.
                 Callee::Required { .. }
                 | Callee::DeferredOperator(_)
-                | Callee::DeferredPackCall
-                | Callee::UnreadWithoutResult
-                | Callee::Unread => join(given, Unsettled),
+                | Callee::UnreadWithoutResult => join(given, Unsettled),
                 _ => given,
             }
         }
@@ -1819,10 +1871,12 @@ fn function_capture_arguments(
         return;
     }
     captured.sort_by_key(|(parameter, _)| *parameter);
+    // The slots of each parameter start where those before it end. A pack
+    // can hold several functions, whose slots follow in the entries' order.
     let mut next = original;
-    let mut ranges = vec![None; original];
+    let mut starts = vec![None; original];
     for (parameter, count) in captured {
-        ranges[parameter] = Some(next);
+        starts[parameter].get_or_insert(next);
         next += count;
     }
     // An instance may already carry captures from its uninstantiated
@@ -1838,7 +1892,11 @@ fn function_capture_arguments(
         let holds = argument.parameter.zip(carried(locals, &argument));
         arguments.push(argument);
         if let Some((parameter, values)) = holds {
-            let start = ranges[parameter].expect("capture slots were reserved");
+            let slots = starts[parameter]
+                .as_mut()
+                .expect("capture slots were reserved");
+            let start = *slots;
+            *slots += values.len();
             arguments.extend(values.into_iter().enumerate().map(|(offset, value)| {
                 crate::hir::Argument {
                     parameter: Some(start + offset),

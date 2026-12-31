@@ -2780,3 +2780,124 @@ enum E8 { a = 6 +{bad: 1} 2, b }
         checked.report
     );
 }
+
+/// CTRL-16, GEN-10c: count the spread in a field only in a composed arm or pass.
+#[test]
+fn a_written_struct_counts_spreads_only_where_selected() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pair<A, B> { a: A
+    b: B }
+struct Duo<...Ts> { v: Pair<...Ts> }
+const fn guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) {
+        let held: Duo<...Us>? = null
+        return 1
+    }
+    return 0
+}
+const fn every<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Duo<...Us>? = null }
+    return 0
+}
+const fn a() -> i64 => guarded(1)
+const fn b() -> i64 => guarded(1, 2)
+const fn c() -> i64 => guarded(1, 2, 3) #! type/generic.argument_count GEN-10
+const fn d() -> i64 => every()
+const fn e() -> i64 => every(1) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7a condition 5, GEN-3: a concrete requirement waits for
+/// the instance that selects its arm or supplies a loop pass.
+#[test]
+fn a_written_struct_requires_only_where_selected() {
+    for phase in ["fn", "const fn"] {
+        let source = r#"module m
+struct Need<T> requires T in {str} { a: T }
+const SECOND: i64 = 1
+PHASE guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) {
+        let held: Need<i64>? = null
+        return 1
+    }
+    return 0
+}
+PHASE every<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Need<i64>? = null }
+    return 0
+}
+PHASE always<...Us>(items: ...Us) -> i64 {
+    let held: Need<i64>? = null #! constraint/requires.unmet GEN-3
+    return 0
+}
+PHASE a() -> i64 => guarded(1)
+PHASE b() -> i64 => guarded(1, 2) #! constraint/requires.unmet GEN-3
+PHASE c() -> i64 => every()
+PHASE d() -> i64 => every(1) #! constraint/requires.unmet GEN-3
+"#
+        .replace("PHASE", phase);
+        crate::common::marked(&[("m.hgl", &source)]);
+    }
+}
+
+/// CTRL-16, GEN-7j, GEN-10c: selecting a type branch still leaves the
+/// inner pack guard to select its own arm in the same pass.
+#[test]
+fn a_type_branch_counts_only_the_spreads_its_pack_guard_selects() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const ZERO: i64 = 0
+const SECOND: i64 = 1
+struct Pair<A, B> { a: A
+    b: B }
+struct Duo<...Ts> { v: Pair<...Ts> }
+const fn guarded<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        if SECOND in arg_keys(Us) { let held: Duo<...Us>? = null }
+    }
+    return 0
+}
+const fn first<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            if k == ZERO { let held: Duo<...Us>? = null }
+        }
+    }
+    return 0
+}
+const fn a() -> i64 => guarded(1, true)
+const fn b() -> i64 => guarded(1, true, 2)
+const fn c() -> i64 => guarded(1, true, 2, 3) #! type/generic.argument_count GEN-10
+const fn d() -> i64 => guarded(false, true, 2, 3)
+const fn e() -> i64 => first(true, 1, false)
+const fn f() -> i64 => first(1, true, false) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7j, GEN-3: the outer type test can select a loop that
+/// has no passes. Only a pass makes the concrete application.
+#[test]
+fn a_type_branch_checks_requirements_only_in_actual_pack_passes() {
+    for phase in ["fn", "const fn"] {
+        let source = r#"module m
+struct Need<T> requires T in {str} { a: T }
+PHASE every<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        for k in arg_keys(Us) { let held: Need<i64>? = null }
+    }
+    return 0
+}
+PHASE a() -> i64 => every(1)
+PHASE b() -> i64 => every(1, true) #! constraint/requires.unmet GEN-3
+PHASE c() -> i64 => every(false, true)
+"#
+        .replace("PHASE", phase);
+        crate::common::marked(&[("m.hgl", &source)]);
+    }
+}

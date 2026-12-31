@@ -59,7 +59,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let none = PackTypes::new(&[], &[]);
         let packs = self.env.inputs.type_packs.unwrap_or(&none);
-        let reports = faults(program, owner, written, within, (map, packs));
+        let reports = faults(program, owner, written.each(), within, (map, packs));
         for report in reports.as_slice() {
             self.results.diagnostics.emit(report.clone());
         }
@@ -81,6 +81,9 @@ impl Typer<'_> {
             && program.body_tree.contains_site(branch, node.site())
         {
             match edge {
+                // CTRL-16: a nested pack loop has no current pass yet.
+                // The instance walk checks its types in the passes it finds.
+                Edge::Body if program.is_pack_key_loop(node.owner, node.used) => return false,
                 Edge::Body if matches!(node.term(), Term::Iterate { .. }) => arms.clear(),
                 Edge::ArmBody(index) => {
                     if let Some(guard) = node.guard().map(ungrouped) {
@@ -127,10 +130,10 @@ impl Typer<'_> {
 
 /// The first kind of fault in the types that `written` holds, of a branch of
 /// `owner`, with what an instance gives its generic parameters.
-fn faults(
+fn faults<'t>(
     program: &Program,
     owner: OwnerId,
-    written: &BranchTypes<'_>,
+    written: impl Iterator<Item = (Location, &'t Type)>,
     within: impl Fn(TermKey) -> bool,
     (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
 ) -> Diagnostics {
@@ -138,7 +141,7 @@ fn faults(
     let mut reports = Diagnostics::new();
     crate::type_values::written_deltas(program, owner, &within, project, &mut reports);
     if !reports.has_errors() {
-        instance_types::branch_types(program, written.each(), (map, packs), project, &mut reports);
+        instance_types::branch_types(program, written, (map, packs), project, &mut reports);
     }
     if !reports.has_errors() {
         crate::key_types::written_keys(program, owner, &within, project, &mut reports);
@@ -676,7 +679,10 @@ impl InstanceBranches {
             let map = &with_pass(map, pass)[..];
             let within = program.written_in_branch(*branch);
             let written = program.types_in_branch(*branch, &within);
-            let mut reports = faults(program, branch.owner, &written, &within, (map, packs));
+            // CTRL-16, GEN-7j: a different pass may select the inner arm
+            // without selecting this type branch. Match the pass as in applied.
+            let composed = written.each().filter(|(at, _)| self.composes_in(*at, pass));
+            let mut reports = faults(program, branch.owner, composed, &within, (map, packs));
             if !reports.has_errors()
                 && let Some(report) = (written.types.iter())
                     .find_map(|(_, written)| sizes::branch_size(program, written, map, name))
@@ -811,6 +817,7 @@ fn pack_values(signature: &crate::Signature, packs: &PackTypes<'_>) -> Vec<PackI
                 parameter,
                 key: key.clone(),
                 ty: ty.clone(),
+                function: None,
             });
         }
     }

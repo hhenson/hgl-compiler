@@ -11,6 +11,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `each T in field_types(S) { each F in field_types(T) { F != bytes } }` | A helper called on each field can rely on its own fields excluding `bytes`. | [GEN-10][gen], [GEN-7][gen] |
 | `for name in row { if name == Key { return row.bid } }` | Where `Key` is a generic value parameter of type `str`, the instance compares it with each field name and checks the selected branch. | [CTRL-16][ctrl], [GEN-7j][gen] |
 | `for name in row { if name == Keys[0] { return row.bid } }` | A constant index into a generic list can choose the field in each instance | [CTRL-16][ctrl], [GEN-7j][gen] |
+| `if SECOND in arg_keys(Ps)`<br>`let pending: Duo<...Ps>? = null` | With one argument the arm is skipped. With two, the field of `Duo` gets both types. No default argument is supplied. | [CTRL-16][ctrl], [GEN-10c][gen] |
 | `for k in arg_keys(Ps) { total += position<k>() }` | Each positional pack key is a constant `i64` that can supply a generic value argument. | [CTRL-16][ctrl], [GEN-8][gen], [GEN-17][gen] |
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
 | `flag: bool, const route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | The case of the ordinary switch binds `saved` for the comprehension entry tail | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
@@ -25,6 +26,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `map(letters, names)` | Of a `set<str>`, where `letters` takes a `str`: a child for each member, and a dictionary by member. A dictionary or `keys` may stand beside the set | [MAP-2][map], [MAP-5][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
 | `quote: atomic<Quote>? = Quote(bid: 5)` | Left out, the input is a constant of its default, valid from the start | [UNIT-8][unit], [FN-3][fn] |
+| `pair: tuple<i64, i64>?`, `map(plus_pair, lots, pair)` | In a graph, each child gets the whole pair: lots `[10, 20]` with the pair `(1, 2)` give `[13, 23]` | [MAP-2][map], [TYPE-14][types] |
+| `map(charged, prices, fn(price) => price + fee)` | Each child gets one price and the whole function | [MAP-2][map], [FN-17][fn] |
 | `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 
 | Write | Get | In hgraph | Rule |
