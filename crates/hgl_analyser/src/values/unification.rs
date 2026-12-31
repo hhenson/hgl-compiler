@@ -77,7 +77,7 @@ fn in_key_position(program: &Program, pattern: &Type, at: Location, in_key: bool
             if !mentions(ty, &[at]) {
                 return false;
             }
-            let place = (index, arguments.len());
+            let place = (index, arguments.as_slice());
             let keyed = program.argument_in_key((*module, *declaration), place, widths.as_deref());
             in_key_position(program, ty, at, keyed)
         }),

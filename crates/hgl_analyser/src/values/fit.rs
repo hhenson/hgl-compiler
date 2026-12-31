@@ -283,11 +283,21 @@ impl<'a> Typer<'a> {
             self.results.defer_type_fit();
             return value;
         }
-        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+        // TYPE-8, TYPE-11, TYPE-16b: keep the source type even when a
+        // container holds the delta. At an any? place only a present
+        // nullable payload is boxed (TYPE-14).
+        let optional = optional_box(expected);
+        let nullable = matches!(&value.ty, Type::Nullable(t) if **t != any);
+        if (boxes && nullable) || ((boxes || optional) && value.ty.contains_window_delta()) {
+            let ty = if optional && nullable {
+                expected.clone()
+            } else {
+                any
+            };
             return Expr {
                 at: value.at,
                 kind: ExprKind::Widen(Box::new(value)),
-                ty: any,
+                ty,
                 category: ValueCategory::Unsettled,
                 widened: false,
             };
@@ -1719,6 +1729,17 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
         },
         Type::Tuple(positions) => Some(Type::updated_positions(positions)),
         _ => None,
+    }
+}
+
+/// The type that something written out at `place` is read as: a `?` around it
+/// left out, and the payload of a delta that takes what is written (TYPE-14,
+/// TYPE-16). GEN-5h.2 counts a literal at any depth, so also under such a
+/// delta.
+pub(super) fn written_place(place: &Type) -> Type {
+    match place {
+        Type::Nullable(inner) => written_place(inner),
+        _ => delta_payload(place).map_or_else(|| place.clone(), |payload| written_place(&payload)),
     }
 }
 

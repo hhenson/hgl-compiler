@@ -75,6 +75,15 @@ pub unsafe trait Stored: 'static + Send + Sync {
         true
     }
 
+    /// CTRL-13. Save the initial leaf stamps before replacing a composite
+    /// dictionary entry on a later walk. Other values have no such leaves.
+    #[doc(hidden)]
+    fn remember_parts(_previous: Option<&Self>, _edits: &mut crate::composite::Edits)
+    where
+        Self: Sized,
+    {
+    }
+
     /// Last key change here or in an entry, otherwise `NEVER`.
     #[doc(hidden)]
     fn keys_at(&self) -> Time {
