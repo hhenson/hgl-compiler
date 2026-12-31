@@ -279,10 +279,14 @@ hgraph: partial
 
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
-- Left: compute one net change for every output shape but a set and a dictionary of single endpoints (END-5, #2026: A2 a scalar, a nullable and an atomic struct; A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: compute one net change for the remaining output shapes (END-5, #2026: A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
-- A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
+- A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
+  until the handlers finish, including on failure (END-4, END-5, ERR-8, #4837). An equal write ticks.
+  A published null is a value. A write then a clear on an invalid result stays silent.
+- A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
+  This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
 - A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where the nested leaves are one endpoint (#4702): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, and of an entry that is or holds a struct, a tuple, a list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,

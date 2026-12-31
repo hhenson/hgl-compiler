@@ -84,7 +84,7 @@ analyser: partial
 
 lowering: partial
 
-- Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - Left: the forms the `hgraph` entry lists.
 
@@ -391,6 +391,7 @@ lowering: partial
 
 hgraph: partial
 
+- A held schema names each applied parent once across shared inheritance paths (TYPE-3, TYPE-4, `shared_held_parents_have_bounded_output`, #4829).
 - A nullable struct field projected from an atomic struct publishes an atomic optional. A null guard projects the present payload as one whole struct endpoint (ERR-12, #3826).
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic
@@ -628,6 +629,8 @@ hgraph: partial
   tuple holds each value whole, as an `atomic<V>` does. A published null is an
   arrival and counts, and the window's delta is the nullable's own (#4073). `timezone?`
   and `zoned_time?` are excepted: see Left.
+  A direct input index checks the minimum and bounds, then copies only
+  the selected sample (EXPR-7, #4824).
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when

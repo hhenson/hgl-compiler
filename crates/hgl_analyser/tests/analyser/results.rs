@@ -1825,16 +1825,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
         };
         let program = &checked.program;
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        hgl_analyser::monomorphise(
-            program,
-            hgl_analyser::CallableLimits {
-                size: 200_000,
-                total: 2_000_000,
-                depth: 512,
-                growth: 64,
-            },
-            &mut diagnostics,
-        );
+        common::monomorphise_with_diagnostics(program, &mut diagnostics);
         assert!(
             diagnostics.is_empty(),
             "{application} reported instance diagnostics"

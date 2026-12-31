@@ -1146,12 +1146,16 @@ fn module_specializations() {
         "instantiate wrap<i64>",
         // GEN-8: only the request names the descendant, even in a pack.
         "const fn tag<T>() -> i64 => 1\ninstantiate tag<Boxed<i64>>",
+        // GEN-8a: a callback keeps this request out of standalone materialization.
+        "const fn tag<T>(x: T, f: const fn(i64) -> i64) -> i64 => f(0)\ninstantiate tag<Boxed<i64>>",
         "const fn tag<...Ts>() -> i64 => 1\ninstantiate tag<str, Boxed<i64>>",
         "operator pack<T>(x: T) -> Base\nimpl const fn pack<T>(x: T) -> Base => Boxed(item: x)\nconst fn unused() -> Base => pack(42)",
         "const hidden: Base = wrap(42)",
         // FN-14, UNIT-13: an anonymous body has its own expression tree.
         "const hidden: Base = (fn() -> Base => wrap(42))()",
         "const fn unused(x: Base = wrap(42)) -> Base => x",
+        // UNIT-8: only specialization of the omitted default closes wrap<T?>.
+        "const fn take<T>(x: Base = wrap<T?>(null)) -> Base => x\nconst fn unused() -> Base => take<i64>()",
         // FN-20: one condition is concrete at declaration, one only in an instance.
         r#"const fn unused(x: i64) -> i64
     expect accepted(wrap(x)) raises "numeric.out_of_range"
@@ -1182,4 +1186,33 @@ test uncovered {{
             ),
         )]);
     }
+}
+
+/// GEN-39d.1, UNIT-8, TST-1: the same body instance is used in both
+/// programs. Only a call that omits x uses the specialized default.
+#[test]
+fn only_an_omission_adds_the_specialized_descendant() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base {}
+struct Plain : Base {}
+struct Boxed<T> : Base { item: T }
+dispatch label(what: atomic<Base>) -> str
+impl fn label(what: atomic<Plain>) -> str => "plain"
+const fn wrap<T>(item: T) -> Base => Boxed(item: item)
+const fn take<T>(x: Base = wrap<T?>(null)) -> Base => x
+test supplied {
+    let plain = take<i64>(Plain())
+    assert eval label(what: [plain]) == ["plain"]
+}
+test omitted {
+    let plain = take<i64>(Plain())
+    let hidden = take<i64>()
+    assert eval label(what: [plain, hidden]) == ["plain", "plain"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("Boxed<i64?>"), "{message}");
 }

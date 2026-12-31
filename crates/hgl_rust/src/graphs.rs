@@ -84,8 +84,13 @@ impl Piece {
 
     /// A piece that is not written at all: `what`, at `at`.
     pub(crate) fn left_out(at: Location, what: impl Display) -> Self {
+        Self::broken(unsupported(at, what))
+    }
+
+    /// A piece that is not written at all, for the reason `report` gives.
+    pub(crate) fn broken(report: Diagnostic) -> Self {
         let reach = Reach {
-            broken: Some(unsupported(at, what)),
+            broken: Some(report),
             ..Reach::default()
         };
         Self {
@@ -108,9 +113,9 @@ pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
     diagnostic
 }
 
-/// What lowering does not express, for a message.
-pub(crate) fn refusal(reason: &Reason, detail: Option<&str>) -> String {
-    reason.text.replacen("{}", detail.unwrap_or("unknown"), 1)
+/// The report of what lowering does not express, with the issue it names.
+pub(crate) fn refused(at: Location, reason: &Reason, detail: Option<&str>) -> Diagnostic {
+    reason.report(TARGET, codes::UNSUPPORTED, at, reason.form(detail))
 }
 
 /// The engine’s shared string representation (TYPE-1).
@@ -291,10 +296,13 @@ impl<'a> Writer<'a> {
 
     /// Declines what lowering does not express.
     fn refuse(&mut self, unwritten: &Unwritten) {
-        self.decline(
-            unwritten.at,
-            refusal(unwritten.reason, unwritten.parameter.as_deref()),
-        );
+        let detail = unwritten.parameter.as_deref();
+        self.broken(refused(unwritten.at, unwritten.reason, detail));
+    }
+
+    /// Keeps `report` where it is the first of the piece.
+    fn broken(&mut self, report: Diagnostic) {
+        self.piece.reach.broken.get_or_insert(report);
     }
 
     /// The Rust of a value's type.
@@ -561,8 +569,12 @@ impl<'a> Writer<'a> {
             let selected = self.lowered.operations.get(module, declaration);
             if selected.is_some_and(|id| {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
-            }) || natives::boolean_equality(program, module, declaration, call.callee.generics())
-            {
+            }) || natives::native_boolean_equality(
+                self.lowered,
+                (module, declaration),
+                call.callee.generics(),
+                call.instance,
+            ) {
                 return self.native(name, signature, selected, lifted, at);
             }
         }

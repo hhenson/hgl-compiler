@@ -155,7 +155,8 @@ fn candidate_callee(callee: &Callee, target: &DispatchTarget) -> Callee {
 }
 
 /// GEN-39e: one implementation that a call of a dispatch can take.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchArm {
     /// The candidate with its bindings, or the dispatch itself for its block.
     pub callee: Callee,
@@ -163,6 +164,9 @@ pub struct DispatchArm {
     /// of the dispatch, since options can be declared in another order.
     pub parameters: Vec<Option<usize>>,
 }
+
+#[cfg(feature = "test_hooks")]
+hgl_program::count_dispatch_comparisons!(DispatchArm, ARM_COMPARISONS, callee, parameters);
 
 impl DispatchArm {
     fn of(program: &Program, callee: &Callee, target: &DispatchTarget) -> Option<Self> {
@@ -263,6 +267,9 @@ fn tables_of<'a>(
     })
 }
 
+/// A selector type, the implementation slot it takes and that slot's target.
+type NumberedChoice<'a> = (&'a Type, usize, &'a DispatchTarget);
+
 /// GEN-39c.7, GEN-39e: the part of `table` that a call can take whose selector
 /// is known to be the struct `given`: the entries of the structs that are or
 /// inherit from it, and the block unless it is a concrete one. All of it where
@@ -272,14 +279,27 @@ fn within<'a>(
     table: &'a DispatchTable,
     given: Option<&'a Type>,
 ) -> (
-    impl Iterator<Item = &'a (Type, DispatchTarget)>,
-    Option<&'a DispatchTarget>,
+    impl Iterator<Item = NumberedChoice<'a>>,
+    Option<(usize, &'a DispatchTarget)>,
 ) {
-    let choices = table.choices.iter().filter(move |(ty, _)| {
-        given.is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
-    });
+    let choices =
+        table
+            .choices
+            .iter()
+            .zip(&table.slots)
+            .filter_map(move |((ty, target), &slot)| {
+                given
+                    .is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
+                    .then_some((ty, slot, target))
+            });
     let open = given.is_none_or(|known| abstract_struct(program, known) != Some(false));
-    (choices, table.default.as_ref().filter(|_| open))
+    (
+        choices,
+        table
+            .default_slot()
+            .zip(table.default.as_ref())
+            .filter(|_| open),
+    )
 }
 
 /// GEN-39c.7, GEN-39e: what the call of `callee` with `arguments` can choose.
@@ -297,18 +317,22 @@ pub fn dispatch_choices(
     let chooses = given.is_none_or(|ty| abstract_struct(program, ty) != Some(false));
     for (_, table) in tables_of(program, callee) {
         let mut arms: Vec<DispatchArm> = Vec::new();
-        let mut number = |target: &DispatchTarget| {
+        // GEN-39e.7: first use among the choices this call can actually take.
+        let mut numbers = vec![None; table.slots.len()];
+        let mut number = |(slot, target): (usize, &DispatchTarget)| {
+            if let Some(known) = numbers[slot] {
+                return Some(known);
+            }
             let arm = DispatchArm::of(program, callee, target)?;
-            let known = arms.iter().position(|known| *known == arm);
-            Some(known.unwrap_or_else(|| {
-                arms.push(arm);
-                arms.len() - 1
-            }))
+            let next = arms.len();
+            arms.push(arm);
+            numbers[slot] = Some(next);
+            Some(next)
         };
         let mut structs = Vec::new();
         let (choices, block) = within(program, table, given);
-        for (ty, target) in choices {
-            if let Some(arm) = number(target) {
+        for (ty, slot, target) in choices {
+            if let Some(arm) = number((slot, target)) {
                 structs.push((ty.clone(), arm));
             }
         }
@@ -507,7 +531,9 @@ struct Cover<'a> {
     scope: Option<TestCandidateScope>,
     structs: Vec<Type>,
     seen_types: HashSet<String>,
-    pending_instances: Option<Vec<ForwardingInstance>>,
+    pending_instances: Vec<ForwardingInstance>,
+    seen_instances: HashMap<Id, HashSet<InstanceKey>>,
+    omitted: super::omitted_defaults::Defaults<'a>,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -692,6 +718,7 @@ impl<'a> Cover<'a> {
                 dispatch,
                 choices,
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -729,6 +756,7 @@ impl<'a> Cover<'a> {
                 dispatch: mesh,
                 choices: Vec::new(),
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -943,7 +971,9 @@ impl<'a> Cover<'a> {
             scope,
             structs: Vec::new(),
             seen_types: HashSet::new(),
-            pending_instances: Some(Vec::new()),
+            pending_instances: Vec::new(),
+            seen_instances: HashMap::new(),
+            omitted: super::omitted_defaults::Defaults::for_coverage(scope),
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -1013,20 +1043,23 @@ impl<'a> Cover<'a> {
                     cover.expectation_types(lines);
                 }
             }
-            // GEN-8, GEN-39d.1: even arguments the requested body ignores count.
+            // GEN-8a, GEN-39d.1: a request awaiting a callback has written
+            // types even though it cannot yet materialize a standalone body.
+            for check in &module.instantiation_checks {
+                cover.written_types(check.owner);
+                cover.argument_types(&check.arguments, &[]);
+            }
             for request in &module.instantiation_requests {
                 cover.argument_types(&request.generics, &request.type_packs);
-                if let Some(pending) = &mut cover.pending_instances {
-                    pending.push(
-                        Call::body(DispatchTarget {
-                            declaration: request.target,
-                            generics: request.generics.clone(),
-                            type_packs: request.type_packs.clone(),
-                            requirements: request.requirements.clone(),
-                        })
-                        .instance,
-                    );
-                }
+                cover.pending_instances.push(
+                    Call::body(DispatchTarget {
+                        declaration: request.target,
+                        generics: request.generics.clone(),
+                        type_packs: request.type_packs.clone(),
+                        requirements: request.requirements.clone(),
+                    })
+                    .instance,
+                );
             }
             if view.0 == m
                 && let Some(test) = view.1
@@ -1077,16 +1110,20 @@ impl<'a> Cover<'a> {
 
     fn expression(&mut self, expr: &Expr) {
         self.record(&expr.ty);
+        // UNIT-8: two calls of the same instance may omit different slots.
+        // Collect omissions before deduplicating the body by its key.
+        if self.type_limit.is_none() {
+            self.type_limit = self.omitted.collect(self.program, expr);
+        }
         if let Some(callee) = called_or_referenced(expr) {
-            if let Some(pending) = &mut self.pending_instances
-                && (!callee.generics().is_empty() || !callee.type_packs().is_empty())
+            if (!callee.generics().is_empty() || !callee.type_packs().is_empty())
                 && let Some(instance) = ForwardingInstance::resolved(self.program, expr)
                 && !self.program.modules[instance.declaration.0].declarations
                     [instance.declaration.1]
                     .kind
                     .chooses_per_program()
             {
-                pending.push(instance);
+                self.pending_instances.push(instance);
             }
             self.argument_types(callee.generics(), callee.type_packs());
         }
@@ -1109,14 +1146,20 @@ impl<'a> Cover<'a> {
     // Two named tests can share an instance cache and candidate scope.
     // Start only from the expressions and requests visible in this view.
     fn specialized_types(&mut self) {
-        let mut seen = HashMap::<Id, HashSet<InstanceKey>>::new();
-        while let Some(mut call) = self.pending_instances.as_mut().and_then(Vec::pop) {
+        while self.type_limit.is_none() {
+            if let Some(default) = self.omitted.next_initializer() {
+                self.initializer_types(&default);
+                continue;
+            }
+            let Some(mut call) = self.pending_instances.pop() else {
+                break;
+            };
             let id = call.declaration;
             let Some(key) = call.coverage_key(self.program, self.scope) else {
                 self.type_limit = Some(id);
                 return;
             };
-            let keys = seen.entry(id).or_default();
+            let keys = self.seen_instances.entry(id).or_default();
             if !key.is_whole() || !keys.insert(key) {
                 continue;
             }
@@ -1245,6 +1288,7 @@ impl<'a> Cover<'a> {
                     target.requirements =
                         candidate_answers(self.program, target.declaration, given, self.scope);
                 }
+                table.index_implementations(self.program);
                 let index = self.tables.len();
                 self.tables.push(judged);
                 self.by_instance.insert(key, index);
@@ -1254,7 +1298,7 @@ impl<'a> Cover<'a> {
         let table = &self.tables[index].table;
         let given = call.selector.as_ref();
         let (choices, block) = within(self.program, table, given);
-        for target in choices.map(|(_, target)| target).chain(block) {
+        for (_, target) in choices.map(|(_, slot, target)| (slot, target)).chain(block) {
             pending.push(call.implementation(self.program, target));
         }
         Some(index)
@@ -1498,13 +1542,20 @@ pub(crate) fn implementations(
     let mut found = Vec::new();
     for (place, table) in tables_of(program, callee) {
         let (choices, block) = within(program, table, known.as_ref());
-        let taken: Vec<_> = choices.map(|(_, target)| target).chain(block).collect();
+        let mut taken = vec![false; table.slots.len()];
+        for slot in choices
+            .map(|(_, slot, _)| slot)
+            .chain(block.map(|(slot, _)| slot))
+        {
+            taken[slot] = true;
+        }
         let calls = table
             .implementations()
             .into_iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(slot, target)| {
                 let call = || implementation_call(program, (&called, public), &given, target);
-                taken.contains(&target).then(call)
+                taken[slot].then(call)
             })
             .collect();
         found.push((place, calls));
@@ -1618,7 +1669,6 @@ fn check_view(
         cover.applications(body);
     }
     cover.specialized_types();
-    cover.pending_instances = None;
     // A specialized body can introduce another application of a generic
     // struct. Only publish choices once every root has seen all of them.
     loop {
@@ -1639,6 +1689,12 @@ fn check_view(
                 return Vec::new();
             };
             bound[at].extend(tables);
+        }
+        // Selected implementations can themselves omit generic defaults.
+        cover.specialized_types();
+        if cover.type_limit.is_some() {
+            // The next walk reports the bound at the program entry.
+            continue;
         }
         if cover.structs.len() == before {
             for (at, tables) in roots

@@ -67,7 +67,7 @@ lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
 - Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016). A sink in the `restart` option of an inner capture belongs to its parent graph. Tests: `child_sinks`.
-- Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
+- Left: a delta made of connections is reported (`WIRE_CONNECTION`). A connection that stands as a statement is refused (`CONNECTION_HERE`), where ERR-10 asks only for its warning, `statement.no_effect`, which the analyser gives.
 
 hgraph: partial
 
@@ -162,7 +162,7 @@ lowering: partial
 
 - Turns a value helper over connections into a lifted step: its connections are the node's inputs and the rest its configuration (`hgl_lower::wire::lifting`).
 - Omitted configuration uses the selected parameter type, including for an empty list inherited from an operator and a tuple whose entries come from a bound type pack (GEN-6g, GEN-10d, UNIT-8, #3175).
-- Left: a lifted call lowering cannot wire is reported (`LIFT_CALL`).
+- Left: a lifted call of a native that takes a function is reported (`LIFT_INSTANCE`).
 
 hgraph: partial
 
@@ -216,7 +216,6 @@ lowering: partial
 - Loops and switch arms in value functions also use `Give`. Calls in statement position use `Do`, which records whether to discard a result (#4426).
 - Left: a `return` in a standalone typed block and the body of a function written in place stay typed.
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
-- Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 
 hgraph: partial
 
@@ -260,7 +259,7 @@ analyser: partial
 - A native value declaration can borrow a homogeneous positional pack or capture heterogeneous positional and named endpoint packs. Reflected keys and types describe the original payloads (TIME-9).
 - A second positional pack or a second named pack in one declaration reports `pack.duplicate` at its parameter name. A pack declared for a function counts as both kinds.
 - Positional and named captures of the same type pack require a callback parameter reflecting that pack. Independent captures report local `pack.shared_capture` (GEN-1).
-- A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
+- A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). A failed callback leaves the pack unknown, so a sibling parameter typed `Ps[key]` adds no `pack.name` (ERR-9, #495, #713).
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
 - An entry of the enclosing declaration's pack given on to another pack, `inner(n: args["n"])`, has its type in the instance, which resolves that pack (GEN-7, #686).
 - An operator call gives each entry of a pack declared for its callback as the callback's call would. A named or anonymous function entry is read against the callback parameter its key reaches. An anonymous entry takes its input types and kind there, and its body can resolve an open result (FN-17c, #3106). A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). In an instance, a call that passes a function parameter on to an operator beside the pack selects by the inputs of the function given, also for each key of a loop over the pack (GEN-7, CTRL-16, #2721). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
@@ -268,7 +267,7 @@ analyser: partial
 lowering: partial
 
 - Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys, and by the function where an entry is one given whole (FN-17, #2720). Such an entry takes no slot, and what it captures follows the declaration's parameters (`hgl_lower::instances`).
-- Left: a lifted call that leaves out a pack is reported (`LIFT_PACK`).
+- Left: a `capture` of a native that takes a pack is reported (`CAPTURE_INSTANCE`).
 
 hgraph: partial
 
@@ -288,7 +287,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `inject global_state` and its calls on the store are evaluated where they stand (`Step::Evaluate`, FN-9); `a_statement_that_wires_nothing_is_one_step`. An `inject` of another capability is reported defensively (`WIRE_INJECT`).
+- A graph's `inject global_state` and its calls on the store are evaluated where they stand (`Step::Evaluate`, FN-9); `a_statement_that_wires_nothing_is_one_step`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -465,6 +464,7 @@ lowering: partial
 
 hgraph: partial
 
+- Reference writes use the node’s first-use order for follower slots (`wide_reference_selector_keeps_field_slots`, #4829).
 - Writes node `ref` inputs and results. A return can sample a ref-parameter designation,
   designate a whole ordinary input, or designate a child of an input, `ref` or not: a
   fixed-list position, a growing-list position, a dictionary entry, or a struct field or
@@ -554,7 +554,6 @@ analyser: partial
 lowering: partial
 
 - Gives the hidden inputs an instance's function argument takes, and the lowered specializations a child reaches (`hgl_lower::nodes`, `selection`).
-- An anonymous function whose capture names no local of the enclosing graph is reported defensively (`WIRE_CAPTURE`); one with no captures is wired.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
