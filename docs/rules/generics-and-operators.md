@@ -961,3 +961,37 @@ analyser: done
 diagnostics: partial
 
 - The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. HGraph emits `impl.unmatched`, and `graph.instance_limit` past the bound on layouts. A mesh does not run yet (#3905).
+
+## GEN-44
+
+analyser: partial
+
+- At candidate admission, the four ordering operators check whether the most specific visible comparisons declare an order for the operands. The shared admission pass checks symbols, named calls, named requirements, callbacks and concrete generic instances. Coverage of contextual operand forms and generic declaration-time evidence is incomplete. Tests: `analyser_calls` (`requirements`).
+
+## GEN-45
+
+parser: done
+
+- Reads `ordered: false` and `ordered: requires …` as separate entries in the declaration's braces. The entry declares no call option.
+
+analyser: partial
+
+- Checks the candidate kind, repeated entries, option defaults and references to options. Evaluates the order condition using inferred generic arguments when testing ordering, and checks native signatures for a matching entry. Upstream conformance cases follow the direct specification pin (#5051).
+
+## GEN-46
+
+analyser: partial
+
+- Reports `parameter.configuration` at a misplaced or repeated order entry and `operator.unordered` for an ordering call refused by a comparison declaration. GEN-43 and `impl.closed` belong to the second change in #4735.
+
+## GEN-47
+
+analyser: partial
+
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replaying guard cycles with the repeated order counted and withheld remains incomplete.
+
+## GEN-48
+
+analyser: partial
+
+- Order tests rank the visible comparisons using their plain parameter forms. A less specific comparison's order statement does not decide order. Upstream conformance cases follow #5051.

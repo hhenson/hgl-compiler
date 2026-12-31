@@ -30,7 +30,7 @@ pub(crate) enum Relation {
 
 /// The pipeline supplies the reader so signature checking stays below
 /// value typing in the analyser's layer order.
-pub(crate) type ReadRelation = fn(&Program, &Declaration) -> Vec<Relation>;
+pub(crate) type ReadRelation = fn(&Program, &Declaration, Slot) -> Vec<Relation>;
 
 /// A completing part must match one of the signatures of its name and role.
 pub(super) fn check(
@@ -446,12 +446,41 @@ fn same_constraints(
     public: (&Declaration, &Signature),
     part: (&Declaration, &Signature),
 ) -> Option<bool> {
+    let same = |slot| same_condition(program, read, public, part, slot);
+    let states_order = |declaration: &Declaration| {
+        declaration.owner.is_some_and(|owner| {
+            !program
+                .body_tree
+                .owner(owner)
+                .declaration
+                .order_statements
+                .is_empty()
+        })
+    };
+    if states_order(public.0) != states_order(part.0) {
+        return Some(false);
+    }
+    match (same(Slot::Requires), same(Slot::OrderCondition)) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// Match the independently written conditions of a native signature.
+fn same_condition(
+    program: &Program,
+    read: ReadRelation,
+    public: (&Declaration, &Signature),
+    part: (&Declaration, &Signature),
+    slot: Slot,
+) -> Option<bool> {
     let constants = Constants::default();
-    let mut left: Vec<_> = read(program, public.0)
+    let mut left: Vec<_> = read(program, public.0, slot)
         .into_iter()
         .filter_map(|relation| constraint(program, public, relation, &constants))
         .collect();
-    let mut right: Vec<_> = read(program, part.0)
+    let mut right: Vec<_> = read(program, part.0, slot)
         .into_iter()
         .filter_map(|relation| constraint(program, part, relation, &constants))
         .collect();

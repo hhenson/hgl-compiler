@@ -159,6 +159,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) used_value_type: Option<&'a Cell<bool>>,
     /// The part of the condition to judge, where not the whole of it.
     pub(super) part: Option<&'a SourceUse>,
+    /// GEN-45: the part is from the independent order condition.
+    pub(super) order_condition: bool,
     /// GEN-10, GEN-16: a named requirement that spells a type pack is
     /// supplied with the trial's types for it. Set for the conditions of
     /// an operator candidate at a call.
@@ -464,6 +466,27 @@ impl<'a> Typer<'a> {
         held
     }
 
+    /// GEN-44a: test the chosen comparison's order condition with its inferred arguments.
+    pub(in crate::values) fn comparison_condition(
+        &mut self,
+        owner: (usize, usize),
+        arguments: (&[Argument], &[hir::TypePackArgument]),
+        part: Option<&SourceUse>,
+    ) -> Option<bool> {
+        self.requires_for_trial(
+            owner,
+            arguments,
+            None,
+            TrialFacts {
+                part,
+                order_condition: part.is_some(),
+                supplied_packs: true,
+                ..TrialFacts::default()
+            },
+        )?
+        .1
+    }
+
     /// A declaration-time member trial may compare a parameter whose
     /// identity the reflected bounds have established (GEN-3, GEN-7).
     pub(super) fn requires_for_trial(
@@ -477,7 +500,12 @@ impl<'a> Typer<'a> {
         let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
         let supplied_packs = trial.supplied_packs || packed_struct(program, owner).is_some();
         let (generics, type_packs) = (&*generics, &*applied);
-        let (parameters, condition) = required(program, owner)?;
+        let slot = if trial.order_condition {
+            crate::body::Slot::OrderCondition
+        } else {
+            crate::body::Slot::Requires
+        };
+        let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();

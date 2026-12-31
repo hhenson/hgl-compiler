@@ -157,6 +157,8 @@ for tests and [RUN-1](rules/program-execution.md) for applications.
 | `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | done |
 | All others | parser | partial |
 
+The parser reads `ordered: false` and `ordered: requires …` in a callable's configuration braces (GEN-45). The analyser restricts the entry to `compare_` candidates.
+
 The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
 productions accept type expansions, as do generic argument lists (GEN-10).

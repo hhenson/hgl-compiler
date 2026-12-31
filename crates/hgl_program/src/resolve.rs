@@ -1329,7 +1329,7 @@ impl<'a> Resolver<'a> {
                 | Slot::ParamType(_)
                 | Slot::ParamDefault(_)
                 | Slot::Result => {}
-                Slot::Requires => {
+                Slot::Requires | Slot::OrderCondition => {
                     let within = Within {
                         requires: true,
                         ..Within::default()

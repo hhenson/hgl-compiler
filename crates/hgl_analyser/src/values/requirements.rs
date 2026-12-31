@@ -2076,11 +2076,21 @@ impl<'a> Typer<'a> {
 /// reports the name (UNIT-10): it supplies nothing, so it is no value
 /// either.
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
+    use crate::body::Slot;
     for (unit, module) in program.modules.iter().enumerate() {
-        for (index, declaration) in module.declarations.iter().enumerate() {
-            let Some((generics, clause)) = required(program, (unit, index)) else {
-                continue;
-            };
+        let conditions = module
+            .declarations
+            .iter()
+            .enumerate()
+            .flat_map(|(index, declaration)| {
+                [Slot::Requires, Slot::OrderCondition]
+                    .into_iter()
+                    .filter_map(move |slot| {
+                        let (generics, clause) = holds::required_at(program, (unit, index), slot)?;
+                        Some((declaration, generics, clause))
+                    })
+            });
+        for (declaration, generics, clause) in conditions {
             let file = module.files[declaration.file].file;
             let uncallable = |name: &TokenSite, rule| {
                 crate::local_error(

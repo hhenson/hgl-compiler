@@ -255,6 +255,9 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         (given, wanted): (&[Given], &Wanted),
     ) -> Diagnostic {
+        if report.code.as_str() == codes::OPERATOR_UNORDERED {
+            return report;
+        }
         // GEN-5b.3: check each excluded candidate in isolation solely
         // to explain a refusal. They cannot tie or become a selection.
         let connection = self.excludes_changing(candidates, given);
@@ -388,6 +391,9 @@ impl<'a> Typer<'a> {
             takes.join(", ")
         };
         if selected.is_empty() {
+            if let Some(report) = self.unordered_comparison(name, at, given) {
+                return report;
+            }
             // GEN-5: "A call in a value function or a runtime body selects
             // among the value candidates"; one in composition or in value
             // code selects among all of them.

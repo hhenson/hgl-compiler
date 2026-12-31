@@ -590,6 +590,8 @@ pub mod codes {
     /// admits (GEN-5: "No match rejects"; OPS-1, OPS-2 for a symbol's
     /// operands).
     pub const OPERATOR_NO_CANDIDATE: &str = "operator.no_candidate";
+    /// GEN-46: the comparison operands have no order.
+    pub const OPERATOR_UNORDERED: &str = "operator.unordered";
     /// A call of an operator that two candidates admit equally (GEN-5:
     /// "tied most-specific candidates are ambiguous").
     pub const OPERATOR_AMBIGUOUS: &str = "operator.ambiguous";

@@ -733,7 +733,23 @@ impl Parser<'_> {
                 parser.expected_rule("a configuration parameter", "FN-18");
             }
             parser.list(RBrace, "a configuration parameter", true, |parser| {
-                parser.parameter(false);
+                // GEN-45: declaration metadata, separate from options.
+                if parser.at_word("ordered")
+                    && parser.nth(1) == Colon
+                    && matches!(parser.nth(2), KwFalse | KwTrue | KwRequires)
+                {
+                    parser.start(OrderStatement);
+                    parser.bump();
+                    parser.bump();
+                    if parser.at(KwRequires) {
+                        parser.requires_clause();
+                    } else {
+                        parser.expect(KwFalse);
+                    }
+                    parser.finish();
+                } else {
+                    parser.parameter(false);
+                }
             });
         });
         self.finish();

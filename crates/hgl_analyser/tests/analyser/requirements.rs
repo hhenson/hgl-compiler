@@ -24,6 +24,83 @@ use hgl_analyser::hir::{
 /// No lines.
 const NONE: [&str; 0] = [];
 
+const UNORDERED_COMPARISON: &str = "
+struct Account { id: i64 }
+impl const fn compare_{ordered: false}(lhs: Account, rhs: Account) -> CmpResult =>
+    if lhs.id == rhs.id { .equivalent } else { .unordered }
+";
+
+/// GEN-44 and GEN-46: the four ordering operators reject, including the
+/// named form and a callback. The declaration is reported as related evidence.
+#[test]
+fn a_comparison_without_order_refuses_ordering() {
+    let checked = module(&format!(
+        "{UNORDERED_COMPARISON}
+const fn below(a: Account, b: Account) -> bool => a < b
+const fn at_most(a: Account, b: Account) -> bool => a <= b
+const fn above(a: Account, b: Account) -> bool => a > b
+const fn at_least(a: Account, b: Account) -> bool => ge_(a, b)
+const fn apply(a: Account, b: Account, f: const fn(Account, Account) -> bool) -> bool => f(a, b)
+const fn callback(a: Account, b: Account) -> bool => apply(a, b, lt_)
+"
+    ));
+    let operators: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "operator/operator.unordered")
+        .map(|finding| finding.primary.as_str())
+        .collect();
+    assert_eq!(
+        operators,
+        ["<", "<=", ">", "ge_", "lt_"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-44 and GEN-45: the generic order condition does not gate compare_
+/// itself. A named requirement can distinguish the two instantiations.
+#[test]
+fn generic_order_is_tested_with_the_arguments_of_the_comparison() {
+    let checked = module(&format!("{UNORDERED_COMPARISON}
+struct Boxed<T> {{ item: T }}
+impl const fn compare_<T>{{ordered: requires lt_(T, T) -> bool}}(lhs: Boxed<T>, rhs: Boxed<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult => lhs.item <=> rhs.item
+const fn no_order<T>(a: T, b: T) -> bool requires !lt_(T, T) -> bool && eq_(T, T) -> bool => a == b
+const fn yes_order<T>(a: T, b: T) -> bool requires lt_(T, T) -> bool => a < b
+const fn good(a: Boxed<i64>, b: Boxed<i64>) -> bool => yes_order(a, b)
+const fn equal(a: Boxed<Account>, b: Boxed<Account>) -> bool => no_order(a, b)
+const fn rejected(a: Boxed<Account>, b: Boxed<Account>) -> bool => a < b
+"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(
+        checked.findings[0].code, "operator/operator.unordered",
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-45 and GEN-46: the metadata belongs only to compare_, appears
+/// once, and cannot come from a call option.
+#[test]
+fn order_statement_checks_its_declaration_and_options() {
+    let checked = module("
+struct Account { id: i64 }
+const fn ordinary{ordered: false}(n: i64) -> i64 => n
+impl const fn compare_{ordered: false, ordered: false, required: bool}(lhs: Account, rhs: Account) -> CmpResult => .equivalent
+");
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .filter(|finding| finding.code == "function-kind/parameter.configuration")
+            .count(),
+        3,
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-13d: a doubled type can exhaust substitution before the depth limit.
 #[test]
 fn tuple_growth_in_a_requirement_reports_the_instance_limit() {

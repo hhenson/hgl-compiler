@@ -43,7 +43,9 @@ mod exact;
 use exact::callback_input_from_arguments;
 mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
+mod comparison_order;
 mod listed;
+pub(super) use comparison_order::OrderTests;
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -1589,6 +1591,14 @@ impl<'a> Typer<'a> {
             let counts = !public_type_refusal && typer.counts_for_literals(&trial, &admits);
             (admits, counts)
         });
+        // GEN-44a (A6): no type that fails the order test participates
+        // in literal precision or ranking.
+        if public_holds == Some(true)
+            && admits == Admits::Yes
+            && !self.order_holds(reading, tried, taken)
+        {
+            return None;
+        }
         if counts {
             let reads = self.result_reads(tried, taken).len();
             admitted.fits = fewest(admitted.fits, Some(reads));

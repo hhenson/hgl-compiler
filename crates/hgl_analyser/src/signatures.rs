@@ -55,6 +55,7 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
     option_kinds(program, diagnostics, tests);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
+    comparison_order_statements(program, diagnostics);
 }
 
 /// Checks parameter modes (FN-15, FN-16) and native signatures (NATIVE-2).
@@ -67,6 +68,124 @@ pub(crate) fn check_parameters(
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
     native::check(program, store, read_relation, diagnostics);
+}
+
+/// GEN-45 and GEN-46: check the declaration metadata before typing calls.
+fn comparison_order_statements(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = program.body_tree.owner(owner);
+            let Some(first) = body.declaration.order_statements.first() else {
+                continue;
+            };
+            let report = |word: &TokenSite, message: &str| {
+                error(
+                    Category::FunctionKind,
+                    codes::PARAMETER_CONFIGURATION,
+                    Location::new(declaration.at.file, word.span),
+                    message.to_owned(),
+                    "GEN-45, GEN-46",
+                )
+            };
+            if declaration.name != "compare_"
+                || !matches!(
+                    declaration.kind,
+                    DeclarationKind::Implementation(..)
+                        | DeclarationKind::NativeCandidate(..)
+                        | DeclarationKind::NativeCandidateImplementation(..)
+                )
+            {
+                diagnostics.emit(report(
+                    first,
+                    "`ordered` belongs to a candidate of `compare_`",
+                ));
+                continue;
+            }
+            for repeated in body.declaration.order_statements.iter().skip(1) {
+                diagnostics.emit(report(
+                    repeated,
+                    "this candidate already has an `ordered` entry",
+                ));
+            }
+            let Detail::Callable(signature) = detail else {
+                continue;
+            };
+            // A native implementation matches the declaration's settings.
+            // NATIVE-2 does not require repeating defaults.
+            if matches!(
+                declaration.kind,
+                DeclarationKind::NativeCandidateImplementation(_)
+            ) {
+                continue;
+            }
+            let conditions = [Slot::Requires, Slot::OrderCondition]
+                .into_iter()
+                .filter_map(|slot| body.root(slot));
+            let reads: Vec<_> = written(body, conditions)
+                .iter()
+                .filter_map(|node| {
+                    match program.binding_of(
+                        owner,
+                        Use {
+                            term: node.term,
+                            at: node.site,
+                        },
+                    ) {
+                        Some(Binding::Local { at, .. }) => Some(*at),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let public_operands = declaration
+                .kind
+                .candidate()
+                .and_then(|(_, operator)| operator)
+                .and_then(|operator| {
+                    let Detail::Callable(public) =
+                        &program.modules[operator.module].details[operator.declaration]
+                    else {
+                        return None;
+                    };
+                    Some(
+                        public
+                            .candidate_parameters(signature)
+                            .flatten()
+                            .collect::<Vec<_>>(),
+                    )
+                });
+            let invalid_parameter =
+                signature
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, parameter)| {
+                        let option = parameter.configuration
+                            || public_operands
+                                .as_ref()
+                                .is_some_and(|operands| !operands.contains(&slot));
+                        option && (!parameter.has_default || reads.contains(&parameter.at))
+                    });
+            let invalid_generic = signature.generics.iter().any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_))
+                    && !signature.positional_parameters().any(|(_, parameter)| {
+                        crate::declared::mentions(&parameter.ty, &[generic.at])
+                    })
+                    && (reads.contains(&generic.at)
+                        || !body.declaration.generics.iter().any(|binder| {
+                            binder.default.is_some()
+                                && binder
+                                    .parameter_name()
+                                    .is_some_and(|name| name.span == generic.at.span)
+                        }))
+            });
+            if invalid_parameter || invalid_generic {
+                diagnostics.emit(report(first, "a comparison with `ordered` needs defaults for every option, and its conditions cannot read them"));
+            }
+        }
+    }
 }
 
 /// The parameters a callable writes, as `read` reads them: its

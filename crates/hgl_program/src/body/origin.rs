@@ -77,6 +77,7 @@ written_forms! {
         QualifiedName = QualifiedName,
         FnDecl = FnDecl, WarningAnnotation = WarningAnnotation,
         TimeoutAnnotation = TimeoutAnnotation, ConfigParamList = ConfigParamList,
+        OrderStatement = OrderStatement,
         ParamList = ParamList, Param = Param, FunctionType = FunctionType,
         FunctionTypeParam = FunctionTypeParam, PackType = PackType, PackFor = PackFor,
         Cardinality = Cardinality, ReturnType = ReturnType, ArrowBody = ArrowBody,

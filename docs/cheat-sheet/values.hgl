@@ -1138,3 +1138,22 @@ fn nested_count<T>(const input: T, x: i64) -> i64 {
 fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
 # expect-error(name, "binding.unassigned")
 fn live_count(x: i64) -> i64 => nested_count(1, x)
+
+# GEN-44, GEN-45, OPS-12: an account has identity without an order.
+struct Account { id: i64 }
+
+impl const fn compare_{ordered: false}(a: Account, b: Account) -> CmpResult =>
+    if a.id == b.id { .equivalent } else { .unordered }
+
+struct OrderedPart<T> { value: T }
+
+impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult => a.value <=> b.value
+
+test comparison_order {
+    assert Account(id: 7) == Account(id: 7)
+    assert Account(id: 7) != Account(id: 9)
+    assert (Account(id: 7) <=> Account(id: 9)) == .unordered
+    assert OrderedPart(value: 1) < OrderedPart(value: 2)
+    assert OrderedPart(value: Account(id: 7)) == OrderedPart(value: Account(id: 7))
+}

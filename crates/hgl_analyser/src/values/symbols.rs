@@ -2811,13 +2811,18 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         let diagnostic = if selected.is_empty() {
-            error(
-                Category::Operator,
-                codes::OPERATOR_NO_CANDIDATE,
-                symbol.at,
-                format!("`{}` takes no {takes}", symbol.text),
-                symbol.rule,
-            )
+            (!declaration_rejection)
+                .then(|| self.unordered_comparison(symbol.text, symbol.at, &given))
+                .flatten()
+                .unwrap_or_else(|| {
+                    error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        symbol.at,
+                        format!("`{}` takes no {takes}", symbol.text),
+                        symbol.rule,
+                    )
+                })
         } else {
             let name = &program.modules[operator.module].declarations[operator.declaration].name;
             let mut diagnostic = error(
