@@ -14,6 +14,7 @@
 #include <hgraph/runtime/nested_graph_node.h>
 #include <hgraph/runtime/raising_node.h>
 #include <hgraph/types/graph_wiring.h>
+#include <hgraph/types/metadata/debug_descriptor.h>
 #include <hgraph/types/metadata/type_registry.h>
 #include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
@@ -698,12 +699,9 @@ static bool evaluate_part(const void*, const hgraph::NodeView& view, hgraph::Dat
         return true;
     }
     const auto nested = view.as<hgraph::SingleNestedGraphNodeView>();
-    nested.ensure_child_graph();
-    hgraph::single_nested_graph_bind_inputs(nested, now);
-    hgraph::single_nested_graph_bind_output(nested, now);
     bool completed = true;
     try {
-        completed = nested.child_graph().evaluate(now);
+        completed = hgraph::single_nested_graph_evaluate(view, now);
     } catch (const std::exception& cause) {
         if (!carried_error(cause)) {
             throw;
@@ -726,41 +724,42 @@ static bool evaluate_part(const void*, const hgraph::NodeView& view, hgraph::Dat
     return completed;
 }
 
+/// `built`, a node of hgraph's `try_except_`, with `evaluate_part` in the place
+/// of its evaluator and all else as hgraph set it.
+static hgraph::NodeBuilder with_part_evaluator(const hgraph::NodeBuilder& built) {
+    const auto type = built.type();
+    hgraph::NodeTypeDescriptor descriptor;
+    descriptor.schema = *type.schema();
+    descriptor.storage_plan = &type.checked_plan();
+    // A type does not give its callbacks back. These are a nested graph's own.
+    descriptor.callbacks.start = &hgraph::single_nested_graph_start;
+    descriptor.callbacks.stop = &hgraph::single_nested_graph_stop;
+    descriptor.ops = type.ops_ref();
+    descriptor.ops.evaluate_impl = &evaluate_part;
+    // hgraph adds the fields that every node has. The child is this one's own.
+    if (const auto* debug = type.record()->debug) {
+        for (const auto& field : std::span{debug->fields, debug->field_count}) {
+            if (field.name && std::string_view{field.name} == "child_graph") {
+                descriptor.debug_fields.push_back(field);
+            }
+        }
+    }
+    return hgraph::NodeBuilder::from_descriptor(std::move(descriptor), built.input_endpoint());
+}
+
 hgraph::WiringPortRef capture_boundary(hgraph::Wiring& wiring, std::span<const hgraph::WiringPortRef> inputs,
                                        hgraph::CompiledSubGraph part) {
     namespace wired = hgraph::subgraph_wiring_detail;
-    if (part.input_schemas.size() !=
-        inputs.size() + part.captured_inputs.size() + part.external_service_inputs.size()) {
-        throw std::invalid_argument("a captured part has a different number of inputs");
-    }
     std::vector<hgraph::WiringPortRef> sources;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
         sources.push_back(
-            hgraph::graph_wiring_detail::adapt_source_for_input(wiring, part.input_schemas[i], inputs[i]));
+            hgraph::graph_wiring_detail::adapt_source_for_input(wiring, part.input_schemas.at(i), inputs[i]));
     }
     auto plan = wired::bind_subgraph_inputs(wiring, std::move(sources), std::move(part));
-
-    hgraph::NodeTypeMetaData schema;
-    schema.display_name = "try_except";
-    schema.input_schema = plan.input_schema;
-    schema.output_schema = wired::try_except_output_schema(plan.compiled, capture_options);
-    schema.error_capture = capture_options;
-    hgraph::SingleNestedGraphNodeSpec spec;
-    spec.graph_builder = std::move(plan.compiled.graph_builder);
-    spec.input_bindings = std::move(plan.compiled.input_bindings);
-    spec.output_binding = std::move(plan.compiled.output_binding);
-    if (spec.output_binding) {
-        // The part's own output is the field `value`.
-        spec.output_binding->target_path = {0};
-    }
-    const hgraph::SingleNestedGraphNodeOptions options{.manage_output_externally = !spec.output_binding};
-    auto descriptor = hgraph::single_nested_graph_node_descriptor(std::move(schema), std::move(spec), options);
-    descriptor.ops.evaluate_impl = &evaluate_part;
-    auto builder = hgraph::NodeBuilder::from_descriptor(std::move(descriptor));
-    builder.input_endpoint(
-        hgraph::graph_wiring_detail::input_endpoint_for_sources(plan.input_schema, plan.inputs));
+    const auto* output = wired::try_except_output_schema(plan.compiled, capture_options);
+    const auto built = wired::make_try_except_builder(plan, output, capture_options, "try_except");
     struct CapturedPart {};
-    return wiring.add_unique_node(typeid(CapturedPart), std::move(builder), plan.inputs, hgraph::Value{});
+    return wiring.add_unique_node(typeid(CapturedPart), with_part_evaluator(built), plan.inputs, hgraph::Value{});
 }
 
 hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks) {

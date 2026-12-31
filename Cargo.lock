@@ -514,9 +514,11 @@ dependencies = [
 name = "hgl_fetch"
 version = "2026.12.18"
 dependencies = [
+ "blake3",
  "dirs",
  "hgl_manifest",
  "tempfile",
+ "walkdir",
 ]
 
 [[package]]

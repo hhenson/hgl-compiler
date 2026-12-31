@@ -14,14 +14,58 @@ use super::cmake::{
 };
 use super::compiler::optimisation_flag;
 use super::description::{
-    BASE_DESCRIPTION, DESCRIPTION, Description, cached_description, read_cached_description,
+    BASE_DESCRIPTION, DESCRIPTION, Description, cached_description, local_regular_file,
+    read_cached_description,
 };
 use super::entry::{mark_toolchain, toolchain_directory};
 use super::identity::{HGRAPH_COMMIT, HGRAPH_TAG};
 use super::library;
 use super::toolchain::Toolchain;
-use crate::hgraph::build::{Interrupt, lock, native_command, quoted, write_if_changed};
+use crate::hgraph::build::{Interrupt, lock, native_command, quoted, write_if_changed, write_text};
 use crate::hgraph::timing;
+
+/// Written only after installation and configuration have succeeded.
+pub(super) const RUNTIME_DIGEST: &str = "runtime.digest";
+
+fn runtime_ready(directory: &Path) -> bool {
+    let path = directory.join(RUNTIME_DIGEST);
+    local_regular_file(&path)
+        && fs::read_to_string(path).is_ok_and(|expected| {
+            library::tree_digest(&directory.join("runtime")).is_ok_and(|actual| actual == expected)
+        })
+}
+
+/// A linked optimisation directory belongs to its target, not this entry.
+fn local_directory(path: &Path) -> Result<bool, String> {
+    match path.symlink_metadata() {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// Under the toolchain lock, revoke every local PCH description before
+/// replacing its input headers, even if the repair is interrupted.
+fn invalidate_descriptions(directory: &Path) -> Result<(), String> {
+    let remove = |path: PathBuf| {
+        if let Err(error) = fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{} could not be removed: {error}", path.display()));
+        }
+        Ok(())
+    };
+    for name in [RUNTIME_DIGEST, BASE_DESCRIPTION, DESCRIPTION] {
+        remove(directory.join(name))?;
+    }
+    for level in [Optimisation::Normal, Optimisation::Full] {
+        let path = directory.join(level.name());
+        if local_directory(&path)? {
+            remove(path.join(DESCRIPTION))?;
+        }
+    }
+    Ok(())
+}
 
 impl Toolchain {
     /// `reason`, a configure's failure, said of this toolchain's prefixes
@@ -70,7 +114,9 @@ impl Toolchain {
         } else {
             BASE_DESCRIPTION
         });
-        if let Some(description) = read_cached_description(&described) {
+        if runtime_ready(&directory)
+            && let Some(description) = read_cached_description(&described)
+        {
             return Ok(description);
         }
         let cmake = which::which("cmake").map_err(|_| {
@@ -81,7 +127,8 @@ impl Toolchain {
         // A provider's include path can reach this cache before it is ready.
         mark_toolchain(&directory)?;
         let clock = timing::Timing::start();
-        let kept = library::Kept::of(self);
+        invalidate_descriptions(&directory)?;
+        let kept = library::Kept::of(self, cache);
         let installed = directory.join("runtime");
         let taken = kept.as_ref().is_some_and(|kept| kept.take(&installed));
         let runtime = if taken {
@@ -93,7 +140,7 @@ impl Toolchain {
             // An input that changed meanwhile would leave the library under
             // the key of another, for every run to take.
             if let Some(kept) = &kept
-                && library::Kept::of(self).as_ref() == Some(kept)
+                && library::Kept::of(self, cache).as_ref() == Some(kept)
                 && let Err(reason) = kept.keep(&built)
             {
                 eprintln!("hgl: the runtime library is not kept for other runs: {reason}");
@@ -107,6 +154,10 @@ impl Toolchain {
         if kept.is_some() {
             library::add_run_paths(&mut description.link, &description.libraries);
         }
+        write_text(
+            &directory.join(RUNTIME_DIGEST),
+            &library::tree_digest(&runtime)?,
+        )?;
         description.save(&described)?;
         Ok(description)
     }
@@ -114,7 +165,7 @@ impl Toolchain {
     /// Reads a toolchain that has already been prepared. Its description
     /// is published by an atomic rename after preparation succeeds.
     pub(in crate::hgraph) fn prepared(&self, cache: &Path, key: &str) -> Option<Description> {
-        self.prepared_in(&toolchain_directory(cache, key))
+        self.prepared_in(&toolchain_directory(cache, key), Optimisation::None)
     }
 
     /// Reads the settings used to build a cached program.
@@ -125,7 +176,7 @@ impl Toolchain {
         level: Optimisation,
     ) -> Option<Description> {
         if !self.no_pch && level != Optimisation::None {
-            return self.prepared_in(&toolchain_directory(cache, key).join(level.name()));
+            return self.prepared_in(&toolchain_directory(cache, key), level);
         }
         let mut description = self.prepared(cache, key)?;
         if level != Optimisation::None {
@@ -135,8 +186,19 @@ impl Toolchain {
     }
 
     /// Read the description only if its precompiled header is ready too.
-    fn prepared_in(&self, directory: &Path) -> Option<Description> {
-        let description = cached_description(directory)?;
+    fn prepared_in(&self, root: &Path, level: Optimisation) -> Option<Description> {
+        if !runtime_ready(root) {
+            return None;
+        }
+        let description = if level == Optimisation::None {
+            cached_description(root)?
+        } else {
+            let directory = root.join(level.name());
+            if !local_directory(&directory).ok()? {
+                return None;
+            }
+            cached_description(&directory)?
+        };
         match &description.header {
             None if self.no_pch => Some(description),
             Some(header) if !self.no_pch => {
@@ -366,14 +428,23 @@ impl Toolchain {
         if self.no_pch {
             return Ok(description);
         }
-        let mut directory = toolchain_directory(cache, key);
+        let root = toolchain_directory(cache, key);
+        // Serialize every PCH publication with runtime repair.
+        let held = lock(&root)?;
+        let mut directory = root.clone();
         if level != Optimisation::None {
             directory.push(level.name());
+            if let Err(error) = fs::create_dir(&directory)
+                && (error.kind() != std::io::ErrorKind::AlreadyExists
+                    || !local_directory(&directory)?)
+            {
+                return Err(format!(
+                    "{} could not be made: {error}",
+                    directory.display()
+                ));
+            }
         }
-        fs::create_dir_all(&directory)
-            .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
-        let held = lock(&directory)?;
-        if let Some(cached) = self.prepared_in(&directory) {
+        if let Some(cached) = self.prepared_in(&root, level) {
             return Ok(cached);
         }
         description.header = self.precompile(&directory, &description, &held, interrupt)?;
@@ -434,8 +505,26 @@ mod tests {
 
     use super::super::choice::Build;
     use super::super::compiler::Family;
-    use super::super::fixtures::{release, toolchain};
+    use super::super::fixtures::{install_fixture, release, toolchain};
     use super::{CONFINED, HGRAPH_COMMIT, HGRAPH_TAG};
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_repair_leaves_linked_level_descriptions_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = tempfile::tempdir().unwrap();
+        let copy = saved.path().join(super::DESCRIPTION);
+        fs::write(&copy, "saved").unwrap();
+        let normal = root.path().join("normal");
+        std::os::unix::fs::symlink(saved.path(), &normal).unwrap();
+        let full = root.path().join("full");
+        fs::create_dir(&full).unwrap();
+        fs::write(full.join(super::DESCRIPTION), "stale").unwrap();
+        super::invalidate_descriptions(root.path()).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "saved");
+        assert!(!full.join(super::DESCRIPTION).exists());
+        assert!(!super::local_directory(&normal).unwrap());
+    }
 
     #[test]
     fn the_header_choice_keys_the_toolchain_and_controls_readiness() {
@@ -451,6 +540,7 @@ mod tests {
             let key = plain.key();
             let directory = root.join("toolchains").join(&key);
             fs::create_dir_all(&directory).unwrap();
+            install_fixture(&directory);
             let described = directory.join(super::DESCRIPTION);
             let mut json = serde_json::json!({
                 "family": family.word(), "compiler": "c++",

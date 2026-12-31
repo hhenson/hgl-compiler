@@ -167,6 +167,11 @@ GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const Sch
 /// declared as when it was written.
 hgraph::WiringPortRef none_as(const hgraph::WiringPortRef& own, const hgraph::WiringPortRef& silent);
 
+/// `own`, a connection of the wiring around, as the child graph `child` captures
+/// it. An input has one schema, so each child of a source that has another struct
+/// than that schema says is captured apart.
+hgraph::WiringPortRef captured_inside(hgraph::Wiring& child, const hgraph::WiringPortRef& own);
+
 /// `own`, a connection of the wiring around, in the child graph `child`, whose
 /// input `boundary` is that connection as `declared`.
 hgraph::WiringPortRef within_child(hgraph::Wiring& child, const hgraph::WiringPortRef& own,
@@ -352,6 +357,20 @@ hgraph::Port<S> given_port(hgraph::Wiring* wiring, GivenSource given) {
     }
 }
 
+/// A connection of `S` as the child graph `child` has it: its input `boundary`,
+/// which has the declared fields, and what the graph around knows of it. The
+/// source that `own` gives there, and each part, is captured as it is read.
+template <class S>
+hgraph::Port<S> given_inside(hgraph::Wiring& child, const hgraph::WiringPortRef& boundary,
+                             std::function<hgraph::WiringPortRef()> own, const GivenFactsRef& facts) {
+    const Reach reach = [&child](const hgraph::WiringPortRef& part) { return captured_inside(child, part); };
+    hgraph::Port<S> port{child, GivenSource{boundary, reached(facts, reach)}};
+    port.defer_own([&child, own = std::move(own), boundary] {
+        return within_child(child, own(), boundary, hgraph::schema_descriptor<S>::ts_meta());
+    });
+    return port;
+}
+
 /// A child of the schema `S`, in a connection that a graph makes of others.
 template <class S>
 using child_source_t = std::conditional_t<holds_abstract<S>, GivenSource, hgraph::WiringPortRef>;
@@ -522,11 +541,14 @@ class hgraph::Port<S> {
 namespace hglrt {
 
 /// `shape is Round` of a plain connection in a graph (EXPR-34, condition 8), an
-/// ordinary `bool` known as the graph is built. `R` is the schema of the struct
-/// asked for.
+/// ordinary `bool` known as the graph is built. `R` is the schema of the type
+/// asked for. A generic graph can ask for one that is no struct, which no
+/// connection of a struct is (condition 3).
 template <class R, class S>
 bool graph_is(const hgraph::Port<S>& port, std::source_location where = std::source_location::current()) {
-    if constexpr (detail::holds_abstract<S>) {
+    if constexpr (std::is_void_v<detail::struct_of_schema_t<R>>) {
+        return false;
+    } else if constexpr (detail::holds_abstract<S>) {
         if (port.stands_for_none()) {
             return false;
         }
@@ -555,7 +577,9 @@ GraphCast<R> graph_cast(const hgraph::Port<S>& port, std::source_location where 
     if (!graph_is<R>(port, where)) {
         return {};
     }
-    if constexpr (detail::given_as<S, R>) {
+    if constexpr (std::is_void_v<detail::struct_of_schema_t<R>>) {
+        return {};
+    } else if constexpr (detail::given_as<S, R>) {
         // A `Round` as a `Shape` is given for one, as where a call widens it.
         return {hgraph::Port<R>{port}};
     } else {

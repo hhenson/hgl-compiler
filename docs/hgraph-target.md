@@ -101,9 +101,10 @@ C++ does not check what Rust would. Three rules stand in for it.
   through a slot the node fills before each resumption.
 - An internal fault is no HGL failure (ERR-1): only `ExecutionFailure` may be
   captured. hgraph's `try_except_node` turns any other exception into an
-  uncoded error, so `capture` has an evaluator of its own on hgraph's nested
-  graph node (`src/capture.cpp`). It publishes what carries an
-  `ExecutionFailure`. Any other exception goes on as it is and ends the run.
+  uncoded error, so `capture` takes the node that hgraph builds and puts an
+  evaluator of its own in it (`src/capture.cpp`). That one publishes what
+  carries an `ExecutionFailure`. Any other exception goes on as it is and ends
+  the run.
 - CI runs the whole suite a second time under the address and
   undefined-behaviour sanitizers.
 

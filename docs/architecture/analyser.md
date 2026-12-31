@@ -941,6 +941,9 @@ Not read yet in a graph: the traversal forms `elements`, `keys`,
 
 ## Constants
 
+See the [plan for one evaluator over typed bodies](constant-evaluation.md)
+for the proposed change to signature checking and constant identity.
+
 A constant, `const name: T = expression` (UNIT-13), is a declaration of
 its module. What is read of it:
 
