@@ -1163,6 +1163,22 @@ step also checks the Core documentation on Linux. The SDK step runs
 step. To run both gate selections together from a relocated pack, use
 `hgl_build_tool packed-sdk gate`.
 
+On an initial packed run, Core roots, Linux documentation and individual
+SDK cases share the step's `CMAKE_BUILD_PARALLEL_LEVEL` jobs (#5145).
+The pool starts larger source trees first, using HGL bytes as an estimate.
+Each process gets a whole share of the free jobs until its group drains.
+In the gate, the other SDK cases wait for `runtime.txt` to finish. The
+script checks each exact case against the same inventory it uses for a
+serial run. A retry runs the selected groups in plan order, one case at
+a time.
+
+Pooled `full` runs, including sanitizer runs, wait for all other work to
+finish before running the cases in `integration.txt`. Each runs alone
+with the full grant. One-slot `full` runs and `sdk:full` retries run the
+selected SDK cases in one serial batch, so integration cases can run
+before ordinary cases. The plain `full-parallel` selection leaves those
+cases to the separate integration step.
+
 With object sharing enabled, each passing initial gate run prints a row per
 distinct key and totals for launcher requests, distinct keys and bypasses
 (#4905). Save one complete log per gate and group. Compare consecutive groups
