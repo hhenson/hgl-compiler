@@ -3476,14 +3476,15 @@ fn numeric_hint(expected: Option<&Type>) -> Option<&Type> {
 /// operand that is itself nested, `(a + b)`, is read by a call, as deep
 /// as the source nests.
 fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    // Each link, outermost first, with the type expected of it.
-    let mut links: Vec<(At<'b>, Option<Type>)> = Vec::new();
+    // Each link, outermost first, with the hints for its operands.
+    let mut links = Vec::new();
     let mut link = at;
     let mut expected = expected.cloned();
     let innermost = loop {
-        let (left, _, operator) = operands(link)?;
-        let hint = operand_hint(operator, expected.as_ref()).cloned();
-        links.push((link, expected));
+        let (left, right, operator) = operands(link)?;
+        let hints = operand_hints(operator, expected.as_ref(), left, right, scope);
+        links.push((link, hints));
+        let hint = hints[0].expected();
         if left.form() != WrittenForm::Binary {
             break value(left, hint.as_ref(), scope)?;
         }
@@ -3491,8 +3492,8 @@ fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Type
         expected = hint;
     };
     let mut read = innermost;
-    for (link, expected) in links.iter().rev() {
-        read = joined(*link, read, expected.as_ref(), scope)?;
+    for (link, hints) in links.into_iter().rev() {
+        read = joined(link, read, hints, scope)?;
     }
     Ok(read)
 }
@@ -3523,62 +3524,112 @@ fn operands<'b>(at: At<'b>) -> Result<(At<'b>, At<'b>, BinaryOperator), Fault> {
     .ok_or(Fault::NotConstant)?;
     Ok((left, right, operator))
 }
-/// The type expected of each operand of `operator` where `expected` is
-/// expected of the whole.
-///
-/// GEN-5: "where a candidate that gives the requested output takes
-/// every integer literal as an `i64`, none is widened". `+`, `-`, `*`,
-/// `//` and `%` of two `i64` give an `i64`, so where an `f64` is
-/// requested their literals are widened; `/` of two gives an `f64`
-/// already (NUM-1), and its literals are not.
-fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Type> {
-    match operator {
-        BinaryOperator::Add
-        | BinaryOperator::Subtract
-        | BinaryOperator::Multiply
-        | BinaryOperator::FloorDivide
-        | BinaryOperator::Modulo => numeric_hint(expected),
-        _ => None,
-    }
+
+/// GEN-5h: a literal may take either numeric type. A declared integer
+/// fixes the type of an if arm, while a float rules out an integer reading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IntegerOperand {
+    Flexible,
+    Fixed,
+    Other,
 }
 
-/// EXPR-1, EXPR-5, GEN-5h: parentheses and plain negation preserve
-/// an integer literal's choice of type. For an if, every arm must
-/// admit that choice, even when only one arm runs (CTRL-10).
-fn integer_operand(mut at: At) -> bool {
+/// EXPR-1, EXPR-5, CTRL-10: inspect the types of arm tails without
+/// evaluating any guards, statements or calls. Only the chosen arm runs.
+fn integer_operand(mut at: At, scope: &Scope) -> IntegerOperand {
+    use IntegerOperand::{Fixed, Flexible, Other};
     at = at.to(walk::ungrouped(at.body, at.used));
     while at.form() == WrittenForm::Unary && !walk::configured(at.body, at.used) {
         let Some(input) = operand(at, Operand::Sole) else {
-            return false;
+            return Other;
         };
         at = at.to(walk::ungrouped(at.body, input.value));
     }
     match at.term() {
-        Term::Atom(Literal::Integer(_)) => true,
+        Term::Atom(Literal::Integer(_)) => Flexible,
         Term::Select {
             subject: None,
             arms,
-        } => arms.iter().all(|arm| {
-            let branch = at.to(arm.body).own();
-            match branch.term() {
-                Term::Region {
-                    tail: Some(tail), ..
-                } => integer_operand(at.to(computed::tail_expression(at, *tail))),
-                _ => integer_operand(branch),
+        } => {
+            let mut kind = Flexible;
+            for arm in arms {
+                let branch = at.to(arm.body).own();
+                let tail = match branch.term() {
+                    Term::Region {
+                        tail: Some(tail), ..
+                    } => at.to(computed::tail_expression(at, *tail)),
+                    _ => branch,
+                };
+                match integer_operand(tail, scope) {
+                    Other => return Other,
+                    Fixed => kind = Fixed,
+                    Flexible => {}
+                }
             }
-        }),
-        _ => false,
+            kind
+        }
+        _ if computed::operand_type(at, scope) == Some(Type::Scalar(Scalar::I64)) => Fixed,
+        _ => Other,
+    }
+}
+
+/// EXPR-5: only the floating context widens an integer literal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumericHint {
+    Plain,
+    Float,
+    /// Keep a literal exact until the peer's type is known.
+    Deferred,
+}
+
+impl NumericHint {
+    fn expected(self) -> Option<Type> {
+        (self == Self::Float).then_some(Type::Scalar(Scalar::F64))
+    }
+}
+
+/// GEN-5h, NUM-2: choose the hints before reading either operand.
+/// R3 keeps a literal integer beside a float, including a symbolic one.
+/// R7 widens both literals when two integers would give the wrong result
+/// type. True division already gives f64 for two integers.
+fn operand_hints(
+    operator: BinaryOperator,
+    expected: Option<&Type>,
+    left: At,
+    right: At,
+    scope: &Scope,
+) -> [NumericHint; 2] {
+    use BinaryOperator as Op;
+    use IntegerOperand::{Fixed, Flexible, Other};
+    use NumericHint::{Deferred, Float, Plain};
+    if !expected.is_some_and(is_float) {
+        return [Plain; 2];
+    }
+    match operator {
+        Op::Add | Op::Subtract | Op::Multiply => {
+            let a = integer_operand(left, scope);
+            let b = integer_operand(right, scope);
+            let hint = |operand, peer| match (operand, peer) {
+                (Fixed, _) => Plain,
+                (Flexible, Other) => Deferred,
+                _ => Float,
+            };
+            [hint(a, b), hint(b, a)]
+        }
+        Op::FloorDivide | Op::Modulo => [Float; 2],
+        _ => [Plain; 2],
     }
 }
 
 /// `left op right` of the binary operation `at`, its left operand read
 /// as `left`.
-fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result<Typed, Fault> {
     let (left_node, right_node, operator) = operands(at)?;
     let mut left = left;
+    let right_hint = hints[1].expected();
     // EXPR-20: configured connectives are calls and evaluate both operands.
     if walk::configured(at.body, at.used) {
-        let right = value(right_node, operand_hint(operator, expected), scope)?;
+        let right = value(right_node, right_hint.as_ref(), scope)?;
         return configuration::configured_binary(at, scope, operator, left, right);
     }
     // EXPR-6: "Boolean connectives short-circuit left to right": the
@@ -3603,7 +3654,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         return Ok(left);
     }
     let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
-    let mut right = match value(right_node, operand_hint(operator, expected), scope) {
+    let mut right = match value(right_node, right_hint.as_ref(), scope) {
         // EXPR-6, GEN-2d: the call's type can be known without running it.
         // Keep the guard for substitution in a dependent default.
         Err(Fault::NotConstant) if may_skip && computed::boolean_call(right_node, scope) => {
@@ -3611,20 +3662,16 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         }
         read => read?,
     };
-    // GEN-5h, NUM-2: the mixed candidate already gives the requested
-    // f64. Use types so a symbolic f64 keeps the integer exact until
-    // substitution. Two integer literals still need the hint (R7).
-    if matches!(
-        operator,
-        BinaryOperator::Add | BinaryOperator::Subtract | BinaryOperator::Multiply
-    ) && expected.is_some_and(is_float)
-        && left.ty.as_ref().is_some_and(is_float)
-        && right.ty.as_ref().is_some_and(is_float)
-    {
-        match (integer_operand(left_node), integer_operand(right_node)) {
-            (true, false) => left = value(left_node, None, scope)?,
-            (false, true) => right = value(right_node, None, scope)?,
-            _ => {}
+    // GEN-5h: a compound operand whose type was unknown until folding
+    // can itself be i64. Fit the other literal to the requested result
+    // without running its guard or any of its statements again.
+    if left.ty == Some(Type::Scalar(Scalar::I64)) && right.ty == left.ty {
+        let float = Type::Scalar(Scalar::F64);
+        if hints[0] == NumericHint::Deferred {
+            left = computed::placed(left, &float, scope)?;
+        }
+        if hints[1] == NumericHint::Deferred {
+            right = computed::placed(right, &float, scope)?;
         }
     }
     if skipped && right.failed {
@@ -3788,7 +3835,7 @@ fn awaits_left(left: &ConstantValue) -> bool {
 /// Fold two checked operands, retaining the literal widening options
 /// (EXPR-5) and any required-constant failure (ERR-9).
 fn fold_binary(operator: BinaryOperator, left: Typed, right: Typed) -> Typed {
-    // NUM-2, GEN-5: keep integers that operand_hint did not widen.
+    // NUM-2, GEN-5: keep integers that operand_hints did not widen.
     let arithmetic = matches!(
         operator,
         BinaryOperator::Add

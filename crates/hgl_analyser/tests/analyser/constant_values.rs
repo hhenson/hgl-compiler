@@ -881,6 +881,47 @@ fn mixed_arithmetic_keeps_grouped_and_conditional_integers() {
     );
 }
 
+/// CTRL-10, GEN-5h, NUM-2: a typed arm settles the literal's type even
+/// when the guard selects the literal. Check both choices and both types.
+#[test]
+fn mixed_conditionals_use_the_declared_arm_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn d(b: bool, n: i64) -> f64 => ",
+            "(if b { 9007199254740993 } else { n }) - 9007199254740992.0\n",
+            "const fn literal(x: FBox<d(true, 0)>) -> FBox<1.0> => x\n",
+            "const fn named(x: FBox<d(false, 9007199254740995)>) -> FBox<3.0> => x\n",
+            "const fn r(b: bool, n: f64) -> f64 => ",
+            "9007199254740992.0 - (if b { n } else { 9007199254740993 })\n",
+            "const fn real(x: FBox<r(true, 9007199254740994.0)>) -> FBox<-2.0> => x\n",
+            "const fn rounded(x: FBox<r(false, 0.0)>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, UNIT-13, NUM-2: replaying each guard would turn 13 calls
+/// into 8191 and exhaust the reader's budget for one required constant.
+#[test]
+fn mixed_conditionals_evaluate_each_guard_once() {
+    use std::fmt::Write;
+    let mut source = String::from("const fn f0() -> f64 => 0.0\n");
+    for level in 1..=12 {
+        writeln!(
+            source,
+            "const fn f{level}() -> f64 => (if f{}() == 0.0 {{ 1 }} else {{ 0 }}) + 0.0",
+            level - 1
+        )
+        .unwrap();
+    }
+    source.push_str(concat!(
+        "struct FBox<const X: f64> { v: i64 }\n",
+        "const fn result_of_calls(x: FBox<f12()>) -> FBox<0.0> => x\n",
+    ));
+    expect(&source, &[]);
+}
+
 /// NUM-2, GEN-5h, GEN-7: specialize the exact mixed expression in a
 /// result type once the floating parameter has a value.
 #[test]

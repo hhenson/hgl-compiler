@@ -898,6 +898,24 @@ fn temporal_argument(at: At) -> Option<Scalar> {
     Some(scalar)
 }
 
+/// CTRL-10, GEN-5h: the type of a name or call without reading its value.
+/// The scope keeps the declared types of parameters and preceding lets.
+pub(super) fn operand_type(at: At, scope: &Scope) -> Option<Type> {
+    if let Term::Ref(_) = at.term() {
+        if let Binding::Local { at, .. } = bound(at, scope)?.1 {
+            return (scope.parameter)(*at);
+        }
+        let key = names_constant_of(at, scope)?;
+        let declaration = Function::of(scope, key)?;
+        return declaration.type_of(
+            crate::constant_terms::constant_type(declaration.body),
+            scope,
+        );
+    }
+    let (function, _) = Function::called(at, scope)?;
+    function.type_of(function.body.root(Slot::Result), scope)
+}
+
 /// A parameter's value, by where it is declared.
 type Local = (Location, Typed);
 
