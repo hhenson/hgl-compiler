@@ -2161,33 +2161,8 @@ impl<'a> Typer<'a> {
                 };
                 let explicit = explicit.as_ref();
                 if let Some(replayed) = replay {
-                    let settled = &replayed.arguments[position].value;
-                    // GEN-2e, GEN-5d: a constructor keeps the type it has
-                    // alone, so a candidate can still give it another one, as
-                    // in the direct call.
-                    let alone = if by_function || explicit.is_some() {
-                        None
-                    } else {
-                        self.settled_alone(&node, settled)
-                    };
-                    let by_place =
-                        replayed.contextual[position] && !by_function && alone.is_none();
-                    Given {
-                        constant: None,
-                        key,
-                        node: Some(node),
-                        value: settled.clone(),
-                        by_place,
-                        alone,
-                        by_function,
-                        type_evidence: true,
-                        gives_on: None,
-                        dependent_callback,
-                        explicit: explicit.cloned(),
-                        retried: by_place || by_function,
-                        spelled: None,
-                        symbolic_place: None,
-                    }
+                    let functions = (by_function, dependent_callback);
+                    self.replayed_argument((key, node), (replayed, position), explicit, functions)
                 } else if let Some(value) = ready {
                     let (value, explicit) = self.fit_spread_entry(value, explicit);
                     Given {
@@ -2305,6 +2280,42 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect()
+    }
+
+    /// GEN-7: the argument at `position` of a deferred call, as its graph
+    /// instance has settled it. GEN-2e, GEN-5d: a constructor keeps the type
+    /// it has alone, so a candidate can still give it another one, as in the
+    /// direct call.
+    fn replayed_argument(
+        &self,
+        (key, node): (Key, SourceUse),
+        (replayed, position): (ReplayedCall<'_>, usize),
+        explicit: Option<&Type>,
+        (by_function, dependent_callback): (bool, Option<Box<DependentCallback>>),
+    ) -> Given {
+        let settled = &replayed.arguments[position].value;
+        let alone = if by_function || explicit.is_some() {
+            None
+        } else {
+            self.settled_alone(&node, settled)
+        };
+        let by_place = replayed.contextual[position] && !by_function && alone.is_none();
+        Given {
+            constant: None,
+            key,
+            node: Some(node),
+            value: settled.clone(),
+            by_place,
+            alone,
+            by_function,
+            type_evidence: true,
+            gives_on: None,
+            dependent_callback,
+            explicit: explicit.cloned(),
+            retried: by_place || by_function,
+            spelled: None,
+            symbolic_place: None,
+        }
     }
 
     /// FN-17e: preview the dependent pack's type evidence. A lambda waits
