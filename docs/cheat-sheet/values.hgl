@@ -115,6 +115,16 @@ test a_stored_change {
     assert names.value.added == {"a",}
 }
 
+# TYPE-16b: a delta as the type argument travels whole.
+struct Kept<T> { value: T }
+fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
+    when all_valid(kept) { return kept.value.added }
+}
+
+test a_delta_argument {
+    assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
+}
+
 # TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
 fn membership_change(members: set<str>) -> delta<set<str>> {
     when modified(members) { return delta_value(members) }
@@ -241,6 +251,22 @@ fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
 
 fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lots
+
+abstract struct Venue { code: str }
+struct Exchange : Venue {}
+struct Routed {
+    lots: i64
+    via: atomic<Venue?> = null
+}
+fn kept_lots(lots: atomic<dict<str, Routed>>, name: str) -> i64 {
+    let order = lots[name]
+    return order.lots
+}
+
+test a_kept_entry_of_an_atomic {
+    let lots = {"a": Routed(lots: 1, via: Exchange(code: "X")), "b": Routed(lots: 2)}
+    assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
+}
 
 test an_entry_of_an_atomic {
     let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}

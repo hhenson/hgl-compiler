@@ -235,8 +235,8 @@ hgraph: partial
 - Writes an entry of an atomic dictionary, or a part of one, as a node that reads it as
   the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
   fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
-  `let`, where its struct has no temporal form: one with no parent and a field of type
-  `atomic<S?>` (#4542); an entry with a plain abstract struct in it (TIME-9a); a key
+  `let`, where its struct has no temporal form: one with an optional atomic field,
+  `atomic<S>?`, among them (#2871); an entry with a plain abstract struct in it (TIME-9a); a key
   with one inside it, as in a tuple, where a key that is one is read whole
   (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
   out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.
@@ -443,7 +443,7 @@ analyser: partial
 - Takes the pass count from a fixed list type, a constant range, a constant literal or a module constant with written entries (UNIT-13). Counts set members and dictionary keys where EXPR-9 can establish their identities. Checks generic keys for duplicates and determines the count in each instance (GEN-7 I6).
 - Expands a struct comprehension in field order, with one constant name and an optional value per pass. The layout supplies the fixed count. Entries share a type, and an empty layout needs an element type from its place, which `any` cannot supply (EXPR-9, CTRL-12, #2485, #4359).
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
-- In value code, a dictionary literal with constant keys, or a module constant read by its name, gives the loop form its fixed extent (UNIT-13, #1734). In composition the values must also be compile-time constants (GEN-8c).
+- In value code, a dictionary literal with constant keys gives the loop form its fixed extent. So does a module constant read by its name, directly or through constants that only name it, where its value is a written list, or a written set or dictionary whose members or keys have identities EXPR-9 can establish (UNIT-13, #1734). A constant whose type is a `list<T, N>` gives its N. With any other constant the list has no size, and a place that takes `list<T, N>` rejects it (TYPE-10). In composition the values must also be compile-time constants (GEN-8c).
 - In composition, over a range with a bound that is no compile-time constant (#2605), a `const` parameter of a list, set or dictionary, a call of a value function that gives one, or a literal with an entry known only when building the graph, the count is known only when the graph is built. The loop gives `list<T>` with no size: a connection where an entry is one, else the ordinary list. A place that takes `list<T, N>` rejects it with `type.mismatch` (TYPE-10). An iterable that awaits selection, or a nullable one, is counted, its names checked (CTRL-12) and a fixed result fitted in the instance (GEN-7).
 - Over a connection whose members change, or of a tuple, the loop is `for.sequence`, whatever its place expects (CTRL-15).
 - Over a constant range whose entry needs the name as a constant, the entry is typed in each pass, and the list is the one its entries make written out (CTRL-16, #1277). A range bounded by the name of an enclosing pass, `[for j in 0..<i: ...]` in `for i in 0..<3`, has its count in each pass.
