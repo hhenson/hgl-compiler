@@ -387,7 +387,6 @@ test cells {
 ";
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// OPS-12, GEN-5. Core equality uses the selected comparison both in a

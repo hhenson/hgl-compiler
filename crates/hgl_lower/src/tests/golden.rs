@@ -23,7 +23,7 @@
 use std::fmt::Write;
 
 use hgl_analyser::{Detail, Module, Program, Role};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::instances::CallableLimits;
 use crate::print;
@@ -167,17 +167,68 @@ fn the_printed_form_is_stable() {
 #[test]
 fn golden_names_only_core_declaration_references() {
     let program = program(&[("m.hgl", "module m\nstruct Fixture {}\n")]);
-    let core = program.module_index("core").unwrap();
+    let core = program.core().unwrap();
     let fixture = program.module_index("m").unwrap();
     let weekdays = super::declaration(&program.modules[core], "Weekdays");
     let literal = format!(r#""escaped \" declaration: ({core}, {weekdays})""#);
     let printed = format!(
-        "  module: {core},\n  declaration: {weekdays},\n  declared: ({core}, {weekdays}),\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+        "  module: {core},\n  declaration: {weekdays},\n  declared: (\n    {core},\n    {weekdays},\n  ),\n  operator: ({core}, {weekdays}),\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
     );
     let expected = format!(
-        "  declaration: `core::Weekdays`,\n  declared: `core::Weekdays`,\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+        "  declaration: `core::Weekdays`,\n  declared: `core::Weekdays`,\n  operator: `core::Weekdays`,\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
     );
     assert_eq!(name_core_declarations(&program, &printed), expected);
+}
+
+/// GEN-3, GEN-5, GEN-10: equal displayed signatures can select different candidates.
+#[test]
+fn golden_distinguishes_core_candidates_with_equal_signatures() {
+    let program = program(&[("m.hgl", "module m\n")]);
+    let module = program.core().unwrap();
+    let core = &program.modules[module];
+    let candidates = |name| {
+        core.declarations
+            .iter()
+            .zip(&core.details)
+            .enumerate()
+            .filter_map(move |(index, (declaration, detail))| match detail {
+                Detail::Callable(signature)
+                    if declaration.name == name && !declaration.kind.binds_name() =>
+                {
+                    Some((index, signature))
+                }
+                _ => None,
+            })
+    };
+    let label =
+        |index| name_core_declarations(&program, &format!("declaration: ({module}, {index})"));
+
+    let (bounded, signature) = candidates("format")
+        .find(|(_, signature)| {
+            signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == "args" && parameter.pack_bounds == (0, Some(0)))
+        })
+        .expect("the zero-argument format candidate");
+    let (unbounded, _) = candidates("format")
+        .find(|(index, other)| *index != bounded && other.to_string() == signature.to_string())
+        .expect("a format candidate with the same displayed signature");
+    let bounded = label(bounded);
+    assert!(bounded.contains("[args{0}] [kwargs{0}]"), "{bounded}");
+    assert_ne!(bounded, label(unbounded));
+
+    let labels: Vec<_> = candidates("delta_text_member")
+        .filter(|(_, signature)| signature.to_string() == "<T>(value: T) -> str")
+        .map(|(index, _)| label(index))
+        .collect();
+    assert_eq!(labels.len(), 2);
+    assert!(labels.iter().any(|label| label.contains("requires T in ")));
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("requires !(T in "))
+    );
 }
 
 /// The golden text of one fixture.
@@ -207,7 +258,7 @@ fn printed(path: &str, text: &str) -> String {
 
 /// Names core references in the printer's debug payloads for snapshot comparison.
 pub(super) fn name_core_declarations(program: &Program, printed: &str) -> String {
-    let Some(module) = program.module_index("core") else {
+    let Some(module) = program.core() else {
         return printed.to_string();
     };
     let core = &program.modules[module];
@@ -221,7 +272,7 @@ pub(super) fn name_core_declarations(program: &Program, printed: &str) -> String
             && field_start
             && let Some((field, index, after)) = core_reference(rest, module)
         {
-            let name = core_declaration_name(core, index);
+            let name = core_declaration_name(program, core, index);
             write!(out, "{field}: `{name}`").expect("writing to a String");
             rest = after;
             field_start = false;
@@ -267,19 +318,19 @@ fn core_reference(text: &str, core: usize) -> Option<(&'static str, usize, &str)
         ("operator: (", "operator"),
     ] {
         if let Some(text) = text.strip_prefix(prefix) {
-            let (module, text) = text.split_once(',')?;
-            if module.parse::<usize>().ok()? != core {
+            let (tuple, after) = text.split_once(')')?;
+            let (module, index) = tuple.trim().trim_end_matches(',').split_once(',')?;
+            if module.trim().parse::<usize>().ok()? != core {
                 return None;
             }
-            let (index, after) = text.trim_start().split_once(')')?;
-            return Some((field, index.parse().ok()?, after));
+            return Some((field, index.trim().parse().ok()?, after));
         }
     }
     None
 }
 
 /// A core name with the declared head of each callable, including open types.
-fn core_declaration_name(core: &Module, index: usize) -> String {
+fn core_declaration_name(program: &Program, core: &Module, index: usize) -> String {
     let declaration = &core.declarations[index];
     let mut name = String::new();
     if !declaration.kind.binds_name() {
@@ -290,31 +341,44 @@ fn core_declaration_name(core: &Module, index: usize) -> String {
     }
     write!(name, "{}::{}", core.path, declaration.name).expect("writing to a String");
     if let Detail::Callable(signature) = &core.details[index] {
-        if !signature.generics.is_empty() {
-            name.push('<');
-            for (number, generic) in signature.generics.iter().enumerate() {
-                if number != 0 {
-                    name.push_str(", ");
-                }
-                write!(name, "{generic}").expect("writing to a String");
+        write!(name, "{signature}").expect("writing to a String");
+        for parameter in &signature.parameters {
+            if parameter.unwritten() || parameter.pack.is_none() {
+                continue;
             }
-            name.push('>');
+            // GEN-10: Parameter's display omits the value pack's bounds.
+            let (minimum, maximum) = parameter.pack_bounds;
+            let bounds = match maximum {
+                None if minimum == 0 => continue,
+                None => format!("{minimum}:*"),
+                Some(maximum) if minimum == maximum => minimum.to_string(),
+                Some(maximum) => format!("{minimum}:{maximum}"),
+            };
+            write!(name, " [{}{{{bounds}}}]", parameter.name).expect("writing to a String");
         }
-        name.push('(');
-        for (number, parameter) in signature.parameters.iter().enumerate() {
-            if number != 0 {
-                name.push_str(", ");
+        // GEN-3, GEN-5: candidates with the same signature can differ in
+        // their requirements. The written clause wraps a declaration root.
+        if let Some(owner) = declaration.owner {
+            let body = program.body_tree.owner(owner);
+            let requires = body.origins[..body.primary].iter().find(|origin| {
+                origin
+                    .tokens
+                    .first()
+                    .is_some_and(|(_, token)| token.text.as_ref() == "requires")
+                    && body
+                        .roots
+                        .iter()
+                        .any(|(_, root)| origin.wrapped == Some(root.at))
+            });
+            if let Some(origin) = requires
+                && let Some(clause) = program.slice(Location {
+                    file: declaration.at.file,
+                    span: origin.span,
+                })
+            {
+                // Debug escapes keep a multiline clause on the label's line.
+                write!(name, " {clause:?}").expect("writing to a String");
             }
-            if parameter.configuration {
-                write!(name, "{{{parameter}}}").expect("writing to a String");
-            } else {
-                write!(name, "{parameter}").expect("writing to a String");
-            }
-        }
-        name.push(')');
-        if let Some(result) = &signature.result {
-            let reference = if signature.reference { "ref " } else { "" };
-            write!(name, " -> {reference}{result}").expect("writing to a String");
         }
     }
     name
