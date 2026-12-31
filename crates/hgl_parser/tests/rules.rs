@@ -4669,6 +4669,21 @@ fn case_can_start_a_statement_in_a_switch_arm() {
 }
 
 #[test]
+fn a_later_switch_label_can_recover_its_missing_colon() {
+    // CTRL-6, LEX-10: the second value cannot follow a name in a statement.
+    let outcome = run(
+        Entry::Statements,
+        "switch x { case 1: return 1\ncase 2\nreturn 2 }",
+    );
+    assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
+    assert_eq!(
+        outcome.findings[0].message,
+        "expected `:`, found end of line"
+    );
+    assert_eq!(outcome.outline().matches("SwitchCase[").count(), 2);
+}
+
+#[test]
 fn contextual_headers_continue_to_the_name_at_file_scope() {
     // LEX-5, LEX-10, GEN-39a, MESH-1.
     for (word, rest) in [

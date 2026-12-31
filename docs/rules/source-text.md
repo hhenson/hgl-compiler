@@ -69,7 +69,7 @@ parser: done
 parser: partial
 
 - `dispatch` and `mesh` introduce a name, including after `export`. At file scope one line break may precede the name. In a named test it must follow on the same line.
-- Inside a switch arm, `case` can start an assignment or call. A complete label ends the arm (CTRL-6).
+- Inside a switch arm, `case` can start an assignment or call. A complete label ends the arm. The parser also recovers a missing colon when a value like `2` in `case 2` cannot continue a statement (CTRL-6).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.
 - `Type` stays an identifier in value, callable, parameter and member names; TYPE-18 reserves it in type names.
 - Contextual names take their meaning by position; `error(...)` is a constructor. `str(value)`, `bytes(value)` and `any(value)` are no expressions: each is `syntax.expected_token`, once, and a note gives `convert<str>(value)` or `convert<bytes>(value)` for the first two (`grammar/expressions.rs`, tested in `tests/rules.rs`)
