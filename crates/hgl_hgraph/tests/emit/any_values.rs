@@ -1598,32 +1598,48 @@ fn place_of(source: &str, part: &str) -> String {
 }
 
 /// TYPE-8, TYPE-14, GEN-5k, UNIT-8 (#2082): the default of an `any` that a
-/// call leaves out is boxed whole, in a graph, an eval and an application.
+/// call leaves out is boxed whole. A graph, an eval and an application are
+/// each a program of its own, whose one call of `g` is given the box.
 #[test]
 fn an_omitted_default_is_boxed_whole() {
-    let default = "const NONE: i64? = null\n";
-    for (kind, text) in [
-        (
-            "module",
-            "fn g(x: i64, const n: any = NONE) -> i64 { when { return x } }\n\
-             fn wired(x: i64) -> i64 => g(x)\n\
-             test t { assert eval g(x: [1]) == [1] }\n",
-        ),
-        (
-            "application",
-            "fn g(const n: any = NONE) -> i64 { yield 1s: 1 }\neval g()\n",
-        ),
+    let node = "fn g(x: i64, const n: any = NONE) -> i64 { when { return x } }\n";
+    let graph = format!("module m\n{node}fn wired(x: i64) -> i64 => g(x)\n");
+    let eval = format!("module m\n{node}test t {{ assert eval g(x: [1]) == [1] }}\n");
+    let application =
+        "application m\nfn g(const n: any = NONE) -> i64 { yield 1s: 1 }\neval g()\n".to_string();
+    // What the call gives before the default: the wiring, and `x` if it has one.
+    for (path, source, before) in [
+        ("graph", graph, 2),
+        ("eval", eval, 2),
+        ("application", application, 1),
     ] {
-        let source = format!("{kind} m\n{default}{text}");
+        let source = source.replacen("m\n", "m\nconst NONE: i64? = null\n", 1);
         let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported, Vec::<String>::new(), "{kind}");
-        let written: String = (emitted.output.files.iter())
-            .map(|file| file.text.as_str())
-            .collect();
-        assert!(
-            written.contains("::hglrt::any::box_nullable("),
-            "{kind}\n{written}"
-        );
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{path}");
+        let mut calls = 0;
+        for file in &emitted.output.files {
+            for call in file.text.split("::w_::g_hgl(wiring_").skip(1) {
+                calls += 1;
+                let given = call
+                    .splitn(before + 1, ", ")
+                    .nth(before)
+                    .unwrap_or_default();
+                // EXPR-2: a default held first is given by its name.
+                let name = given.split([')', ',']).next().unwrap_or_default();
+                let operand = if name.starts_with("argument_") {
+                    let held = format!("const ::hglrt::any {name} = ");
+                    file.text.split(&held).nth(1).unwrap_or_default()
+                } else {
+                    given
+                };
+                assert!(
+                    operand.starts_with("::hglrt::any::box_nullable("),
+                    "{path}: {given}\n{}",
+                    file.text
+                );
+            }
+        }
+        assert_eq!(calls, 1, "{path}");
     }
 }
 
