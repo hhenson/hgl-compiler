@@ -1622,12 +1622,6 @@ impl<'a> Typer<'a> {
             refused.borrow_mut().insert(declared);
         }
         if public_holds == Some(false) {
-            if admits == Admits::PublicRefusal
-                && let Some(site) = options.public_condition
-                && let Some(condition) = operator_declaration.requirement(program)
-            {
-                site.set(Some(condition.at()));
-            }
             return (admits == Admits::PublicRefusal && check_defaults()).then_some(admits);
         }
         if !matches!(admits, Admits::Yes | Admits::Unknown(_)) {

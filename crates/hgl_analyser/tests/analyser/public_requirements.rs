@@ -1048,6 +1048,24 @@ fn an_operators_condition_checks_a_type_resolved_by_its_candidate() {
         );
     }
 
+    // GEN-5c.5, GEN-5 A6: listed results come from the public condition.
+    let membership = module(concat!(
+        "operator empty<U, R>(x: U) -> R requires R in {list<str>, list<bool>}\n",
+        "impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n",
+        "const fn use_empty() -> i64 {\n    let found = empty(1)\n    return 1\n}\n",
+    ));
+    assert_eq!(
+        membership.summary(),
+        ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+        "{}",
+        membership.report
+    );
+    assert!(
+        membership.report.contains(condition),
+        "{}",
+        membership.report
+    );
+
     // GEN-5 A3: an extra argument prevents admission before A6 matters.
     let wrong_arity = check("list<T>", "1, 2");
     assert!(wrong_arity.rejected, "{}", wrong_arity.report);
