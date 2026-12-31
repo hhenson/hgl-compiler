@@ -121,11 +121,11 @@ fn an_application_the_template_does_not_say_is_reported() {
     );
 }
 
-/// TYPE-9: hgraph takes no held form of a struct whose tuple field holds an
-/// application, so the struct is reported, alone, applied, and where another
-/// struct holds it. The tuple is written where no struct holds it.
+/// TYPE-9 (#2732): a tuple field with an application in it is written, also
+/// where another struct holds its struct. A generic struct's template cannot
+/// tell that its argument is an atomic, so that one is reported.
 #[test]
-fn a_struct_whose_tuple_holds_an_application_is_reported() {
+fn a_generic_struct_whose_tuple_holds_an_application_is_reported() {
     let emitted = emit_with(
         &[(
             "demo.held.hgl",
@@ -148,9 +148,7 @@ fn a_struct_whose_tuple_holds_an_application_is_reported() {
     assert_eq!(
         emitted.reported,
         [
-            "demo.held.hgl:7:4 the hgraph target does not write a temporal value of `Entry` yet",
             "demo.held.hgl:8:4 the hgraph target does not write a temporal value of `Row<atomic<Order>>` yet",
-            "demo.held.hgl:9:4 the hgraph target does not write a temporal value of `Page` yet",
         ]
     );
 }
