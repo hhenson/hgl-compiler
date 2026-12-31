@@ -41,6 +41,17 @@ test defaults_chosen_by_their_result {
     assert passed_default<i64>() == 1 && passed_default<str>() == "x"
 }
 
+# UNIT-8, GEN-8d, EXPR-6. The skipped call still needs a candidate.
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn enabled<T, const on: bool = true || probe(nothing<T>())>() -> bool => on
+
+test defaults_chosen_by_their_operand {
+    assert enabled<i64>()
+    assert !enabled<str, false>()
+}
+
 # GEN-2d: a fixed constructor, an ordinary call and arithmetic.
 const fn three() -> i64 => 3
 const fn fixed<T, const x: Boxed<i64> = Boxed(value: 1)>(y: T) -> i64 => x.value
@@ -404,16 +415,21 @@ test a_kept_entry_of_an_atomic {
     assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
 }
 
-# TYPE-5, TYPE-14: null leaves `sizes` out, and a connected null is a value of it.
+# TYPE-5, TYPE-9, TYPE-14: written null publishes levels and leaves sizes out.
 struct Depth<T> {
     bid: T
+    levels: atomic<list<i64>?>
     sizes: atomic<list<i64>?>?
 }
+fn has_levels(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.levels) } }
 fn has_sizes(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
-fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: null))
-fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: sizes))
+fn null_levels(bid: i64) -> bool => has_levels(Depth<i64>(bid: bid, levels: null))
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, levels: null, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool =>
+    has_sizes(Depth<i64>(bid: bid, levels: null, sizes: sizes))
 
 test a_field_left_out {
+    assert eval null_levels(bid: [1]) == [true]
     assert eval no_sizes(bid: [1]) == [false]
     assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
 }
@@ -437,8 +453,11 @@ test a_chain_connection {
     assert eval copy_chains([{"a": first}]) == [{"a": first}]
 }
 
-# TYPE-9: a tuple field holds a whole order in a generic struct.
+# TYPE-10: both spellings give the same growing list inside Boxed.
 struct Boxed<T> { value: T }
+const fn growing_sizes(xs: Boxed<list<i64, unbounded>>) -> Boxed<list<i64>> => xs
+
+# TYPE-9: a tuple field holds a whole order in a generic struct.
 struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }
 fn entered(order: atomic<Order>) -> Entry {
     when { return Entry(part: (1, Boxed<Order>(value: order))) }
@@ -447,6 +466,19 @@ fn entered_lots(order: atomic<Order>) -> i64 => entered(order).part[1].value.lot
 
 test a_whole_order_in_a_tuple_field {
     assert eval entered_lots(order: [Order(lots: 1), Order(lots: 2)]) == [1, 2]
+}
+
+# TYPE-5, TYPE-6, TYPE-9
+struct Node<T> {
+    value: T
+    next: atomic<Node<T>?> = null
+}
+fn copy_node(n: Node<i64>) -> Node<i64> => n
+
+test a_nullable_link {
+    let end = Node<i64>(value: 2)
+    let start = Node<i64>(value: 1, next: end)
+    assert eval copy_node([end, start, end]) == [end, start, end]
 }
 
 # TYPE-6: a struct holds its own kind through an atomic.
@@ -861,6 +893,16 @@ struct Round : Shape { radius: f64 }
 # TYPE-3, TYPE-9
 fn current_area(shape: atomic<Shape>) -> f64 {
     when { return shape.area }
+}
+
+# GEN-1c, GEN-2e. Both fields carry a whole shape.
+struct ShapePair<T> {
+    a: atomic<T>
+    b: atomic<T>
+}
+fn paired_area(circle: atomic<Round>, shape: atomic<Shape>) -> f64 {
+    let pair = ShapePair(a: circle, b: shape)
+    return current_area(pair.a)
 }
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
@@ -1289,3 +1331,29 @@ test membership_on_either_tick {
         closed: [{@2026-12-25,}, _, delta<set<date>>(added: {@2026-12-28,})],
     ) == [false, true, false]
 }
+
+# GEN-44, GEN-45, OPS-12: an account has identity without an order.
+struct Account { id: i64 }
+
+impl const fn compare_{ordered: false}(a: Account, b: Account) -> CmpResult =>
+    if a.id == b.id { .equivalent } else { .unordered }
+
+struct OrderedPart<T> { value: T }
+
+impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult => a.value <=> b.value
+
+test comparison_order {
+    assert Account(id: 7) == Account(id: 7)
+    assert Account(id: 7) != Account(id: 9)
+    assert (Account(id: 7) <=> Account(id: 9)) == .unordered
+    assert OrderedPart(value: 1) < OrderedPart(value: 2)
+    assert OrderedPart(value: Account(id: 7)) == OrderedPart(value: Account(id: 7))
+}
+
+# GEN-44, GEN-46: neither type supplies an ordering candidate.
+# expect-error(operator, "operator.unordered")
+const fn account_before(a: Account, b: Account) -> bool => a < b
+
+# expect-error(operator, "operator.unordered")
+const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool => a < b

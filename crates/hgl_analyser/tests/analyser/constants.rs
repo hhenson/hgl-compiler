@@ -889,6 +889,7 @@ fn a_field_label_reads_no_constant() {
     let findings = |rest: &str| check(&[("m.hgl", &format!("{shared}{rest}"))]).summary();
     for rest in [
         "struct Limits { lot: i64 }\nconst limits: Limits = {lot: 5}\nconst lot: i64 = limits.lot\n",
+        "struct Outer { inner: S }\nconst fn get<const O: Outer>() -> i64 => O.inner.a\nconst a: i64 = get<{inner: {a: 5}}>()\n",
         "const a: S = {a: 1}\n",
         "const a: result<S, error> = ok({a: 1})\n",
         "const a: S = ({a: 1})\n",
@@ -1022,6 +1023,7 @@ fn constants_read_selected_defaults_and_enum_numbers() {
         "const depth: i64 = width()\n\
          const fn width<const n: i64 = first()>() -> i64 => n\n\
          const fn first() -> i64 => depth",
+        "const depth: i64 = convert<i64>(Side(identity(\"buy\")))\nenum Side { buy = depth }\nconst fn identity(s: str) -> str => s",
         "const depth: i64 = convert<i64>(Side.buy)\nenum Side { buy = depth, sell }",
         "const depth: i64 = convert<i64>(Side.sell)\nenum Side { buy = first(), sell }\n\
          const fn first() -> i64 => depth",
@@ -1419,6 +1421,17 @@ const C: i64 = local(0)
         "{}",
         checked.report
     );
+}
+
+/// GEN-8c, EXPR-10, NUM-3: both spellings admit the same computed option.
+#[test]
+fn a_value_call_supplies_a_division_policy() {
+    let checked = common::module(
+        "const fn policy() -> ZeroPolicy => .fail\n\
+         const fn divide(x: f64, y: f64) -> f64 => x /{zero: policy()} y\n\
+         const fn named(x: f64, y: f64) -> f64 => div_(x, y, zero: policy())\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// NUM-3, UNIT-13, ERR-9. Evaluate the policy itself before applying it.

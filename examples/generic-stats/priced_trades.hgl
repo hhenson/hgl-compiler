@@ -181,13 +181,32 @@ test a_feed_can_report_unknown_sizes {
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
 }
 
+# TYPE-5, TYPE-9, TYPE-14: levels must be supplied and can publish null.
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+
 # TYPE-9, TYPE-16: a bid update carries the entire list.
 struct Bids<T> { levels: atomic<list<T>> }
 fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
 
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+fn opening_book() -> i64 => opening_depth([102, 101])
+
 test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
     let full = Bids<i64>(levels: [102, 101])
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]

@@ -27,7 +27,7 @@ use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
-use super::unification::bare_parameter;
+use super::unification::whole_parameter;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
@@ -231,6 +231,17 @@ impl<'a> Typer<'a> {
         let check = if spread.is_some() {
             SpreadCheck::Tuple
         } else if braces_only && self.pending_named_spread(list) {
+            // EXPR-10, FN-18: check_unreached_parameters diagnoses a
+            // braced duplicate. Reading the ill-placed prefix first
+            // would check the callback against an ordinary parameter.
+            if operator.is_none()
+                && !self
+                    .written_entries(unit, signature, list)
+                    .duplicates
+                    .is_empty()
+            {
+                return (signature.result.as_ref(), SpreadCheck::Names);
+            }
             SpreadCheck::Prefix
         } else {
             SpreadCheck::Names
@@ -570,11 +581,16 @@ impl<'a> Typer<'a> {
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
-            if let Some(index) = bare_parameter(pattern, generics)
+            if let Some(index) = whole_parameter(pattern, generics)
                 && inferred_here[index]
                 && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
             {
-                let later = input(&field.value);
+                // GEN-1c, TYPE-9: compare the payloads. An ordinary
+                // field value already has the payload type.
+                let later = input(&field.value).map(|ty| match (pattern, ty) {
+                    (Type::Atomic(_), Type::Atomic(payload)) => *payload,
+                    (_, ty) => ty,
+                });
                 let widened = self.widened_by(decided, later, &field.value)?;
                 found[index] = Some(Argument::Type(widened));
                 continue;

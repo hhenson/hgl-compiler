@@ -947,6 +947,28 @@ impl Solver {
         self.speculating
     }
 
+    /// GEN-47: where an order test started in the named-requirement stack.
+    pub(super) fn order_test_mark(&self) -> usize {
+        self.requirements_testing.len()
+    }
+
+    /// GEN-47.2: identify a requirement verdict along the order replay path.
+    pub(super) fn order_requirement_path(&self, test: &Testing) -> Vec<(Location, Tested)> {
+        self.requirements_testing
+            .iter()
+            .chain(std::iter::once(test))
+            .map(|step| (step.site, step.key()))
+            .collect()
+    }
+
+    /// GEN-16e and GEN-47: whether the path back to the order test crossed a negation.
+    pub(super) fn negated_since_order_test(&self, mark: usize) -> bool {
+        self.requirements_testing
+            .iter()
+            .skip(mark)
+            .any(|test| test.negated)
+    }
+
     fn admission_frame(&self) -> Option<AdmissionFrame> {
         NonZeroUsize::new(self.requirements_testing.len()).map(AdmissionFrame)
     }

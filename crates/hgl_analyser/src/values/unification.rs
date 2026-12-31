@@ -15,6 +15,25 @@ use crate::types::{
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
 
+/// GEN-6: a candidate can give the plain value of a fallible or nullable
+/// result. Read what it binds of the public result through those.
+pub(super) fn infer_candidate_result(
+    pattern: &Type,
+    own: &Type,
+    public: &Signature,
+    given: &mut [Option<Argument>],
+) {
+    match (pattern, own) {
+        (Type::Result { .. }, Type::Result { .. }) | (Type::Nullable(_), Type::Nullable(_)) => {
+            infer(pattern, own, &public.generics, given);
+        }
+        (Type::Result { value: inner, .. } | Type::Nullable(inner), _) => {
+            infer_candidate_result(inner, own, public, given);
+        }
+        _ => infer(pattern, own, &public.generics, given),
+    }
+}
+
 /// GEN-6: an open public type or size cannot complete a candidate.
 pub(super) fn mentions_open_type(ty: &Type, open: &[Location]) -> bool {
     !open.is_empty()

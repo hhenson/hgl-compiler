@@ -317,7 +317,7 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
         fields.iter().all(|(member, field)| {
-            let whole_atomic = alone || atomic_list(&member.ty);
+            let whole_atomic = alone || declared_whole(program, &member.ty);
             !closes_cycle(program, (*module, *declaration), &member.name, field)
                 && member_field(program, whole_atomic, field, depth, checked).is_some()
         })
@@ -499,18 +499,27 @@ fn omitted_child(ty: &Type) -> bool {
     ) && matches!(ty, Type::Nullable(_))
 }
 
-/// TYPE-6, TYPE-9: a declared atomic list has one schema even when its
-/// element is the enclosing struct. Check the declaration because a template
-/// written with just a parameter cannot see the list in an application.
-fn atomic_list(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::List { .. }))
+/// TYPE-6, TYPE-9, TYPE-14: a declared atomic list or nullable recursive
+/// link has one schema across templates. Check the declaration because a
+/// bare parameter cannot reveal the payload in a template.
+fn declared_whole(program: &Program, ty: &Type) -> bool {
+    let Type::Atomic(payload) = ty else {
+        return false;
+    };
+    match &**payload {
+        Type::List { .. } => true,
+        Type::Nullable(inner) => {
+            matches!(**inner, Type::List { .. }) || recursive_whole(program, inner)
+        }
+        _ => false,
+    }
 }
 
 /// The schema of a struct's own field of type `ty`: [`bundle_field`]'s, but for
 /// two forms that hold the library's C++ value whole, which only a struct's
 /// own field is packed as (structs.h, `field_access`). `whole_atomic` allows
-/// packing an atomic whole for standalone structs, declared atomic lists and
-/// fields under an omission mark.
+/// packing an atomic whole for standalone structs, fields recognized by
+/// [`declared_whole`] and fields under an omission mark.
 fn member_field(
     program: &Program,
     whole_atomic: bool,
@@ -547,8 +556,7 @@ fn member_field(
             Some(format!("::{ns}::omitted_value<{held}>"))
         }
         // TYPE-9, TYPE-16: `atomic<S?>` is one endpoint of the optional, whose
-        // null is a value. Without an omission mark a struct with a parent
-        // has it as one opaque value instead (`carried`).
+        // null is a value.
         Type::Atomic(payload) if whole_atomic => match &**payload {
             // A collection or a tuple is one opaque value, as it is alone (`wholes`).
             inner if whole_collection(inner) => {
@@ -665,7 +673,8 @@ fn bundle_field(
         Type::Delta(_) | Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
-        // an optional error or result (ERR-15) the atomic it is.
+        // an optional error or result (ERR-15) the atomic it is. Core IDs
+        // use their scalar schema as the payload (CSVC-6, TYPE-9).
         Type::Nullable(inner)
             if matches!(
                 **inner,
@@ -678,6 +687,7 @@ fn bundle_field(
                         ..
                     }
             ) || enumeration(program, inner)
+                || id(program, inner)
                 || is_native_value(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
@@ -767,8 +777,8 @@ fn bundle_field(
 fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<String> {
     let ns = runtime::NAMESPACE;
     match ty {
-        // TYPE-6, TYPE-9: name the list without expanding its element's bundle.
-        Type::Atomic(payload) if atomic_list(ty) => {
+        // TYPE-6, TYPE-9: name the payload without expanding its bundle.
+        Type::Atomic(payload) if declared_whole(program, ty) => {
             let written = cpp_type_in(program, payload, Some(within))?;
             Some(format!("::{ns}::whole_value<{written}>"))
         }
@@ -1641,7 +1651,13 @@ impl Emitter<'_> {
                     generic_field(program, &member.ty, within)
                 }
                 ty if generic => generic_field(program, ty, within),
-                ty => member_field(program, alone || atomic_list(ty), ty, 0, &mut checked),
+                ty => member_field(
+                    program,
+                    alone || declared_whole(program, ty),
+                    ty,
+                    0,
+                    &mut checked,
+                ),
             };
             let field = field.or_else(|| {
                 if read.parents.is_empty() && !is_abstract {

@@ -2698,10 +2698,10 @@ fn an_ever_longer_pack_with_key_parts_is_reported() {
 fn reflected_temporal_arguments_use_value_text() {
     let checked = module(concat!(
         "struct Day<const D: date> { value: i64 }\n",
-        "struct Clock<const T: time> { value: i64 }\n",
+        "struct TimeOfDay<const T: time> { value: i64 }\n",
         "struct Stamp<const D: datetime> { value: i64 }\n",
         "struct Term<const T: tenor> { value: i64 }\n",
-        "fn held(a: Day<@2026-01-02>, b: Clock<@09:30>, c: Clock<@09:30:00.25>,\n",
+        "fn held(a: Day<@2026-01-02>, b: TimeOfDay<@09:30>, c: TimeOfDay<@09:30:00.25>,\n",
         "    d: Stamp<@2026-01-02T00:30+01:00>, e: Term<1Y>, f: Term<12M>, g: Term<8D>) {}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -2714,8 +2714,8 @@ fn reflected_temporal_arguments_use_value_text() {
         text,
         [
             "Day<2026-01-02>",
-            "Clock<09:30:00>",
-            "Clock<09:30:00.250000>",
+            "TimeOfDay<09:30:00>",
+            "TimeOfDay<09:30:00.250000>",
             "Stamp<2026-01-01T23:30:00Z>",
             "Term<1Y>",
             "Term<1Y>",
@@ -2730,7 +2730,7 @@ fn reflected_temporal_arguments_use_value_text() {
             .to_string()
     };
     assert_eq!(source(0), "m::Day<@2026-01-02>");
-    assert_eq!(source(2), "m::Clock<@09:30:00.25>");
+    assert_eq!(source(2), "m::TimeOfDay<@09:30:00.25>");
     assert_eq!(source(3), "m::Stamp<@2026-01-01T23:30Z>");
 }
 
@@ -3328,4 +3328,62 @@ fn a_large_open_key_is_reported_in_either_order() {
             checked.summary()
         );
     }
+}
+
+/// GEN-7s.2, GEN-7p. The call makes the bad instance, and the related
+/// label identifies the unstable selector written in its body.
+#[test]
+fn a_generic_local_key_reports_the_unstable_selector() {
+    let text = r#"module m
+struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id, .rate}> = {x,}
+    return len(held)
+}
+const fn bad(x: Bond) -> i64 => count(x)
+"#;
+    let mut sources = hgl_source::SourceMap::new();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let files = common::files_with_core(&mut sources, &[("m.hgl", text)], &mut diagnostics);
+    hgl_analyser::analyse(&files, &mut diagnostics);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(error.code.as_str(), "key.unstable");
+    assert_eq!(
+        error.primary.span.start as usize,
+        text.rfind("count(x)").unwrap()
+    );
+    assert!(
+        error
+            .related
+            .iter()
+            .any(|label| &text[label.location.span.range()] == ".rate"),
+        "{error:?}"
+    );
+}
+
+/// GEN-7s.1, TYPE-25.3,10. A generic local keeps its selected key
+/// when T becomes a struct with an unstable field outside the key.
+#[test]
+fn a_generic_local_key_can_select_only_the_stable_field() {
+    let checked = module(
+        r#"struct Bond {
+    id: str
+    rate: f64
+}
+const fn count<T>(x: T) -> i64 {
+    let held: set<T with key {.id}> = {x,}
+    return len(held)
+}
+test stable_part {
+    assert count(Bond(id: "a", rate: 1.5)) == 1
+}
+"#,
+    );
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

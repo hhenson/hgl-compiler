@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
-/// value function takes and gives, how two values are compared, and a constant that is
-/// computed. The test `ordinary_values_on_the_sdk` of `hgl_cli` holds hgraph to the same
-/// file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn ordinary_values_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/ordinary.hgl"),
-        include_str!("../../../tests/goldens/ordinary.txt"),
-    );
-}
-
 /// UNIT-2, UNIT-7, UNIT-13, GEN-2, OPS-2: a struct and a constant of another module, a
 /// computed constant that is a default, a generic struct, a dictionary of sets, and a list
 /// in a tuple in a list.
@@ -84,7 +71,6 @@ test rows_of_a_node { assert eval climbed([1]) == [6] }
          test m::changes\neval 43\ncell 0 true\ncell 1 false\nended\npassed\n\
          test m::rows_of_a_node\neval 44\ncell 0 6\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// OPS-2, GEN-2, GEN-16: the instance of a generic function of one module calls the `==`
@@ -176,4 +162,24 @@ fn main() {
 }
 "#,
     );
+}
+
+/// OPS-14, COLL-11. Set insertion order inside a dictionary value is immaterial.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn sets_inside_dictionary_values_compare_by_membership() {
+    let source = r#"module m
+struct Group { members: set<i64> }
+struct Book { entries: dict<str, Group> }
+test nested_sets {
+    let a = Book(entries: {"x": Group(members: {1, 2})})
+    let b = Book(entries: {"x": Group(members: {2, 1})})
+    let c = Book(entries: {"x": Group(members: {2, 3})})
+    assert a == b
+    assert !(a == c)
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
 }

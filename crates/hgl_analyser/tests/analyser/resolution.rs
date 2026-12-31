@@ -1361,12 +1361,12 @@ fn many_attached_comparisons_leave_the_closer_to_the_argument_list() {
         let compared = each(&|at| format!("limit{at}<3"));
         let checked = module(&format!(
             "{constants}\
-             struct Marked<{parameters}> {{ v: i64 }}\n\
+             struct FlagsForTest<{parameters}> {{ v: i64 }}\n\
              const fn flagged<{parameters}>() -> bool => on0\n\
              const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
              const fn one() -> bool => flagged<{compared}>()\n\
              const fn listed() -> list<bool> => [flagged<{compared}>(), true]\n\
-             const fn typed(m: Marked<{compared}>) -> i64 => m.v\n\
+             const fn typed(m: FlagsForTest<{compared}>) -> i64 => m.v\n\
              const fn beside() -> list<bool> => [{compared}, limit0<call<limit1>(3)]\n\
              instantiate flagged<{compared}>\n"
         ));
@@ -1502,6 +1502,31 @@ fn an_invalid_application_reports_no_comparison() {
         [
             "type/generic.invalid_application",
             "operator/operator.no_candidate"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-14, condition 3: a rejected application in a generic call argument
+/// has no additional constant-evaluation diagnostic.
+#[test]
+fn a_rejected_application_in_a_generic_call_argument_reports_once() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "const fn count<T>(n: i64) -> i64 => n\n",
+        "const fn flagged<const on: bool>() -> bool => on\n",
+        "const fn a() -> bool => flagged<count<3>()\n",
+        "const fn b() -> bool => flagged<(count<3)>()\n",
+        "const fn c() -> bool => flagged<limit<3>()\n",
+        "const fn d() -> bool => flagged<(count<3 > 1)>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:33 type/generic.invalid_application GEN-14",
+            "m.hgl:6:34 type/generic.invalid_application GEN-14",
+            "m.hgl:8:34 type/generic.invalid_application GEN-14",
         ],
         "{}",
         checked.report
@@ -1867,7 +1892,8 @@ const fn value(dep: i64) -> i64 => dep"#,
     );
 }
 
-/// UNIT-12 preserves contextual names and guards lexical duplicates.
+/// UNIT-12, ERR-13: activation and result names are reserved. The rejected
+/// activation parameter supplies no binding for the later use (UNIT-10).
 #[test]
 fn activation_and_result_forms_are_reserved_for_lexical_bindings() {
     let checked = module(
@@ -1884,6 +1910,7 @@ const fn local() -> i64 {
             "m.hgl:2:35 name/name.duplicate UNIT-12",
             "m.hgl:2:50 name/name.duplicate UNIT-12",
             "m.hgl:2:62 name/name.duplicate ERR-13",
+            "m.hgl:2:81 name/name.unknown UNIT-10",
             "m.hgl:4:9 name/name.duplicate UNIT-12",
         ],
         "{}",

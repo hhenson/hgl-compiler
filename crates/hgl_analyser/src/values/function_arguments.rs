@@ -47,6 +47,20 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// FN-17, MAP-2: select a reflected callback using the reference's
+/// fixed input types. The dependent call binds its own inputs separately.
+/// A public `any` leaves the forwarded argument's type in place (TYPE-8).
+fn apply_callback_inputs(public: &Signature, request: &FunctionType, given: &mut [Given]) {
+    for argument in given {
+        if let Some(index) = argument.key.public_parameter(public) {
+            let input = request.parameters[index].ty();
+            if !input.any_part(&no_context, &|_| false) {
+                argument.value.ty = input.clone();
+            }
+        }
+    }
+}
+
 impl<'a> Typer<'a> {
     pub(super) fn declared_target(
         &mut self,
@@ -732,7 +746,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(self.env.program, template, &actual) && !self.modes.defer_parts() {
+            if self.fits_template(template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -810,7 +824,10 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, D2: a candidate that is not known to fit is none.
         let tied: &[Chosen] = if unknown { &[] } else { &matches };
-        let report = self.callback_refusal(name, at, tied);
+        let report = (tied.is_empty())
+            .then(|| self.unordered_comparison(&name.text, at, &given))
+            .flatten()
+            .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
     }
@@ -866,19 +883,7 @@ impl<'a> Typer<'a> {
         let reflected = template.named_pack.is_some();
         let request = explicit.map_or(template, |operator| &operator.signature);
         if reflected && explicit.is_some() {
-            // FN-17: use the reference's known fixed input types to
-            // select the callback. The dependent call binds its own
-            // argument types separately (MAP-2 gives a list to a
-            // scalar callback input). A public `any` supplies no payload
-            // context, so keep the forwarded argument's type (TYPE-8).
-            for argument in given.iter_mut() {
-                if let Some(index) = argument.key.public_parameter(public) {
-                    let input = request.parameters[index].ty();
-                    if !input.any_part(&no_context, &|_| false) {
-                        argument.value.ty = input.clone();
-                    }
-                }
-            }
+            apply_callback_inputs(public, request, given);
         }
         let mut requested_values = Vec::new();
         if let Some(explicit) = explicit {
@@ -1093,7 +1098,9 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
-        if !matches_template(self.env.program, template, &candidate) {
+        // GEN-7d, FN-17: test an explicit specialization under each
+        // type the enclosing declaration still admits.
+        if !self.fits_template(template, &candidate) {
             let result = signature.result.as_ref();
             self.report_destination(token, (operator, public), explicit, (&map, result));
             self.template_mismatch(node.at(), template, &signature);

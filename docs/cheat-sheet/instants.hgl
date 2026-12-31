@@ -5,6 +5,10 @@ const noon: time = @12:00
 const instant: datetime = @2026-07-24T12:00Z
 const offset: datetime = @2026-07-24T12:00+04:00
 const civil: civil_datetime = @2026-07-24T12:00
+# OPS-10, ERR-9: the shift starts at the date's midnight.
+const first: civil_datetime = @0001-01-01 - 0us
+# expect-error(type, "constant.failure")
+const before_first: civil_datetime = @0001-01-01 - 1us
 const zoned: zoned_datetime = @2026-07-24T12:00[Europe/London]
 const written: zoned_datetime = @2026-07-24T12:00+01:00[Europe/London]
 const early_new_york: zoned_datetime = @1883-11-02T00:03:58[America/New_York]
@@ -13,6 +17,7 @@ const elapsed: duration = 1h30m
 const settles: tenor = 3M
 
 test literals {
+    assert first == @0001-01-01T00:00
     assert @2026-07-24T12:00 + 100s == @2026-07-24T12:01:40
     assert zoned == written
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
@@ -214,6 +219,23 @@ test one_entry {
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
+# TIME-7, TYPE-16e. Shrink the list at key 0 and keep the other entry.
+fn resize_entry(shrink: bool) -> dict<i64, list<i64>> {
+    inject out
+    when {
+        if shrink {
+            out[0] = delta<list<i64>>(size_modified: 2)
+        } else {
+            out = {0: [1, 2, 3], 1: [4]}
+        }
+    }
+}
+
+test resize_one_entry {
+    assert eval resize_entry(shrink: [false, true]) ==
+        [{0: [1, 2, 3], 1: [4]}, {0: [1, 2], 1: [4]}]
+}
+
 /** The first two names: a third is written, counted and taken back. */
 fn first_two(name: str) -> set<str> {
     inject out
@@ -347,4 +369,13 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         # expect-error(phase, "out.write_after_invalidate")
         out[0] = price
     }
+}
+
+# END-4, END-11. A repeated clear wakes no reader.
+fn ask_available(price: f64) -> bool {
+    let q = one_side(price)
+    return known(q.ask)
+}
+test clears_one_field_once {
+    assert eval ask_available([2.0, 1.0, 1.0, 3.0]) == [true, false, _, true]
 }

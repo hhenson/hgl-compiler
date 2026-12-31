@@ -20,7 +20,7 @@ use hgl_diagnostics::Location;
 
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
-use super::unification::infer;
+use super::unification::{bare_parameter, infer};
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
@@ -494,9 +494,25 @@ impl Witnesses<'_, '_> {
         close: &dyn Fn(&mut [Option<Argument>]),
         refutes: &Refutes<'_>,
     ) -> bool {
-        if !may_bind(self.program, self.declaration) {
+        let quantified = may_bind(self.program, self.declaration);
+        let groups = if quantified {
+            self.groups(condition, found)
+        } else if self.typer.is_none() {
             return false;
-        }
+        } else {
+            // GEN-3c.2–4: keep filters such as !(Z<k> == Z<-0.0>)
+            // with the offers even when k occurs only in a type argument.
+            let mut terms = Vec::new();
+            super::requirements::conjoined_terms(
+                condition,
+                &|part| part.predicate() != Some(Predicate::And),
+                &mut terms,
+            );
+            if !self.has_deferred_zero(&terms, found) {
+                return false;
+            }
+            vec![terms]
+        };
         // Evidence collected outside a call still has a bounded search.
         // During a call, retries and type-only probes share its counter.
         let _standalone = self
@@ -512,9 +528,9 @@ impl Witnesses<'_, '_> {
         let mut offered = false;
         let mut exhaustive = true;
         let mut failed = false;
-        for terms in self.groups(condition, found) {
+        for terms in groups {
             let anys: Vec<_> = terms.iter().filter(|t| binding_any(t)).collect();
-            if anys.is_empty() {
+            if quantified && anys.is_empty() && !self.has_deferred_zero(&terms, found) {
                 failed |= terms.iter().any(|term| refutes(term, found));
                 continue;
             }
@@ -750,6 +766,14 @@ impl Witnesses<'_, '_> {
             .collect()
     }
 
+    /// GEN-3c.3, GEN-15a.1: even without an `any`, competing
+    /// zero identities need the same conjunct filters and path limit.
+    fn has_deferred_zero(&self, terms: &[SourceUse], state: &[Option<Argument>]) -> bool {
+        let mut offers = Vec::new();
+        self.offer_deferred_zeros(terms, state, &mut offers);
+        !offers.is_empty()
+    }
+
     /// GEN-2d.2, GEN-3c.3–4, UNIT-13: a plain zero equality waits
     /// for a type witness to choose the sign. If the pattern still has
     /// two unknowns, that same equality can supply one before defaults.
@@ -933,6 +957,110 @@ impl Witnesses<'_, '_> {
         }
     }
 
+    /// GEN-3c.3, GEN-15a.1: settle mutually dependent zero offers
+    /// together before exploring permutations of their downstream uses.
+    fn select_zero_sources(
+        &self,
+        terms: &[SourceUse],
+        state: &[Option<Argument>],
+        offers: &mut Vec<(usize, Argument)>,
+    ) {
+        let (Some(typer), Some(&(first, _))) = (self.typer, offers.first()) else {
+            return;
+        };
+        if offers.iter().all(|(slot, _)| *slot == first) {
+            return;
+        }
+        // Bare equalities pass either sign both ways. Computed offers
+        // pass information from their inputs to their target only.
+        let mut graph = petgraph::graph::DiGraph::new();
+        let nodes: Vec<_> = (0..state.len()).map(|_| graph.add_node(())).collect();
+        for term in terms {
+            if let Some((i, j)) = typer.open_value_pair(self.generics, term, state) {
+                graph.add_edge(nodes[i], nodes[j], false);
+                graph.add_edge(nodes[j], nodes[i], false);
+            } else if let Some((slot, None, source)) =
+                typer.value_equality(self.declaration, self.generics, term, state, &[])
+            {
+                for input in self.open_slots(&source, state) {
+                    graph.add_edge(nodes[input], nodes[slot], true);
+                }
+            }
+        }
+        let mut group = vec![0; state.len()];
+        for (id, members) in petgraph::algo::kosaraju_scc(&graph).into_iter().enumerate() {
+            for member in members {
+                group[member.index()] = id;
+            }
+        }
+        let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
+        let mut waits = vec![false; state.len()];
+        let mut computed = vec![false; state.len()];
+        let mut needed = vec![false; state.len()];
+        for edge in graph.raw_edges() {
+            let from = group[edge.source().index()];
+            let to = group[edge.target().index()];
+            links.union(from, to);
+            waits[to] |= from != to;
+            if edge.weight && from == to {
+                computed[to] = true;
+                needed[edge.source().index()] = true;
+                needed[edge.target().index()] = true;
+            }
+        }
+        // Independent components need no permutations. Start in one
+        // component that has no incoming offers.
+        offers.retain(|(slot, _)| links.find(group[*slot]) == links.find(group[first]));
+        let Some(&(source, _)) = offers.iter().find(|(slot, _)| !waits[group[*slot]]) else {
+            return;
+        };
+        offers.retain(|(slot, _)| group[*slot] == group[source]);
+        if offers.iter().all(|(slot, _)| *slot == source) {
+            return;
+        }
+        if computed[group[source]] {
+            // GEN-3c.3: preserve both ends of every computation. A
+            // bare leaf can only copy its offer to its one neighbour.
+            // If that neighbour already offers the same identity, the
+            // leaf can wait until after the cycle makes its choice.
+            for (slot, value) in offers.iter() {
+                if needed[*slot] {
+                    continue;
+                }
+                let mut peers = graph
+                    .neighbors(nodes[*slot])
+                    .filter(|peer| group[peer.index()] == group[source]);
+                let redundant = peers.next().is_some_and(|peer| {
+                    peers.all(|other| other == peer)
+                        && offers
+                            .iter()
+                            .any(|(i, offered)| *i == peer.index() && offered == value)
+                });
+                needed[*slot] = !redundant;
+            }
+            offers.retain(|(slot, _)| needed[*slot]);
+            return;
+        }
+        // GEN-3c.3: bare links only copy identities. If a
+        // slot already offers every identity in the group,
+        // settle it first, keeping every one of its choices.
+        let mut identities = Vec::new();
+        let mut counts = vec![0; state.len()];
+        for (slot, value) in offers.iter() {
+            if !identities.contains(&value) {
+                identities.push(value);
+            }
+            // offer_deferred_zeros deduplicates per slot.
+            counts[*slot] += 1;
+        }
+        if let Some(&(source, _)) = offers
+            .iter()
+            .find(|(slot, _)| counts[*slot] == identities.len())
+        {
+            offers.retain(|(slot, _)| *slot == source);
+        }
+    }
+
     /// GEN-10b.5: explore in view order and deliver each complete trial
     /// immediately. A strict branch must supply its one unresolved slot.
     fn explore(
@@ -1013,9 +1141,12 @@ impl Witnesses<'_, '_> {
             // GEN-10b.1,5: a partial sibling list can omit the first
             // fitting element until a plain equality unlocks it. Search
             // these offers on the same charged paths as the siblings.
-            if strict.is_none() && slots.iter().any(|&i| state[i].is_none()) {
+            if strict.is_none() && (anys.is_empty() || slots.iter().any(|&i| state[i].is_none())) {
                 let before = other.len();
                 self.offer_deferred_zeros(terms, &state, &mut other);
+                if anys.is_empty() {
+                    self.select_zero_sources(terms, &state, &mut other);
+                }
                 unchanged &= other.len() == before;
             }
             let visited = strict.is_none() && unchanged;
@@ -1035,7 +1166,7 @@ impl Witnesses<'_, '_> {
                     break;
                 }
             }
-            let filter = last && progress && strict.is_some();
+            let filter = anys.is_empty() || (last && progress && strict.is_some());
             let next = match strict {
                 Some((_, offers)) => offers.into_iter().filter_map(|o| o.binding).collect(),
                 None => other,
@@ -1165,7 +1296,7 @@ pub(super) fn known_type(ty: &Type) -> bool {
 /// iteration keys in place. An unresolved strip_null supplies no type.
 fn type_reader<'a>(
     program: &'a Program,
-    generics: &[GenericParameter],
+    generics: &'a [GenericParameter],
     packs: &'a PackTypes<'_>,
     keys: &[(Location, &'a Argument)],
     values: &'a [Option<Argument>],
@@ -1179,6 +1310,14 @@ fn type_reader<'a>(
     map.extend_from_slice(keys);
     move |node| {
         let ty = &program.written_of(node.owner, node.used)?.ty;
+        // GEN-3c, GEN-13: a bare value name can be recorded as Type::Parameter.
+        // Leave it to value_equality even after its constant is known. A size
+        // inside a type pattern such as list<T, N> still participates in inference.
+        if let Some(slot) = bare_parameter(ty, generics)
+            && matches!(generics[slot].kind, GenericKind::Value(_))
+        {
+            return None;
+        }
         super::requirements::strip_null(packs.project(ty, &map).ok()?)
     }
 }

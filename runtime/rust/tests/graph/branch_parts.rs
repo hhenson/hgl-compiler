@@ -32,6 +32,23 @@ fn lists_and_nodes() {
     branch_parts::lists_and_nodes();
 }
 
+/// CTRL-2, CTRL-13, FN-3. A sink keeps a branch whose result has no parts.
+#[test]
+fn empty_list_branch_runs_its_sink() {
+    let mut w = Wiring::new();
+    let on = w.replay(vec![(0, true)]);
+    let x = w.replay(vec![(0, 5)]);
+    let _: [Wire<i64>; 0] = w.if_then(IF, on, |b| {
+        let x = b.outer(x);
+        tell(b, 0, x);
+        []
+    });
+    w.result(x);
+    said();
+    drive::<i64>(w, |_| {}, |_, _| {}).unwrap();
+    assert_eq!(said(), ["0 5"]);
+}
+
 /// CTRL-13. A tick without a change passes through an enclosing selection.
 #[test]
 fn equal_samples() {

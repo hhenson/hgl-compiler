@@ -7,6 +7,7 @@
 use super::candidates::Given;
 use super::deltas::listed;
 use super::endpoints::EndpointShapes;
+use super::fit::PackFacts;
 use crate::hir;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
@@ -1104,13 +1105,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// FN-12, FN-20: hooks and node conditions read a temporal input or
-    /// output as its payload. A deferred query must capture that same read.
-    pub(super) fn reads_payload(&self, local: LocalId) -> bool {
-        (self.modes.hook().is_some() || self.node_condition())
-            && (self.is_temporal_input(local) || Some(local) == self.flow.out())
-    }
-
     /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
     /// with a key that is one, are calls of core's `make_set_` and
     /// `make_dict_`. `literal` is such a form read with EXPR-9's checks,
@@ -1550,6 +1544,9 @@ impl<'a> Typer<'a> {
             .filter(|item| item.direct() && item.view().pair())
             .filter_map(|pair| {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
+                if !whole(key_type) {
+                    self.retain_entry(&key);
+                }
                 if !whole(value_type) {
                     self.retain_entry(&value);
                 }

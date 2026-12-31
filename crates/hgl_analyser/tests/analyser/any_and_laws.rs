@@ -2660,9 +2660,8 @@ fn codes(checked: &Checked) -> Vec<&str> {
 
 #[test]
 fn a_key_that_only_some_lengths_of_a_pack_given_on_reach_is_not_told() {
-    // GEN-10, GEN-17c: `...Us` stands for as many types as the caller gives,
-    // so beside `...Ps`, which waits for the caller too, a position in it is
-    // not told false (#2786).
+    // GEN-7c.1–2, GEN-17c: a callback awaiting reflection does not
+    // discharge the requirement on the separate tuple pack (#2786).
     let source = |asked: &str, stated: &str| {
         format!(
             "module m\n\
@@ -2674,17 +2673,17 @@ fn a_key_that_only_some_lengths_of_a_pack_given_on_reach_is_not_told() {
     };
     for (asked, stated) in [
         ("1 in arg_keys(Ts)", " && 1 in arg_keys(Us)"),
-        ("1 in arg_keys(Ts)", ""),
         ("!(0 in arg_keys(Ts))", " && !(0 in arg_keys(Us))"),
         ("!(\"a\" in arg_keys(Ts))", ""),
     ] {
         let accepted = check(&[("m.hgl", &source(asked, stated))]);
         assert!(!accepted.rejected, "{asked}: {}", accepted.report);
     }
-    // What no length of the pack makes true is false for every caller.
+    // A possible position is insufficient, as is an impossible one.
     for (asked, stated) in [
         ("\"a\" in arg_keys(Ts)", ""),
         ("-1 in arg_keys(Ts)", ""),
+        ("1 in arg_keys(Ts)", ""),
         ("1 in arg_keys(Ts)", " && !(1 in arg_keys(Us))"),
     ] {
         let rejected = check(&[("m.hgl", &source(asked, stated))]);
@@ -3206,11 +3205,21 @@ const fn need<R, ...Ts, ...Ps>(
 ) -> i64 requires associative(g) && KEY in arg_keys(Ts) => 1
 const fn relay<R, ...Us, ...Ps>(
     rest: tuple<...Us>, f: const fn(...{Us}) -> i64, g: const fn(i64, i64, ...{Ps}) -> R
-) -> i64 requires associative(g) => need(rest, f, g)
+) -> i64 requires associative(g) && "a" in arg_keys(Us) => need(rest, f, g)
 const fn used() -> i64 => relay((1,), one_a, add_<i64>)
 "#;
     let accepted = check(&[("m.hgl", &source.replace("KEY", "\"a\""))]);
     assert!(!accepted.rejected, "{}", accepted.report);
+    // GEN-7c: even a concrete use that supplies the key cannot prove
+    // the call for all the instances of an unconstrained relay.
+    let unstated = source.replace(r#" && "a" in arg_keys(Us)"#, "");
+    let missing = check(&[("m.hgl", &unstated.replace("KEY", "\"a\""))]);
+    assert_eq!(
+        codes(&missing),
+        ["constraint/requires.unmet"],
+        "{}",
+        missing.report
+    );
     let rejected = check(&[("m.hgl", &source.replace("KEY", "0"))]);
     assert_eq!(
         codes(&rejected),
@@ -3505,7 +3514,7 @@ fn a_twice_negated_law_can_be_forwarded() {
 fn property_domains_use_constant_identity() {
     let checked = common::module(concat!(
         "struct Scaled<const k: f64> { value: f64 }\n",
-        "operator join<T>(a: T, b: T) -> T\n",
+        "operator scaled_join<T>(a: T, b: T) -> T\n",
         "    properties<Scaled<1>, Scaled<1.0>> { associative }\n",
         "    properties<Scaled<-0.0>, Scaled<0.0>> { commutative }\n",
     ));

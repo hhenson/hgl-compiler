@@ -499,7 +499,7 @@ hgraph: partial
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
   One that the reader did not hold before has one, also where its delta is empty (`members_moved` in
   `map_entries.cpp`, `held_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
-  `review.moved_members`.
+  `review.moved_members`, `branch_parts.hgl` (equal sets, shared by hgraph and Rust).
 - A sample of the set, dictionary or growing list that the reader has already, as where both branches give one
   connection or two replays that are alike, gives what that source changed in the cycle: no member again, each key and
   position that left, and a size only where it changed. hgraph's `resample_current` leaves its link as a first source
@@ -533,6 +533,11 @@ hgl-rust: partial
 - On a key change the hand-wired resolver samples valid fields and removes
   previously held fields missing from the new entry, recursively. See
   `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
+- A moving mesh reader keeps the previous fixed composite and its leaf stamps
+  even if the old member edits it before the move. Whole replacements transfer
+  ownership without requiring cloneable leaves
+  (`moving_reader_keeps_the_quote_before_edits`,
+  `moving_reader_accepts_opaque_fixed_outputs`, #4547).
 - A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).

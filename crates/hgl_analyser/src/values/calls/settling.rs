@@ -5,7 +5,7 @@
 use super::*;
 use crate::values::Fact;
 use crate::values::inference::{
-    infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
+    counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
 use crate::values::lifting::{fill_type, settle_type};
 use crate::values::operands::{generic_default, has_ordered_block};
@@ -43,10 +43,10 @@ impl<'a> Typer<'a> {
     /// GEN-2 and GEN-12: settled argument types can complete a named
     /// call that the source pass could not infer. Keep arguments already
     /// decided by the source and apply the usual checks when all are known.
-    /// A construction settles the fields it kept, and a dictionary its values.
+    /// A construction settles the fields it kept, and a dictionary its keys and values.
     pub(in crate::values) fn settle_function_call(&mut self, call: &mut Expr) -> bool {
-        if let (ExprKind::Pairs(entries), Type::Dict { value, .. }) = (&mut call.kind, &call.ty) {
-            return self.replay_entries(entries, value);
+        if let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&mut call.kind, &call.ty) {
+            return self.replay_entries(entries, &key.without_key_parts(), value);
         }
         if matches!(call.kind, ExprKind::Construct { .. }) {
             return self.settle_fields(call);
@@ -667,42 +667,47 @@ impl<'a> Typer<'a> {
         self.flow.replace_facts(facts)
     }
 
-    /// GEN-2b, EXPR-5, EXPR-9: reads each kept value among the `entries` of a
-    /// dictionary again in `place`, the type that its column has settled as,
-    /// also where the type it has alone fits: the place decides the generic
-    /// arguments of its calls. True where one now has another type.
-    fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], place: &Type) -> bool {
+    /// GEN-2b, EXPR-5, EXPR-9: reads each kept key or value again in the
+    /// settled type of its column. Even when the original type fits, the
+    /// column can decide a call's generic arguments. Returns whether any
+    /// entry changed type.
+    fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], key: &Type, value: &Type) -> bool {
         let Some(kept) = self.sources.entries.clone() else {
             return false;
         };
         let owner = self.env.read_root().owner;
         let mut changed = false;
-        for (_, value) in entries {
-            if !whole(&value.ty) || value.ty == *place {
-                continue;
-            }
-            let Some(facts) = kept.get(&(owner, value.at)) else {
-                continue;
-            };
-            let Some(node) = self.contextual_source(value.at) else {
-                continue;
-            };
-            if !self.may_reread() {
-                return changed;
-            }
-            self.index_instance_locals();
-            let mark = self.mark();
-            let read = self.replay_in_place(facts, place, |typer| {
-                let read = typer.read_source(&node, Some(place));
-                typer.fit_parts(read, place, "a dictionary's value")
-            });
-            // One whose type does not turn on the place, as what `id<i64>(1)`
-            // gives, stays as it is: each pass would read it again.
-            if read.ty == value.ty || !whole(&read.ty) {
-                self.take_back(mark, false);
-            } else {
-                *value = read;
-                changed = true;
+        for (entry_key, entry_value) in entries {
+            for (entry, place, label) in [
+                (entry_key, key, "a dictionary's key"),
+                (entry_value, value, "a dictionary's value"),
+            ] {
+                if !whole(&entry.ty) || entry.ty == *place {
+                    continue;
+                }
+                let Some(facts) = kept.get(&(owner, entry.at)) else {
+                    continue;
+                };
+                let Some(node) = self.contextual_source(entry.at) else {
+                    continue;
+                };
+                if !self.may_reread() {
+                    return changed;
+                }
+                self.index_instance_locals();
+                let mark = self.mark();
+                let read = self.replay_in_place(facts, place, |typer| {
+                    let read = typer.read_source(&node, Some(place));
+                    typer.fit_parts(read, place, label)
+                });
+                // One whose type does not turn on the place, as what `id<i64>(1)`
+                // gives, stays as it is: each pass would read it again.
+                if read.ty == entry.ty || !whole(&read.ty) {
+                    self.take_back(mark, false);
+                } else {
+                    *entry = read;
+                    changed = true;
+                }
             }
         }
         changed
@@ -1257,12 +1262,20 @@ impl<'a> Typer<'a> {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
+            // GEN-7, FN-3: once the category settles, an ordinary
+            // value supplies the payload just as in source inference.
+            let payload = self.payload_pattern(false, value, &parameter.ty);
+            let pattern = payload.as_ref().unwrap_or(&parameter.ty);
             if let Some(source) = replay {
                 let partial = source.partial.as_slice();
                 match &source.offers {
                     None => return false,
                     Some(ty) if whole(ty) => {
-                        let input = (parameter.ty.clone(), ty.clone(), partial);
+                        let input = (
+                            pattern.clone(),
+                            counted(pattern, value, ty.clone()),
+                            partial,
+                        );
                         if source.last {
                             last.push(input);
                         } else {
@@ -1273,13 +1286,7 @@ impl<'a> Typer<'a> {
                     Some(_) => {
                         let mut parts = Vec::new();
                         let program = self.env.program;
-                        contextual_inputs(
-                            program,
-                            &signature.generics,
-                            &parameter.ty,
-                            value,
-                            &mut parts,
-                        );
+                        contextual_inputs(program, &signature.generics, pattern, value, &mut parts);
                         inputs.extend(parts.into_iter().map(|(pattern, part)| {
                             (pattern, self.contextual_input_type(part), partial)
                         }));
@@ -1290,7 +1297,7 @@ impl<'a> Typer<'a> {
                     return false;
                 }
                 let ty = self.inferred_from(listed, value, Takes::Parameters);
-                inputs.push((parameter.ty.clone(), ty, &[]));
+                inputs.push((pattern.clone(), counted(pattern, value, ty), &[]));
             }
         }
         let generics = &signature.generics;

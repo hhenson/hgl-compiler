@@ -1,0 +1,32 @@
+## ERR-9
+
+runner: done
+
+- Front-end errors reach analysis of declaration-owned and file-owned rejection cases before candidate contracts are checked (#2338).
+
+analyser: partial
+
+- A grouped constructor, a result payload (ERR-2) and a required operand under a unary operator or beside a deferred input still report `constant.failure`. A short-circuited operand is skipped (EXPR-6). Tests in `constant_parts`.
+- A type that is not known is reported once, and nothing is reported of its uses
+- A named test's helper that takes a name imported in any part is reported at its declaration (TST-2). It still binds in its test, so a use in a part without the import is of the helper and is not reported.
+- When a callback input lacks a type, `generic.unresolved` stands alone. A sibling argument that needs a reflected member reports `pack.name` only when the pack is known and lacks that key (FN-17, GEN-17, #495).
+- An initializer error that leaves a local's type unknown does not add `name.hides_declaration` (UNIT-12). A known type from a direct call, query operand or generic instance still counts, including a binding in a rejected `expect` condition (FN-20). Both hiding and dropped-value checks use the original error site when an instance reports at the call (GEN-7). Each dropped expression is checked against errors in its own reading. A later error in the body or an `expect` condition leaves earlier drops intact. A rejected outer call can still contain a valid call, even when the result mismatch (EXPR-5) labels that inner call.
+- A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
+- A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
+- A failed constant evaluation in a list size or either window bound reports `constant.failure` at the size or at the application that fixes its arguments (TYPE-10, TYPE-11, GEN-7l).
+- A written enum number that overflows or divides by zero gets `constant.failure` at the expression (TYPE-7), including integer `//` and `%` with explicit `zero: .fail` (NUM-12). An outer `zero: .error` leaves failures in either operand intact. Following unnumbered members have no known number and add no report.
+- A date displaced outside the civil range and a failed operand of a configured Boolean link report `constant.failure` at the constant declaration (OPS-10, EXPR-20). Tests: `constant_values`.
+- Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
+- A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
+- A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails with what an instance gives them is `constant.failure`, and one that this compiler does not work out `generic.argument_constant`, at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
+- Left: Required-constant failures the constant reader cannot establish in module
+  constants, parameter defaults or struct-field defaults can pass checking and
+  fail at runtime — for example, user-defined `const fn` calls (unlike supported
+  enum constructors), indexing expressions such as `[8, 9][11]`, and blocks that
+  bind local values (#240). A generic value argument it does not work out is
+  `generic.argument_constant`, but an entry of a constant that a call computes,
+  which is read at runtime.
+
+optimiser: planned
+
+- Folding keeps the failure phase of an executed operation

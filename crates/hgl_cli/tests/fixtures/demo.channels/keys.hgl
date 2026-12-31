@@ -12,6 +12,8 @@ struct Asked {
 struct Answer {
     client: requestor_id
     request: request_id
+    last: request_id?
+    control: i64?
     value: result<i64, error>
 }
 channel exchange(send: atomic<list<Asked>>) -> atomic<Answer>
@@ -27,10 +29,28 @@ fn asked(requests: dict<tuple<requestor_id, request_id>, atomic<i64>>) -> atomic
     }
 }
 fn answered(one: atomic<Answer>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    # CSVC-6, TYPE-9, TYPE-14: the optional ID and scalar cross the same
+    # whole-value boundary. Both are present on the first two replies only.
     when modified(one) {
-        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(
-            updated: {(one.client, one.request): one.value},
-        )
+        let reply = one.value
+        if is_ok(reply) {
+            let last = one.last
+            let control = one.control
+            let matches = if reply.value == 100 {
+                last == null && control == null
+            } else if last == null {
+                false
+            } else if control == null {
+                false
+            } else {
+                last == one.request && control * 10 == reply.value
+            }
+            if matches {
+                return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(
+                    updated: {(one.client, one.request): reply},
+                )
+            }
+        }
     }
 }
 adaptor fetching serves fetched { fetched = answered(exchange(asked(fetched.requests))) }
