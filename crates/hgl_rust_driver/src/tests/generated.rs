@@ -517,6 +517,7 @@ test bounds {
     assert eval{length: 2us} pass([0us: 1, 2us: 3]) == [0us: 1]
     assert eval{start: @2026-01-01T01:00+01:00, end: @2026-01-01T00:00:00.000001Z} pass([1, 2]) == [1]
     assert eval{length: 0us} pass([1]) == []
+    assert eval{start: @2300-01-01T00:00:00Z} pass([1]) == []  # RUN-5, CRUN-3
     assert eval{start: @2026-01-01T00:00Z} pass([@2026-01-01T00:00:02Z: 3]) == [2s: 3]
     assert eval{start: @2026-01-01T00:00Z} pass([2s: 3]) == [@2026-01-01T00:00:02Z: 3]
     assert raises("run.end_and_length") { eval{end: @2026-01-01T00:00Z, length: 1us} pass([1]) }
@@ -549,7 +550,7 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
     assert!(
         record.ends_with(
             "broke run.bounds\npassed\n\
-             test m::different\neval 38\ncell 0 false\ncell 2 true\nended\npassed\n"
+             test m::different\neval 39\ncell 0 false\ncell 2 true\nended\npassed\n"
         ),
         "{record}"
     );

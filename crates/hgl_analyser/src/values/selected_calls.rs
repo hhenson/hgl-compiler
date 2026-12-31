@@ -714,9 +714,13 @@ impl<'a> Typer<'a> {
             })
         {
             // TYPE-12, EXPR-9: a `signal` says nothing of its argument.
-            self.read_source(
+            // GEN-5c.6: commit the same reading as the selected candidate.
+            let fit = self
+                .candidate_fit(candidate.value && candidate.bound[position].parameter().is_some());
+            self.read_source_with_fit(
                 given.source(),
                 argument_place(given.reread_place(ty), given.source()),
+                fit,
             )
         } else {
             given.value

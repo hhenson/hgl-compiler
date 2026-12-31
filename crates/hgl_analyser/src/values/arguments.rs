@@ -3,7 +3,7 @@
 //! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
 use super::call_terms::{CallKeys, OperatorOptions, options_of};
-use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
+use super::operands::{argument_place, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
@@ -921,6 +921,7 @@ impl<'a> Typer<'a> {
                 (key, entry)
             });
             arguments.push(Assigned {
+                omitted: false,
                 slot,
                 pack,
                 name,
@@ -1446,11 +1447,10 @@ impl<'a> Typer<'a> {
     /// itself, and calls `report` where that is nothing (ERR-9).
     fn unread_unless_reported(&mut self, node: &SourceUse, report: impl FnOnce(&mut Self)) -> Expr {
         let reported = self.results.diagnostics.len();
-        let read = self.unknown_operand(node);
-        // A type that is not known has been reported where it was lost,
-        // but for a form that has none of its own.
-        let known = !matches!(read.ty, Type::Unknown) || takes_its_type(node);
-        if self.results.diagnostics.len() == reported && known {
+        // TST-5: an open place can suppress a contextual error even
+        // when the expression supplies no type of its own.
+        self.unknown_operand(node);
+        if self.results.diagnostics.len() == reported && !self.explained(node.at(), 0) {
             report(self);
         }
         unread_at(node)
@@ -1513,6 +1513,19 @@ impl<'a> Typer<'a> {
             return held_type(self.env.program, given);
         }
         given.clone()
+    }
+
+    /// GEN-5c.6: a window or atomic given as a literal entry keeps its
+    /// connection. TYPE-10's size exception belongs to the parameter itself.
+    pub(super) fn lifted_entry(&self, value: &Expr, expected: &Type) -> bool {
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters))
+    }
+
+    /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
+    pub(super) fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        self.lifted_entry(value, expected) || self.lifted_fixed_list(expected, value)
     }
 
     /// TYPE-10, GEN-5d: check size against the connection itself or,

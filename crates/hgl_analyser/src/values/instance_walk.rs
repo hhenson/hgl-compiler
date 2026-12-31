@@ -38,7 +38,7 @@ use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, required,
     resolved_default_argument,
 };
-use super::{Typer, lifting};
+use super::{PartEqualities, Typer, lifting};
 use crate::body::{
     Term, TermKey,
     terms::{Head, IterationKind},
@@ -1474,8 +1474,8 @@ impl InstanceWalk<'_> {
         let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
         for call in inner.iter().filter(made_here) {
             // TST-1, UNIT-14: use the same candidates for folding and selection.
-            let view = call.test_candidates.or(made.test_candidates);
-            self.module_constants.see(view);
+            let test_candidates = call.test_candidates.or(made.test_candidates);
+            self.module_constants.see(test_candidates);
             let known = (program, &self.module_constants);
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with
@@ -1592,6 +1592,21 @@ impl InstanceWalk<'_> {
             if crate::services::parameter_kind(program, callee).is_some() {
                 program.normalize_service_arguments(callee, &mut generics, &mut type_packs);
             }
+            // GEN-16, OPS-2, GEN-7: only the answer tells us that this
+            // required call compares parts. Its part calls are concrete
+            // already, just like those of a comparison read in the instance.
+            if call.required.is_some()
+                && !call.rejected
+                && program.structural_equality() == Some(callee)
+                && let [Argument::Type(compared)] = generics.as_slice()
+                && !crate::type_facts::mentions_any(compared)
+            {
+                let mut parts = Vec::new();
+                for part in program.part_calls(compared, test_candidates, call.at) {
+                    made_at(program, &part, &mut parts);
+                }
+                calls.extend(parts.into_iter().map(Resolved::reread));
+            }
             calls.push(Resolved {
                 rejected: call.rejected,
                 callee,
@@ -1601,7 +1616,7 @@ impl InstanceWalk<'_> {
                 forwarded,
                 laws: call.laws.clone(),
                 answers,
-                test_candidates: view,
+                test_candidates,
                 at: call.at,
                 via: None,
             });
@@ -2162,9 +2177,9 @@ fn made_in(
             }
         }
     };
-    // FN-7, GEN-13d: a let-bound anonymous function has a checked
-    // body but no callee in the HIR. Follow those bodies too, including
-    // nested bindings, once per initializer in this enclosing body.
+    // FN-7, GEN-13d: an anonymous function given where its place is not
+    // known has a checked body but no callee in the HIR. Follow those
+    // bodies too, including nested ones, once each in this enclosing body.
     // Tests have no lexical caller, but keep initializers in their module.
     if module.direct_anonymous.is_empty() {
         walk_nested_calls(&body.statements, &mut visit);
