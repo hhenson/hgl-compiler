@@ -354,7 +354,7 @@ invalidated is a change of the input that holds it and wakes as any other [O C8]
   the body asks its inputs first, and then `is_due`.
 - `after(duration, .., place)` fails at the call where the duration is not above 0, or below 0 in `start`
   (`schedule.non_positive_duration`), and where the sum is no `datetime` (`numeric.out_of_range`).
-- A graph starts before `forever` (CRUN-3): `Sched::new` and `Instance::start` refuse it.
+- A graph may start at or after `latest_end`. Its nodes start and stop without a cycle (CRUN-3).
 - **For 4b:** a pending wake of a `Scheduler` in a member takes some 520 bytes in 4 or 5 allocations, beside the 40 in its
   frame. The budget of a whole member of 10 nodes is 256 bytes (`PLAN.md`, 3). An `Alarm` allocates nothing.
 

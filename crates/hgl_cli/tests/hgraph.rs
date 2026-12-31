@@ -3807,11 +3807,16 @@ const SIDES: &str = concat!(
     "export fn echo<T>(const value: T) -> T {\n",
     "    yield 1s: value\n",
     "}\n",
+    "export fn second<T, U>(const tag: T, const value: U) -> U { yield 1s: value }\n",
 );
 
 /// The applications of `SIDES`: of the enum's entry; of the generic one,
 /// whose `T` its argument makes an `i64`, a `Side` and an `f64`.
-const SIDED: [(&str, &str); 4] = [
+const SIDED: [(&str, &str); 5] = [
+    (
+        "suffix.hgl",
+        "application demo.sides.suffix\n\nuse demo.sides::{second}\n\neval second<i64>(1, 2.5)\n",
+    ),
     (
         "sided.hgl",
         "application demo.sides.sided\n\nuse demo.sides::{sided}\n\neval sided(side: .buy)\n",
@@ -3907,6 +3912,14 @@ fn an_application_runs_with_what_starts_it_replaces() {
     assert_eq!(
         text(&output.stdout),
         "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.real on hgraph: 1 publication\n",
+        "{}",
+        text(&output.stderr)
+    );
+    // RUN-2, GEN-8.2: the inferred suffix still makes 3 an f64.
+    let output = run("demo.sides.suffix", &["--arg", "value=3"]);
+    assert_eq!(
+        text(&output.stdout),
+        "1970-01-01T00:00:01.000001Z  3.0\nran demo.sides.suffix on hgraph: 1 publication\n",
         "{}",
         text(&output.stderr)
     );

@@ -20,6 +20,7 @@ analyser: partial
 
 - Compares what the rule names, where known, and reports its codes; known duplicates are `name.duplicate`.
 - Agreed readings (#517). Public parameter names match, generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- Parameter and result types keep the same generic positions through renaming, including inside collections (GEN-8).
 - Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either order, and finite memberships in any type order (GEN-3, GEN-8).
 - Closed equalities use the requirement's constant comparison. Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
 - Concrete equalities and singleton memberships settle the parameters of `strip_null`, `atomic` and `delta`. An equality between parameters carries the known type to both (GEN-3, #4477).

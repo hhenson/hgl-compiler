@@ -3475,6 +3475,12 @@ pub(crate) fn agree(left: &Type, right: &Type) -> bool {
     agree_as(left, right, Agreement::Known)
 }
 
+/// NATIVE-2, GEN-8: after positional renaming the parameters are fixed.
+/// Only unknown types and unresolved constant comparisons remain open.
+pub(crate) fn agree_with_fixed_parameters(left: &Type, right: &Type) -> bool {
+    agree_as(left, right, Agreement::Possible)
+}
+
 /// True when two types are one but for what of either is not read: a
 /// type not known, or a constant not valued, which is the same as
 /// nothing, itself included ([`ConstantValue::same`]). A generic

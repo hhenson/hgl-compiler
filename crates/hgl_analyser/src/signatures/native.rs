@@ -7,7 +7,7 @@ use crate::body::terms::Predicate;
 use crate::body::{BodyStore, OwnerId, Slot, Term, Use, walk};
 use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{agree, agree_with_fixed_parameters, same_type, substitute_within};
 use crate::hir::BinaryOperator;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
 use crate::types::{
@@ -273,15 +273,18 @@ fn difference(contract: &Signature, written: &Signature, require_equal: bool) ->
         if dependent(public) || dependent(part) {
             return require_equal;
         }
-        let same = if map.is_empty() {
-            same_type(public, part)
+        // NATIVE-2, GEN-8: inference cannot make two different slots one.
+        let renamed;
+        let part = if map.is_empty() {
+            part
         } else {
-            same_type(public, &substitute_within(part, &map))
+            renamed = substitute_within(part, &map);
+            &renamed
         };
         if require_equal {
-            same != Some(true)
+            !agree(public, part)
         } else {
-            same == Some(false)
+            !agree_with_fixed_parameters(public, part)
         }
     };
     for (public, part) in generics {
@@ -364,10 +367,7 @@ fn serves_another(
     let differs = |public: &Argument, part: &Argument| match (public, part) {
         (Argument::Type(public), Argument::Type(part)) => {
             let part = substitute_within(part, &map);
-            // A parameter may be any type, and is still not the one type
-            // that the other declaration writes in its place.
-            let open = [public, &part].map(|ty| matches!(ty, Type::Parameter { .. }));
-            open[0] != open[1] || same_type(public, &part) == Some(false)
+            !agree_with_fixed_parameters(public, &part)
         }
         (Argument::Constant(public), Argument::Constant(part)) => {
             let given = map

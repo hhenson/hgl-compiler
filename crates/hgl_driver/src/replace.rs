@@ -311,7 +311,7 @@ impl EntryCall {
 }
 
 /// The generic arguments of an entry's call that the application left
-/// to be inferred, as text to write after the entry's name, and where
+/// to be inferred, as text to insert in the call, and where
 /// that is: `<i64>` for `echo(value: 3)`. `None` where the call infers
 /// none: the entry has no generic parameter, or the application wrote
 /// its arguments.
@@ -345,18 +345,30 @@ pub(crate) fn inferred_generics(
         .iter()
         .find(|parsed| parsed.file == run.call.at.file)?
         .root;
-    // `echo(value: 3)` is a call of a name. One that writes its
-    // generic arguments, `echo<i64>(value: 3)`, is another kind of
-    // node, and is left as it is.
+    // RUN-2, GEN-8.2: a typed call can still infer a suffix. Insert it
+    // after the last written argument, ahead of any trailing comma.
     let call = root.descendants().find(|node| {
         let range = node.text_range();
-        node.kind() == SyntaxKind::CallExpr
-            && u32::from(range.start()) == run.call.at.span.start
+        matches!(
+            node.kind(),
+            SyntaxKind::CallExpr | SyntaxKind::TypedConstructor
+        ) && u32::from(range.start()) == run.call.at.span.start
             && u32::from(range.end()) == run.call.at.span.end
     })?;
-    let name = call
-        .children()
-        .find(|node| node.kind() == SyntaxKind::NameExpr)?;
+    let (after, supplied) = if call.kind() == SyntaxKind::TypedConstructor {
+        let args = call
+            .children()
+            .find(|node| node.kind() == SyntaxKind::GenericArgs)?;
+        (args.last_child()?, args.children().count())
+    } else {
+        let name = call
+            .children()
+            .find(|node| node.kind() == SyntaxKind::NameExpr)?;
+        (name, 0)
+    };
+    if supplied >= entry.generics.len() {
+        return None;
+    }
     let alias = |module, name: &str| {
         if imports.iter().any(|import| {
             import.module == Some(module)
@@ -373,12 +385,16 @@ pub(crate) fn inferred_generics(
     let written: Vec<_> = entry
         .generics
         .iter()
+        .skip(supplied)
         .map(|given| given.display_with_aliases(&alias).to_string())
         .collect();
-    Some((
-        u32::from(name.text_range().end()),
-        format!("<{}>", written.join(", ")),
-    ))
+    let suffix = written.join(", ");
+    let insertion = if supplied == 0 {
+        format!("<{suffix}>")
+    } else {
+        format!(", {suffix}")
+    };
+    Some((u32::from(after.text_range().end()), insertion))
 }
 
 /// What was replaced in an application's text.
@@ -447,8 +463,8 @@ pub(crate) fn replaced(
         .ok_or_else(unread)?
         .root;
     let mut changes: Vec<(Span, String)> = Vec::new();
-    if let Some((after_name, written)) = generics {
-        changes.push((Span::empty(*after_name), written.clone()));
+    if let Some((insertion, written)) = generics {
+        changes.push((Span::empty(*insertion), written.clone()));
     }
 
     // The entry's call: `counted(upto: 3)`.
@@ -654,6 +670,7 @@ mod tests {
         "export fn echo<T>(const value: T) -> T {\n",
         "    yield 1s: value\n",
         "}\n",
+        "export fn second<T, U>(const tag: T, const value: U) -> U { yield 1s: value }\n",
         "export const fn square(n: i64) -> i64 => n * n\n",
         "export fn applied(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
         "    yield 1s: g(n)\n",
@@ -676,7 +693,7 @@ mod tests {
     /// the message that says why they are not.
     fn rewritten(statements: &str, arguments: &[&str], config: &[&str]) -> Result<String, String> {
         let application = format!(
-            "application demo.app\nuse demo.ticks::{{counted, once, echo, square, applied, \
+            "application demo.app\nuse demo.ticks::{{counted, once, echo, second, square, applied, \
              tagged, listed, kinded}}\nuse demo.ticks as market\n\
              const opening: datetime = @2026-01-05T09:30:00Z\n{statements}\n"
         );
@@ -872,6 +889,19 @@ mod tests {
         assert_eq!(
             rewritten("eval echo<i64>(value: 3)", &["value=4"], &[]).unwrap(),
             "eval echo<i64>(value: (4))"
+        );
+    }
+
+    /// RUN-2, GEN-8.2: pin the inferred suffix before replacing its evidence.
+    #[test]
+    fn a_partial_entry_keeps_its_inferred_suffix() {
+        let replace = |call| rewritten(call, &["value=3"], &[]).unwrap();
+        let explicit = replace("eval second<i64, f64>(1, 2.5)");
+        assert_eq!(explicit, "eval second<i64, f64>(1, (3))");
+        assert_eq!(replace("eval second<i64>(1, 2.5)"), explicit);
+        assert_eq!(
+            replace("eval second<i64,>(1, 2.5)"),
+            "eval second<i64, f64,>(1, (3))"
         );
     }
 

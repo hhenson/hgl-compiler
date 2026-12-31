@@ -820,7 +820,7 @@ fn a_run_in_real_time_starts_at_the_present() {
 
 /// CRUN-3: the least and the greatest that are right, and those beyond them.
 #[test]
-fn bounds_lie_between_never_and_forever() {
+fn start_is_above_never_and_end_is_below_forever() {
     let refused = Err("run.bounds");
     let gives = |start, end, length| {
         let config = RunConfig { start, end, length };
@@ -832,12 +832,40 @@ fn bounds_lie_between_never_and_forever() {
     let last = FOREVER - 1;
     assert_eq!(gives(Some(1), None, None), Ok((1, FOREVER)));
     assert_eq!(gives(Some(-1), None, None), refused);
+    assert_eq!(gives(Some(Time::MAX), None, None), refused);
     assert_eq!(gives(Some(last), None, None), Ok((last, FOREVER)));
-    assert_eq!(gives(Some(FOREVER), None, None), refused);
+    assert_eq!(gives(Some(FOREVER), None, None), Ok((FOREVER, FOREVER)));
     assert_eq!(gives(Some(5), Some(last), None), Ok((5, last)));
     assert_eq!(gives(Some(5), None, Some(last - 5)), Ok((5, last)));
     assert_eq!(gives(Some(5), None, Some(last - 4)), refused);
     assert_eq!(gives(Some(5), None, Some(Time::MAX)), refused);
+}
+
+/// RUN-4, RUN-5, CRUN-3: even a replay due at startup has no eligible cycle
+/// at the exclusive ceiling, at forever or on 2300-01-01 UTC.
+#[test]
+fn a_late_start_has_no_cycle() {
+    let mut wiring = Wiring::new();
+    let x = row(&mut wiring, "1");
+    wiring.node::<Ends>(Ending { how: 0 }, (x,));
+    let plan = Arc::new(wiring.plan());
+    for start in [FOREVER - 1, FOREVER, 10_413_792_000_000_000] {
+        let records = Records::default();
+        let given = records.of(Given::simulation(), Level::Info);
+        let config = RunConfig {
+            start: Some(start),
+            ..RunConfig::default()
+        };
+        let bounds = config.bounds(&given).unwrap();
+        let mut run = Run::start_with(&plan, bounds, given).unwrap();
+        assert_eq!(run.next(Driver::Simulation), Next::End);
+        run.end().unwrap();
+        assert!(
+            records
+                .take()
+                .contains(&format!("{start} Error ends Text(\"stops\")"))
+        );
+    }
 }
 
 /// CRUN-3: a run whose end is not after its start is right. Its nodes start and stop, and

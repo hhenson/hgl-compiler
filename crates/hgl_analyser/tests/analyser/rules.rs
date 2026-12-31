@@ -1194,6 +1194,38 @@ fn native_parts_keep_accepted_spellings_of_a_signature() {
     assert_eq!(checked.summary(), [] as [&str; 0]);
 }
 
+/// NATIVE-2, GEN-8: a rename preserves each generic slot, even inside a list.
+#[test]
+fn native_parts_keep_the_generic_positions() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn pick<T, U>(a: T, b: U) -> T\n",
+                "native const fn nested<T, U>(a: list<T>, b: U) -> U\n",
+                "native const fn renamed<T, U>(a: T, b: U) -> T\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn pick<A, B>(a: A, b: B) -> B {}\n",
+                "native const fn nested<A, B>(a: list<B>, b: B) -> B {}\n",
+                "native const fn renamed<A, B>(a: A, b: B) -> A {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+        ]
+    );
+}
+
 /// NATIVE-2 compares finite type memberships for both functions and candidates.
 /// A rename or reorder keeps the contract, but a changed set or slot does not.
 #[test]
