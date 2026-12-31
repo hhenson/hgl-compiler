@@ -1,5 +1,5 @@
 //! The diagnostic codes this stage reports of its own: those of a run's
-//! admission (RUN-2, SVC-11). The specification's catalogue has no row for
+//! admission (RUN-2, SVC-11), and a fault of its own. The specification's catalogue has no row for
 //! one yet (hgl_spec#479), so each is local. Beside them are the catalogued
 //! codes that a target fails a dispatch call with, as its plan says (GEN-42).
 
@@ -58,8 +58,12 @@ pub mod local {
     /// known.
     pub const GRAPH_UNMADE: &str = "admission.graph_unmade";
 
+    /// What a check before lowering was to reject: a fault of this compiler
+    /// ([`RULED_OUT`](crate::reasons::RULED_OUT)).
+    pub const COMPILER_FAULT: &str = "compiler.fault";
+
     /// Every local code of this stage.
-    pub const ALL: [&str; 11] = [
+    pub const ALL: [&str; 12] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
@@ -71,5 +75,6 @@ pub mod local {
         PATH_UNREAD,
         ARGUMENTS_UNREAD,
         GRAPH_UNMADE,
+        COMPILER_FAULT,
     ];
 }

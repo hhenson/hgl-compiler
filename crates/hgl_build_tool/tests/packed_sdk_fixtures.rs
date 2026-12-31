@@ -6,16 +6,21 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process, test_kill_process_group};
 
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "support/link.rs"]
+mod link;
 
 use executable::publish_executable;
+use link::Link;
 
+/// The limit of a run that must not reach it: no test waits for it. The
+/// variable that sets it takes a fraction.
+const AMPLE: Duration = Duration::from_millis(86_400_500);
 const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
 
 fn script(path: &Path, body: &str) {
@@ -34,7 +39,7 @@ fn unpacked(root: &Path, changed: &[&str], present: &[&str], harness: &str) {
     script(&debug.join("tests/hgl_cli-test-hgraph"), harness);
     fs::write(
         debug.join("programs.json"),
-        r#"{"programs":[{"crate_dir":"crates/hgl_cli","kind":"test","label":"tests/hgraph.rs","path":"target/debug/tests/hgl_cli-test-hgraph"}]}"#,
+        r#"{"kind":"full","programs":[{"crate_dir":"crates/hgl_cli","kind":"test","label":"tests/hgraph.rs","path":"target/debug/tests/hgl_cli-test-hgraph"}]}"#,
     )
     .unwrap();
     fs::write(
@@ -68,19 +73,21 @@ fn pack_sdk(root: &Path) {
     assert!(packed.success());
 }
 
-fn launcher(root: &Path, milliseconds: u64) -> Command {
+fn launcher(root: &Path, limit: Duration) -> Command {
     let launcher = root.join("hgl-tests");
     publish_executable(
         &launcher,
         fs::File::open(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")).unwrap(),
         fs::Permissions::from_mode(0o755),
     );
-    let seconds = Duration::from_millis(milliseconds).as_secs_f64();
     let mut command = Command::new(launcher);
     command
         .current_dir(root)
         .env("STARTED", root.join("started"))
-        .env("HGL_CHANGED_FIXTURE_SECONDS", seconds.to_string())
+        .env(
+            "HGL_CHANGED_FIXTURE_SECONDS",
+            limit.as_secs_f64().to_string(),
+        )
         .env_remove("HGL_HGRAPH_SDK")
         .env_remove("HGL_NATIVE_LIBRARIES")
         .env_remove("HGL_CPP_FLAGS")
@@ -88,46 +95,30 @@ fn launcher(root: &Path, milliseconds: u64) -> Command {
     command
 }
 
-fn launch(root: &Path, milliseconds: u64) -> Output {
-    launcher(root, milliseconds).output().unwrap()
+fn launch(root: &Path, limit: Duration) -> Output {
+    launcher(root, limit).output().unwrap()
 }
 
-/// The running fixture is stopped at the limit, with its whole process
-/// group, and it and the next one are left to the landing gate. A busy host
-/// can reach a short limit before the fixture starts: a longer one follows.
+/// The limit comes from the environment. One of no seconds is over before
+/// the harness starts, so every fixture is left to the landing gate. The
+/// unit tests of `sdk_fixtures.rs` move a clock of their own to the limit,
+/// and one of `children.rs` stops a real process group.
 #[test]
-fn a_fixture_at_the_limit_is_stopped_and_deferred() {
-    let both = ["calls/slow.hgl", "calls/z.hgl"];
-    let started = [500, 4_000, 20_000].into_iter().find_map(|limit| {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        pack_sdk(&root);
-        unpacked(
-            &root,
-            &both,
-            &both,
-            r#"if [ "$1" = --list ]; then echo 'fixtures::calls: test'; exit 0; fi
-echo "$HGL_FIXTURE_FILE" >> "$STARTED"
-sleep 120
-echo "$HGL_FIXTURE_FILE ended" >> "$STARTED""#,
-        );
-        let clock = Instant::now();
-        let output = launch(&root, limit);
-        let log = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success(), "{output:?}");
-        assert!(clock.elapsed() < Duration::from_secs(100), "{log}");
-        for path in both {
-            let deferred = format!("not run here: {FIXTURES}/{path} (the step's time limit;");
-            assert!(log.contains(&deferred), "{log}");
-            assert!(!log.contains(&format!("{path} took")), "{log}");
-        }
-        assert!(log.contains("Ran 0 changed SDK fixtures"), "{log}");
-        // The shell can be stopped between creating the file and writing it.
-        fs::read_to_string(root.join("started"))
-            .ok()
-            .filter(|started| !started.is_empty())
-    });
-    assert_eq!(started.as_deref(), Some("slow.hgl\n"));
+fn a_limit_that_is_over_defers_every_fixture() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let both = ["calls/a.hgl", "calls/b.hgl"];
+    pack_sdk(&root);
+    unpacked(&root, &both, &both, r#"echo "$@" >> "$STARTED""#);
+    let output = launch(&root, Duration::ZERO);
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!root.join("started").exists(), "{log}");
+    for path in both {
+        let deferred = format!("not run here: {FIXTURES}/{path} (the step's time limit;");
+        assert!(log.contains(&deferred), "{log}");
+    }
+    assert!(log.contains("Ran 0 changed SDK fixtures"), "{log}");
 }
 
 /// #4138: the harness gets the runtime library that the build packed, marked
@@ -170,7 +161,7 @@ cat "$HGL_NATIVE_LIBRARIES/key/digest" > "$STARTED""#,
                 .unwrap();
             assert!(made.success());
         }
-        let output = launcher(&root, 60_000)
+        let output = launcher(&root, AMPLE)
             .env("HGL_CPP_FLAGS", flags)
             .output()
             .unwrap();
@@ -187,59 +178,22 @@ cat "$HGL_NATIVE_LIBRARIES/key/digest" > "$STARTED""#,
     }
 }
 
-/// A harness that does not list its tests cannot hold the step.
-#[test]
-fn a_stalled_listing_defers_every_fixture() {
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path().canonicalize().unwrap();
-    let both = ["calls/a.hgl", "calls/b.hgl"];
-    pack_sdk(&root);
-    unpacked(&root, &both, &both, "sleep 120");
-    let clock = Instant::now();
-    let output = launch(&root, 1_000);
-    let log = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{output:?}");
-    assert!(clock.elapsed() < Duration::from_secs(100), "{log}");
-    for path in both {
-        assert!(
-            log.contains(&format!("not run here: {FIXTURES}/{path} ")),
-            "{log}"
-        );
-    }
-}
-
-/// A stop during the listing stops the harness too, and at once.
+/// A stop during the listing stops the harness too.
 #[test]
 fn a_stop_during_the_listing_stops_the_harness() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     let one = ["calls/a.hgl"];
     pack_sdk(&root);
-    unpacked(
-        &root,
-        &one,
-        &one,
-        r#"echo $$ > "$STARTED.new"
-mv "$STARTED.new" "$STARTED"
-sleep 120"#,
-    );
-    let clock = Instant::now();
-    let mut step = launcher(&root, 110_000).spawn().unwrap();
-    let started = root.join("started");
-    while !started.exists() {
-        assert!(step.try_wait().unwrap().is_none(), "no listing began");
-        assert!(
-            clock.elapsed() < Duration::from_secs(60),
-            "no listing began"
-        );
-        sleep(Duration::from_millis(10));
-    }
-    let harness: i32 = fs::read_to_string(started).unwrap().trim().parse().unwrap();
+    unpacked(&root, &one, &one, "echo $$ >&0\nread -r hold");
+    // The harness blocks on this socket, which stays open to the test's end.
+    let (mut link, input) = Link::new();
+    let mut step = launcher(&root, AMPLE).stdin(input).spawn().unwrap();
+    let harness: i32 = link.line(&mut step).parse().unwrap();
     // `with-sdk` replaced itself, so this is the launcher.
     kill_process(Pid::from_child(&step), Signal::TERM).unwrap();
-    let stopped = Instant::now();
+    link.ended(&mut step);
     assert_eq!(step.wait().unwrap().code(), Some(143));
-    assert!(stopped.elapsed() < Duration::from_secs(40));
     let harness = Pid::from_raw(harness).unwrap();
     // macOS denies the probe while an ended process is not yet reaped.
     assert!(test_kill_process_group(harness).is_err());
@@ -253,11 +207,11 @@ fn only_the_landing_gate_fails_without_a_base() {
     unpacked(&root, &[], &[], "exit 1");
     let plan = root.join("tree/target/debug/changed-test-cases.json");
     fs::write(plan, r#""NoBase""#).unwrap();
-    let ready = launch(&root, 10_000);
+    let ready = launch(&root, AMPLE);
     assert!(ready.status.success(), "{ready:?}");
     let log = String::from_utf8_lossy(&ready.stdout);
     assert!(log.contains("no base given"), "{log}");
-    let landing = launcher(&root, 10_000).arg("--landing").output().unwrap();
+    let landing = launcher(&root, AMPLE).arg("--landing").output().unwrap();
     assert_eq!(landing.status.code(), Some(1), "{landing:?}");
     let log = String::from_utf8_lossy(&landing.stderr);
     assert!(log.contains("no base given"), "{log}");
@@ -269,7 +223,7 @@ fn a_deleted_fixture_does_not_unpack_the_sdk() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     unpacked(&root, &["calls/deleted.hgl"], &[], "exit 1");
-    let output = launch(&root, 10_000);
+    let output = launch(&root, AMPLE);
     assert!(output.status.success(), "{output:?}");
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(log.contains("No changed SDK fixtures to run"), "{log}");

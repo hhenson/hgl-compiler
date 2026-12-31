@@ -145,6 +145,14 @@ impl Wiring {
         self.node::<Replay<T>>(Cells::new(cells), ())
     }
 
+    /// TST-16. Each replayed cell is one arrival, including before the minimum.
+    pub fn replay_count<T: Stored + Clone, const MAX: usize, const MIN: usize>(
+        &mut self,
+        cells: Vec<(Time, T)>,
+    ) -> Wire<crate::window::CountWindow<T, MAX, MIN>> {
+        self.node::<Replay<crate::window::CountWindow<T, MAX, MIN>, T>>(Cells::new(cells), ())
+    }
+
     /// The same for a set or a dictionary, whose cells are each a whole value or a
     /// change (TST-5, TYPE-16). Panics if the times do not rise from 0 on.
     pub fn replay_edits<T: Collection>(&mut self, cells: Vec<(Time, T::Edit)>) -> Wire<T> {
@@ -158,5 +166,18 @@ impl Wiring {
         cells: Vec<(Time, EntriesEdit<K, P>)>,
     ) -> Wire<Dict<K, InPlace<P>>> {
         self.node::<Replay<Dict<K, InPlace<P>>, EntriesEdit<K, P>>>(Cells::new(cells), ())
+    }
+}
+
+impl<T: Stored + Clone, const MAX: usize, const MIN: usize>
+    Publishes<crate::window::CountWindow<T, MAX, MIN>> for T
+{
+    fn publish(
+        &self,
+        out: &mut Out<'_, crate::window::CountWindow<T, MAX, MIN>>,
+        _: Place,
+    ) -> Result<(), Fault> {
+        out.arrive(self.clone());
+        Ok(())
     }
 }
