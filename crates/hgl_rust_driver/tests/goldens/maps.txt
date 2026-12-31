@@ -1,0 +1,57 @@
+target hgraph
+test demo.maps::per_key_state
+eval 17
+cell 0 delta<dict<str, f64>>(updated: {"VOD": 2.0}), holding {"VOD": 2.0}
+cell 1 delta<dict<str, f64>>(updated: {"BP": 5.0, "VOD": 6.0}), holding {"BP": 5.0, "VOD": 6.0}
+cell 2 delta<dict<str, f64>>(updated: {"VOD": 12.0}, removed: {"BP",}), holding {"VOD": 12.0}
+cell 3 delta<dict<str, f64>>(updated: {"BP": 1.0}), holding {"BP": 1.0, "VOD": 12.0}
+ended
+passed
+test demo.maps::shared_input
+eval 22
+cell 0 delta<dict<str, f64>>(updated: {"BP": 50.0, "VOD": 20.0}), holding {"BP": 50.0, "VOD": 20.0}
+cell 1 delta<dict<str, f64>>(updated: {"BP": 500.0, "VOD": 200.0}), holding {"BP": 500.0, "VOD": 200.0}
+ended
+passed
+test demo.maps::added_and_removed_in_one_cycle
+eval 44
+cell 0 delta<dict<str, i64>>(updated: {"a": 1}), holding {"a": 1}
+cell 2 delta<dict<str, i64>>(updated: {"a": 2}), holding {"a": 2}
+cell 3 delta<dict<str, i64>>(updated: {"b": 1}), holding {"a": 2, "b": 1}
+ended
+passed
+test demo.maps::removed_and_added_again
+eval 59
+cell 0 delta<dict<str, i64>>(updated: {"a": 1}), holding {"a": 1}
+cell 1 delta<dict<str, i64>>(updated: {"a": 2}), holding {"a": 2}
+cell 2 delta<dict<str, i64>>(removed: {"a",}), holding {:}
+cell 3 delta<dict<str, i64>>(updated: {"a": 1}), holding {"a": 1}
+ended
+passed
+test demo.maps::no_value_yet
+eval 69
+cell 1 delta<dict<str, i64>>(updated: {"b": 9}), holding {"b": 9}
+cell 2 delta<dict<str, i64>>(updated: {"a": 8, "b": 9}), holding {"a": 8, "b": 9}
+ended
+passed
+test demo.maps::a_member_fails
+eval 78
+cell 0 delta<dict<str, i64>>(updated: {"a": 6}), holding {"a": 6}
+broke numeric.division_by_zero
+passed
+test demo.maps::an_empty_first_dictionary
+eval 85
+cell 0 delta<dict<str, f64>>(), holding {:}
+cell 1 delta<dict<str, f64>>(updated: {"VOD": 2.0}), holding {"VOD": 2.0}
+ended
+passed
+test demo.maps::two_dictionaries
+eval 99
+cell 0 delta<dict<str, i64>>(updated: {"a": 11}), holding {"a": 11}
+cell 1 delta<dict<str, i64>>(updated: {"b": 22}), holding {"a": 11, "b": 22}
+ended
+eval 101
+cell 0 delta<dict<str, i64>>(updated: {"a": 11, "b": 2}), holding {"a": 11, "b": 2}
+cell 1 delta<dict<str, i64>>(updated: {"b": 22, "c": 30}), holding {"a": 11, "b": 22, "c": 30}
+ended
+passed

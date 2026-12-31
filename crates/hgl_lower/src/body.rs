@@ -22,8 +22,8 @@ use crate::statement;
 use crate::wire::ProgramId;
 use crate::wire::readers::{Collector, take_floats};
 
-/// A graph's body, whole, or the loop that the target's pass budget does
-/// not admit (CTRL-5), which a target reports where it writes the graph.
+/// A graph's body, whole, or the expansion limit exceeded (CTRL-5, CTRL-14),
+/// which a target reports where it writes the graph.
 pub type Lowering = Result<GraphBody, Unwritten>;
 
 /// CTRL-5, FN-16: keep the expansion of each returning loop available to
@@ -119,6 +119,7 @@ impl GraphBody {
             None
         };
         let expanded = expand_returning_loops(program, selected.as_ref().unwrap_or(body), passes)?;
+        crate::each::check_continuations(program, &expanded, passes)?;
 
         let locals = &expanded.locals;
         let statements = &expanded.statements;
