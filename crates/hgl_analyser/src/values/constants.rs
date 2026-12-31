@@ -84,6 +84,7 @@ pub(super) fn equal_operands(
         parameter: &|at| given_value_type(generics, given, at),
         arguments: given,
         type_packs: &[],
+        present: &[],
         constants,
     };
     crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
@@ -294,22 +295,25 @@ impl<'a> Typer<'a> {
             ty if !whole(&ty) || mentions(&ty, &own) => None,
             // ERR-12: the typing pass selects an operator that reads a `T?`.
             Type::Nullable(_) if default.has_value_operator() => None,
-            // ERR-12: an ordinary `T?` that holds a value is read as its T,
-            // but a box takes the whole `T?` (TYPE-8).
-            Type::Nullable(payload)
-                if expected
-                    .is_some_and(|ty| !ty.any_part(&|part| part.is_any_box(), &|_| false))
-                    && !given.iter().any(|(given, argument)| {
-                        *given == at
-                            && matches!(argument, Argument::Constant(constant)
-                                if matches!(constant.value, ConstantValue::Null))
-                    }) =>
-            {
-                Some(*payload)
-            }
             ty => Some(ty),
         };
-        self.typed_in_scope(default.view(), expected, &parameter, &[])
+        // ERR-12: each name of a `T?` is read for its own place, unless the
+        // call gives it a null.
+        let null = |at: &Location| {
+            given.iter().any(|(given, argument)| {
+                given == at
+                    && matches!(argument, Argument::Constant(constant)
+                        if matches!(constant.value, ConstantValue::Null))
+            })
+        };
+        let present: Vec<_> = own.iter().copied().filter(|at| !null(at)).collect();
+        self.in_constant_scope(default.view(), &parameter, &[], |scope| {
+            let scope = Scope {
+                present: &present,
+                ..*scope
+            };
+            crate::constant::typed((default.owner, default.used), expected, &scope)
+        })
     }
 
     /// [`Self::typed_value`] as the declaration writes it: a generic
@@ -477,6 +481,7 @@ impl<'a> Typer<'a> {
             parameter,
             arguments,
             type_packs: &[],
+            present: &[],
             constants: &self.constants,
         })
     }

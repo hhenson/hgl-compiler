@@ -1732,7 +1732,8 @@ impl<'a> Typer<'a> {
     /// GEN-7a.4: whether `node` reads nothing that an instance gives: none of
     /// the `enclosing` generic parameters, no local whose type names one or is
     /// still to settle, and no function the enclosing declaration is given,
-    /// whose target and laws are its instance's (FN-17, GEN-18b). A local
+    /// whose target and laws are its instance's (FN-17, GEN-18b): no other
+    /// local has a function type (FN-17, conditions 4 and 7). A local
     /// that `node` declares is of what `node` itself reads.
     fn reads_only_known(&self, node: &SourceUse, enclosing: &[Location]) -> bool {
         let program = self.env.program;

@@ -964,6 +964,29 @@ fn a_default_reads_the_nullable_parameter_it_names() {
     );
 }
 
+/// ERR-12, TYPE-8: each name in an aggregate is read for its own place. A box
+/// beside it does not keep the `T?` from being read as its T.
+#[test]
+fn a_nullable_parameter_beside_a_box_is_read_for_its_own_place() {
+    let declaration =
+        "const fn f<U, const x: U?, const y: tuple<i64, any> = (x, true)>() -> i64 => y[0]\n";
+    let checked = module(&format!(
+        "{declaration}const fn use_it() -> i64 => f<i64, 1>()\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for given in ["i64, null", "str, \"a\""] {
+        let checked = module(&format!(
+            "{declaration}const fn use_it() -> i64 => f<{given}>()\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:29 type/type.mismatch GEN-13"],
+            "{given}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-5, GEN-13: a candidate whose default is of another type than the call
 /// gives its parameter is not admitted.
 #[test]

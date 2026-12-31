@@ -514,6 +514,7 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 parameter: &|_| None,
                 arguments: &[],
                 type_packs: &[],
+                present: &[],
                 constants: &constants,
             };
             if !crate::constant::fails_to_evaluate(&scope, (index, position)) {
@@ -573,6 +574,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 parameter: &|_| None,
                 arguments: &[],
                 type_packs: &[],
+                present: &[],
                 constants: &constants,
             };
             // GEN-13, GEN-2d: a default that names another parameter is of

@@ -312,6 +312,7 @@ impl super::PackPredicate {
             },
             arguments: constants,
             type_packs: &[],
+            present: &[],
             constants: &typer.constants,
         };
         let member = |pack, _: &str, index: &Constant| {
@@ -511,6 +512,7 @@ impl Typer<'_> {
             parameter: &parameter,
             arguments: &map,
             type_packs: &[],
+            present: &[],
             constants: &self.constants,
         };
         if declared_requirement(&scope, own, (&arguments, &[]), &value_types) == Some(false) {
