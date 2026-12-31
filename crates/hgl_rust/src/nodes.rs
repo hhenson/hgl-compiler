@@ -5,7 +5,7 @@
 
 use std::fmt::{Display, Write as _};
 
-use hgl_analyser::hir::LocalId;
+use hgl_analyser::hir::{LocalId, Stmt};
 use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
@@ -24,7 +24,7 @@ mod keyed;
 mod lists;
 mod parts;
 mod values;
-pub(crate) use functions::{expression, function};
+pub(crate) use functions::{expression, function, statements};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -48,6 +48,8 @@ pub(crate) fn write(
         bindings: &node.locals,
         result: None,
         arrives: false,
+        testing: false,
+        nested: None,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -242,6 +244,10 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
     text
 }
 
+/// Writes a statement of a test that stands inside an ordinary one, an `eval` or an
+/// `assert` in a loop say, at a depth.
+type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
+
 struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     node: Option<&'a Node>,
@@ -249,6 +255,9 @@ struct Writer<'a> {
     result: Option<&'a Type>,
     /// The output is a window that a published value arrives in.
     arrives: bool,
+    /// The text stands in the function of a test, whose failure is no `Fault`.
+    testing: bool,
+    nested: Option<&'a mut Nested<'a>>,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,

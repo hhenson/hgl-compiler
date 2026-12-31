@@ -7,12 +7,12 @@
 use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Element, Value, ValueKind};
+use hgl_lower::code::{Call, Element, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
-use super::Writer;
 use super::values::Repr;
-use crate::collections::Keyed;
+use super::{Writer, indent};
+use crate::collections::{Keyed, PATH};
 use crate::composites;
 use crate::program::place;
 
@@ -121,6 +121,48 @@ impl Writer<'_> {
         );
         format!(
             "{{ {both}let temp4 = if temp4 < 0 {{ temp4 + {length} as i64 }} else {{ temp4 }}; {found} }}"
+        )
+    }
+
+    /// EXPR-3, GEN-20a. An assignment to an element of a list or to an entry of a
+    /// dictionary, each in a local. The index or the key is evaluated, then the
+    /// value, and then the place is looked up. An entry that is not there is added.
+    pub(super) fn set_part(
+        &mut self,
+        (local, path): (LocalId, &[Step]),
+        value: &Value,
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let ty = &self.bindings[local].ty;
+        let (step, step_ty, value_ty) = match (path, Repr::of(ty)) {
+            ([Step::Position(index)], Some(Repr::Elements(element))) => (index, "i64", element),
+            ([Step::Key(key)], Some(Repr::Entries(key_ty, value_ty))) => (key, key_ty, value_ty),
+            _ => {
+                let what = format!("an assignment to this part of a local of the type `{ty}`");
+                return self.missing(at, what);
+            }
+        };
+        let step = self.fitted(step, Some(Repr::Scalar(step_ty)), depth + 1);
+        let value = self.fitted(value, Some(Repr::Scalar(value_ty)), depth + 1);
+        let name = self.locals[local].clone();
+        let write = if matches!(path, [Step::Key(_)]) {
+            format!("{PATH}::put(&mut {name}, temp3, temp4)")
+        } else {
+            let found = self.take(
+                format!("usize::try_from(temp3).ok().and_then(|temp5| {name}.get_mut(temp5))"),
+                "value.index_out_of_range",
+                at,
+            );
+            format!(
+                "let temp3 = if temp3 < 0 {{ temp3 + {name}.len() as i64 }} else {{ temp3 }}; \
+                 *{found} = temp4"
+            )
+        };
+        let tab = indent(depth);
+        format!(
+            "{tab}{{\n{tab}    let temp3: {step_ty} = {step};\n\
+             {tab}    let temp4: {value_ty} = {value};\n{tab}    {write};\n{tab}}}\n"
         )
     }
 

@@ -215,7 +215,11 @@ impl Writer<'_> {
                 Shape::Leaf(ty) => Some(ty),
                 _ => None,
             },
-            _ => None,
+            // TYPE-10. One that grows has no shape.
+            _ => match Repr::of(&value.ty) {
+                Some(Repr::Elements(ty)) => Some(ty),
+                _ => None,
+            },
         };
         let Some(ty) = element else {
             let what = format!("a value of the type `{}` outside a result", value.ty);

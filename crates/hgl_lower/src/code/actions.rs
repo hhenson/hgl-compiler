@@ -1,6 +1,6 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
+use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Step, Value};
 use hgl_analyser::LocalKind;
 use hgl_analyser::hir::{ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
@@ -102,6 +102,42 @@ impl Lower<'_> {
         pending.selected.set(selected);
         pending.updating.set(updating);
         action
+    }
+
+    /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`
+    /// for any other statement, and where a compound assignment would evaluate a
+    /// step twice with an effect (EXPR-18): its value reads the place again.
+    pub(super) fn part_action(&self, statement: &Stmt) -> Option<K> {
+        let Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let values = self.values();
+        let (local, path) = values.place(place)?;
+        let value = if operator.is_some() {
+            // EXPR-18. Only this call's first operand is read last.
+            let pending = self.calls.pending;
+            let (selected, updating) = (pending.selected.take(), pending.updating.replace(true));
+            let value = values.value(value);
+            pending.selected.set(selected);
+            pending.updating.set(updating);
+            value
+        } else {
+            values.apart(value)
+        };
+        let changes = |step: &Step| match step {
+            Step::Member(_) => false,
+            Step::Position(of) | Step::Key(of) => of.changes,
+        };
+        if operator.is_some() && (value.changes || path.iter().any(changes)) {
+            return None;
+        }
+        Some(K::SetPart { local, path, value })
     }
 
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {

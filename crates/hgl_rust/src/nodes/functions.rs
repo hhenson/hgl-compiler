@@ -1,5 +1,5 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
-use super::{Writer, values::Repr};
+use super::{Nested, Writer, values::Repr};
 use crate::{
     graphs::Piece,
     names::{self, ProgramNames},
@@ -7,7 +7,7 @@ use crate::{
 };
 use hgl_lower::{
     Lowered,
-    code::{Function, Value},
+    code::{Block, Function, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -28,6 +28,8 @@ impl<'a> Writer<'a> {
             result: None,
             node: None,
             arrives: false,
+            testing: false,
+            nested: None,
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }
@@ -109,6 +111,23 @@ pub(crate) fn expression(
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+/// TST-3. The ordinary statements `block` of a test of `module`, whose locals are
+/// `locals`. `nested` writes each statement of the test itself inside them.
+pub(crate) fn statements<'a>(
+    lowered: &'a Lowered<'a>,
+    names: &'a ProgramNames,
+    (module, locals): (usize, &'a [Local]),
+    block: &Block,
+    depth: usize,
+    nested: &'a mut Nested<'a>,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.testing = true;
+    writer.nested = Some(nested);
+    writer.piece.text = writer.block(block, depth);
     writer.finish()
 }
 

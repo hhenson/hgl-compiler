@@ -86,7 +86,7 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let numbered = [TEMPORARY, "default_arg_"].iter().any(|prefix| {
+    let numbered = [TEMPORARY, INPUT, "default_arg_"].iter().any(|prefix| {
         name.strip_prefix(*prefix).is_some_and(|suffix| {
             !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
         })
@@ -97,15 +97,17 @@ fn kept(name: &str) -> bool {
 /// What the name of a temporary begins with. Its number follows.
 const TEMPORARY: &str = "temp";
 
+/// What the name of an argument of an `eval` begins with. Its number follows.
+const INPUT: &str = "input";
+
 /// The name of the connection that step `number` of a statement makes.
 pub(crate) fn temporary(number: u32) -> String {
     format!("{TEMPORARY}{number}")
 }
 
 /// The name of the connection of the trace that is argument `number` of an `eval`.
-/// No name of HGL stands beside it: such a test has no local.
 pub(crate) fn input(number: usize) -> String {
-    format!("input{number}")
+    format!("{INPUT}{number}")
 }
 
 /// The name of each local of a body, by its place there. Two locals with one

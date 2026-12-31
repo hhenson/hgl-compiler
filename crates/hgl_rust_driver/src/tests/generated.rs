@@ -560,6 +560,55 @@ fn scalar_value_functions_and_assertions() {
     assert_eq!(record, expected);
 }
 
+/// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,
+/// among its runs and assertions. The test `statements_of_a_test_on_the_sdk` of
+/// `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn statements_of_a_test_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../tests/goldens/statements.hgl"),
+        include_str!("../../tests/goldens/statements.txt"),
+    );
+}
+
+/// TST-3, ERR-17: a failure in an ordinary statement ends its test, and is reported
+/// at that statement. So is a false assertion inside one.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failed_statement_is_reported_at_its_place() {
+    let source = r#"module m
+const fn divided(x: i64) -> i64 => 12 // x
+test fails {
+    let zero = 0
+    let value = divided(zero)
+}
+test unmatched {
+    let n = 3
+    switch n { case 1: divided(1) }
+}
+test false_inside {
+    let n = 3
+    if n > 2 { assert n == 4 }
+}
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let expected = [
+        ("m.hgl:5:9: ", "m.hgl:2: numeric.division_by_zero"),
+        ("m.hgl:9:5: ", "m.hgl:9: switch.unmatched"),
+        ("m.hgl:13:5: ", "the assertion is false"),
+    ];
+    assert_eq!(outcomes.len(), expected.len());
+    for (outcome, (place, what)) in outcomes.iter().zip(expected) {
+        assert!(matches!(outcome, CaseOutcome::Failed(_)), "{outcome:?}");
+        let said = said(outcome);
+        assert!(said.contains(place) && said.contains(what), "{said}");
+    }
+}
+
 /// UNIT-7, UNIT-8, FN-6, FN-11, OPS-3, OPS-5, NUM-12, ERR-17.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

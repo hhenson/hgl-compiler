@@ -9,7 +9,8 @@
 //!
 //! A [`TestPlan`] lists the statements of one test in order (TST-3),
 //! naming the runs it makes, keeps and compares by place (TST-4, TST-16).
-//! Ordinary assertions use the same value code as node guards (TST-4).
+//! Ordinary assertions use the same value code as node guards (TST-4), and
+//! ordinary statements the code of a value function ([`TestStatement::Code`]).
 //! A [`RunPlan`] says, with no target's words, what a run evaluates
 //! before its entry is wired and in what order (EXPR-2, EXPR-13): its
 //! bounds (RUN-6, CRUN-2), then each trace a core `replay` gives an
@@ -23,7 +24,7 @@
 //! lowering's, of its `RUNS` list. Whether a target can write a type is
 //! the target's.
 
-use std::collections::{BTreeMap, HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map::Entry};
 
 use hgl_analyser::hir::{
     Body, Cell, ConfigEntry, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes,
@@ -31,12 +32,14 @@ use hgl_analyser::hir::{
 use hgl_analyser::monomorphise::Wiring;
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
-    Type,
+    Signature, Type,
 };
 use hgl_diagnostics::Location;
 
 use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
-use crate::code::{Pending, Value, Values};
+use crate::code::{
+    Block, Calls, Lower, Pending, Reads, Returns, Statement as Action, StatementKind, Value, Values,
+};
 use crate::copies::Copies;
 use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::operations::Operations;
@@ -306,7 +309,8 @@ impl TestPlan {
         self.discarded(value);
     }
 
-    fn insert(&mut self, statement: &Stmt, values: &Values) {
+    /// `code` lowers a statement of the test's own block or of a `raises` one.
+    fn insert(&mut self, statement: &Stmt, values: &Values, code: Option<&Lower>) {
         if let Stmt::Declare {
             local,
             value: Some(value),
@@ -317,20 +321,32 @@ impl TestPlan {
             self.optional_sources.insert(*local, source.clone());
         }
         let at = statement_at(statement, values.locals);
-        let action = TestStatement::of(statement, values);
+        let mut action = TestStatement::of(statement, values);
+        if let (TestStatement::Other(Other::Value(_)), Some(lower)) = (&action, code) {
+            let block = lower.block(std::slice::from_ref(statement));
+            // One that has no lowered form keeps its name.
+            let missing = |action: &Action| {
+                matches!(action.kind, StatementKind::Typed(_)) && action.plan.is_none()
+            };
+            if !block.statements.iter().any(missing) {
+                action = TestStatement::Code(block);
+            }
+        }
         match self.by_place.entry(at) {
             Entry::Vacant(entry) => {
                 entry.insert(action);
             }
             // CTRL-12: declarations and assertions can name different
-            // locals in each copy. The enclosing pass blocks share a
-            // place too, but all are ordinary value code.
+            // locals in each copy, and so can lowered code. The enclosing
+            // pass blocks share a place too.
             Entry::Occupied(entry)
-                if matches!(
-                    statement,
-                    Stmt::Declare { .. } | Stmt::Assert { .. } | Stmt::AssertRaises { .. }
-                ) && !(matches!(entry.get(), TestStatement::Other(_))
-                    && matches!(action, TestStatement::Other(_))) =>
+                if (matches!(action, TestStatement::Code(_))
+                    || matches!(
+                        statement,
+                        Stmt::Declare { .. } | Stmt::Assert { .. } | Stmt::AssertRaises { .. }
+                    ))
+                    && !(matches!(entry.get(), TestStatement::Other(_))
+                        && matches!(action, TestStatement::Other(_))) =>
             {
                 self.passes
                     .entry(at)
@@ -392,6 +408,11 @@ pub enum TestStatement {
         /// The block's statements in order, as in [`TestPlan::statements`].
         body: Vec<Location>,
     },
+    /// TST-3: an ordinary statement of the test's own block or of a `raises` one,
+    /// in the form of a value function's. A statement inside it that is an action
+    /// of the test stays [typed](StatementKind::Typed): [`TestPlan::step_for`]
+    /// gives that action.
+    Code(Block),
     /// What the run plan leaves to another part of lowering.
     Other(Other),
 }
@@ -401,7 +422,8 @@ pub enum TestStatement {
 pub enum Other {
     /// SVC-11: a binding supplies services to each run.
     Bind,
-    /// TST-3: any other value code, named for diagnostics.
+    /// TST-3: any other value code, named for diagnostics: a statement inside
+    /// another, and one with no lowered form.
     Value(&'static str),
 }
 
@@ -529,6 +551,40 @@ fn value_form(statement: &Stmt, locals: &[Local]) -> &'static str {
     }
 }
 
+/// The reads of a test's assertions. Its locals are ordinary values. The
+/// statements inside a condition stay typed, with their lowered form beside
+/// them for a target that reads no typed tree.
+struct Asserted<'a>(&'a Lower<'a>);
+
+impl Reads for Asserted<'_> {
+    fn value_block(&self, statements: &[Stmt], _: &[Local]) -> Block {
+        let lowered = statements.iter().map(|statement| {
+            let source = std::slice::from_ref(statement);
+            let made = self.0.block(source).statements.into_iter();
+            made.map(|action| Action {
+                at: action.at,
+                kind: StatementKind::Typed(Box::new(statement.clone())),
+                plan: action.plan.or(Some(Box::new(action.kind))),
+            })
+        });
+        Block {
+            statements: lowered.flatten().collect(),
+        }
+    }
+
+    fn plans_parts(&self) -> bool {
+        true
+    }
+
+    fn input(&self, _: LocalId) -> bool {
+        false
+    }
+
+    fn checked(&self, _: LocalId) -> bool {
+        false
+    }
+}
+
 /// The tests of a program and each application's run statement.
 #[derive(Default)]
 pub struct Runs {
@@ -551,6 +607,13 @@ impl Runs {
         passes: usize,
     ) -> Runs {
         let mut runs = Runs::default();
+        // A test has no parameter and gives nothing.
+        let signature = Signature {
+            generics: Vec::new(),
+            parameters: Vec::new(),
+            result: None,
+            reference: false,
+        };
         for (module, unit) in program.modules.iter().enumerate() {
             for (test, body) in unit.test_bodies.iter().enumerate() {
                 let Some(body) = body else { continue };
@@ -571,8 +634,23 @@ impl Runs {
                 };
                 let copies = Copies::of(program, body);
                 let pending = Pending::default();
-                let values =
-                    Values::settled(program, body, instances, operations, &copies, &pending);
+                let optimisations = crate::optimise::Optimisations::of(body);
+                let lower = Lower {
+                    program,
+                    signature: &signature,
+                    body,
+                    returns: Returns::Tests,
+                    copies: &copies,
+                    optimisations: Some(&optimisations),
+                    selected_empty: false,
+                    reads: &[],
+                    calls: Calls::of(instances, operations, &copies, &pending),
+                };
+                let asserted = Asserted(&lower);
+                let values = Values {
+                    reads: &asserted,
+                    ..Values::settled(program, body, instances, operations, &copies, &pending)
+                };
                 let mut plan = TestPlan {
                     locals: crate::code::locals(body),
                     ..TestPlan::default()
@@ -594,8 +672,18 @@ impl Runs {
                 // and a copy of it in the call it makes (EXPR-3): an eval
                 // read there is one eval, planned once.
                 let mut first = HashMap::new();
+                // The statements that a target meets as actions of the test.
+                // The walk reaches a `raises` before its body.
+                let mut own: HashSet<*const Stmt> =
+                    body.statements.iter().map(std::ptr::from_ref).collect();
                 walk_statement_nodes(&body.statements, &mut |node| match node {
-                    Node::Statement(statement) => plan.insert(statement, &values),
+                    Node::Statement(statement) => {
+                        if let Stmt::AssertRaises { body, .. } = statement {
+                            own.extend(body.iter().map(std::ptr::from_ref));
+                        }
+                        let code = own.contains(&std::ptr::from_ref(statement));
+                        plan.insert(statement, &values, code.then_some(&lower));
+                    }
                     Node::Expression(value) if matches!(value.kind, ExprKind::Eval { .. }) => {
                         let at = value.at;
                         let original = match first.entry(at) {

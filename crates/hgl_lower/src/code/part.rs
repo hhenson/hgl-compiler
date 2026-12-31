@@ -11,7 +11,7 @@
 
 use super::{Value, Values};
 use crate::endpoints::{self, Root, key_before_parent, read_path};
-use crate::types::{fields_of, fixed_list_size};
+use crate::types::fields_of;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
 
@@ -99,7 +99,25 @@ impl Values<'_> {
         Some(Part { root, path, asks })
     }
 
-    /// What `whole` is made of, where it is a struct, a tuple or a fixed list
+    /// The local that `place`, the target of an assignment, is a part of, and the
+    /// way to that part (EXPR-3). `None` where a step goes through a nullable.
+    pub(super) fn place(&self, place: &Expr) -> Option<(LocalId, Vec<Step>)> {
+        let path = read_path(place)?;
+        let Root::Local(root) = path.root else {
+            return None;
+        };
+        let steps = path.steps.into_iter().map(|step| {
+            Some(match step.read()? {
+                endpoints::Read::Field(member) => Step::Member(member),
+                endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
+                endpoints::Read::Position(index) => Step::Position(Box::new(self.apart(index))),
+                endpoints::Read::Key(key) => Step::Key(Box::new(self.apart(key))),
+            })
+        });
+        Some((root, steps.collect::<Option<_>>()?))
+    }
+
+    /// What `whole` is made of, where it is a struct, a tuple or a list
     /// with every part written. `None` where a field takes its default, whose
     /// value has a scope of its own (TYPE-5).
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
@@ -118,11 +136,7 @@ impl Values<'_> {
             {
                 self.entries(entries)
             }
-            (ExprKind::Sequence(entries), Type::List { size, .. })
-                if fixed_list_size(size.as_ref()).is_some() =>
-            {
-                self.entries(entries)
-            }
+            (ExprKind::Sequence(entries), Type::List { .. }) => self.entries(entries),
             _ => return None,
         };
         Some(Make { parts })

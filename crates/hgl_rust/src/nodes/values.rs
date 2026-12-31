@@ -13,7 +13,7 @@ use hgl_lower::code::{
 };
 use hgl_lower::nodes::Role;
 
-use crate::collections::Keyed;
+use crate::collections::{Keyed, PATH};
 use crate::natives::{self, Native};
 use crate::program::place;
 
@@ -149,6 +149,11 @@ impl Writer<'_> {
                     let init = match value {
                         Some(v) => format!(" = {}", self.fitted(v, Some(repr), depth)),
                         None if matches!(repr, Repr::Optional(_)) => " = None".to_owned(),
+                        // The analyser finds a read before the first assignment. Rust
+                        // refuses that assignment in the closure of a `raises`.
+                        None if self.testing && !matches!(repr, Repr::Delta(_)) => {
+                            " = ::std::default::Default::default()".to_owned()
+                        }
                         None => String::new(),
                     };
                     let _ = writeln!(
@@ -166,6 +171,10 @@ impl Writer<'_> {
                     let repr = Repr::of(&self.bindings[*local].ty);
                     let from = self.fitted(value, repr, depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                }
+                StatementKind::SetPart { local, path, value } => {
+                    let set = self.set_part((*local, path), value, statement.at, depth);
+                    text.push_str(&set);
                 }
                 StatementKind::Do { value, .. } => {
                     let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
@@ -283,14 +292,18 @@ impl Writer<'_> {
                         Otherwise::Covered => "unreachable!()".into(),
                         Otherwise::Unmatched => {
                             let at = place(self.lowered, self.module, statement.at);
+                            let into = if self.testing { ".into()" } else { "" };
                             format!(
-                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}));"
+                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}){into});"
                             )
                         }
                     };
                     let _ = writeln!(text, "{tab}    _ => {{ {other} }}\n{tab}}}");
                 }
-                StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
+                StatementKind::Typed(source) => match self.nested.as_mut() {
+                    Some(nested) => text.push_str(&(**nested)(source, depth)),
+                    None => self.decline(statement.at, "a `Typed` statement"),
+                },
             }
         }
         text
@@ -512,6 +525,7 @@ impl Writer<'_> {
         if let Source::Default(scope) = &argument.source {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            nested.testing = self.testing;
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
@@ -567,6 +581,9 @@ impl Writer<'_> {
             .map(|index| format!("temp{}", index + 3))
             .collect::<Vec<_>>()
             .join(", ");
+        if self.gets(id) && call.order.len() == 3 {
+            return format!("{{ {before}{PATH}::get({args}) }}");
+        }
         let path = self.names.path(self.module, id, instance);
         self.piece
             .reach

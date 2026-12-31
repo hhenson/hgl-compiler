@@ -285,6 +285,16 @@ fn rolling_windows_on_the_sdk() {
     }
 }
 
+/// TST-3, EXPR-3, CTRL-6, CTRL-12. Same record as the generated Rust runner's
+/// `statements_of_a_test_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn statements_of_a_test_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("statements", "", 0);
+    }
+}
+
 /// TIME-7, TIME-10, END-5, TYPE-16. Same record as the generated Rust runner's
 /// `keyed_parts_have_one_record_on_both_targets`.
 #[test]

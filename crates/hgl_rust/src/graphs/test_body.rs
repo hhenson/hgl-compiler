@@ -4,15 +4,17 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr};
+use hgl_analyser::hir::{Cell, Expr, Local, Node, Stmt};
 use hgl_diagnostics::Location;
+use hgl_lower::code::Block;
 use hgl_lower::runs::{
     Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
 };
 use hgl_lower::simple;
+use hgl_lower::statement::statement_at;
 
 use super::structs::struct_of;
-use super::{Piece, Writer, indent};
+use super::{Piece, STR, Writer, indent, scalar_type};
 use crate::collections::Keyed;
 use crate::composites::Shape;
 use crate::names;
@@ -32,6 +34,17 @@ pub(super) enum TraceUse {
     Expected,
 }
 
+/// The test that is written.
+#[derive(Clone, Copy)]
+struct Test<'a> {
+    /// Its place in the module.
+    index: usize,
+    plan: &'a TestPlan,
+    /// The analyser's, by which the plan finds a statement of an unrolled loop
+    /// (CTRL-12).
+    locals: &'a [Local],
+}
+
 impl Writer<'_> {
     /// TST-3: each statement ends the test early on failure.
     pub(crate) fn test(mut self, index: usize, plan: &TestPlan, function: &str) -> Piece {
@@ -39,8 +52,26 @@ impl Writer<'_> {
             self.piece.text,
             "    pub fn {function}(test: &mut Running<'_>) -> TestResult {{"
         );
-        for (number, &at) in (1..).zip(&plan.statements) {
-            self.action(index, plan, at, number, 2);
+        let program = self.lowered.program;
+        let body = program.modules[self.module].test_bodies[index]
+            .as_ref()
+            .expect("a planned test has a body");
+        self.locals = names::locals(plan.locals.iter().map(|local| local.name.as_str()));
+        let texts = plan.locals.iter();
+        self.text_locals = texts.map(|l| scalar_type(&l.ty) == Some(STR)).collect();
+        // A test holds no connection.
+        self.structs = vec![false; plan.locals.len()];
+        let binds = plan.statements.len() - body.statements.len();
+        for &at in &plan.statements[..binds] {
+            self.decline(at, "a `bind` statement in a test");
+        }
+        let test = Test {
+            index,
+            plan,
+            locals: &body.locals,
+        };
+        for (number, (_, source)) in (binds + 1..).zip(plan.body(body)) {
+            self.action(test, source, number, 2);
         }
         if !self.nodes.is_empty() {
             let start = self.piece.text.find('\n').unwrap() + 1;
@@ -49,25 +80,27 @@ impl Writer<'_> {
                 .insert_str(start, &format!("        use super::*;\n{}", self.nodes));
         }
         self.piece.text.push_str("        Ok(())\n    }\n");
+        if self.piece.text.contains("test.reach(") {
+            let lints = "    #[allow(unused_parens, unused_braces)]\n";
+            self.piece.text.insert_str(0, lints);
+        }
         self.piece
     }
 
-    fn action(
-        &mut self,
-        test: usize,
-        plan: &TestPlan,
-        at: Location,
-        statement: usize,
-        depth: usize,
-    ) {
+    /// Write `source`, a statement of the test or one inside it, as part of the
+    /// test's statement numbered `statement`.
+    fn action(&mut self, test: Test<'_>, source: &Stmt, statement: usize, depth: usize) {
         // After an unsupported binding its locals have no Rust names.
         if self.piece.reach.broken.is_some() {
             return;
         }
-        let Some(action) = plan.statement(at) else {
+        let plan = test.plan;
+        let Some(step) = plan.step_for(source, test.locals) else {
+            let at = statement_at(source, test.locals);
             return self.decline(at, "a test statement without a lowered form");
         };
-        let (run, expected) = match action {
+        let at = step.at;
+        let (run, expected) = match step.action {
             TestStatement::Bare => (at, None),
             TestStatement::Compare {
                 left,
@@ -84,14 +117,14 @@ impl Writer<'_> {
                     return self.decline(at, "a trace comparison without one eval and one literal");
                 }
             },
-            TestStatement::Raises { code, body } => {
+            TestStatement::Raises { code, .. } => {
                 let pad = indent(depth);
                 let _ = writeln!(
                     self.piece.text,
                     "{pad}test.raises({statement}, {code:?}, |test| {{"
                 );
-                for &inner in body {
-                    self.action(test, plan, inner, statement, depth + 1);
+                for (_, inner) in step.raised() {
+                    self.action(test, inner, statement, depth + 1);
                 }
                 let _ = writeln!(self.piece.text, "{pad}    Ok(())\n{pad}}})?;");
                 return;
@@ -113,6 +146,13 @@ impl Writer<'_> {
                 );
                 return;
             }
+            TestStatement::Code(block) => {
+                let pad = indent(depth);
+                let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+                let code = self.code(test, block, statement, depth);
+                self.piece.text.push_str(&code);
+                return;
+            }
             TestStatement::Other(reason) => {
                 return self.decline(
                     at,
@@ -123,11 +163,35 @@ impl Writer<'_> {
                 );
             }
         };
-        match plan.eval(run) {
-            Some(Ok(plan)) => self.eval(test, plan, statement, expected, depth),
+        match plan.eval_in(run, Node::Statement(source)) {
+            Some(Ok(plan)) => self.eval(test.index, plan, statement, expected, depth),
             Some(Err(error)) => self.refuse(error),
             None => self.decline(run, "an `eval` without a run plan"),
         }
+    }
+
+    /// TST-3. Ordinary statements, by the writer of value functions. It gives back
+    /// each statement in them that is the test's own, such as an `eval` in a loop.
+    fn code(&mut self, test: Test<'_>, block: &Block, statement: usize, depth: usize) -> String {
+        let (lowered, names, module) = (self.lowered, self.names, self.module);
+        let mut nested = |source: &Stmt, depth: usize| -> String {
+            let around = std::mem::take(&mut self.piece.text);
+            self.action(test, source, statement, depth);
+            std::mem::replace(&mut self.piece.text, around)
+        };
+        let locals = (module, test.plan.locals.as_slice());
+        let made = crate::nodes::statements(lowered, names, locals, block, depth, &mut nested);
+        // The first refusal in the text is the one reported.
+        let start = |piece: &Piece| {
+            let broken = piece.reach.broken.as_ref()?;
+            Some(broken.primary.span.start)
+        };
+        if let (Some(inner), Some(outer)) = (start(&self.piece), start(&made))
+            && outer < inner
+        {
+            self.piece.reach.broken = None;
+        }
+        self.piece.expression(made)
     }
 
     /// TST-8, CEVAL-1: wire a fresh run and optionally check its output.
@@ -316,7 +380,8 @@ impl Writer<'_> {
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
             }
-            let value = match simple::literal(published) {
+            let plain = simple::literal(published).or_else(|| simple::local(published));
+            let value = match plain {
                 None if let Some(index) =
                     simple::comparison_member(self.lowered.program, published) =>
                 {
@@ -385,9 +450,9 @@ impl Writer<'_> {
         written.join(", ")
     }
 
-    /// A member, a key or a value in a cell, fitted to its type (EXPR-5).
+    /// A member, a key or a value in a cell, fitted to its type (EXPR-5), or a local.
     fn held_literal(&mut self, held: &Expr) -> String {
-        if let Some(value) = simple::fitted_literal(held) {
+        if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
             return self.value(Some(value), held.at);
         }
         let text = simple::scalar_literal(held).and_then(super::scalar_literal);
