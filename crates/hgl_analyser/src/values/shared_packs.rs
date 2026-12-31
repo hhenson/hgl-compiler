@@ -1222,6 +1222,11 @@ impl Typer<'_> {
                     .assigned
                     .iter()
                     .position(|entry| entry.slot == Some(slot))?;
+                // ERR-9: read_dependent_call omits failed reflections.
+                // Pair the remaining packs with their own callbacks.
+                if matches!(shared.values[position].as_ref()?.ty, Type::Unknown) {
+                    return None;
+                }
                 Some((slot, position))
             })
             .collect();

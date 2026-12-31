@@ -148,7 +148,7 @@ pub(crate) fn select_in_instance(
             .collect();
         let selected =
             typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
-        let (chosen, given) = match selected {
+        let (mut chosen, given) = match selected {
             AtInstance::Selected(chosen, given, _) => (chosen, given),
             AtInstance::Rejected(report) => {
                 typer.results.diagnostics.emit(report);
@@ -156,6 +156,13 @@ pub(crate) fn select_in_instance(
             }
             AtInstance::Untold => return,
         };
+        // GEN-7, GEN-17: keep the public reflection as for immediate
+        // selection. The placement walk below fills its forwarded inputs.
+        if !call.operator_type_packs.is_empty() {
+            chosen
+                .public_type_packs
+                .clone_from(&call.operator_type_packs);
+        }
         let operator_generics = call
             .operator_generics
             .iter()
@@ -956,7 +963,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
-        result_sets: &[Vec<Type>],
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -1023,7 +1030,7 @@ impl<'a> Typer<'a> {
                     operator,
                     given,
                     (wanted, requested, operator_generics),
-                    result_sets,
+                    (result_sets, operator_type_packs),
                     (form, at, name),
                     (untold, None),
                 );
@@ -1043,6 +1050,7 @@ impl<'a> Typer<'a> {
                 name,
                 operator,
                 operator_generics: operator_generics.to_vec(),
+                operator_type_packs: operator_type_packs.to_vec(),
                 said: wanted.said.map(<[_]>::to_vec),
                 form,
                 arguments: given.to_vec(),
@@ -1062,7 +1070,7 @@ impl<'a> Typer<'a> {
             operator,
             given,
             (wanted, requested, operator_generics),
-            result_sets,
+            (result_sets, operator_type_packs),
             (form, at, name),
             (untold, provisional),
         )
@@ -1095,7 +1103,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
-        result_sets: &[Vec<Type>],
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -1168,6 +1176,7 @@ impl<'a> Typer<'a> {
             name,
             operator,
             operator_generics: operator_generics.to_vec(),
+            operator_type_packs: operator_type_packs.to_vec(),
             said: wanted.said.map(<[_]>::to_vec),
             form,
             arguments: given.to_vec(),
