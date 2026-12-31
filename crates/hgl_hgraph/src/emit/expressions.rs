@@ -186,6 +186,26 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, at) else {
                     return "0".to_string();
                 };
+                // TYPE-8, TYPE-14: widen only a present payload to any.
+                if hgl_lower::types::is_nullable_any(&value.ty)
+                    && let Type::Nullable(payload) = &of.ty
+                    && payload.contains_window_delta()
+                {
+                    if !self.check_boxed_equality(payload, of.at) {
+                        return "0".to_string();
+                    }
+                    if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
+                        return format!("{ty}{{}}");
+                    }
+                    let Some(identity) = payload.identity() else {
+                        return self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE);
+                    };
+                    let operand = self.code_value(scope, of);
+                    return format!(
+                        "::hglrt::any::box_present<{}>({operand})",
+                        names::string(&identity)
+                    );
+                }
                 format!("{ty}{{{}}}", self.code_value(scope, of))
             }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
@@ -195,7 +215,9 @@ impl Emitter<'_> {
                 // TYPE-8. Template deduction needs a type for a bare null.
                 let mut operand = self.code_value(scope, of);
                 if !hgl_lower::types::is_nullable(&of.ty) {
-                    return format!("::{}::any{{{operand}}}", runtime::NAMESPACE);
+                    return self
+                        .window_box(&of.ty, &operand, of.at)
+                        .unwrap_or_else(|| format!("::{}::any{{{operand}}}", runtime::NAMESPACE));
                 }
                 if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
                     let Some(ty) = self.written_type(&of.ty, of.at) else {
@@ -203,7 +225,9 @@ impl Emitter<'_> {
                     };
                     operand = format!("{ty}{{{operand}}}");
                 }
-                format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
+                self.window_box(&of.ty, &operand, of.at).unwrap_or_else(|| {
+                    format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
+                })
             }
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
@@ -1069,6 +1093,21 @@ impl Emitter<'_> {
         ))
     }
 
+    /// TYPE-8, TYPE-11, TYPE-16b: the C++ sample list cannot distinguish
+    /// window bounds. Use the same normalized identity as a Type value.
+    fn window_box(&mut self, ty: &Type, operand: &str, at: Location) -> Option<String> {
+        if !ty.contains_window_delta() {
+            return None;
+        }
+        let Some(identity) = ty.identity() else {
+            return Some(self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE));
+        };
+        Some(format!(
+            "::hglrt::any::box_typed<{}>({operand})",
+            names::string(&identity)
+        ))
+    }
+
     /// Guard against ill-typed input when emission continues after an
     /// analyser error (TYPE-8, TYPE-14).
     pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
@@ -1145,15 +1184,16 @@ impl Emitter<'_> {
             || (self.may_fail_here(left) && self.may_fail_here(right));
         let left_text = self.expression(scope, left);
         let right_text = self.expression(scope, right);
-        let boxed = |ty: &Type, text: String| {
-            if is_any(ty) {
+        let mut boxed = |value: &Expr, text: String| {
+            if is_any(&value.ty) {
                 text
             } else {
-                format!("::{}::any({text})", runtime::NAMESPACE)
+                self.window_box(&value.ty, &text, value.at)
+                    .unwrap_or_else(|| format!("::{}::any({text})", runtime::NAMESPACE))
             }
         };
-        let left_boxed = boxed(&left.ty, left_text);
-        let right_boxed = boxed(&right.ty, right_text);
+        let left_boxed = boxed(left, left_text);
+        let right_boxed = boxed(right, right_text);
         if !ordered {
             return Some(format!("({left_boxed} {symbol} {right_boxed})"));
         }
