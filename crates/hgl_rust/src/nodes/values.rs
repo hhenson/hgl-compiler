@@ -144,6 +144,22 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
+                    // EXPR-18. Keep mutable text in one allocation across appends.
+                    if ty == crate::graphs::STR {
+                        self.buffers.insert(*local);
+                        let init = value.as_ref().map_or_else(String::new, |value| {
+                            format!(
+                                " = ({}).to_string()",
+                                self.fitted(value, repr.as_ref(), depth)
+                            )
+                        });
+                        let _ = writeln!(
+                            text,
+                            "{tab}let mut {}: ::std::string::String{init};",
+                            self.locals[*local]
+                        );
+                        continue;
+                    }
                     let init = match value {
                         Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
                         None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
@@ -158,7 +174,10 @@ impl Writer<'_> {
                 } => {
                     let form = self.local_form(&self.bindings[*local].ty);
                     let repr = form.and_then(|(repr, _)| repr);
-                    let from = self.fitted(value, repr.as_ref(), depth);
+                    let mut from = self.fitted(value, repr.as_ref(), depth);
+                    if self.buffers.contains(local) {
+                        from = format!("({from}).to_string()");
+                    }
                     let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
                 }
                 StatementKind::Do { value, .. } => {
@@ -178,6 +197,10 @@ impl Writer<'_> {
                             writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
                     }
                     let name = self.name(*local);
+                    if self.buffers.contains(local) {
+                        let _ = writeln!(text, "{tab}{name}.push_str(&temp0); }}");
+                        continue;
+                    }
                     let _ = writeln!(
                         text,
                         "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
@@ -355,7 +378,7 @@ impl Writer<'_> {
             K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
-                    None => self.constant((*module, *declaration), at),
+                    None => self.constant((*module, *declaration), at, false),
                     Some(literal) => {
                         let written = self.literal(literal, repr, at);
                         if matches!(repr, Some(Repr::Optional(_)))
@@ -510,14 +533,20 @@ impl Writer<'_> {
 
     /// UNIT-13. The value of the computed constant `id`, which its function works out
     /// where it is first read and keeps.
-    fn constant(&mut self, id: (usize, usize), at: Location) -> String {
+    pub(super) fn constant(&mut self, id: (usize, usize), at: Location, borrow: bool) -> String {
         let constants = &self.lowered.constants;
         let written = constants.get(id, None).and_then(|of| of.result.as_ref());
         if written.is_none_or(|ty| self.repr(ty).is_none()) {
             return self.missing(at, "a computed named constant");
         }
-        self.piece.reach.uses.insert((id.0, id.1, None));
-        format!("{}()?", self.names.path(self.module, id, None))
+        self.piece
+            .uses((id.0, id.1, None), at, self.lowered.program.core());
+        let path = self.names.path(self.module, id, None);
+        if !borrow && matches!(written, Some(Type::List { .. })) {
+            format!("{path}()?.clone()")
+        } else {
+            format!("{path}()?")
+        }
     }
 
     /// NATIVE-7, ERR-17.3. Choose the same operation body as a lifted call
@@ -677,10 +706,11 @@ impl Writer<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let path = self.names.path(self.module, id, instance);
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            call.site,
+            self.lowered.program.core(),
+        );
         format!("{{ {before}{path}({args})? }}")
     }
 
@@ -833,6 +863,9 @@ impl Writer<'_> {
             }
             Role::Setting | Role::Plain | Role::Cell => {
                 let name = self.name(local);
+                if self.buffers.contains(&local) {
+                    return format!("::hgl_engine::types::Str::from({name}.as_str())");
+                }
                 match self.repr(&self.bindings[local].ty) {
                     Some(repr) if repr.copied() => name,
                     // `None` where a node has the engine's form of it.

@@ -305,3 +305,49 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
     assert_eq!(blocked, [None, Some(BACK.to_owned())]);
     assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
 }
+
+/// EXPR-9, ERR-6. Repeated reads of a value parameter share a lookup index.
+#[test]
+fn a_dictionary_loop_reuses_positions() {
+    let (text, said) = module(
+        "module m
+const fn total(d: dict<i64, i64>) -> i64 {
+    var sum = 0
+    for k, v in d { sum += d[k] }
+    return sum
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "OnceCell",
+            ".get_or_init(",
+            ".get(&temp4)",
+            "value.missing_key",
+        ],
+    );
+    assert!(!text.contains(".iter().find("));
+}
+
+/// UNIT-13, EXPR-7. Indexing borrows the list, while a whole return owns it.
+#[test]
+fn a_computed_list_is_borrowed_for_indexing() {
+    let (text, said) = module(
+        "module m
+const LIMITS: list<i64> = [1 + 1, 3]
+const fn limit(i: i64) -> i64 => LIMITS[i]
+const fn all_limits() -> list<i64> => LIMITS
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "&'static ::std::vec::Vec<i64>",
+            " = crate::LIMITS()?;",
+            "crate::LIMITS()?.clone()",
+        ],
+    );
+}

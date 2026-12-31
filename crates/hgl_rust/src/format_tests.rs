@@ -124,3 +124,21 @@ fn other(span: duration) -> str => format(\"{} {}\", span, 1)
     }
     assert_eq!(keys[0], keys[4]);
 }
+
+/// EXPR-18. Append after the right operand is complete, without concatenating
+/// another copy of the growing prefix.
+#[test]
+fn a_text_loop_grows_one_buffer() {
+    let (text, said) = module(
+        r#"module m
+const fn listed(n: i64) -> str {
+    var text = ""
+    for i in 0..<n { text += "x" }
+    return text
+}
+"#,
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains("text.push_str(&temp0)"), "{text}");
+    assert!(!text.contains(".concat()"));
+}

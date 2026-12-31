@@ -144,6 +144,18 @@ impl<T: Value> Window<T> {
         self.ring.last().map(|(_, value)| value)
     }
 
+    /// EXPR-7, END-9. Read a position counted from the oldest arrival.
+    /// The newest is available directly, even for a multi-block history.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len() {
+            None
+        } else if index + 1 == self.len() {
+            self.last()
+        } else {
+            self.values().nth(index)
+        }
+    }
+
     /// TYPE-11. Borrow the held values in arrival order.
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.ring.held().map(|(_, value)| value)

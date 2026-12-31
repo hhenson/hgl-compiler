@@ -42,10 +42,11 @@ impl Writer<'_> {
             return String::new();
         };
         let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.lowered.program.core(),
+        );
         let path = self.names.path(self.module, id, instance);
         let key = format!(
             "{}:{}:{}",

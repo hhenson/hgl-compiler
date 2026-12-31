@@ -88,11 +88,13 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let numbered = [TEMPORARY, "default_arg_"].iter().any(|prefix| {
-        name.strip_prefix(*prefix).is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    });
+    let numbered = [TEMPORARY, "default_arg_", "positions_"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(*prefix).is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        });
     numbered || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
 }
 

@@ -7,7 +7,7 @@
 use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Element, Value, ValueKind};
+use hgl_lower::code::{Call, Constant, Element, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::Writer;
@@ -96,20 +96,13 @@ impl Writer<'_> {
         };
         let index = self.value(&of.index, depth);
         let index = format!("let temp4: i64 = {index}; ");
-        let (list, length, found) = if let Some(local) = self.window(&of.list) {
+        let list = if let Some(local) = self.window(&of.list) {
             let view = self.view(local);
-            (
-                format!("let mut temp3 = {}; ", self.held(local, of.list.at)),
-                format!("{view}.values().map_or(0, |temp5| temp5.count())"),
-                "temp3.nth(temp5)",
-            )
+            let at = place(self.lowered, self.module, of.list.at);
+            format!("let temp3 = {view}.checked_window({at})?; ")
         } else {
-            let list = self.list(&of.list, of.index.changes, depth);
-            (
-                format!("let temp3: &{} = &{list}; ", repr.text()),
-                "temp3.len()".to_owned(),
-                "temp3.get(temp5)",
-            )
+            let list = self.borrowed_list(&of.list, of.index.changes, depth);
+            format!("let temp3: &{} = {list}; ", repr.text())
         };
         let both = if of.index_first {
             index + &list
@@ -117,12 +110,12 @@ impl Writer<'_> {
             list + &index
         };
         let found = self.take(
-            format!("usize::try_from(temp4).ok().and_then(|temp5| {found}).cloned()"),
+            "usize::try_from(temp4).ok().and_then(|temp5| temp3.get(temp5)).cloned()".into(),
             "value.index_out_of_range",
             value.at,
         );
         format!(
-            "{{ {both}let temp4 = if temp4 < 0 {{ temp4 + {length} as i64 }} else {{ temp4 }}; {found} }}"
+            "{{ {both}let temp4 = if temp4 < 0 {{ temp4 + temp3.len() as i64 }} else {{ temp4 }}; {found} }}"
         )
     }
 
@@ -134,7 +127,8 @@ impl Writer<'_> {
         };
         let value = &argument.value;
         let count = if let Some(local) = self.window(value) {
-            format!("{}.count()", self.held(local, value.at))
+            let at = place(self.lowered, self.module, value.at);
+            format!("{}.checked_window({at})?.len()", self.view(local))
         } else if let Some(held) = self.keyed_view(value) {
             format!("{held}.size()")
         } else if matches!(
@@ -142,7 +136,11 @@ impl Writer<'_> {
             Some(Repr::Elements(_) | Repr::Entries(..))
         ) || self.entries(&value.ty).is_some()
         {
-            format!("{}.len()", self.list(value, false, depth))
+            if matches!(value.ty, Type::List { .. }) {
+                format!("({}).len()", self.borrowed_list(value, false, depth))
+            } else {
+                format!("{}.len()", self.list(value, false, depth))
+            }
         } else {
             return self.missing(
                 call.site,
@@ -150,6 +148,22 @@ impl Writer<'_> {
             );
         };
         format!("i64::try_from({count}).unwrap_or(i64::MAX)")
+    }
+
+    /// A borrow for a read-only operation. UNIT-13 constants already give a
+    /// shared reference. For other lists, borrow a snapshot where necessary.
+    fn borrowed_list(&mut self, value: &Value, changes: bool, depth: usize) -> String {
+        if let ValueKind::Literal(Constant::Named(module, declaration)) = value.kind
+            && matches!(value.ty, Type::List { .. })
+            && self
+                .lowered
+                .constants
+                .get((module, declaration), None)
+                .is_some()
+        {
+            return self.constant((module, declaration), value.at, true);
+        }
+        format!("&{}", self.list(value, changes, depth))
     }
 
     /// A list that is only looked at: a local by its name, unless what is

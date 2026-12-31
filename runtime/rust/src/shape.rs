@@ -138,10 +138,26 @@ impl StructWire {
         }
     }
 
-    /// The field `name`, a struct itself. Panics as [`field`](Self::field).
+    /// TIME-9, CTRL-14. A silent graph result has no fields. Make only the
+    /// requested wire, leaving the original struct absent for casts.
+    pub fn field_or_silent<T: Stored + Clone + Default>(
+        &self,
+        name: &str,
+        wiring: &mut Wiring,
+    ) -> Wire<T> {
+        if self.present() {
+            self.field(name)
+        } else {
+            wiring.replay(vec![])
+        }
+    }
+
+    /// TIME-9. A struct field of an absent parent is itself absent. A present
+    /// parent must have the declared field, as for [`field`](Self::field).
     #[must_use]
     pub fn struct_field(&self, name: &str) -> Self {
         match self.part(name) {
+            None if !self.present() => Self::default(),
             Some(StructPart::Struct(part)) => part.clone(),
             _ => panic!("the connection has no struct field `{name}`"),
         }

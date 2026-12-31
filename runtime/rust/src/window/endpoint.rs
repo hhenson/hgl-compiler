@@ -51,9 +51,15 @@ macro_rules! endpoint {
                 self.ready().map(Window::values)
             }
 
+            /// END-9, ERR-14. Check validity before borrowing the history
+            /// for its length or an indexed read (EXPR-7).
+            pub fn checked_window(self, at: Place) -> Result<&'c Window<T>, Fault> {
+                self.ready().ok_or_else(|| unset(at))
+            }
+
             /// END-9, ERR-14. The checked form of the held list.
             pub fn read(self, at: Place) -> Result<impl Iterator<Item = &'c T>, Fault> {
-                self.values().ok_or_else(|| unset(at))
+                self.checked_window(at).map(Window::values)
             }
 
             /// END-3, END-9. A sample includes this cycle's arrival in

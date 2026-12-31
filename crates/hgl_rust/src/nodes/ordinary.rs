@@ -79,12 +79,24 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
+        // EXPR-9. Index immutable parameters on demand. The entries stay in
+        // iteration order, and collecting positions retains the last value.
+        let lookup = if let ValueKind::Read(local) = of.of.kind
+            && self.dictionaries.contains(&local)
+            && !key.changes
+            && !matches!(*held, Repr::Scalar("f64"))
+        {
+            self.indexed.insert(local);
+            format!(
+                "positions_{local}.get_or_init(|| temp3.iter().enumerate()\
+                 .map(|(i, entry)| (&entry.0, i)).collect::<::std::collections::HashMap<_, _>>())\
+                 .get(&temp4).map(|&i| temp3[i].1.clone())"
+            )
+        } else {
+            "temp3.iter().find(|temp5| temp5.0 == temp4).map(|temp5| temp5.1.clone())".to_owned()
+        };
         let key = self.fitted(key, Some(&*held), depth);
-        let found = self.take(
-            "temp3.iter().find(|temp5| temp5.0 == temp4).map(|temp5| temp5.1.clone())".to_owned(),
-            "value.missing_key",
-            value.at,
-        );
+        let found = self.take(lookup, "value.missing_key", value.at);
         format!(
             "{{ let temp3 = &{from}; let temp4: {} = {key}; {found} }}",
             held.text()
@@ -265,10 +277,11 @@ impl Writer<'_> {
                 format!("the `{name}` of a part of the type `{}`", of.ty),
             );
         }
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.lowered.program.core(),
+        );
         let path = self.names.path(self.module, id, instance);
         let called = format!("{path}({left}.clone(), {right}.clone())?");
         if of.outcome {

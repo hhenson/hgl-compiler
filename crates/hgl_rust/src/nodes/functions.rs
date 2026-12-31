@@ -25,6 +25,9 @@ impl<'a> Writer<'a> {
             names,
             module,
             bindings,
+            buffers: Default::default(),
+            dictionaries: Default::default(),
+            indexed: Default::default(),
             result: None,
             node: None,
             arrives: false,
@@ -91,7 +94,31 @@ pub(crate) fn function(
         writer.bindings = &function.locals;
         writer.locals = names::locals(function.locals.iter().map(|l| l.name.as_str()));
     }
-    text.push_str(&writer.block(&function.body, 1));
+    writer.buffers.clear();
+    // FN-15. An index may borrow keys for the entire function only if
+    // the dictionary cannot be replaced or edited.
+    if let hgl_analyser::Detail::Callable(signature) = &lowered.program.modules[id.0].details[id.1]
+    {
+        let signature = instance.map_or(signature, |instance| &instance.signature);
+        for (local, (parameter, binding)) in signature
+            .parameters
+            .iter()
+            .zip(&function.locals)
+            .enumerate()
+        {
+            if !parameter.var && matches!(binding.ty, hgl_analyser::Type::Dict { .. }) {
+                writer.dictionaries.insert(local);
+            }
+        }
+    }
+    let body = writer.block(&function.body, 1);
+    for local in &writer.indexed {
+        let _ = writeln!(
+            text,
+            "    let positions_{local} = ::std::cell::OnceCell::new();"
+        );
+    }
+    text.push_str(&body);
     if function.result.is_none() {
         text.push_str("    Ok(())\n");
     }
@@ -119,12 +146,24 @@ pub(crate) fn constant(lowered: &Lowered, names: &ProgramNames, constant: &Funct
         repr.text()
     );
     let body = writer.block(&constant.body, 2);
+    // UNIT-13, EXPR-7. Only a whole-value read needs its own list.
+    let (result, read) = if matches!(ty, hgl_analyser::Type::List { .. }) {
+        (
+            format!(
+                "::std::result::Result<&'static {}, ::hgl_engine::Fault>",
+                repr.text()
+            ),
+            "as_ref().map_err(Clone::clone)",
+        )
+    } else {
+        (given.clone(), "clone()")
+    };
     // `Names` keeps `HELD` from every local: a `let` cannot have the name of a static.
     writer.piece.text = format!(
-        "#[allow(unused_parens, unused_braces)]\npub fn {name}() -> {given} {{\n    \
+        "#[allow(unused_parens, unused_braces)]\npub fn {name}() -> {result} {{\n    \
          static HELD: ::std::sync::OnceLock<{given}> = ::std::sync::OnceLock::new();\n    \
          let given = || -> {given} {{\n{body}    }};\n    \
-         HELD.get_or_init(given).clone()\n}}\n"
+         HELD.get_or_init(given).{read}\n}}\n"
     );
     writer.finish()
 }

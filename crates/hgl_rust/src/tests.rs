@@ -1178,3 +1178,22 @@ fn a_failed_default_returns_from_construction() {
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
 }
+
+/// FN-3, UNIT-11. A refused core instance must explain the omission at its
+/// user call, once even if another graph and a test reach it.
+#[test]
+fn a_reached_core_refusal_is_reported() {
+    let (out, said) = written(&[(
+        "m.hgl",
+        "module m
+export fn keep(xs: set<i64>) { null_sink(xs) }
+fn again(xs: set<i64>) { keep(xs) }
+test t { eval again([{1,}]) }
+",
+    )]);
+    assert_eq!(
+        said,
+        ["2: the type `set<i64>` in an instance of `null_sink`"]
+    );
+    assert!(out.tests[0].blocked.is_some());
+}

@@ -247,3 +247,27 @@ fn checked_count_reads_distinguish_null_from_an_unset_read() {
         assert!(reader.read(at).unwrap().eq([&Some(4)]));
     }
 }
+
+/// EXPR-7, END-9, ERR-14. Check the newest arrival every tick through
+/// multiple blocks and a departure. A read still requires readiness.
+#[test]
+fn checked_positions_track_the_window() {
+    let at = crate::Place {
+        file: "held.hgl",
+        line: 1,
+    };
+    let mut place = Stamped::never(CountWindow::<i64, 8192, 1>::default());
+    assert_eq!(
+        In::new(&place, 1).checked_window(at).err(),
+        Some(crate::Fault::new("value.unset_read", at))
+    );
+    for tick in 1..=8193 {
+        Out::new(&mut place, tick).arrive(tick);
+        let held = In::new(&place, tick).checked_window(at).unwrap();
+        assert_eq!(held.get(held.len() - 1), Some(&tick));
+        assert_eq!(held.get(held.len()), None);
+    }
+    let held = In::new(&place, 8193).checked_window(at).unwrap();
+    assert_eq!(held.get(0), Some(&2));
+    assert_eq!(held.get(63), Some(&65));
+}

@@ -97,7 +97,7 @@ fn ask(p: f64) -> f64 {
             "let temp0 = wiring.parts(temp0);",
             "(\"bid\", temp0.first.into()), (\"ask\", temp0.rest.first.into()), ])",
             "temp0.write(temp2);",
-            ".field::<f64>(\"ask\")",
+            ".field_or_silent::<f64>(\"ask\", wiring)",
         ],
     );
     let written = text.find("let temp4: f64 = ").unwrap();
@@ -282,5 +282,26 @@ fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
             "10: a read of the whole of the result",
             "13: `Pass::Entries` in a call of `len`",
         ]
+    );
+}
+
+/// TST-7, TYPE-16. Dense rows retain time order around a sparse update.
+#[test]
+fn a_wide_trace_keeps_unnamed_positions() {
+    let row = (0..512)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let rows = vec![format!("[{row}]"); 100].join(",");
+    let (text, said) = module(&format!(
+        "module m
+fn second(xs: list<i64, 512>) -> i64 => xs[1]
+test t {{ eval second([{rows}, delta<list<i64, 512>>(updated: {{1: 900}})]) }}
+"
+    ));
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &["(99, 0)])", "(99, 1), (100, 900)])", "(99, 511)])"],
     );
 }
