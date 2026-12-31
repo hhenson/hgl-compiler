@@ -55,6 +55,7 @@ pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
 use constants::{compared, one_of, unworked};
+pub(in crate::values) use equated::ParameterLinks;
 pub(super) use listed_results::{intersect_results, projected_results};
 use of_callee::{ToldOfCallee, conjuncts_of_spreads};
 pub(crate) use omitted::default_arguments_settled;
@@ -72,7 +73,8 @@ pub(super) use solving::{
     PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };
 pub(super) use stated::{
-    abstract_struct, declared_condition, matching_condition, matching_requirement,
+    ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
+    matching_requirement,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;

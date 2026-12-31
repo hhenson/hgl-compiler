@@ -209,10 +209,15 @@ fn started(quote: Quote) -> bool {
 fn complete(quote: Quote) -> bool {
     when valid([]) { return all_valid(quote) }
 }
+fn all_there<T>(value: T) -> bool requires T in struct {
+    when valid([]) { return all_valid(value) }
+}
+fn quote_there(quote: Quote) -> bool => all_there(quote)
 
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
+    assert eval quote_there(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
 }
 
 fn kept(quote: Quote) -> Quote => quote
@@ -271,6 +276,7 @@ struct Exchange : Venue {}
 struct Routed {
     lots: i64
     via: atomic<Venue?> = null
+    after: atomic<Order>?
 }
 fn kept_lots(lots: atomic<dict<str, Routed>>, name: str) -> i64 {
     let order = lots[name]
@@ -278,8 +284,47 @@ fn kept_lots(lots: atomic<dict<str, Routed>>, name: str) -> i64 {
 }
 
 test a_kept_entry_of_an_atomic {
-    let lots = {"a": Routed(lots: 1, via: Exchange(code: "X")), "b": Routed(lots: 2)}
+    let lots = {"a": Routed(lots: 1, via: Exchange(code: "X")), "b": Routed(lots: 2, after: Order(lots: 3))}
     assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
+}
+
+# TYPE-5, TYPE-14: null leaves `sizes` out, and a connected null is a value of it.
+struct Depth {
+    bid: i64
+    sizes: atomic<list<i64>?>?
+}
+fn has_sizes(depth: Depth) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth(bid: bid, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth(bid: bid, sizes: sizes))
+
+test a_field_left_out {
+    assert eval no_sizes(bid: [1]) == [false]
+    assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
+}
+
+# TYPE-9: a tuple field holds a whole order in a generic struct.
+struct Boxed<T> { value: T }
+struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }
+fn entered(order: atomic<Order>) -> Entry {
+    when { return Entry(part: (1, Boxed<Order>(value: order))) }
+}
+fn entered_lots(order: atomic<Order>) -> i64 => entered(order).part[1].value.lots
+
+test a_whole_order_in_a_tuple_field {
+    assert eval entered_lots(order: [Order(lots: 1), Order(lots: 2)]) == [1, 2]
+}
+
+# TYPE-6: a struct holds its own kind through an atomic.
+struct Step {
+    lots: i64
+    next: atomic<Step?> = null
+}
+struct Desks { parts: atomic<list<Desks>> = [] }
+
+test a_struct_of_its_own_kind {
+    let next = Step(lots: 1, next: Step(lots: 2)).next
+    assert next != null && next.lots == 2
+    assert len(Desks(parts: [Desks(), Desks()]).parts) == 2
 }
 
 test an_entry_of_an_atomic {
@@ -355,6 +400,17 @@ fn last_of(sizes: list<i64>) -> list<i64> {
 fn name_of(row: tuple<i64, str>) -> str {
     when all_valid(row) { return row[1:][0] }
 }
+# GEN-21, EXPR-35: a graph has no children of an atomic that can be null.
+# expect-error(type, "type.mismatch")
+fn rest_of(entry: atomic<tuple<i64, str>?>) -> tuple<str> => entry[1:]
+# expect-error(type, "type.mismatch")
+fn rest_by_name(entry: atomic<tuple<i64, str>?>) -> tuple<str> => slice(entry, 1)
+fn rest_or_none(entry: atomic<tuple<i64, str>?>) -> str {
+    when {
+        if entry == null { return "none" }
+        return entry[1:][0]
+    }
+}
 fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
 fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
 fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
@@ -373,6 +429,7 @@ test slices {
     assert with_both([0, 1, 2, 3, 4]) == [1, 2, 3]
     assert eval last_of(sizes: [[1, 2], [3]]) == [[2], [3]]
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
+    assert eval rest_or_none(entry: [(1, "a"), null]) == ["a", "none"]
     assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
     assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
     assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
@@ -619,10 +676,12 @@ test any_type_that_is_a_shape {
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
+const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round
 
 test one_branch_for_each_type {
     assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
     assert radius_of(7) == 0.0
+    assert is_round(Round(area: 12.5, radius: 2.0)) && !is_round(7)
 }
 
 # EXPR-34: of a value, whatever type its place has.
@@ -675,9 +734,14 @@ test the_bid_is_used_only_when_omitted {
 operator priced<const rate: f64>(lots: f64) -> f64
 impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 
+operator scaled<const by: T, T>(x: T) -> T
+impl const fn scaled<const by: f64>(x: f64) -> f64 => x * by
+
 test a_value_after_the_name {
     assert priced<3>(5) == 15.0
     assert priced(5, rate: 3) == 15.0
+    assert scaled<3>(2.5) == 7.5
+    assert scaled(2.5, by: 3) == 7.5
 }
 
 # GEN-8, FN-1, UNIT-13: what constants compute stands where one is needed.
