@@ -53,16 +53,21 @@ pub(super) fn sources(
             Ok(selected)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut names = HashSet::new();
+    let mut chosen = HashSet::new();
     let paths = discover_sources(roots, |written, canonical, source_name| {
         let absolute = std::path::absolute(written).ok();
         if selected
             .iter()
             .any(|path| path.includes(absolute.as_deref(), canonical, &mut canonical_directories))
         {
-            names.insert(source_name.display().to_string());
+            chosen.insert(source_name.to_owned());
         }
     })?;
+    let names = paths
+        .iter()
+        .zip(hgl_driver::source::source_names(&paths))
+        .filter_map(|(source, name)| chosen.contains(&source.path).then_some(name))
+        .collect();
     Ok(Some(SelectedSources { paths, names }))
 }
 
@@ -130,4 +135,25 @@ impl Place {
                     .is_some_and(|directory| directory.starts_with(&self.canonical))
             })
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_replacement_character_selects_only_its_own_source() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let good = root.path().join("x�.hgl");
+    let bad = root.path().join(std::ffi::OsStr::from_bytes(b"x\xff.hgl"));
+    fs::write(&good, "module a\ntest good { assert true }").unwrap();
+    fs::write(bad, "module b\ntest bad { assert false }").unwrap();
+    let roots = [SourcePath::given(root.path().to_owned())];
+    let selected = sources(&roots, &[good]).unwrap().unwrap();
+    let inputs = hgl_driver::source::ProgramSources::read_paths(&selected.paths).unwrap();
+    let matched: Vec<_> = inputs
+        .files
+        .iter()
+        .filter(|(name, _)| selected.names.contains(name))
+        .collect();
+    assert_eq!(matched.len(), 1);
+    assert!(matched[0].1.starts_with(b"module a"));
 }

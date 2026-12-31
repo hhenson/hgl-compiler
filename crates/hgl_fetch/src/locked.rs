@@ -2,7 +2,7 @@
 //! never change it: the build commands and `hgl libraries` (LIB-10 to
 //! LIB-12). `hgl fetch` holds its lock to the same checks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use hgl_manifest::{
@@ -148,30 +148,32 @@ pub fn locked(
     }
     let selections = Selections::new();
     let mut fetcher = Fetcher::new(&options, &selections, project, Some(&lock), true);
-    let load =
-        |library: &Library, known: &BTreeMap<String, Manifest>| -> Result<Manifest, String> {
-            let name = &library.name;
-            Cache::check_name(name)?;
-            let state = fetcher.keep(library, known).map_err(|failure| {
-                let message = failure.message();
-                match missing {
-                    Missing::Fetch => message.to_owned(),
-                    Missing::Refuse | Missing::Allow => ask_to_fetch(message),
-                }
-            })?;
-            let version = Version::of(&library.source, project.directory());
-            if state == FETCHED {
-                report(Event::Library(version.line(name, state)));
+    let load = |library: &Library,
+                known: &BTreeMap<String, Manifest>,
+                verified: bool|
+     -> Result<Manifest, String> {
+        let name = &library.name;
+        Cache::check_name(name)?;
+        let state = fetcher.keep(library, known, verified).map_err(|failure| {
+            let message = failure.message();
+            match missing {
+                Missing::Fetch => message.to_owned(),
+                Missing::Refuse | Missing::Allow => ask_to_fetch(message),
             }
-            let file = version.directory(name, &options.cache).join(MANIFEST_FILE);
-            let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
-            warnings.extend(parsed.warnings.iter().map(ToString::to_string));
-            let manifest = parsed.manifest;
-            manifest
-                .check_library(name)
-                .map_err(|error| error.to_string())?;
-            Ok(manifest)
-        };
+        })?;
+        let version = Version::of(&library.source, project.directory());
+        if state == FETCHED {
+            report(Event::Library(version.line(name, state)));
+        }
+        let file = version.directory(name, &options.cache).join(MANIFEST_FILE);
+        let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
+        warnings.extend(parsed.warnings.iter().map(ToString::to_string));
+        let manifest = parsed.manifest;
+        manifest
+            .check_library(name)
+            .map_err(|error| error.to_string())?;
+        Ok(manifest)
+    };
     walk(
         &lock,
         project,
@@ -226,38 +228,66 @@ pub(crate) fn walk<E>(
     test: bool,
     missing: Missing,
     cache: &Cache,
-    mut load: impl FnMut(&Library, &BTreeMap<String, Manifest>) -> Result<Manifest, E>,
+    mut load: impl FnMut(&Library, &BTreeMap<String, Manifest>, bool) -> Result<Manifest, E>,
 ) -> Result<(), Stopped<E>> {
-    let in_cache = |library: &&Library| match &library.source {
+    let in_cache = |library: &Library| match &library.source {
         Source::Release { commit, .. } | Source::Rev { commit, .. } => {
             cache.has(&library.name, commit)
         }
         Source::Path { .. } => false,
     };
     let graph = LockGraph::new(lock, project).map_err(Stopped::OutOfStep)?;
+    let mut frontier = graph
+        .frontier(manifests, test)
+        .map_err(Stopped::OutOfStep)?;
+    let mut absent = BTreeSet::new();
+    let mut listed = false;
     loop {
-        let unread = graph.unread(manifests, test).map_err(Stopped::OutOfStep)?;
-        let mut next: Vec<&Library> = unread.iter().copied().filter(in_cache).collect();
+        let mut next = Vec::new();
+        for index in frontier.take_new() {
+            // A second route can reach an already queued missing row.
+            if absent.contains(&index) {
+                continue;
+            }
+            if in_cache(&lock.libraries[index]) {
+                next.push(index);
+            } else {
+                absent.insert(index);
+            }
+        }
+        // Only a fetch/refusal batch can contain an unverified tree.
+        let verified = !next.is_empty() || missing == Missing::Allow;
         if next.is_empty() {
             match missing {
                 // One at a time: it may lead to a tree in the cache.
-                Missing::Fetch | Missing::Refuse => next.extend(unread.first().copied()),
-                Missing::Allow => next.extend(
-                    lock.libraries
-                        .iter()
-                        .filter(|library| test || !library.test)
-                        .filter(|library| !manifests.contains_key(&library.name))
-                        .filter(in_cache),
-                ),
+                Missing::Fetch | Missing::Refuse => next.extend(absent.pop_first()),
+                // A listing also shows cached rows behind a missing manifest.
+                Missing::Allow if !listed => {
+                    listed = true;
+                    for (index, library) in lock.libraries.iter().enumerate() {
+                        if (test || !library.test)
+                            && !manifests.contains_key(&library.name)
+                            && !absent.contains(&index)
+                            && in_cache(library)
+                        {
+                            next.push(index);
+                        }
+                    }
+                }
+                Missing::Allow => {}
             }
         }
         if next.is_empty() {
             return Ok(());
         }
-        for library in next {
-            let manifest = load(library, manifests).map_err(Stopped::Failed)?;
+        for &index in &next {
+            let library = &lock.libraries[index];
+            let manifest = load(library, manifests, verified).map_err(Stopped::Failed)?;
             manifests.insert(library.name.clone(), manifest);
         }
+        frontier
+            .advance(manifests, &next)
+            .map_err(Stopped::OutOfStep)?;
     }
 }
 
