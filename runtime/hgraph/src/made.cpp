@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 
 namespace hglrt::detail {
 namespace {
@@ -250,10 +251,18 @@ hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const GivenChoice& con
     const auto& wake = condition.keys && keyed_detail::holds_dictionary(*field.schema)
                            ? *condition.keys
                            : condition.selector;
-    const auto selected = hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition.selector},
-                                                   hgraph::Port<void>{wiring, inputs}, hgraph::Port<void>{wiring, wake},
-                                                   missing);
-    return projected_child(selected.erased(), 0, field.schema, "hglrt: selected field is not bound");
+    // FN-3: a child given one connection twice has a boundary for each, which
+    // hgraph would take for two sources. hgraph itself wires a new node, as it
+    // finds the type of `Field` from the inputs.
+    const auto selected = Calls::lookup<ChosenLeaf>(
+        [&] {
+            return hgraph::wire<ChosenLeaf>(wiring, hgraph::Port<void>{wiring, condition.selector},
+                                            hgraph::Port<void>{wiring, inputs}, hgraph::Port<void>{wiring, wake},
+                                            missing)
+                .erased();
+        },
+        condition.selector, inputs, wake, missing, static_cast<i64>(reinterpret_cast<std::intptr_t>(pair)));
+    return projected_child(selected, 0, field.schema, "hglrt: selected field is not bound");
 }
 
 void write_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& book,
