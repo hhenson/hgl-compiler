@@ -1,5 +1,5 @@
-//! Writes a node of scalars and windows from lowering's interface and
-//! executable handlers.
+//! Writes a node of scalars, windows and composites from lowering's interface
+//! and executable handlers.
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
 
@@ -12,14 +12,16 @@ use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
 
+use crate::composites::{self, Shape, port_type};
 use crate::graphs::{Piece, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
-use crate::windows::{Window, port_type};
+use crate::windows::Window;
 
 mod format;
 mod functions;
 mod lists;
+mod parts;
 mod values;
 pub(crate) use functions::{expression, function};
 
@@ -51,6 +53,9 @@ pub(crate) fn write(
     let mut parameters = vec![String::new(); signature.parameters.len()];
     let mut settings = Vec::new();
     let mut inputs = Vec::new();
+    let mut endpoints = Vec::new();
+    // TYPE-5. What takes the composite connections apart, before the node.
+    let mut apart = String::new();
     let mut passive = 0u64;
     for &local in &node.settings {
         let parameter = &signature.parameters[local];
@@ -83,9 +88,14 @@ pub(crate) fn write(
         } else if !input.active && !input.switched {
             passive |= 1 << slot;
         }
-        let ty = writer.port(&input.ty, parameter.at, &format!("input `{name}`"));
-        parameters[input.local] = format!("{}: Wire<{ty}>", writer.locals[input.local]);
-        inputs.push(ty);
+        let port = writer.input(input, parameter.at, &format!("input `{name}`"));
+        let name = &writer.locals[input.local];
+        parameters[input.local] = format!("{name}: {}", port.parameter);
+        if let Some(wires) = port.apart {
+            let _ = writeln!(apart, "    let {name} = {wires};");
+        }
+        endpoints.extend(port.endpoints);
+        inputs.push(port.ty);
     }
     // Parameters stand before the result, whose only IR location is the
     // declaration name. A signature refusal precedes every body refusal.
@@ -94,8 +104,16 @@ pub(crate) fn write(
     }
     // FN-3: a sink has a unit output in the engine and roots its inputs.
     let window = node.output.as_ref().and_then(|out| Window::of(&out.ty));
+    // What gives the connection of a result that has parts, from its output.
+    let mut joined = None;
     let (output, result, sink, end) = match &node.output {
         Some(output) if output.reference => return Piece::left_out(node.at, "a `ref` result"),
+        Some(output) if let Some(shape) = Shape::of(lowered.program, &output.ty) => {
+            let [wire, made] = writer.result_parts(&output.ty, &shape, node.at);
+            joined = Some(made);
+            let places = format!("{}::InPlace<{}>", composites::PATH, shape.places());
+            (places, format!(" -> {wire}"), "", "")
+        }
         Some(output) => {
             let wire = writer.port(&output.ty, node.at, "result");
             // END-9. The arrivals of a window of a duration are the output of
@@ -134,12 +152,7 @@ pub(crate) fn write(
         ("Node".to_string(), "")
     };
     let parameters = parameters.join(", ");
-    let endpoints = node
-        .inputs
-        .iter()
-        .map(|input| format!("{}.node()", writer.locals[input.local]))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let endpoints = endpoints.join(", ");
     let setting_bits = settings
         .iter()
         .map(|&(local, _)| format!("Wiring::setting_bits({})", writer.locals[local]))
@@ -192,19 +205,23 @@ pub(crate) fn write(
     if let Some(window) = window.filter(Window::timed) {
         wired = format!("let temp0 = {wired};\n    {}", window.held("temp0"));
     }
+    if let Some(joined) = joined {
+        wired = format!("let temp0 = {wired};\n    let temp0 = wiring.parts(temp0);\n    {joined}");
+    }
     let _ = writeln!(
         text,
         "            Ok(())
         }}
     }}
 
-    {wired}{end}
+{apart}    {wired}{end}
 }}"
     );
     writer.piece.engine.extend([
         "Cx", "Fault", "NodeDesc", "Out", "Piece", "Place", "Wiring", "stored",
     ]);
-    if node.output.is_some() || !node.inputs.is_empty() {
+    // A `StructWire` is named with its path.
+    if parameters.contains("Wire<") || result.contains("Wire<") {
         writer.piece.engine.insert("Wire");
     }
     writer.piece.text = text;
@@ -300,7 +317,7 @@ impl Writer<'_> {
 
     /// The Rust of what a connection of `ty` carries.
     fn port(&mut self, ty: &Type, at: Location, role: &str) -> String {
-        port_type(ty).unwrap_or_else(|| self.scalar(ty, at, role).to_owned())
+        port_type(self.lowered.program, ty).unwrap_or_else(|| self.scalar(ty, at, role).to_owned())
     }
 
     /// FN-3. Zero or one setting fits directly in Consts. A record keeps
@@ -408,7 +425,15 @@ impl Writer<'_> {
         }
         locals
             .iter()
-            .map(|&local| format!("{}.{method}()", self.view(local)))
+            .map(|&local| {
+                let view = self.view(local);
+                // TIME-9. An input with parts is asked through each of them.
+                if self.composite(local).is_some() {
+                    format!("{}::{method}(&{view})", composites::PATH)
+                } else {
+                    format!("{view}.{method}()")
+                }
+            })
             .collect::<Vec<_>>()
             .join(join)
     }

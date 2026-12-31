@@ -11,6 +11,7 @@ mod common;
 mod activity;
 mod branches;
 mod capture;
+mod composites;
 mod drivers;
 mod ending;
 mod given;

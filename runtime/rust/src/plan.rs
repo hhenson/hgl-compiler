@@ -335,6 +335,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     for port in ports {
         used[port.node as usize] = false;
     }
+    // Nor has a part of an output a place: it lies in the node that gives it.
+    for &part in &graph.parts {
+        used[part as usize] = false;
+    }
     let clocked = clocked.iter().any(|node| used[*node as usize]);
     let (seqs, count) = by_rank(&graph, &used);
     let readers = Readers::new(&graph, &used);
@@ -492,14 +496,14 @@ impl Readers {
         let mut first = vec![0; used.len() + 1];
         for node in numbers(used) {
             for input in graph.inputs(node) {
-                first[input.node() as usize] += 1;
+                first[graph.giver(input.node()) as usize] += 1;
             }
         }
         let count = running_sum(&mut first);
         let mut edges = vec![Edge::new(0, 0); count as usize];
         for node in numbers(used) {
             for input in graph.inputs(node) {
-                let next = &mut first[input.node() as usize];
+                let next = &mut first[graph.giver(input.node()) as usize];
                 edges[*next as usize] = Edge::new(node, input.marks());
                 *next += 1;
             }
@@ -598,7 +602,8 @@ fn depth_first(graph: &Graph, used: &[bool], readers: &Readers, count: usize) ->
     for node in numbers(used).rev() {
         // A port has its place elsewhere, and none waits for it.
         let inputs = graph.inputs(node).iter();
-        let inputs = inputs.filter(|input| used[input.node() as usize]).count() as u32;
+        let inputs = inputs.filter(|input| used[graph.giver(input.node()) as usize]);
+        let inputs = inputs.count() as u32;
         waits[node as usize] = inputs;
         if inputs == 0 {
             ready.push(node);
