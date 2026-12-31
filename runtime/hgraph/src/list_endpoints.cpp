@@ -648,6 +648,9 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     }
     const auto both = std::min(size, target.data_view().indexed_child_count());
     const auto visit = [&](std::size_t index) {
+#ifdef HGLRT_COUNT_COPY_VISITS
+        ++copy_visits().withdrawals;
+#endif
         const auto child = source.indexed_child_at(index);
         if (moved || child.modified() || child.delta_is_sampled_rebind()) {
             if (schema->kind == hgraph::TSTypeKind::TSL) {

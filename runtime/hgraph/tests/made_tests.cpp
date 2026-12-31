@@ -1,6 +1,7 @@
 // EXPR-9, EXPR-15, EXPR-17, SET-1, TIME-3, TIME-9: the growing list and the
 // dictionary made of connections, and a fixed list with an element replaced.
 #include "core_nodes.h"
+#include "../src/list_growth.h"
 #include "../src/map_entries.h"
 
 #include <hglrt/made.h>
@@ -74,6 +75,10 @@ struct Sweep {
                 out[i].set(i64{1});
             }
         } else {
+            // Exclude the initial sample and count the next width edits.
+            if (step.value() == 1) {
+                hglrt::detail::copy_visits() = {};
+            }
             out[static_cast<std::size_t>(step.value() - 1)].set(i64{7});
         }
     }
@@ -102,6 +107,11 @@ TEST_CASE("a positional map copies a sparse sweep in order (MAP-6, MAP-10, TYPE-
         const auto children = hgraph::wire<Sweep>(wiring, replayed(wiring, steps)).as<Grown>();
         hgraph::wire<ObserveSweep>(wiring, hglrt::published_map_positions(wiring, children));
     });
+    // Each pass must inspect one position per edit, even though a full
+    // scan would produce exactly the same output delta (MAP-6, MAP-10).
+    const auto visits = hglrt::detail::copy_visits();
+    CHECK(visits.withdrawals == width);
+    CHECK(visits.vacancies == width);
     REQUIRE(edits.size() == width);
     for (std::size_t i = 0; i < width; ++i) {
         CHECK(edits[i] == i);

@@ -126,6 +126,8 @@ pub(super) struct Context {
     /// the modes of its parameters and its result, which a family reads
     /// (FN-16, `references`).
     pub(super) signature: Option<Signature>,
+    /// FN-16: slots assigned by the node's ordered follower inputs.
+    pub(super) followers: super::references::Followers,
     /// What wakes the node beside its inputs, the scheduler or the alarm
     /// it injects (TIME-9), with its injected local ID, which `scheduling` writes.
     pub(super) timer: Option<(Timer, usize)>,
@@ -133,7 +135,7 @@ pub(super) struct Context {
     pub(super) local_names: names::LocalNames,
     /// True while the body of a handler whose header selects
     /// `modified([])` is written, where it is `true` read as a value
-    /// (TIME-3, `scheduling`).
+    /// (TIME-3, `endpoints`).
     pub(super) selected_empty: bool,
     /// Core's private recorder can write the key reserved for the run's result.
     pub(super) run_recorder: bool,
@@ -175,6 +177,7 @@ impl Context {
             mixed_source_delta: false,
             lifted: Vec::new(),
             signature: None,
+            followers: Default::default(),
             timer: None,
             local_names,
             selected_empty: false,
@@ -712,6 +715,7 @@ impl Emitter<'_> {
         let Some(designated) = self.designated_inputs(signature, body) else {
             return;
         };
+        context.followers = designated.slots();
         let valid = designated.validity(valid);
         // TIME-3, FN-20: hgraph also evaluates a node for what is no wake: a
         // list with no valid position given another size (TIME-7), an input a
@@ -1598,7 +1602,7 @@ impl Emitter<'_> {
                 }
             }
             // TIME-3: "In that handler's body `modified([])`, as a bool, is
-            // true" where its header selects it (`scheduling`).
+            // true" where its header selects it (`endpoints`).
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = matches!(handler.header.selects, Selects::None);
             }

@@ -12,6 +12,17 @@
 
 namespace hglrt::detail {
 
+#ifdef HGLRT_COUNT_COPY_VISITS
+/// MAP-6: position probes before filtering by modification or validity.
+struct CopyVisits {
+    std::size_t withdrawals = 0;
+    std::size_t vacancies = 0;
+};
+
+/// Shared by the runtime and its test on the evaluation thread.
+CopyVisits& copy_visits();
+#endif
+
 /// TYPE-16: whether the type contains a growing list, possibly without a value.
 bool can_hold_size(const hgraph::TSValueTypeMetaData& schema);
 

@@ -1700,8 +1700,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- An inner or an outer join of two dictionaries (#4736).
-- Left: `.left`, `keys`, and a join that only wiring knows.
+- All three literal joins of one dictionary use its keys (#4818). Two dictionaries support inner and outer joins (#4736).
+- Left: `.left` with two dictionaries, `keys`, and a join that only wiring knows.
 
 ## MAP-6
 
@@ -2030,7 +2030,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- Core declares a native value candidate for `convert<str>(Type)`.
+- Core declares a native value candidate for `convert<str>(Type)`. Reflected generic arguments use ISO dates, times with seconds and nonzero fractions in six digits, UTC datetimes and largest-unit tenors (TYPE-18, TEN-9). Test `reflected_temporal_arguments_use_value_text`.
 
 - A user type uses its selected `convert<str>` and rejects if there is no candidate.
 - The implicit conversion tests value candidates in every formatting context. When a rejected conversion has a recorded repeat with a known candidate, the diagnostic names the candidate left out and the requirement chain, including when the module pattern is checked late (GEN-16).

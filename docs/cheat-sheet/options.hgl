@@ -21,6 +21,9 @@ const fn first_of(bid: i64?, ask: i64?) -> i64 {
 
 const fn label(name: str, price: i64) -> str => format("{}={}", name, price)
 
+# MAP-5: a single split supplies the same keys for every literal join.
+fn echo(x: i64) -> i64 => x
+fn picked(bids: dict<str, i64>) -> dict<str, i64> => map{join: .left}(echo, bids)
 fn inner(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map(sum, bids, asks)
 fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
 fn merged(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(first_of, bids, asks)
@@ -34,6 +37,7 @@ const fn placed(at: i64, item: i64) -> i64 => at * 10 + item
 fn places(items: list<i64, 2>) -> list<i64, 2> => map{key: "at"}(placed, items)
 
 test maps {
+    assert eval picked(bids: [{"a": 1}]) == [{"a": 1}]
     assert eval inner(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"b": 7}]
     assert eval outer(bids: [{"a": 1, "b": 2}], asks: [{"b": 5, "c": 9}]) == [{"a": 1, "b": 7, "c": 9}]
     assert eval merged(bids: [{"a": 1}], asks: [{"a": 3, "b": 2}]) == [{"a": 1, "b": 2}]

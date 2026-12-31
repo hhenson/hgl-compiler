@@ -174,8 +174,10 @@ const fn position<const Key: i64>() -> i64 => Key + 1
 
 const fn sum_positions<...Ps>() -> i64 {
     var total = 0
+    # UNIT-10, GEN-17b. The local below is visible only after its declaration.
     for k in arg_keys(Ps) { total += position<k>() }
-    return total
+    let arg_keys = total
+    return arg_keys
 }
 
 # CTRL-16, GEN-10c: only the selected arm needs two types.

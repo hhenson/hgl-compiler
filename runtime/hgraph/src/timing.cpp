@@ -21,6 +21,13 @@
 
 namespace hglrt {
 
+#ifdef HGLRT_COUNT_COPY_VISITS
+detail::CopyVisits& detail::copy_visits() {
+    static thread_local CopyVisits visits;
+    return visits;
+}
+#endif
+
 /// Whether a value of `schema` has a growing list in it, at any depth, and so
 /// can have a size and hold no value (TYPE-16).
 bool detail::can_hold_size(const hgraph::TSValueTypeMetaData& schema) {
@@ -599,6 +606,9 @@ void detail::remember_vacant_parts(const hgraph::TSOutputView& target, const hgr
         const auto count =
             std::min(source.data_view().indexed_child_count(), target.data_view().indexed_child_count());
         const auto remember = [&](std::size_t index) {
+#ifdef HGLRT_COUNT_COPY_VISITS
+            ++copy_visits().vacancies;
+#endif
             if (const auto part = source.indexed_child_at(index); written(part)) {
                 remember_vacant_parts(target.indexed_child_at(index), part, copied);
             }

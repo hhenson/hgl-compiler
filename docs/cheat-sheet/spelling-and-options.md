@@ -16,6 +16,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
 | `map{join: .outer}(sum, bids, asks)` | Keys in any. `.left` takes the first. A written join runs once during wiring, even with one split or explicit keys | `.inner`: in all | [MAP-5][map] |
+| `map{join: .left}(echo, bids)` | With one split, all three literal joins use the keys of `bids` | `.inner` | [MAP-5][map] |
 | `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)`, `map{keys: names, join: .left}(sum, bids, asks)` | These keys regardless of the join | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
