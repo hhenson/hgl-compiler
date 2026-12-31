@@ -173,7 +173,7 @@ eval both(from: "a,b", square: 81.0)
 fn runs(directory: &Path, arguments: &[&str], wanted: &str) {
     let (status, output, errors) = hgl(directory, arguments);
     assert_eq!(status, Some(0), "{output}{errors}");
-    let both = format!("updated: [0: \"{wanted}\", 1: \"{wanted}\"]");
+    let both = format!("updated: {{0: \"{wanted}\", 1: \"{wanted}\"}}");
     assert!(output.contains(&both), "{both} in {output}");
 }
 
