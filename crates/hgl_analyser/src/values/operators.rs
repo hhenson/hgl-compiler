@@ -1111,9 +1111,8 @@ impl<'a> Typer<'a> {
         if matches!(
             super::fit::not_null(Some(&pattern)),
             Some(Type::Parameter { .. })
-        ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
-            && whole(&shape)
-            && aggregate_pattern(&shape)
+        ) && let Some(shape) = (self.symbolic_conversion_types(&pattern).into_iter())
+            .find(|shape| whole(shape) && aggregate_pattern(shape))
         {
             self.results.defer_type_fit();
             return shape;
