@@ -1531,7 +1531,7 @@ impl<'a> Typer<'a> {
             operator,
             &given,
             (&wanted, requested, &output.generics),
-            &output.result_sets,
+            (&output.result_sets, &output.type_packs),
             (Form::Named, list.at(), at),
             (untold, provisional),
         ) {

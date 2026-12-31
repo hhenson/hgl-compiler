@@ -1212,6 +1212,31 @@ test audit_headings_follow_the_update_key {
 }
 ```
 
+A report labels integer quantities in lots and other quantities in units.
+The default for `unit_label` looks up the type of `quantity` by name, so
+the check can take it in either position ([GEN-17][generics], [GEN-6g][generics]).
+
+```hgl
+const quantity_key: str = "quantity"
+const fn quantity_unit<T>(sample: T?) -> str => if T is i64 { "lots" } else { "units" }
+
+operator unit_label<...Ps>{unit: str = quantity_unit<Ps[quantity_key]>(null)}(
+    check: const fn(...{Ps}) -> bool,
+) -> str
+impl const fn unit_label<...Qs>{unit: str}(check: const fn(...{Qs}) -> bool) -> str => unit
+
+const fn report_unit<...Us>(check: const fn(...{Us}) -> bool) -> str
+    requires quantity_key in arg_keys(Us) => unit_label(check)
+
+const fn whole_lots(symbol: str, quantity: i64) -> bool => quantity > 0
+const fn measured_quantity(quantity: f64, symbol: str) -> bool => quantity > 0.0
+
+test units_follow_the_quantity_input {
+    assert report_unit(whole_lots) == "lots"
+    assert report_unit(measured_quantity) == "units"
+}
+```
+
 A count publishes its new value. A set of symbols publishes additions
 and removals. The same field holds either change ([TYPE-16a][types]).
 

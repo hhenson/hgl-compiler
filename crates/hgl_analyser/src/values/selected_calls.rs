@@ -117,38 +117,12 @@ pub(crate) fn select_in_instance(
     let mut retagged = HashSet::new();
     let mut changed_results = Vec::new();
     hir::walk_statements_mut(&mut body.statements, &mut |expression| {
-        // A source read of the provisional result can be obsolete.
-        // Replace it with the selected call in the actual place's form.
-        let source_read = match &expression.kind {
-            ExprKind::OrNull { result, .. } | ExprKind::Raised { result, .. } => {
-                Some(result.as_ref())
-            }
-            ExprKind::NullRead { value, .. } => Some(value.as_ref()),
-            _ => None,
-        };
-        let source = source_read.unwrap_or(expression);
-        let ExprKind::Call {
-            callee: Callee::Unread | Callee::DeferredValue,
-            arguments,
-            ..
-        } = &source.kind
-        else {
+        let Some((call, values)) = pending_call(expression, calls) else {
             return;
         };
-        // The last put at the place: the reading of it that stands.
-        let Some(call) = calls.iter().rfind(|call| call.at == source.at) else {
-            return;
-        };
-        if source_read.is_some() && (source.at != expression.at || call.result_read.is_none()) {
-            return;
-        }
-        let values: Vec<Expr> = arguments
-            .iter()
-            .map(|argument| argument.value.clone())
-            .collect();
         let selected =
             typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
-        let (chosen, given) = match selected {
+        let (mut chosen, given) = match selected {
             AtInstance::Selected(chosen, given, _) => (chosen, given),
             AtInstance::Rejected(report) => {
                 typer.results.diagnostics.emit(report);
@@ -156,6 +130,13 @@ pub(crate) fn select_in_instance(
             }
             AtInstance::Untold => return,
         };
+        // GEN-7, GEN-17: keep the public reflection as for immediate
+        // selection. The placement walk below fills its forwarded inputs.
+        if !call.operator_type_packs.is_empty() {
+            chosen
+                .public_type_packs
+                .clone_from(&call.operator_type_packs);
+        }
         let operator_generics = call
             .operator_generics
             .iter()
@@ -201,6 +182,40 @@ pub(crate) fn select_in_instance(
     retype_locals(body, &retagged);
     pass_on(&diagnostics, unwalked);
     changed_results
+}
+
+/// GEN-7: find the pending selection and its current inputs, including
+/// a call wrapped in a provisional read of its result.
+fn pending_call<'a>(
+    expression: &Expr,
+    calls: &'a [Selecting],
+) -> Option<(&'a Selecting, Vec<Expr>)> {
+    // A source read of the provisional result can be obsolete.
+    // Replace it with the selected call in the actual place's form.
+    let source_read = match &expression.kind {
+        ExprKind::OrNull { result, .. } | ExprKind::Raised { result, .. } => Some(result.as_ref()),
+        ExprKind::NullRead { value, .. } => Some(value.as_ref()),
+        _ => None,
+    };
+    let source = source_read.unwrap_or(expression);
+    let ExprKind::Call {
+        callee: Callee::Unread | Callee::DeferredValue,
+        arguments,
+        ..
+    } = &source.kind
+    else {
+        return None;
+    };
+    // The last put at the place: the reading of it that stands.
+    let call = calls.iter().rfind(|call| call.at == source.at)?;
+    if source_read.is_some() && (source.at != expression.at || call.result_read.is_none()) {
+        return None;
+    }
+    let values = arguments
+        .iter()
+        .map(|argument| argument.value.clone())
+        .collect();
+    Some((call, values))
 }
 
 /// Emits each of `reports` in `to` as well, where there is one.
@@ -956,7 +971,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
-        result_sets: &[Vec<Type>],
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -1023,7 +1038,7 @@ impl<'a> Typer<'a> {
                     operator,
                     given,
                     (wanted, requested, operator_generics),
-                    result_sets,
+                    (result_sets, operator_type_packs),
                     (form, at, name),
                     (untold, None),
                 );
@@ -1043,6 +1058,7 @@ impl<'a> Typer<'a> {
                 name,
                 operator,
                 operator_generics: operator_generics.to_vec(),
+                operator_type_packs: operator_type_packs.to_vec(),
                 said: wanted.said.map(<[_]>::to_vec),
                 form,
                 arguments: given.to_vec(),
@@ -1062,7 +1078,7 @@ impl<'a> Typer<'a> {
             operator,
             given,
             (wanted, requested, operator_generics),
-            result_sets,
+            (result_sets, operator_type_packs),
             (form, at, name),
             (untold, provisional),
         )
@@ -1095,7 +1111,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
-        result_sets: &[Vec<Type>],
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -1168,6 +1184,7 @@ impl<'a> Typer<'a> {
             name,
             operator,
             operator_generics: operator_generics.to_vec(),
+            operator_type_packs: operator_type_packs.to_vec(),
             said: wanted.said.map(<[_]>::to_vec),
             form,
             arguments: given.to_vec(),
