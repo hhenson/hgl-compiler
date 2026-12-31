@@ -122,13 +122,13 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     }
 
     /// The raise that `returned` comes from: the last match that left its node
-    /// and is no more, as the SDK ends what it replaces. Else a counted one,
-    /// else a match that native code still holds, or none. It gives the place
+    /// and is no more, as the SDK ends what it replaces. Else a match that
+    /// native code still holds, else a counted one, or none. It gives the place
     /// (ERR-17), and does not tell whether to capture (`evaluate_part`).
     ///
     /// The SDK replaces an exception inside the node that threw it, so nothing
-    /// tells which of two held matches it was. No place is given then, as a
-    /// wrong one would mislead.
+    /// tells which of two held matches it was, or whether it was the counted
+    /// one. No place is given then, as a wrong one would mislead.
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
         const Raised* ended = nullptr;
         const Raised* held = nullptr;
@@ -147,23 +147,23 @@ struct CaptureRun final : hgraph::LifecycleObserver {
                 unclear = false;
             } else if (event.propagated == held->propagated) {
                 unclear = unclear || !same_place(held->failure.place, event.failure.place);
-                // Each of them is to be contained once (`contain`).
-                if (held->contained) {
+                // Contain one of them at most (`contain`): the others may
+                // never have been thrown again.
+                if (event.contained) {
                     held = &event;
                 }
             }
         }
-        if (ended) {
-            return *ended;
+        const bool of_sdk = counted && matches(*counted, returned);
+        const Raised* found = ended ? ended : held;
+        if (!found) {
+            return of_sdk ? counted : std::nullopt;
         }
-        if (counted || !held) {
-            return counted;
+        auto given = *found;
+        if (of_sdk || (!ended && unclear)) {
+            given.failure.place = {};
         }
-        auto found = *held;
-        if (unclear) {
-            found.failure.place = {};
-        }
-        return found;
+        return given;
     }
 
     /// A capture has taken `event`, which `raise_of` gave.

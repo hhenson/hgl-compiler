@@ -791,11 +791,10 @@ struct CountedFailure {
     static constexpr auto name = "test::counted_failure";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
         hgraph::CanonicalError failure{.code = std::nullopt, .message = "counted", .context = std::nullopt};
-        const bool again = value.value() < 0;
-        if (again) {
+        if (value.value() < 0) {
             failure.context = hgraph::ErrorContext{"test::earlier", "start", start};
         }
-        hglrt::count_failure(again);
+        hglrt::count_failure(failure);
         throw hgraph::ExecutionFailure{failure};
     }
 };
@@ -806,14 +805,20 @@ struct CapturedCounted {
     }
 };
 
+/// Raises a failure as hgraph's own exception.
+[[noreturn]] void fail_counted(std::string message) {
+    const hgraph::CanonicalError failure{
+        .code = std::nullopt, .message = std::move(message), .context = std::nullopt};
+    hglrt::count_failure(failure);
+    throw hgraph::ExecutionFailure{failure};
+}
+
 /// Handles a counted failure and then throws the host's exception.
 struct HostThrowAfterCount {
     static constexpr auto name = "test::host_throw_after_count";
     static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Out<hgraph::TS<i64>>) {
         try {
-            hglrt::count_failure();
-            throw hgraph::ExecutionFailure{
-                {.code = std::nullopt, .message = "the same text", .context = std::nullopt}};
+            fail_counted("the same text");
         } catch (const hgraph::ExecutionFailure&) {
         }
         throw std::length_error("the same text");
@@ -854,8 +859,7 @@ struct RethrowAfterCount {
             hglrt::raise(retained);
         } catch (const hglrt::Failure&) {
             try {
-                hglrt::count_failure();
-                throw hgraph::ExecutionFailure{{.code = std::nullopt, .message = "inner", .context = std::nullopt}};
+                fail_counted("inner");
             } catch (const hgraph::ExecutionFailure&) {
             }
             throw;
@@ -900,7 +904,8 @@ struct HoldFailures {
 };
 
 /// Throws the held failure at the input's index. -1 raises an equal one of its
-/// own, and -2 one of hgraph's.
+/// own, and -2 one of hgraph's. 10 and more first handles another of hgraph's,
+/// and then throws the one at the index less 10.
 struct ThrowHeld {
     static constexpr auto name = "test::throw_held";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
@@ -909,11 +914,15 @@ struct ThrowHeld {
             fail_second();
         }
         if (given == -2) {
-            hglrt::count_failure();
-            throw hgraph::ExecutionFailure{
-                {.code = std::nullopt, .message = "the same text", .context = std::nullopt}};
+            fail_counted("the same text");
         }
-        std::rethrow_exception(HoldFailures::held.at(static_cast<std::size_t>(given)));
+        if (given >= 10) {
+            try {
+                fail_counted("inner");
+            } catch (const hgraph::ExecutionFailure&) {
+            }
+        }
+        std::rethrow_exception(HoldFailures::held.at(static_cast<std::size_t>(given % 10)));
     }
 };
 
@@ -957,14 +966,19 @@ TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)
         CHECK(errors[0].place.where.line() == 41);
         CHECK(errors[1].place.where.line() == 47);
     }
+    SUBCASE("one keeps its place where another of hgraph's was handled before it") {
+        while_held({fail_first}, [] { run_captured<CapturedHeld>({10}); });
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].place.where.line() == 41);
+    }
     SUBCASE("without one, neither place is given") {
+        // Only the first is thrown again, so the second stays counted.
         const auto interrupting = hglrt::failures_interrupting_evaluation();
-        while_held({fail_first, fail_second}, [] { run_captured<CapturedHeld>({0, 1, 0}); });
-        CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
-        REQUIRE(errors.size() == 3);
-        for (const auto& failure : errors) {
-            CHECK(failure.place.where.line() == 0);
-        }
+        while_held({fail_first, fail_second}, [] { run_captured<CapturedHeld>({0, 0}); });
+        CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
+        REQUIRE(errors.size() == 2);
+        CHECK(errors[0].place.where.line() == 0);
+        CHECK(errors[1].place.where.line() == 0);
     }
     SUBCASE("a counted one of hgraph's has none") {
         while_held({fail_first}, [] { run_captured<CapturedHeld>({-2}); });

@@ -45,12 +45,13 @@ void discard_handled_failure(std::uint64_t before) noexcept {
     }
 }
 
-void count_failure(bool propagated) noexcept {
+void count_failure(const hgraph::CanonicalError& failure) {
     ++raised;
     // One counted while an exception unwinds is of its cleanup.
     if (auto* run = detail::CaptureRun::active;
         run && !run->escaping && std::uncaught_exceptions() == run->in_flight) {
-        run->counted = detail::CaptureRun::Raised{raised, run->current, propagated, {}};
+        run->counted = detail::CaptureRun::Raised{raised, run->current, failure.context.has_value(),
+                                                  error::from_sdk(failure)};
     }
 }
 

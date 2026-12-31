@@ -209,9 +209,9 @@ class Failure : public hgraph::ExecutionFailure {
 /// failures would then be excluded twice.
 void discard_handled_failure(std::uint64_t before) noexcept;
 
-/// Counts a failure that is raised as hgraph's own exception and not as a
+/// Counts `failure`, which is raised as hgraph's own exception and not as a
 /// `Failure`, which counts itself. Call it as the last thing before the throw.
-void count_failure(bool propagated = false) noexcept;
+void count_failure(const hgraph::CanonicalError& failure);
 
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,
