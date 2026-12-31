@@ -323,6 +323,10 @@ fn fit_configuration(
     })
 }
 
+/// Runs `use_typer` with a bare reader in the context of the callable
+/// `declaration`: its module, its signature and no written types or calls.
+/// What it reports goes to `diagnostics`. Panics where `declaration` is no
+/// callable.
 pub(super) fn with_configuration_typer<T>(
     program: &Program,
     declaration: (usize, usize),
