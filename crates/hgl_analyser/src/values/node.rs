@@ -803,8 +803,8 @@ impl<'a> Typer<'a> {
         let mut required: Vec<LocalId> = Vec::new();
         // TIME-3: "`valid(a, b)` requires both named inputs", and
         // "Omitting the validity selector requires all temporal inputs
-        // to be valid". `out` is no input, so `valid(out)` names none:
-        // it is required, and the default stands beside it.
+        // to be valid". Output-only validity stays in condition order
+        // (EXPR-6), leaving the default admission in place.
         let mut asks_valid = false;
         let own = |local: LocalId| Some(local) == self.flow.out();
         let mut subscribed_entries = Vec::new();
@@ -852,10 +852,14 @@ impl<'a> Typer<'a> {
                     operation: EndpointOperation::Valid,
                     inputs: named,
                 } => {
-                    add(&mut required, named);
-                    asks_valid |= !named.as_deref().is_some_and(|named| {
+                    if named.as_deref().is_some_and(|named| {
                         !named.is_empty() && named.iter().all(|&local| own(local))
-                    });
+                    }) {
+                        conditions.push(position);
+                    } else {
+                        asks_valid = true;
+                        add(&mut required, named);
+                    }
                 }
                 ExprKind::PackedEndpoint { operation, inputs }
                     if matches!(
@@ -864,9 +868,13 @@ impl<'a> Typer<'a> {
                     ) =>
                 {
                     let (direct, packed) = if *operation == EndpointOperation::Valid {
-                        asks_valid |= !inputs.iter().all(
+                        if !inputs.is_empty() && inputs.iter().all(
                             |input| matches!(input.kind, ExprKind::EndpointOf(local) if own(local)),
-                        );
+                        ) {
+                            conditions.push(position);
+                            continue;
+                        }
+                        asks_valid = true;
                         (&mut required, &mut required_entries)
                     } else {
                         names = true;
@@ -903,9 +911,7 @@ impl<'a> Typer<'a> {
             }
         }
         if !asks_valid && !alone {
-            // Only `out` can already be required here. The temporal
-            // input IDs are unique and exclude it (TIME-3).
-            required.extend_from_slice(&inputs);
+            required.clone_from(&inputs);
         }
         (
             hir::Header {

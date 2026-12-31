@@ -224,7 +224,13 @@ pub(crate) fn check_continuations(
     body: &Body,
     budget: usize,
 ) -> Result<(), Unwritten> {
-    if !temporal_return(&body.statements) {
+    // FN-3: include nested work in a covered temporal default, even
+    // where no return reaches the enclosing graph (CTRL-6).
+    let mut has_return = false;
+    walk_statement_nodes(&body.statements, &mut |node| {
+        has_return |= matches!(node, Node::Statement(Stmt::Return { .. }));
+    });
+    if !has_return {
         return Ok(());
     }
     let written = Written {
@@ -306,16 +312,32 @@ impl Written<'_> {
             }
             _ => 0,
         };
+        let wired;
         let lists: Vec<&[Stmt]> = match statement {
             Stmt::For { body, .. }
             | Stmt::While { body, .. }
             | Stmt::Hook { body, .. }
             | Stmt::AssertRaises { body, .. } => vec![body],
-            Stmt::Switch { cases, default, .. } => cases
-                .iter()
-                .map(|case| case.body.as_slice())
-                .chain(default.as_deref())
-                .collect(),
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                covered,
+                at,
+            } => {
+                let other = match default {
+                    Some(body) if *covered && selector.is_connection() => {
+                        wired = crate::selection::wired_default(self.program, body, false, *at);
+                        Some(wired.as_slice())
+                    }
+                    _ => default.as_deref().filter(|_| !covered),
+                };
+                cases
+                    .iter()
+                    .map(|case| case.body.as_slice())
+                    .chain(other)
+                    .collect()
+            }
             _ => Vec::new(),
         };
         for list in lists {
