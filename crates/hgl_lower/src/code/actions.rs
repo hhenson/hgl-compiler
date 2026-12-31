@@ -121,6 +121,39 @@ impl Lower<'_> {
         action
     }
 
+    /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`
+    /// for any other statement.
+    pub(super) fn part_action(&self, statement: &Stmt) -> Option<K> {
+        let Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let values = self.values();
+        let (local, path) = values.place(place)?;
+        let value = if operator.is_some() {
+            // EXPR-18. Only this call's first operand is read last.
+            let pending = self.calls.pending;
+            let (selected, updating) = (pending.selected.take(), pending.updating.replace(true));
+            let value = values.value(value);
+            pending.selected.set(selected);
+            pending.updating.set(updating);
+            value
+        } else {
+            values.apart(value)
+        };
+        Some(K::SetPart {
+            local,
+            path,
+            value,
+            updates: operator.is_some().then_some(place.at),
+        })
+    }
+
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         let values = self.values();
         Some(match statement {
