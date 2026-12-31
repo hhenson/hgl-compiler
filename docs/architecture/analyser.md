@@ -133,6 +133,8 @@ The import graph, ERR-16 registries, type reading, phase checks, members,
 candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
+The [design](../design/checked-once.md) for sharing typed bodies and
+instances too waits for sign-off (#4678).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification

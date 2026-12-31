@@ -713,6 +713,7 @@ pub(super) fn check_instances(
                     super::requirements::made_in_branches(
                         program,
                         (instance.declaration, instance.test_candidates),
+                        (&instance.generics, &instance.type_packs),
                         &checked.branch_types,
                         (at, &here),
                         discovered,
