@@ -2,7 +2,7 @@
 
 use hgl_diagnostics::Diagnostics;
 use hgl_format::check::{Damage, compare};
-use hgl_format::{Refusal, Settings, format};
+use hgl_format::{Options, Outcome, format};
 use hgl_lexer::lex;
 use hgl_parser::{Entry, Limits, SyntaxNode, parse};
 use hgl_source::SourceMap;
@@ -126,10 +126,9 @@ fn a_file_with_a_syntax_error_is_refused_and_reported() {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();
         let mut diagnostics = Diagnostics::new();
-        assert_eq!(
-            format(&sources, file, Settings::default(), &mut diagnostics),
-            Err(Refusal::Rejected)
-        );
+        let options = Options::default();
+        let outcome = format(&sources, file, options, Limits::default(), &mut diagnostics);
+        assert_eq!(outcome, Ok(Outcome::Rejected));
         assert!(diagnostics.has_errors());
     }
 }

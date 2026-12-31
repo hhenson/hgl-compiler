@@ -607,11 +607,22 @@ TEST_CASE("a set, a dictionary and their deltas have their HGL names and text") 
     CHECK(hglrt::type_name<Members>() == "set<i64>");
     CHECK(hglrt::type_name<hglrt::list<std::tuple<datetime, BookDelta>>>() ==
           "list<tuple<datetime, delta<dict<str, i64>>>>");
-    CHECK(hglrt::testing::text_of(Members{2, 1}) == "[1, 2]");
-    CHECK(hglrt::testing::text_of(Book{{"b", 2}, {"a", 1}}) == "[\"a\": 1, \"b\": 2]");
-    CHECK(hglrt::testing::text_of(MembersDelta{{3}, {1}}) == "delta<set<i64>>(added: [3], removed: [1])");
+    CHECK(hglrt::testing::text_of(Members{2, 1}) == "{1, 2}");
+    // EXPR-9, FMT-5: one member keeps its comma, and an empty one says which it is.
+    CHECK(hglrt::testing::text_of(Members{3}) == "{3,}");
+    CHECK(hglrt::testing::text_of(Members{}) == "{,}");
+    CHECK(hglrt::testing::text_of(Book{}) == "{:}");
+    CHECK(hglrt::testing::text_of(hglrt::dict<str, Members>{{"a", Members{}}, {"b", Members{1}}}) ==
+          "{\"a\": {,}, \"b\": {1,}}");
+    CHECK(hglrt::testing::text_of(Book{{"b", 2}, {"a", 1}}) == "{\"a\": 1, \"b\": 2}");
+    CHECK(hglrt::testing::text_of(MembersDelta{{3}, {1}}) == "delta<set<i64>>(added: {3,}, removed: {1,})");
     CHECK(hglrt::testing::text_of(BookDelta{{{"a", 1}}, {"b"}}) ==
-          "delta<dict<str, i64>>(updated: [\"a\": 1], removed: [\"b\"])");
+          "delta<dict<str, i64>>(updated: {\"a\": 1}, removed: {\"b\",})");
+    // FMT-5: a property that is empty is left out.
+    CHECK(hglrt::testing::text_of(MembersDelta{{1, 2}, {}}) == "delta<set<i64>>(added: {1, 2})");
+    CHECK(hglrt::testing::text_of(MembersDelta{{}, {1}}) == "delta<set<i64>>(removed: {1,})");
+    CHECK(hglrt::testing::text_of(MembersDelta{}) == "delta<set<i64>>()");
+    CHECK(hglrt::testing::text_of(BookDelta{}) == "delta<dict<str, i64>>()");
 }
 
 } // namespace

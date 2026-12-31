@@ -21,8 +21,11 @@
 //! * [`check`] compares the printed text with the source.
 //!
 //! No text leaves [`format`] unless that comparison finds the same tokens,
-//! comments, line breaks and tree. A fault of the formatter is then a
-//! refusal, and never a damaged file.
+//! comments, line breaks and tree. A fault of the formatter is then an
+//! error, and never a damaged file.
+//!
+//! `docs/design/formatter.md` is the design. What of it is not there yet is
+//! under SDOC-5 in `docs/rules/source-documentation.md`.
 
 pub mod check;
 mod document;
@@ -40,77 +43,95 @@ use check::Damage;
 
 /// What a user may set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Settings {
+pub struct Options {
     /// The columns a line may take. It has no effect yet: lines are kept
     /// as written.
     pub width: usize,
 }
 
-impl Default for Settings {
-    fn default() -> Settings {
-        Settings { width: 120 }
+impl Default for Options {
+    fn default() -> Options {
+        Options { width: 120 }
     }
 }
 
-/// Why a file was not formatted.
+/// What formatting a file came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refusal {
-    /// The source has a syntax error, which the diagnostics report.
+pub enum Outcome {
+    /// The file has the layout already.
+    Unchanged,
+    /// The file's new text.
+    Changed(String),
+    /// The text does not parse; the diagnostics say where.
     Rejected,
-    /// The formatted text is too long for a source file.
-    TooLarge(SourceError),
-    /// The formatted text is not the same program: a fault of the
-    /// formatter.
-    Damaged(Damage),
 }
 
-impl fmt::Display for Refusal {
+/// A fault of the formatter: its result did not pass its own check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// The result is not the same program.
+    Damaged(Damage),
+    /// The result is too long for a source file.
+    TooLarge(SourceError),
+}
+
+impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Refusal::Rejected => f.write_str("the source has a syntax error"),
-            Refusal::TooLarge(error) => error.fmt(f),
-            Refusal::Damaged(damage) => {
-                write!(f, "a fault of the formatter would damage it: {damage}")
-            }
+            Fault::Damaged(damage) => damage.fmt(f),
+            Fault::TooLarge(error) => error.fmt(f),
         }
     }
 }
 
-impl std::error::Error for Refusal {}
+impl std::error::Error for Fault {}
 
-/// Formats one source file and gives its new text.
+/// Formats `file`. `Err` is a fault of the formatter: the result did not
+/// pass its own check.
 ///
-/// What the lexer and the parser report goes to `diagnostics`. A file they
-/// reject is not formatted. A byte order mark at the start is kept.
+/// What the lexer and the parser report goes to `diagnostics`. A byte order
+/// mark at the start is kept (LEX-16). The parser's `limits` are for the
+/// source and for the result alike.
 pub fn format(
     sources: &SourceMap,
     file: FileId,
-    settings: Settings,
+    options: Options,
+    limits: Limits,
     diagnostics: &mut Diagnostics,
-) -> Result<String, Refusal> {
+) -> Result<Outcome, Fault> {
     // Read by the slice that breaks lines.
-    let Settings { width: _ } = settings;
-    let before = read(sources, file, diagnostics).ok_or(Refusal::Rejected)?;
+    let Options { width: _ } = options;
+    let Some(before) = read(sources, file, limits, diagnostics) else {
+        return Ok(Outcome::Rejected);
+    };
     let text = layout::lay_out(&before).print();
 
     let mut printed = SourceMap::new();
-    let again = printed
-        .add("<formatted>", text)
-        .map_err(Refusal::TooLarge)?;
-    let after =
-        read(&printed, again, &mut Diagnostics::new()).ok_or(Refusal::Damaged(Damage::Rejected))?;
-    check::compare(&before, &after).map_err(Refusal::Damaged)?;
+    let again = printed.add("<formatted>", text).map_err(Fault::TooLarge)?;
+    let after = read(&printed, again, limits, &mut Diagnostics::new())
+        .ok_or(Fault::Damaged(Damage::Rejected))?;
+    check::compare(&before, &after).map_err(Fault::Damaged)?;
 
-    let mark = if sources.file(file).has_byte_order_mark() {
+    let source = sources.file(file);
+    let text = printed.file(again).text();
+    if text == source.text() {
+        return Ok(Outcome::Unchanged);
+    }
+    let mark = if source.has_byte_order_mark() {
         "\u{feff}"
     } else {
         ""
     };
-    Ok(format!("{mark}{}", printed.file(again).text()))
+    Ok(Outcome::Changed(format!("{mark}{text}")))
 }
 
 /// The tree of a file, or `None` where the lexer or the parser rejects it.
-fn read(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Option<SyntaxNode> {
+fn read(
+    sources: &SourceMap,
+    file: FileId,
+    limits: Limits,
+    diagnostics: &mut Diagnostics,
+) -> Option<SyntaxNode> {
     // A sink of its own: the caller's may hold the errors of other files.
     let mut found = Diagnostics::new();
     let tokens = lex(sources, file, &mut found);
@@ -119,7 +140,7 @@ fn read(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Opt
         file,
         &tokens,
         Entry::SourceFile,
-        Limits::default(),
+        limits,
         &mut found,
     );
     let rejected = found.has_errors() || parsed.has_errors();

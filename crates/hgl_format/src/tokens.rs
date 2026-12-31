@@ -226,12 +226,10 @@ pub(crate) fn spaced(left: &SyntaxToken, right: &SyntaxToken, gap: bool) -> bool
         }
 }
 
-/// Whether a space stands between `left` and `right` where one of them is a
-/// comment or a line continuation.
+/// The spaces between `left` and `right` where one of them is a block
+/// comment or a line continuation. The printer sets those before a line
+/// comment.
 pub(crate) fn spaces_beside_comment(left: &Written, right: &Written) -> usize {
-    if right.kind() == LineComment {
-        return 2;
-    }
     if right.is_significant() {
         let touches = matches!(right.kind(), Comma | Semicolon)
             || is_closer(&right.token) && !is_padded(&right.token);

@@ -1,16 +1,17 @@
 //! Every `.hgl` file of the repository is formatted without damage: those of
 //! core, the examples, the documents and the fixtures.
 //!
-//! A file with a syntax error must be refused. For every other this checks
+//! A file with a syntax error must be rejected. For every other this checks
 //! that the result has the source's lines but for blank lines, and that a
 //! second run changes nothing. `hgl_format::format` compares the tokens, the
-//! comments and the tree itself, and refuses where they differ.
+//! comments and the tree itself, and gives a fault where they differ.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use hgl_diagnostics::Diagnostics;
-use hgl_format::{Refusal, Settings, format};
+use hgl_format::{Options, Outcome, format};
+use hgl_parser::Limits;
 use hgl_source::SourceMap;
 
 /// Where the repository keeps HGL. Build output is under none of these.
@@ -41,35 +42,33 @@ fn lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Formats `bytes`: the text read from them, and the result.
-fn run(bytes: Vec<u8>) -> (String, Result<String, Refusal>, bool) {
-    let mut sources = SourceMap::new();
-    let file = sources.add_bytes("test.hgl", bytes).expect("a small file");
-    let mut diagnostics = Diagnostics::new();
-    let result = format(&sources, file, Settings::default(), &mut diagnostics);
-    let text = sources.file(file).text().to_string();
-    (text, result, diagnostics.has_errors())
-}
-
 /// Checks one file. `Ok(true)` where it was formatted, `Ok(false)` where it
 /// has a syntax error.
 fn check(path: &Path) -> Result<bool, String> {
     let at = |problem: &str| format!("{}: {problem}", path.display());
     let bytes = fs::read(path).map_err(|error| at(&error.to_string()))?;
-    let (source, result, rejected) = run(bytes);
-    let formatted = match result {
-        Ok(formatted) => formatted,
-        Err(Refusal::Rejected) if rejected => return Ok(false),
-        Err(refusal) => return Err(at(&refusal.to_string())),
+    let mut sources = SourceMap::new();
+    let mut run = |bytes: Vec<u8>| -> Result<Outcome, String> {
+        let file = sources.add_bytes("test.hgl", bytes).expect("a small file");
+        let mut diagnostics = Diagnostics::new();
+        let options = Options::default();
+        let outcome = format(&sources, file, options, Limits::default(), &mut diagnostics)
+            .map_err(|fault| at(&fault.to_string()))?;
+        if (outcome == Outcome::Rejected) != diagnostics.has_errors() {
+            return Err(at("rejected without a report, or formatted despite one"));
+        }
+        Ok(outcome)
     };
-    if rejected {
-        return Err(at("formatted despite a syntax error"));
-    }
-    let (kept, again, _) = run(formatted.clone().into_bytes());
-    if lines(&kept) != lines(&source) {
+    let changed = match run(bytes.clone())? {
+        Outcome::Rejected => return Ok(false),
+        Outcome::Unchanged => return Ok(true),
+        Outcome::Changed(text) => text,
+    };
+    // The lexer took the bytes, so they are UTF-8 (LEX-16).
+    if lines(&String::from_utf8_lossy(&bytes)) != lines(&changed) {
         return Err(at("a line break moved"));
     }
-    if again.as_ref() != Ok(&formatted) {
+    if run(changed.into_bytes())? != Outcome::Unchanged {
         return Err(at("a second run changes it"));
     }
     Ok(true)
@@ -98,10 +97,13 @@ fn every_source_keeps_its_program_and_a_second_run_changes_nothing() {
             .collect()
     });
     let formatted = checked.iter().filter(|one| **one == Ok(true)).count();
-    let refused = checked.iter().filter(|one| **one == Ok(false)).count();
+    let rejected = checked.iter().filter(|one| **one == Ok(false)).count();
     // Shown by `cargo test -- --nocapture`.
-    println!("{formatted} files formatted, {refused} with a syntax error");
+    println!("{formatted} files formatted, {rejected} with a syntax error");
     let problems: Vec<String> = checked.into_iter().filter_map(Result::err).collect();
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
-    assert!(formatted > refused && refused > 0, "{formatted}, {refused}");
+    assert!(
+        formatted > rejected && rejected > 0,
+        "{formatted}, {rejected}"
+    );
 }

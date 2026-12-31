@@ -1,8 +1,8 @@
-//! The formatter stands below the analyser: of the workspace's crates it may
-//! use only those that make the syntax tree.
+//! The formatter stands beside the analyser, and not after it: it may use only
+//! the crates that make the syntax tree, and reaches the analyser through none.
 //!
 //! This holds the layers of the compiler to `docs/architecture.md`. A crate
-//! that this one does not name cannot be used in it, so the manifest is all
+//! that a manifest does not name cannot be used, so the manifests are all
 //! there is to read.
 
 use std::collections::BTreeSet;
@@ -35,33 +35,60 @@ fn dependencies(manifest: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn manifest() -> String {
-    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("Cargo.toml");
-    fs::read_to_string(path).expect("the crate's manifest")
+/// The manifest of a crate of the workspace; `None` for one from elsewhere.
+fn manifest(name: &str) -> Option<String> {
+    let crates = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("..");
+    fs::read_to_string(crates.join(name).join("Cargo.toml")).ok()
+}
+
+/// The crates of the workspace that `manifest` reaches, at any remove.
+fn reached(manifest_text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut left = dependencies(manifest_text);
+    while let Some(name) = left.pop_first() {
+        if let Some(next) = manifest(&name)
+            && found.insert(name)
+        {
+            left.extend(dependencies(&next));
+        }
+    }
+    found
+}
+
+/// What is wrong with the dependencies of a manifest of `hgl_format`.
+fn problems(manifest_text: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let direct = dependencies(manifest_text);
+    if direct != BTreeSet::from(ALLOWED.map(str::to_string)) {
+        problems.push(format!("hgl_format depends on {direct:?}, not {ALLOWED:?}"));
+    }
+    // A crate that uses the analyser brings it along.
+    if reached(manifest_text).contains("hgl_analyser") {
+        problems.push("hgl_format reaches hgl_analyser".to_string());
+    }
+    problems
 }
 
 #[test]
 fn the_formatter_uses_only_the_crates_below_it() {
-    assert_eq!(
-        dependencies(&manifest()),
-        BTreeSet::from(ALLOWED.map(str::to_string)),
-        "hgl_format works from the syntax tree alone (docs/architecture.md)"
-    );
+    let own = manifest("hgl_format").expect("the crate's manifest");
+    assert_eq!(problems(&own), [""; 0]);
+    // The search follows the manifests: only the lexer names this one.
+    assert!(reached(&own).contains("hgl_value_rules"));
 }
 
 #[test]
 fn a_dependency_on_the_analyser_is_found() {
-    let plain = manifest().replace(
-        "[dependencies]\n",
-        "[dependencies]\nhgl_analyser.workspace = true\n",
-    );
-    for added in [
-        plain,
-        manifest() + "\n[build-dependencies]\nhgl_analyser.workspace = true\n",
-        manifest() + "\n[target.'cfg(unix)'.dependencies]\nhgl_analyser.workspace = true\n",
-        manifest() + "\n[build-dependencies]\nnames = { package = \"hgl_analyser\" }\n",
+    let own = manifest("hgl_format").expect("the crate's manifest");
+    let added = |line: &str| own.replace("[dependencies]\n", &format!("[dependencies]\n{line}\n"));
+    for manifest in [
+        added("hgl_analyser.workspace = true"),
+        // `hgl_doc` uses the analyser.
+        added("hgl_doc.workspace = true"),
+        added("names = { package = \"hgl_analyser\", path = \"../hgl_analyser\" }"),
+        format!("{own}\n[build-dependencies]\nhgl_analyser.workspace = true\n"),
+        format!("{own}\n[target.'cfg(unix)'.dependencies]\nhgl_analyser.workspace = true\n"),
     ] {
-        let found = dependencies(&added);
-        assert!(found.contains("hgl_analyser"), "{found:?}");
+        assert_eq!(problems(&manifest).len(), 2, "{manifest}");
     }
 }

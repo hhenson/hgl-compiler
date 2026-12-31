@@ -1658,6 +1658,7 @@ mod tests {
             library: Some("far".to_string()),
             release: Some("1.2.0".to_string()),
             kind: TreeKind::Fetched,
+            uses: BTreeSet::new(),
         };
         assert_eq!(
             later_format(fetched(&tree).as_deref()),
@@ -1682,6 +1683,7 @@ mod tests {
                 library: None,
                 release: None,
                 kind,
+                uses: BTreeSet::new(),
             })
         };
         let kept = [

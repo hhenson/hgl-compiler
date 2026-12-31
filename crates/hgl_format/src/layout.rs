@@ -6,7 +6,7 @@
 //! line that starts with a closing bracket stands at the level of the
 //! opening one.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use hgl_parser::SyntaxKind::{self, *};
 use hgl_parser::{SyntaxNode, SyntaxToken};
@@ -39,7 +39,7 @@ pub(crate) fn lay_out(root: &SyntaxNode) -> Document {
         next[index] = following;
     }
     let mut layout = Layout {
-        separated: separated(&all),
+        blanks: blanks(&all),
         written: &all,
         next,
         form,
@@ -71,8 +71,9 @@ struct Layout<'a> {
     /// For each index in `written`, that of the first token of the grammar
     /// at or after it.
     next: Vec<Option<usize>>,
-    /// The indices before which a blank line is added.
-    separated: HashSet<usize>,
+    /// The indices before which the rules for definitions and imports set
+    /// the blank lines.
+    blanks: HashMap<usize, Blank>,
     /// The form of a line break that is added.
     form: String,
     /// Where each line laid out so far starts in the source, and its
@@ -97,7 +98,9 @@ impl Layout<'_> {
                 let indent = self.indent(index);
                 self.lines.push((start(&one.token), indent));
                 document.spaces(indent);
-            } else if let Some(left) = previous {
+            } else if let Some(left) = previous
+                && one.kind() != LineComment
+            {
                 document.spaces(if left.is_significant() && one.is_significant() {
                     usize::from(spaced(&left.token, &one.token, one.gap))
                 } else {
@@ -109,7 +112,11 @@ impl Layout<'_> {
                 open.push(Document::default());
             }
             let document = open.last_mut().expect("the file's document");
-            document.text(one.text());
+            if one.kind() == LineComment && !starts_line {
+                document.comment(one.text());
+            } else {
+                document.text(one.text());
+            }
             // A tree with no error has each bracket's partner.
             if is_closer(&one.token) && open.len() > 1 {
                 self.brackets.pop();
@@ -147,7 +154,8 @@ impl Layout<'_> {
             // It ends in a line break of its own.
             return forms;
         }
-        if self.separated.contains(&index) {
+        let blank = self.blanks.get(&index);
+        if blank == Some(&Blank::Added) {
             if forms.len() < 2 {
                 // LEX-15: a line feed after a carriage return would make
                 // one break of two, so it goes before.
@@ -155,7 +163,11 @@ impl Layout<'_> {
                 let at = if joins { 0 } else { forms.len() };
                 forms.insert(at, self.form.clone());
             }
-        } else if is_opener(&left.token) || is_closer(&one.token) || left.kind() == DocComment {
+        } else if blank == Some(&Blank::Removed)
+            || is_opener(&left.token)
+            || is_closer(&one.token)
+            || left.kind() == DocComment
+        {
             forms.truncate(1);
         }
         forms
@@ -163,54 +175,17 @@ impl Layout<'_> {
 
     /// The indentation of the line that `written[index]` starts.
     fn indent(&self, index: usize) -> usize {
-        // A comment stands with what follows it.
         let Some(next) = self.next[index].map(|next| &self.written[next].token) else {
             return 0;
         };
-        let one = &self.written[index];
-        if one.is_significant() {
-            return self.token_indent(next);
-        }
-        if let Some(indent) = self.case_indent(index, next) {
-            return indent;
-        }
         match self.brackets.last() {
-            Some(bracket) if is_closer(next) => bracket.base + INDENT,
+            // A comment stands with what follows it, or with what the
+            // brackets hold where nothing more does.
+            Some(bracket) if is_closer(next) && !self.written[index].is_significant() => {
+                bracket.base + INDENT
+            }
             _ => self.token_indent(next),
         }
-    }
-
-    /// The indentation of a comment at the end of a `case`, before the next
-    /// label or the switch's `}`. It can belong to either. It is the case's
-    /// where the author set it deeper than the case's label.
-    fn case_indent(&self, index: usize, next: &SyntaxToken) -> Option<usize> {
-        let comment = &self.written[index];
-        let last = self.written[..index]
-            .iter()
-            .rev()
-            .find(|one| one.is_significant())?;
-        let mut node = last.token.parent();
-        let case = loop {
-            let inner = node?;
-            if matches!(inner.kind(), SwitchCase | SwitchDefault) {
-                break inner;
-            }
-            node = inner.parent();
-        };
-        // Within the case, or past the switch, there is one place for it.
-        let switch = case.parent()?;
-        let next_label = next.parent()?;
-        let ends = is_closer(next) && next_label == switch
-            || matches!(next_label.kind(), SwitchCase | SwitchDefault)
-                && next_label.parent().as_ref() == Some(&switch)
-                && first(&next_label) == Some(start(next));
-        let label = first(&case)?;
-        let label = self.written.iter().find(|one| start(&one.token) == label)?;
-        if !ends || label.breaks.is_empty() {
-            return None;
-        }
-        (column(&comment.token) > column(&label.token))
-            .then(|| self.line_indent(start(&label.token)) + INDENT)
     }
 
     /// The indentation of a line that starts with `token`.
@@ -258,15 +233,6 @@ impl Layout<'_> {
     }
 }
 
-/// How many characters stand before `token` on its line, where nothing but
-/// whitespace does.
-fn column(token: &SyntaxToken) -> usize {
-    token
-        .prev_token()
-        .filter(|before| before.kind() == Whitespace)
-        .map_or(0, |before| before.text().chars().count())
-}
-
 /// The declaration, statement or expression whose body the brace `token`
 /// opens: the body is indented from the line where that starts, whatever
 /// line the brace is on. `None` for any other token.
@@ -309,8 +275,6 @@ fn continues(kind: SyntaxKind) -> bool {
             ModuleDecl
                 | ApplicationDecl
                 | UseDecl
-                | ConstantDecl
-                | InstantiateDecl
                 | BindStmt
                 | RunStmt
                 | StoreStmt
@@ -368,15 +332,16 @@ fn begins(node: &SyntaxNode, offset: u32) -> bool {
     false
 }
 
-/// The definitions that SDOC-5 separates by a blank line. Constants,
-/// imports and `instantiate` lines may stand together, and are left so.
+/// The definitions that SDOC-5 separates by a blank line.
 fn is_definition(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         AdaptorDecl
+            | ConstantDecl
             | EnumDecl
             | ErrorCodesDecl
             | FnDecl
+            | InstantiateDecl
             | InterfaceDecl
             | NativeAdaptorDecl
             | NativeFnDecl
@@ -388,11 +353,20 @@ fn is_definition(kind: SyntaxKind) -> bool {
     )
 }
 
-/// Where a blank line is added: between two items of the file, or of a test
-/// context, of which one is a definition. It goes above the comments that
-/// stand between them, and nowhere where there is one already.
-fn separated(all: &[Written]) -> HashSet<usize> {
-    let mut found = HashSet::new();
+/// What the formatter does with the blank lines between two items.
+#[derive(Clone, Copy, PartialEq)]
+enum Blank {
+    /// One stands there.
+    Added,
+    /// None does.
+    Removed,
+}
+
+/// Where the blank lines are not the author's choice. An added one goes
+/// above the comments that stand between two items, and nowhere where there
+/// is one already.
+fn blanks(all: &[Written]) -> HashMap<usize, Blank> {
+    let mut found = HashMap::new();
     let mut after_last = 0;
     for (index, one) in all.iter().enumerate() {
         if !one.is_significant() {
@@ -400,41 +374,64 @@ fn separated(all: &[Written]) -> HashSet<usize> {
         }
         let between = after_last..=index;
         after_last = index + 1;
-        if all[between.clone()].iter().all(|one| one.breaks.is_empty())
-            || !starts_after_definition(&one.token)
-        {
+        if all[between.clone()].iter().all(|one| one.breaks.is_empty()) {
             continue;
         }
-        // A blank line below a documentation comment goes, and is none.
-        let mut places = between
-            .filter(|&place| place > 0 && all[place - 1].kind() != DocComment)
-            .filter(|&place| !all[place].breaks.is_empty());
-        if places.clone().all(|place| all[place].breaks.len() < 2)
-            && let Some(place) = places.next()
-        {
-            found.insert(place);
+        match blank_before(&one.token) {
+            None => {}
+            Some(Blank::Removed) => found.extend(between.map(|place| (place, Blank::Removed))),
+            Some(Blank::Added) => {
+                // A blank line below a documentation comment goes, and is
+                // none.
+                let mut places = between
+                    .filter(|&place| place > 0 && all[place - 1].kind() != DocComment)
+                    .filter(|&place| !all[place].breaks.is_empty());
+                if places.clone().all(|place| all[place].breaks.len() < 2)
+                    && let Some(place) = places.next()
+                {
+                    found.insert(place, Blank::Added);
+                }
+            }
         }
     }
     found
 }
 
-/// True where `token` starts an item that is separated from the one before.
-fn starts_after_definition(token: &SyntaxToken) -> bool {
+/// The rule for the blank lines before the item that `token` starts. `None`
+/// where it starts none, or where the author's choice stays.
+fn blank_before(token: &SyntaxToken) -> Option<Blank> {
     let mut node = token.parent();
     while let Some(item) = node {
-        let parent = item.parent();
-        if parent
-            .as_ref()
-            .is_some_and(|parent| matches!(parent.kind(), SourceFile | TestContext))
-        {
-            return first(&item) == Some(start(token))
-                && item.prev_sibling().is_some_and(|before| {
-                    is_definition(before.kind()) || is_definition(item.kind())
-                });
+        if first(&item) != Some(start(token)) {
+            return None;
         }
-        node = parent;
+        if let Some(before) = item.prev_sibling() {
+            let kinds = [before.kind(), item.kind()];
+            if kinds.into_iter().all(is_definition) {
+                let short = is_short(&before) && is_short(&item);
+                return (!short).then_some(Blank::Added);
+            }
+            // A test's `bind` lines are no application's.
+            let in_file = item.parent().is_some_and(|node| node.kind() == SourceFile);
+            let statements = kinds
+                .iter()
+                .all(|kind| matches!(kind, BindStmt | RunStmt | StoreStmt));
+            if kinds == [UseDecl; 2] || in_file && statements {
+                return Some(Blank::Removed);
+            }
+        }
+        node = item.parent();
     }
-    false
+    None
+}
+
+/// True for a definition of one line with no documentation comment. A group
+/// of these may stand together, so the author's blank lines stay.
+fn is_short(item: &SyntaxNode) -> bool {
+    let documented = item
+        .first_token()
+        .is_some_and(|token| token.kind() == DocComment);
+    !documented && !item.text().to_string().contains(['\n', '\r'])
 }
 
 #[cfg(test)]
@@ -442,7 +439,9 @@ mod tests {
     use hgl_diagnostics::{Diagnostics, render};
     use hgl_source::SourceMap;
 
-    use crate::{Settings, format};
+    use hgl_parser::Limits;
+
+    use crate::{Options, Outcome, format};
 
     /// `text` formatted, which must stay as it is when formatted again.
     fn formatted(text: &str) -> String {
@@ -450,9 +449,12 @@ mod tests {
             let mut sources = SourceMap::new();
             let file = sources.add("test.hgl", text).unwrap();
             let mut diagnostics = Diagnostics::new();
-            format(&sources, file, Settings::default(), &mut diagnostics).unwrap_or_else(|why| {
-                panic!("{why}\n{}", render::to_string(&sources, &diagnostics))
-            })
+            let limits = Limits::default();
+            match format(&sources, file, Options::default(), limits, &mut diagnostics) {
+                Ok(Outcome::Unchanged) => text.to_string(),
+                Ok(Outcome::Changed(result)) => result,
+                other => panic!("{other:?}\n{}", render::to_string(&sources, &diagnostics)),
+            }
         };
         let result = once(text);
         assert_eq!(once(&result), result, "a second run");
@@ -469,9 +471,9 @@ mod tests {
         let source = source.replace(">=[", "> =[");
         assert_eq!(
             formatted(&source),
-            "module m\n\n\
-             struct A<T> : B { x: list<i64> = [1, 2] }\n\n\
-             const fn f<T>(a: T, b: i64 = -1) -> i64 => a[1:b + 1] * -b\n\n\
+            "module m\n\
+             struct A<T> : B { x: list<i64> = [1, 2] }\n\
+             const fn f<T>(a: T, b: i64 = -1) -> i64 => a[1:b + 1] * -b\n\
              const fn g(a: i64) -> bool { return (a < 1) && !(a >= 2) }\n"
         );
     }
@@ -495,22 +497,48 @@ mod tests {
              \x20   let c = a\n        + b\n\
              \x20   if c > 1\n    {\n        return g(\n            1,\n            [\n\
              \x20               2\n            ])\n    }\n\
-             \x20   switch c {\n        case 1:\n            return 1\n            # one\n\
+             \x20   switch c {\n        case 1:\n            return 1\n        # one\n\
              \x20       default:\n            return 2\n    }\n}\n"
         );
     }
 
     #[test]
-    fn blank_lines_separate_definitions_and_go_from_the_ends_of_a_block() {
-        // SDOC-5: imports stay together, and a comment stays with what it
-        // stands above.
-        let source = "\n\nmodule m\nuse a.b as b\nuse a.c as c\n# f\nconst fn f() -> i64 {\n\n\
-            let a = 1\n\n\n\nreturn a\n\n}\nconst A: i64 = 1\nconst B: i64 = 2\n\n\n";
+    fn blank_lines_go_from_the_ends_of_a_block_and_are_one_at_most() {
+        let source = "\n\nmodule m\n\n\n\nconst fn f() -> i64 {\n\n\
+            let a = 1\n\n\n\nreturn a\n\n}\n\n\n";
         assert_eq!(
             formatted(source),
-            "module m\nuse a.b as b\nuse a.c as c\n\n# f\nconst fn f() -> i64 {\n\
-             \x20   let a = 1\n\n    return a\n}\n\n\
-             const A: i64 = 1\nconst B: i64 = 2\n"
+            "module m\n\nconst fn f() -> i64 {\n    let a = 1\n\n    return a\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_blank_line_separates_definitions_but_not_imports() {
+        // SDOC-5. The comment stays with what it stands above.
+        let source = "module m\nuse a.b as b\n\nuse a.c as c\n\
+            const fn f() -> i64 {\nreturn 1\n}\n# g\nconst fn g() -> i64 => 1\n\
+            /** Two. */\nconst fn h() -> i64 => 2\nconst A: i64 = 1\n";
+        assert_eq!(
+            formatted(source),
+            "module m\nuse a.b as b\nuse a.c as c\n\
+             const fn f() -> i64 {\n    return 1\n}\n\n# g\nconst fn g() -> i64 => 1\n\n\
+             /** Two. */\nconst fn h() -> i64 => 2\n\nconst A: i64 = 1\n"
+        );
+    }
+
+    #[test]
+    fn short_definitions_stand_as_the_author_wrote_them() {
+        let source = "module m\n\nconst A: i64 = 1\nconst fn f() -> i64 => 1\n\n\
+            const fn g() -> i64 => 2\n# h\nconst fn h() -> i64 => 3\n";
+        assert_eq!(formatted(source), source);
+    }
+
+    #[test]
+    fn the_statements_of_an_application_stand_together() {
+        let source = "application a.b\n\nuse a.c as c\n\nbind c::d\n\nrun c::e()\n";
+        assert_eq!(
+            formatted(source),
+            "application a.b\n\nuse a.c as c\n\nbind c::d\nrun c::e()\n"
         );
     }
 
@@ -528,19 +556,19 @@ mod tests {
     #[test]
     fn a_line_break_keeps_its_form() {
         // SDOC-5, LEX-15. The break that is added takes the first's form.
-        let source = "module m\r\nconst fn f() -> i64 => 1\nconst A: i64 = 1 + \\ \r\n2";
+        let source = "module m\r\nconst A: i64 = 1 + \\ \r\n2\nconst B: i64 = 1";
         assert_eq!(
             formatted(source),
-            "module m\r\n\r\nconst fn f() -> i64 => 1\n\r\nconst A: i64 = 1 + \\\r\n    2\r\n"
+            "module m\r\nconst A: i64 = 1 + \\\r\n    2\n\r\nconst B: i64 = 1\r\n"
         );
     }
 
     #[test]
     fn an_added_line_feed_joins_no_carriage_return() {
-        let source = "module m\n\nconst A: i64 = 1\rconst fn f() -> i64 => 1\r";
+        let source = "module m\n\nconst A: i64 =\r1\rconst B: i64 = 1\r";
         assert_eq!(
             formatted(source),
-            "module m\n\nconst A: i64 = 1\n\rconst fn f() -> i64 => 1\r"
+            "module m\n\nconst A: i64 =\r    1\n\rconst B: i64 = 1\r"
         );
     }
 

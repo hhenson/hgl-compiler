@@ -728,11 +728,11 @@ impl Text for i64 {
     }
 }
 
-/// `[..]`, in the order of the texts.
+/// The texts in their order, with `, ` between each two.
 fn listed(texts: impl Iterator<Item = String>) -> String {
     let mut texts: Vec<_> = texts.collect();
     texts.sort_unstable();
-    format!("[{}]", texts.join(", "))
+    texts.join(", ")
 }
 
 impl<K: Name, V: Text> Text for Dict<K, V> {
@@ -747,18 +747,33 @@ impl<K: Name, V: Text> Text for Dict<K, V> {
             let entry = V::delta(entry, &inside);
             format!("{}: {entry}", key.name(names.keys))
         });
-        let removed = input.removed().map(|key| key.name(names.keys));
-        let (updated, removed) = (listed(updated), listed(removed));
-        format!("delta<{of}>(updated: {updated}, removed: {removed})")
+        let removed: Vec<_> = input.removed().map(|key| key.name(names.keys)).collect();
+        // A set of one member ends in a comma (EXPR-9), and a property that is
+        // empty is left out (FMT-5).
+        let comma = if removed.len() == 1 { "," } else { "" };
+        let mut properties = Vec::new();
+        let updated = listed(updated);
+        if !updated.is_empty() {
+            properties.push(format!("updated: {{{updated}}}"));
+        }
+        if !removed.is_empty() {
+            let removed = listed(removed.into_iter());
+            properties.push(format!("removed: {{{removed}{comma}}}"));
+        }
+        format!("delta<{of}>({})", properties.join(", "))
     }
 
     fn held(input: In<'_, Self>, names: &Names) -> String {
         let inside = names_inside(names);
-        listed(input.keys().filter_map(|key| {
+        let entries = listed(input.keys().filter_map(|key| {
             let entry = input.get(key.clone()).filter(|entry| entry.valid())?;
             let entry = V::held(entry, &inside);
             Some(format!("{}: {entry}", key.name(names.keys)))
-        }))
+        }));
+        if entries.is_empty() {
+            return "{:}".to_owned();
+        }
+        format!("{{{entries}}}")
     }
 }
 

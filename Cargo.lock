@@ -609,6 +609,7 @@ dependencies = [
 name = "hgl_manifest"
 version = "2026.12.18"
 dependencies = [
+ "hgl_lexer",
  "tempfile",
  "toml",
 ]

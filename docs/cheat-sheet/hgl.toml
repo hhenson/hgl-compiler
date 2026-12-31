@@ -1,3 +1,7 @@
 source = ["."]
 # tests.hgl is already in the source directory (LIB-6, LIB-12).
 tests = []
+
+[dependencies]
+# A library read where it lies (LIB-7). `hgl fetch` writes hgl.lock.
+curves = { path = "curves" }

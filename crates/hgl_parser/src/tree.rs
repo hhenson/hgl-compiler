@@ -1,8 +1,9 @@
 //! The syntax tree the parser produces.
 //!
 //! The tree is *lossless*: every token of the file is in it, whitespace and
-//! comments included, so the tree's text is the source text exactly. That is
-//! what lets the formatter work from the tree alone.
+//! comments included, so the tree's text is [`hgl_source::SourceFile::text`]
+//! exactly. That leaves out a byte order mark (LEX-16), and is what lets the
+//! formatter work from the tree alone.
 //!
 //! The tree types come from the `rowan` crate, which stores a tree in two
 //! layers:

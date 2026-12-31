@@ -11,6 +11,9 @@ pub(crate) struct Document {
 enum Part {
     /// A token or a comment.
     Text(String),
+    /// A line comment after the text of its line. The printer sets the
+    /// spaces before it.
+    Comment(String),
     /// This many spaces: between two tokens, or a line's indentation.
     Spaces(usize),
     /// A line break, in the form it is written in (LEX-15).
@@ -23,6 +26,10 @@ enum Part {
 impl Document {
     pub(crate) fn text(&mut self, text: String) {
         self.parts.push(Part::Text(text));
+    }
+
+    pub(crate) fn comment(&mut self, text: String) {
+        self.parts.push(Part::Comment(text));
     }
 
     pub(crate) fn spaces(&mut self, count: usize) {
@@ -39,23 +46,73 @@ impl Document {
         self.parts.push(Part::Group(group));
     }
 
-    /// The document as text.
+    /// The document as text. The comments at the ends of consecutive lines
+    /// of one indentation stand under one another.
     pub(crate) fn print(&self) -> String {
+        let mut lines = vec![Line::default()];
+        self.print_into(&mut lines);
         let mut out = String::new();
-        self.print_into(&mut out);
+        let together = |left: &Line, right: &Line| {
+            left.comment.is_some()
+                && right.comment.is_some()
+                && left.indentation() == right.indentation()
+        };
+        for run in lines.chunk_by(together) {
+            let widest = run.iter().map(Line::columns).max().unwrap_or(0);
+            for line in run {
+                out.push_str(&line.text);
+                if let Some(comment) = &line.comment {
+                    let spaces = widest - line.columns() + COMMENT_GAP;
+                    out.extend(std::iter::repeat_n(' ', spaces));
+                    out.push_str(comment);
+                }
+                out.push_str(&line.end);
+            }
+        }
         out
     }
 
     /// Calls itself for each group. The parser's nesting limit bounds how
     /// deep groups nest.
-    fn print_into(&self, out: &mut String) {
+    fn print_into(&self, lines: &mut Vec<Line>) {
         for part in &self.parts {
+            let line = lines.last_mut().expect("a line is begun");
             match part {
-                Part::Text(text) | Part::Break(text) => out.push_str(text),
-                Part::Spaces(count) => out.extend(std::iter::repeat_n(' ', *count)),
-                Part::Group(group) => group.print_into(out),
+                Part::Text(text) => line.text.push_str(text),
+                Part::Comment(text) => line.comment = Some(text.clone()),
+                Part::Spaces(count) => line.text.extend(std::iter::repeat_n(' ', *count)),
+                Part::Break(form) => {
+                    line.end.clone_from(form);
+                    lines.push(Line::default());
+                }
+                Part::Group(group) => group.print_into(lines),
             }
         }
+    }
+}
+
+/// The spaces before a comment at the end of the longest of its lines.
+const COMMENT_GAP: usize = 2;
+
+/// A printed line. A token of several lines, such as a text block, is
+/// within one.
+#[derive(Default)]
+struct Line {
+    text: String,
+    comment: Option<String>,
+    /// The line break, or nothing at the end of the file.
+    end: String,
+}
+
+impl Line {
+    fn indentation(&self) -> usize {
+        self.text.len() - self.text.trim_start_matches(' ').len()
+    }
+
+    /// The columns up to the comment.
+    fn columns(&self) -> usize {
+        let last = self.text.rsplit(['\n', '\r']).next().unwrap_or("");
+        last.chars().count()
     }
 }
 
@@ -76,5 +133,28 @@ mod tests {
         document.spaces(0);
         document.line_break("\n".into());
         assert_eq!(document.print(), "f(\r\n    a)\n");
+    }
+
+    #[test]
+    fn comments_of_consecutive_lines_are_aligned() {
+        let mut document = Document::default();
+        for (indent, text, comment) in [
+            (0, "a", "# 1"),
+            (0, "long", "# 2"),
+            (4, "b", "# 3"),
+            (4, "none", ""),
+            (4, "c", "# 4"),
+        ] {
+            document.spaces(indent);
+            document.text(text.into());
+            if !comment.is_empty() {
+                document.comment(comment.into());
+            }
+            document.line_break("\n".into());
+        }
+        assert_eq!(
+            document.print(),
+            "a     # 1\nlong  # 2\n    b  # 3\n    none\n    c  # 4\n"
+        );
     }
 }

@@ -1,6 +1,6 @@
 //! Connects `hgl format` to the formatter.
 //!
-//! The formatter gives a text or a refusal (`hgl_format`). This module finds
+//! The formatter gives a file's new text (`hgl_format`). This module finds
 //! the files, and replaces the ones that change.
 
 use std::fs;
@@ -14,7 +14,8 @@ use hgl_driver::report::{count, report};
 use hgl_driver::source::{discover_sources, read_source};
 use hgl_driver::tree::SourcePath;
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED, out, outln};
-use hgl_format::{Refusal, Settings};
+use hgl_format::{Options, Outcome};
+use hgl_parser::Limits;
 use hgl_source::SourceMap;
 use tempfile::NamedTempFile;
 
@@ -44,28 +45,20 @@ pub(crate) struct FormatArgs {
     )]
     name: String,
 
-    /// The columns a line may take. It has no effect yet: lines are kept
-    /// as written.
+    /// The columns a line may take, from 40 to 400. It has no effect yet:
+    /// lines are kept as written.
     #[arg(
         long,
         value_name = "COLUMNS",
         default_value_t = 120,
-        value_parser = clap::value_parser!(u16).range(1..)
+        value_parser = clap::value_parser!(u16).range(40..=400)
     )]
     width: u16,
 }
 
-impl FormatArgs {
-    fn settings(&self) -> Settings {
-        Settings {
-            width: usize::from(self.width),
-        }
-    }
-}
-
 /// What became of the files, for the last line and the exit status.
 #[derive(Default)]
-struct Outcome {
+struct Counts {
     changed: usize,
     unchanged: usize,
     /// Files with a syntax error.
@@ -77,8 +70,11 @@ struct Outcome {
 /// `hgl format`: a file with a syntax error is reported and left as it is,
 /// and the others are formatted all the same.
 pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
+    let options = Options {
+        width: usize::from(arguments.width),
+    };
     if arguments.stdin {
-        return standard_input(arguments);
+        return standard_input(arguments, options);
     }
     let roots: Vec<SourcePath> = arguments
         .paths
@@ -90,88 +86,92 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
         Ok(sources) => sources,
         Err(status) => return status,
     };
-    let mut outcome = Outcome::default();
+    let mut counts = Counts::default();
     for source in &sources {
-        one_file(&source.path, arguments, &mut outcome);
+        one_file(&source.path, arguments.check, options, &mut counts);
     }
-    let done = if arguments.check {
-        "would change"
-    } else {
-        "formatted"
-    };
-    let mut summary = format!(
-        "{} {done}, {} unchanged",
-        count(outcome.changed, "file"),
-        outcome.unchanged
-    );
-    for (number, what) in [
-        (outcome.rejected, "with a syntax error"),
-        (outcome.failed, "failed"),
-    ] {
-        if number > 0 {
-            summary += &format!(", {number} {what}");
-        }
+    if arguments.check {
+        print_counts(&counts);
     }
-    outln!("{summary}");
-    if outcome.failed > 0 {
+    if counts.failed > 0 {
         ExitCode::from(EXIT_FAILED)
-    } else if outcome.rejected > 0 || arguments.check && outcome.changed > 0 {
+    } else if counts.rejected > 0 || arguments.check && counts.changed > 0 {
         ExitCode::from(EXIT_REJECTED)
     } else {
         ExitCode::SUCCESS
     }
 }
 
-/// Formats the file at `path` in place, or with `--check` says whether it
-/// would change.
-fn one_file(path: &Path, arguments: &FormatArgs, outcome: &mut Outcome) {
-    // The reason has been printed where it cannot be read.
-    let Ok(before) = read_source(path) else {
-        outcome.failed += 1;
-        return;
-    };
+/// The last line of `--check`: `1 file would change, 24 have the layout`.
+fn print_counts(counts: &Counts) {
+    let have = |number| if number == 1 { "has" } else { "have" };
+    let mut line = format!(
+        "{} would change, {} {} the layout",
+        count(counts.changed, "file"),
+        counts.unchanged,
+        have(counts.unchanged)
+    );
+    if counts.rejected > 0 {
+        let number = counts.rejected;
+        line += &format!(", {number} {} a syntax error", have(number));
+    }
+    if counts.failed > 0 {
+        line += &format!(", {} failed", counts.failed);
+    }
+    outln!("{line}");
+}
+
+/// Formats the file at `path` in place and prints its name if it changes,
+/// or with `check` says that it would.
+fn one_file(path: &Path, check: bool, options: Options, counts: &mut Counts) {
     let name = path.display().to_string();
-    let after = match formatted(&name, before.clone(), arguments.settings()) {
-        Ok(after) => after,
-        Err(Refusal::Rejected) => {
-            outcome.rejected += 1;
-            return;
+    // Where a step fails, its reason has been printed.
+    let outcome = read_source(path).and_then(|text| formatted(&name, text, options));
+    match outcome {
+        Err(_) => counts.failed += 1,
+        Ok(Outcome::Rejected) => counts.rejected += 1,
+        Ok(Outcome::Unchanged) => counts.unchanged += 1,
+        Ok(Outcome::Changed(_)) if check => {
+            outln!("would change: {name}");
+            counts.changed += 1;
         }
-        Err(_) => {
-            outcome.failed += 1;
-            return;
-        }
-    };
-    if after.as_bytes() == before {
-        outcome.unchanged += 1;
-    } else if arguments.check {
-        outln!("{name}");
-        outcome.changed += 1;
-    } else if let Err(error) = replace(path, &after) {
-        eprintln!("hgl: cannot write {name}: {error}");
-        outcome.failed += 1;
-    } else {
-        outcome.changed += 1;
+        Ok(Outcome::Changed(text)) => match replace(path, &text) {
+            Ok(()) => {
+                outln!("{name}");
+                counts.changed += 1;
+            }
+            Err(error) => {
+                eprintln!("hgl: cannot write {name}: {error}");
+                counts.failed += 1;
+            }
+        },
     }
 }
 
-/// Formats `text`. On a refusal the reason has been printed.
-fn formatted(name: &str, text: Vec<u8>, settings: Settings) -> Result<String, Refusal> {
+/// Formats `text` and prints what the parser reports of it. On a fault of
+/// the formatter that has been printed, and the status to end with is
+/// returned.
+fn formatted(name: &str, text: Vec<u8>, options: Options) -> Result<Outcome, ExitCode> {
     let mut sources = SourceMap::new();
+    let file = sources.add_bytes(name, text).map_err(|error| {
+        eprintln!("hgl: {error}");
+        ExitCode::from(EXIT_FAILED)
+    })?;
     let mut diagnostics = Diagnostics::new();
-    let result = sources
-        .add_bytes(name, text)
-        .map_err(Refusal::TooLarge)
-        .and_then(|file| hgl_format::format(&sources, file, settings, &mut diagnostics));
-    match &result {
-        Ok(_) => {}
-        // The status is this command's to choose, from all the files.
-        Err(Refusal::Rejected) => {
+    let limits = Limits::DEFAULT;
+    let outcome = hgl_format::format(&sources, file, options, limits, &mut diagnostics);
+    match outcome {
+        Ok(Outcome::Rejected) => {
+            // The status is this command's to choose, from all the files.
             let _ = report(&sources, diagnostics);
+            Ok(Outcome::Rejected)
         }
-        Err(refusal) => eprintln!("hgl: {name} is not formatted: {refusal}"),
+        Ok(outcome) => Ok(outcome),
+        Err(fault) => {
+            eprintln!("hgl: {name} is left as it is, for a fault of the formatter: {fault}");
+            Err(ExitCode::from(EXIT_FAILED))
+        }
     }
-    result
 }
 
 /// Replaces the file at `path` in one step, so that it never holds a part of
@@ -192,19 +192,27 @@ fn replace(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// `hgl format --stdin`. With `--check` nothing is written.
-fn standard_input(arguments: &FormatArgs) -> ExitCode {
+fn standard_input(arguments: &FormatArgs, options: Options) -> ExitCode {
     let mut before = Vec::new();
     if let Err(error) = io::stdin().lock().read_to_end(&mut before) {
         eprintln!("hgl: cannot read standard input: {error}");
         return ExitCode::from(EXIT_FAILED);
     }
-    match formatted(&arguments.name, before.clone(), arguments.settings()) {
-        Ok(after) if !arguments.check => {
-            out!("{after}");
+    match formatted(&arguments.name, before.clone(), options) {
+        Err(status) => status,
+        Ok(Outcome::Rejected) => ExitCode::from(EXIT_REJECTED),
+        Ok(Outcome::Changed(_)) if arguments.check => ExitCode::from(EXIT_REJECTED),
+        Ok(Outcome::Changed(text)) => {
+            out!("{text}");
             ExitCode::SUCCESS
         }
-        Ok(after) if after.as_bytes() == before => ExitCode::SUCCESS,
-        Ok(_) | Err(Refusal::Rejected) => ExitCode::from(EXIT_REJECTED),
-        Err(_) => ExitCode::from(EXIT_FAILED),
+        Ok(Outcome::Unchanged) => {
+            if !arguments.check {
+                // The bytes as they came. They are UTF-8, or the lexer had
+                // rejected them (LEX-16).
+                out!("{}", String::from_utf8_lossy(&before));
+            }
+            ExitCode::SUCCESS
+        }
     }
 }
