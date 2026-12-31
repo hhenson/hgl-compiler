@@ -37,19 +37,28 @@ macro_rules! endpoint {
         }
 
         impl<T: Clone + 'static, const MAX: $size, const MIN: $size> Out<'_, $name<T, MAX, MIN>> {
+            fn ready(&self) -> Option<&Window<T>> {
+                self.value().map(|w| w.0.as_ref()).filter(|w| w.all_valid())
+            }
+
             /// TIME-7, END-9. Read the current output, including a write earlier in this cycle.
             pub fn values(&self) -> Option<impl Iterator<Item = &T>> {
-                self.value().map(|w| w.0.as_ref()).filter(|w| w.all_valid()).map(Window::values)
+                self.ready().map(Window::values)
+            }
+
+            /// TIME-7, END-9, ERR-14. Check the current output before a length or indexed read.
+            pub fn checked_window(&self, at: Place) -> Result<&Window<T>, Fault> {
+                self.ready().ok_or_else(|| unset(at))
             }
 
             /// ERR-14. A whole read requires the minimum.
             pub fn read(&self, at: Place) -> Result<impl Iterator<Item = &T>, Fault> {
-                self.values().ok_or_else(|| unset(at))
+                self.checked_window(at).map(Window::values)
             }
 
             /// TIME-9. Whether the current output meets its minimum.
             pub fn all_valid(&self) -> bool {
-                self.values().is_some()
+                self.ready().is_some()
             }
         }
 
@@ -68,9 +77,15 @@ macro_rules! endpoint {
                 self.ready().map(Window::values)
             }
 
+            /// END-9, ERR-14. Check validity before borrowing the history
+            /// for its length or an indexed read (EXPR-7).
+            pub fn checked_window(self, at: Place) -> Result<&'c Window<T>, Fault> {
+                self.ready().ok_or_else(|| unset(at))
+            }
+
             /// END-9, ERR-14. The checked form of the held list.
             pub fn read(self, at: Place) -> Result<impl Iterator<Item = &'c T>, Fault> {
-                self.values().ok_or_else(|| unset(at))
+                self.checked_window(at).map(Window::values)
             }
 
             /// END-3, END-9. A sample includes this cycle's arrival in

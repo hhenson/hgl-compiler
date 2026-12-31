@@ -236,7 +236,7 @@ test anonymous_leaves_the_kind_to_the_call {
 const fn entry<...Bs>(b: ...{Bs}) -> i64 => b["n"]
 const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
 const fn given<...As>(args: ...{As}) -> i64 => entry(n: args["n"])
-const fn lowered<...As>(args: ...{As}) -> i64 {
+const fn lowered<...As>(args: ...{As}) -> i64 requires each A in types(As) { A == i64 } {
     let one = args["n"] - 1
     return first(one)
 }

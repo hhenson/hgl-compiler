@@ -7,6 +7,7 @@ mod atomic_parents;
 mod bracket_warnings;
 mod buffer_pools;
 mod bytes_members;
+mod candidate_admission;
 mod comparison_struct_literals;
 mod constant_identity;
 mod constant_parts;

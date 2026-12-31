@@ -63,6 +63,8 @@ pub(super) struct Modes {
     designating: Option<Location>,
     /// The outer projection of a plain assignment (GEN-20e).
     writing_member: Option<Location>,
+    /// The outer projection of a compound assignment, read and assigned (GEN-20d).
+    changing_member: Option<Location>,
     /// The call read for a parameter of a value function in composition: what
     /// it gives is passed as lifting passes it (FN-12, GEN-5c condition 6).
     lifted_call: Option<Location>,
@@ -163,6 +165,9 @@ impl Modes {
     /// The outer projection of a plain assignment (GEN-20e).
     pub(super) const WRITING_MEMBER: Position<Option<Location>> =
         Position(|modes| &mut modes.writing_member);
+    /// The outer projection of a compound assignment (GEN-20d).
+    pub(super) const CHANGING_MEMBER: Position<Option<Location>> =
+        Position(|modes| &mut modes.changing_member);
     /// A call that a lifted value function takes (GEN-5c condition 6).
     pub(super) const LIFTED_CALL: Position<Option<Location>> =
         Position(|modes| &mut modes.lifted_call);
@@ -254,6 +259,11 @@ impl Modes {
     /// The outer projection of a plain assignment (GEN-20e).
     pub(super) fn writing_member(&self) -> Option<Location> {
         self.writing_member
+    }
+
+    /// The outer projection of a compound assignment (GEN-20d).
+    pub(super) fn changing_member(&self) -> Option<Location> {
+        self.changing_member
     }
 
     /// Whether the call at `at`, its list or the token of its symbol, is read
