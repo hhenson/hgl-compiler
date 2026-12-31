@@ -94,8 +94,9 @@ impl Wiring {
         self.node::<EntryLeaf<K, P, T>>(Nth(nth), on);
     }
 
-    /// Follows a part of an output whose parts change apart. The plan has one list of
-    /// readers for the whole output, so another part would wake those of this one.
+    /// TIME-3. The branch host records changed leaf offsets on later walks but
+    /// leaves `cx.parts` unset, so `notify` wakes every leaf's reader list.
+    /// `PartLeaf` filters those wakes before they reach this leaf's consumers.
     pub(crate) fn follow_part<T: Stored + Default + Clone>(&mut self, part: Wire<T>) -> Wire<T> {
         let leaf = self.node::<PartLeaf<T>>((), (part,));
         // TIME-2. It is no step of the program: its readers are one above the node that
