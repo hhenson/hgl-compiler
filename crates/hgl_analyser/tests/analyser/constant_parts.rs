@@ -1741,6 +1741,27 @@ const fn relay<const N: i64>(xs: list<i64, 2>) -> list<i64, 2> requires N == 1 =
     )]);
 }
 
+/// OPS-2, GEN-7l: a local comparison governs the extent for both forms of
+/// the same struct value.
+#[test]
+fn a_selected_struct_comparison_decides_the_size() {
+    for value in ["settings", r#"Settings(width: 3, name: "z")"#] {
+        let source = format!(
+            r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered
+const fn chosen(x: Settings) -> i64 => if x == x {{ -1 }} else {{ 1 }}
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {{
+    let xs = wide<chosen(X)>()
+    return true
+}}
+const fn trigger() -> bool => build_it<{value}>()
+"#
+        );
+        let checked = case(&source);
+        assert!(checked.summary().is_empty(), "{value}: {}", checked.report);
+    }
+}
+
 /// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
 #[test]
 fn a_struct_comparison_decides_a_negative_size() {
