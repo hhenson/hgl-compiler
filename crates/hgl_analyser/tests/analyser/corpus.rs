@@ -75,158 +75,64 @@ fn an_annotation_before_documentation_expects_the_declarations_line() {
     assert_eq!(lines, [4, 10, 12, 14, 18, 22, 28, 31]);
 }
 
-/// The examples whose rejection the specification states in its prose and
-/// not with an `expect-error` annotation, each by its module's path, with
-/// each finding's line within the example and its `category/code`. TST-3:
-/// "Deliberate rejection, complete module, value code in a test ... In
-/// `t`, outside an `eval`, `pass(1)` is a call of a graph in value code,
-/// and rejects ... Proposed: both reject with `call.role`."
-const STATED_IN_PROSE: &[(&str, &[(usize, &str)])] = &[
-    (
-        "examples.test_value_code",
-        &[(8, "function-kind/call.role")],
-    ),
-    (
-        "examples.eval_placement",
-        &[(6, "phase/run.position"), (12, "phase/run.position")],
-    ),
-    ("examples.prices", &[(5, "phase/assert.position")]),
-    // CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
-    // TYPE-1: "Each `set<Instrument>` here is warned of".
-    (
-        "examples.whole_keys",
-        &[
-            (17, "warning/key.unstable_struct"),
-            (23, "warning/key.unstable_struct"),
-        ],
-    ),
-    // GEN-16i: warnings, which the text says beside each.
-    (
-        "examples.generic_operator_option",
-        &[(6, "warning/requires.incomplete")],
-    ),
-    (
-        "examples.requirement_callable",
-        &[(29, "warning/requires.unused")],
-    ),
-    ("examples.field_types", &[(29, "warning/requires.unused")]),
-    (
-        "examples.field_types_view",
-        &[(22, "warning/requires.unused")],
-    ),
-    (
-        "examples.requirement_repeat",
-        &[(19, "warning/requires.unused")],
-    ),
-    (
-        "examples.requirement_matches_body",
-        &[
-            (8, "warning/requires.unused"),
-            (11, "warning/requires.incomplete"),
-            (15, "warning/requires.unused"),
-            (23, "warning/requires.excluded"),
-        ],
-    ),
-];
+/// The entries of the array `list` of `crates/hgl_analyser/tests/example_lists.toml`,
+/// each split at its first two ` | `. An entry that is not on a line of its own, or is
+/// out of order or repeated, fails: in a sorted list two changes seldom meet.
+fn example_list(list: &str) -> Vec<[String; 3]> {
+    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/example_lists.toml");
+    let text = std::fs::read_to_string(&path).expect("the lists of examples");
+    let start = format!("{list} = [");
+    let entries: Vec<&str> = text
+        .lines()
+        .skip_while(|line| *line != start)
+        .skip(1)
+        .take_while(|line| *line != "]")
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            line.strip_prefix('"')
+                .and_then(|line| line.strip_suffix("\","))
+                .filter(|entry| !entry.contains('"'))
+                .unwrap_or_else(|| panic!("{list}: not one entry and a comma: {line}"))
+        })
+        .collect();
+    assert!(!entries.is_empty(), "{list} is missing or empty");
+    if let Some(pair) = entries.windows(2).find(|pair| pair[0] >= pair[1]) {
+        panic!("{list}: out of order or repeated: {pair:?}");
+    }
+    entries
+        .into_iter()
+        .map(|entry| {
+            let fields: Vec<String> = entry.splitn(3, " | ").map(str::to_string).collect();
+            fields
+                .try_into()
+                .unwrap_or_else(|_| panic!("{list}: not three fields: {entry}"))
+        })
+        .collect()
+}
 
-/// Named specification examples that still need pending syntax or analysis.
-const PENDING_MODULES: &[(&str, &str, &str)] = &[
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_sequence_reading",
-        "EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
-    ),
-    (
-        "hgl_spec/spec/language/expressions-and-bindings.md",
-        "examples.atomic_fields",
-        "EXPR-7: field types read from an atomic struct (#3865)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.options",
-        "EXPR-7: `map` over a field read from an atomic struct (#3865)",
-    ),
-    (
-        "hgl_core/spec/diagnostics.md",
-        "examples.diagnostics",
-        "DBG-1 to DBG-6 (#434, #435)",
-    ),
-    (
-        "hgl_core/spec/collection-operations.md",
-        "examples.collections",
-        "EXPR-21: `x in c` (#1339); SET-3: `difference`, which Core does not declare yet (hgl_core#282)",
-    ),
-    (
-        "hgl_core/spec/mapping.md",
-        "examples.keys_from_two_inputs",
-        "SET-2: `union`, which Core does not declare yet (hgl_core#238)",
-    ),
-    (
-        "hgl_core/spec/tenor-operations.md",
-        "examples.fiscal",
-        "TEN-10: Core does not declare `end_of_month` yet (hgl_core#744)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.result_connections",
-        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.result_whole_payload",
-        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_whole_read",
-        "TIME-7, GEN-7q: an input returned to a result of its type passes on its delta (#2417)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.pack_any_binds",
-        "GEN-3c, GEN-10b: a binding must make every term of a `requires` true (#2415)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.requires_bindings",
-        "GEN-3c: a binding must make every term of a `requires` true (#2415), and one from a type that names the caller's parameter (#2398)",
-    ),
-    (
-        "hgl_spec/spec/language/tests-and-eval.md",
-        "examples.trace_tolerance",
-        "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.held_endpoints",
-        "ERR-14, FN-16: a `let` that holds a whole input or a child (#2380, #2463)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_requires_in_pass",
-        "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_nullable_fits",
-        "GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.selection_nullable_output",
-        "GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
-    ),
-    (
-        "hgl_spec/spec/language/temporal-model.md",
-        "examples.nullable_rows",
-        "ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.generic_operator_or",
-        "GEN-7b: an `||` in a `requires` makes known what each of its sides does (#2988)",
-    ),
-];
+/// The examples whose rejection the specification states in its prose and
+/// not with an `expect-error` annotation: each finding's module path, its
+/// line within the example and its `category/code`.
+fn stated_in_prose() -> Vec<(String, usize, String)> {
+    example_list("stated_in_prose")
+        .into_iter()
+        .map(|[module, line, code]| (module, line.parse().expect("a line number"), code))
+        .collect()
+}
+
+/// Named specification examples that still need pending syntax or analysis,
+/// each as its document, its module's path and the reason.
+fn pending_modules() -> Vec<[String; 3]> {
+    example_list("pending_modules")
+}
+
+/// Both lists of examples are sorted, one entry a line, and each entry reads.
+#[test]
+fn the_example_lists_are_sorted() {
+    stated_in_prose();
+    pending_modules();
+}
 
 /// EXPR-34, TIME-9a: check both complete modules in the release suite,
 /// including the moving and fixed end examples in the pinned text.
@@ -248,16 +154,16 @@ fn stated_and_found(
     files: &[(&str, &str)],
     checked: &common::Checked,
 ) -> (Vec<String>, Vec<String>) {
+    let in_prose = stated_in_prose();
     let expected = files
         .iter()
         .flat_map(|(name, text)| {
             // The second word of a `module` or an `application` line.
             let path = text.split_whitespace().nth(1);
-            let stated = STATED_IN_PROSE
+            let stated = in_prose
                 .iter()
-                .filter(move |(module, _)| Some(*module) == path)
-                .flat_map(|(_, findings)| findings.iter())
-                .map(|&(line, code)| (line, code.to_string()));
+                .filter(move |(module, _, _)| Some(module.as_str()) == path)
+                .map(|(_, line, code)| (*line, code.clone()));
             expected_rejections(text)
                 .into_iter()
                 .chain(stated)
@@ -500,7 +406,8 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         .collect();
     let programs = programs(&samples, &applications);
     let mut failures = Vec::new();
-    let mut met = vec![0; PENDING_MODULES.len()];
+    let pending = pending_modules();
+    let mut met = vec![0; pending.len()];
     let mut assembled = 0;
     let mut rejections = 0;
     for (parts, files) in &programs {
@@ -548,10 +455,10 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         expected.sort();
         found.sort();
         let accepted = checked.front_end_errors == 0 && found == expected;
-        if let Some((index, (_, _, reason))) = PENDING_MODULES
+        if let Some((index, [_, _, reason])) = pending
             .iter()
             .enumerate()
-            .find(|(_, (file, name, _))| *file == path && *name == module)
+            .find(|(_, [file, name, _])| *file == path && *name == module)
         {
             met[index] += 1;
             if accepted {
@@ -578,7 +485,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         programs.len(),
         failures.join("\n")
     );
-    for ((file, module, reason), count) in PENDING_MODULES.iter().zip(&met) {
+    for ([file, module, reason], count) in pending.iter().zip(&met) {
         assert_eq!(*count, 1, "pending sample {file}: {module} ({reason})");
     }
     println!(
