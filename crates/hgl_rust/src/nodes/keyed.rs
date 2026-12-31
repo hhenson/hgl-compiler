@@ -1,0 +1,268 @@
+//! Rust for a set or a dictionary in a node: what it reads of one (TIME-1, END-8,
+//! COLL-1 to COLL-3), what it publishes (TIME-7), and an `invalidate` (END-11).
+//!
+//! An input is read in place, through the engine's view: a loop, a size, a key and
+//! an entry copy nothing else. A whole one in a local is a list of its own. The
+//! engine finds the net change of an evaluation, and refuses a write after an
+//! `invalidate` (END-4, END-5).
+
+use std::fmt::Write as _;
+
+use hgl_analyser::Type;
+use hgl_analyser::hir::{EndpointOperation, LocalId};
+use hgl_diagnostics::Location;
+use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value, ValueKind};
+use hgl_lower::nodes::Role;
+
+use super::values::Repr;
+use super::{Writer, indent};
+use crate::collections::{Keyed, PATH};
+use crate::program::place;
+
+impl Writer<'_> {
+    /// The set or the dictionary that the input or the result `local` is.
+    pub(super) fn keyed(&self, local: LocalId) -> Option<Keyed> {
+        let local = &self.bindings[local];
+        let endpoint = matches!(local.role, Role::Input | Role::Out);
+        endpoint.then(|| Keyed::of(&local.ty)).flatten()
+    }
+
+    /// The set or the dictionary that the node gives.
+    pub(super) fn publishes_keyed(&self) -> Option<Keyed> {
+        let output = self.node.and_then(|node| node.output.as_ref());
+        output.and_then(|output| Keyed::of(&output.ty))
+    }
+
+    /// The engine's own set or dictionary that `value` reads, by reference. `None`
+    /// where it is no endpoint of the node.
+    pub(super) fn keyed_view(&self, value: &Value) -> Option<String> {
+        let ValueKind::Read(local) = value.kind else {
+            return None;
+        };
+        self.keyed(local)?;
+        Some(self.held_whole(local, value.at))
+    }
+
+    fn held_whole(&self, local: LocalId, at: Location) -> String {
+        let view = self.view(local);
+        self.take(format!("{view}.value()"), "value.unset_read", at)
+    }
+
+    /// TIME-1. `local` read whole, as a list of its own. `None` where it is no
+    /// endpoint that is a set or a dictionary.
+    pub(super) fn read_keyed(&self, local: LocalId, at: Location) -> Option<String> {
+        let each = self.each_of(local, at)?;
+        Some(format!("{each}.collect::<::std::vec::Vec<_>>()"))
+    }
+
+    /// An iterator over the members or the entries of the endpoint `local`.
+    fn each_of(&self, local: LocalId, at: Location) -> Option<String> {
+        let each = match self.keyed(local)? {
+            Keyed::Set(_) => "members",
+            Keyed::Dict(..) => "entries",
+        };
+        Some(format!("{}.{each}()", self.held_whole(local, at)))
+    }
+
+    /// CTRL-12, CTRL-17. What a loop over `value` goes through, where that is an
+    /// input: no statement changes one, so it is read in place.
+    pub(super) fn looped(&self, value: &Value) -> Option<String> {
+        match value.kind {
+            ValueKind::Read(local) if self.bindings[local].role == Role::Input => {
+                self.each_of(local, value.at)
+            }
+            _ => None,
+        }
+    }
+
+    /// COLL-2, COLL-3. Whether the first argument of `call`, a set or a dictionary,
+    /// has the second one. The first is read before the second is evaluated
+    /// (EXPR-2).
+    pub(super) fn membership(&mut self, call: &Call, depth: usize) -> String {
+        let [held, key] = call.arguments.as_slice() else {
+            return self.missing(call.site, "this call of `has`");
+        };
+        if (held.parameter, key.parameter) != (0, 1) || key.value.changes {
+            return self.missing(call.site, "this call of `has`");
+        }
+        let (ty, listed) = match Repr::of(&held.value.ty) {
+            Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
+            Some(Repr::Entries(ty, _)) => (ty, "temp3.iter().any(|temp5| temp5.0 == temp4)"),
+            _ => {
+                let what = format!("the argument type `{}` of `has`", held.value.ty);
+                return self.missing(call.site, what);
+            }
+        };
+        let (from, test) = match self.keyed_view(&held.value) {
+            Some(view) => (view, "temp3.has(&temp4)"),
+            None => (format!("&{}", self.list(&held.value, false, depth)), listed),
+        };
+        let key = self.argument(key, Repr::Scalar(ty), depth);
+        format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
+    }
+
+    /// END-8. An entry of the dictionary of keys `ty` that the endpoint `of.root` is,
+    /// read or asked by `key`. A key that is not there has no value.
+    pub(super) fn entry(
+        &mut self,
+        of: &Part,
+        (key, ty): (&Value, &'static str),
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let result = self.bindings[of.root].role == Role::Out;
+        let key = self.fitted(key, Some(Repr::Scalar(ty)), depth);
+        let (entry, valid, value) = if result {
+            (format!("temp0.entry(&({key}))"), "is_some", "cloned")
+        } else {
+            let view = self.view(of.root);
+            (format!("{view}.child({key})"), "valid", "value().cloned")
+        };
+        match of.asks {
+            // ERR-14. An entry without a value fails the read.
+            None => self.take(format!("{entry}.{value}()"), "value.unset_read", at),
+            Some(EndpointOperation::Valid | EndpointOperation::AllValid) => {
+                format!("{entry}.{valid}()")
+            }
+            Some(EndpointOperation::Modified) if !result => format!("{entry}.modified()"),
+            // END-6. Of the node's own result it is that of the evaluation before.
+            Some(EndpointOperation::LastModified) => {
+                let time = if result {
+                    format!("temp0.entry_modified(&({key}))")
+                } else {
+                    format!("{entry}.last_modified()")
+                };
+                format!("({time}).and_then(::hgl_value_rules::temporal::DateTime::from_micros)")
+            }
+            Some(asked) => {
+                let what = format!("the `{}` endpoint question of an entry", asked.name());
+                self.missing(at, what)
+            }
+        }
+    }
+
+    /// EXPR-9, TYPE-16, END-3, END-11. A set, a dictionary or a change that is
+    /// written out, the change that an input published, and an `invalidate`.
+    pub(super) fn collection(&mut self, of: &Collection, value: &Value, depth: usize) -> String {
+        match of {
+            Collection::Set(members) => {
+                let Some(Repr::Elements(ty)) = Repr::of(&value.ty) else {
+                    return self.unheld(value);
+                };
+                let members: Vec<_> = members
+                    .iter()
+                    .map(|member| self.fitted(member, Some(Repr::Scalar(ty)), depth))
+                    .collect();
+                format!("{PATH}::set::<{ty}>(::std::vec![{}])", members.join(", "))
+            }
+            Collection::Dict(entries) => {
+                let Some(Repr::Entries(key_ty, value_ty)) = Repr::of(&value.ty) else {
+                    return self.unheld(value);
+                };
+                let entries: Vec<_> = entries
+                    .iter()
+                    .map(|(key, held)| {
+                        let key = self.fitted(key, Some(Repr::Scalar(key_ty)), depth);
+                        let held = self.fitted(held, Some(Repr::Scalar(value_ty)), depth);
+                        format!("({key}, {held})")
+                    })
+                    .collect();
+                format!(
+                    "{PATH}::dict::<{key_ty}, {value_ty}>(::std::vec![{}])",
+                    entries.join(", ")
+                )
+            }
+            Collection::Delta(properties) => {
+                let Some(Repr::Delta(keyed)) = Repr::of(&value.ty) else {
+                    return self.unheld(value);
+                };
+                // EXPR-2, TYPE-16d. Each is evaluated where it is written, and one
+                // that is left out is empty.
+                let mut text = String::from("{ ");
+                let mut parts = ["::std::vec::Vec::new()"; 2];
+                for (property, from) in properties {
+                    let (nth, name) = match property {
+                        Changes::Given => (0, "temp3"),
+                        Changes::Removed => (1, "temp4"),
+                    };
+                    let Some(repr) = Repr::of(&from.ty) else {
+                        return self.unheld(from);
+                    };
+                    let from = self.fitted(from, Some(repr), depth);
+                    let _ = write!(text, "let {name}: {} = {from}; ", repr.text());
+                    parts[nth] = name;
+                }
+                let [given, removed] = parts;
+                text + &keyed.delta(given, removed) + " }"
+            }
+            Collection::Received(input) => {
+                if self.keyed(*input).is_none() {
+                    return self.unheld(value);
+                }
+                let view = self.view(*input);
+                self.take(format!("{view}.delta()"), "value.unset_read", value.at)
+            }
+            Collection::Invalidate(None) => "temp0.invalidate()".to_owned(),
+            Collection::Invalidate(Some(key)) => {
+                let Some(Keyed::Dict(ty, _)) = self.publishes_keyed() else {
+                    return self.missing(value.at, "an `invalidate` of this part of the result");
+                };
+                let key = self.fitted(key, Some(Repr::Scalar(ty)), depth);
+                format!("temp0.invalidate_entry({key})")
+            }
+        }
+    }
+
+    fn unheld(&mut self, value: &Value) -> String {
+        let what = format!("a value of the type `{}`", value.ty);
+        self.missing(value.at, what)
+    }
+
+    /// TIME-7. The statements that publish `value` to the part `to` of the result,
+    /// which is `keyed`.
+    pub(super) fn publish_keyed(
+        &mut self,
+        keyed: Keyed,
+        (to, value): (&To, &Value),
+        at: Location,
+        depth: usize,
+    ) -> String {
+        let tab = indent(depth);
+        let place = place(self.lowered, self.module, at);
+        if let ([Step::Key(key)], Keyed::Dict(key_ty, value_ty)) = (to.path.as_slice(), keyed) {
+            // EXPR-2. The key, then the value, and both before the write.
+            let key = self.fitted(key, Some(Repr::Scalar(key_ty)), depth + 1);
+            let value = self.fitted(value, Some(Repr::Scalar(value_ty)), depth + 1);
+            return format!(
+                "{tab}{{\n{tab}    let temp2: {key_ty} = {key};\n{tab}    \
+                 let temp3: {value_ty} = {value};\n{tab}    \
+                 temp0.put(temp2, temp3, {place})?;\n{tab}}}\n"
+            );
+        }
+        if !to.path.is_empty() {
+            return self.missing(at, "a write of this part of the result");
+        }
+        // An input passed on is published as the change it received, and where it
+        // received none nothing is written.
+        if let ValueKind::Read(local) = value.kind
+            && self.bindings[local].role == Role::Input
+            && self.keyed(local) == Some(keyed)
+        {
+            let view = self.view(local);
+            return format!(
+                "{tab}if let Some(temp2) = {view}.delta() {{\n{tab}    \
+                 temp0.apply(temp2, {place})?;\n{tab}}}\n"
+            );
+        }
+        let (repr, method) = match (&value.ty, keyed) {
+            (Type::Delta(_), _) => (Repr::Delta(keyed), "apply"),
+            (_, Keyed::Set(member)) => (Repr::Elements(member), "replace"),
+            (_, Keyed::Dict(key, value)) => (Repr::Entries(key, value), "replace"),
+        };
+        let from = self.fitted(value, Some(repr), depth);
+        format!(
+            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2, {place})?;\n",
+            repr.text()
+        )
+    }
+}

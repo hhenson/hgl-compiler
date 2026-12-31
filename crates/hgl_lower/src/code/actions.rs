@@ -57,8 +57,10 @@ pub enum Otherwise {
 
 impl Lower<'_> {
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
-    /// what assigns it, and a loop (EXPR-3, CTRL-12). `None` for an assignment
-    /// of `out` or of a cell, for a `switch` and for a binding of an endpoint.
+    /// what assigns it, and a loop (EXPR-3, CTRL-12), and a write or an
+    /// `invalidate` of a dictionary's entry (TIME-7, END-11). `None` for another
+    /// assignment of `out` or of a cell, for a `switch` and for a binding of an
+    /// endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -88,6 +90,13 @@ impl Lower<'_> {
                 self.function_action(statement, hoisted)
             }
             Stmt::While { .. } | Stmt::For { .. } => self.function_action(statement, hoisted),
+            Stmt::AssignPlace {
+                place,
+                operator: None,
+                value,
+                ..
+            } => self.values().entry_write(place, value),
+            Stmt::Expr(value) => self.values().invalidation(value),
             _ => None,
         };
         pending.selected.set(selected);
