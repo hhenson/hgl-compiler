@@ -141,8 +141,9 @@ hgraph: done
 
 - Reads the last valid publication timestamp of a supported endpoint. Null payload
   publications retain a timestamp, invalidated endpoints do not.
-- `last_modified(out)` in a handler is read once, before any handler runs, so
-  that the node's own writes do not move it (TIME-9).
+- `last_modified(out)` in a handler's condition or body is read once, before
+  any handler runs, including for window outputs (TIME-9). Guards that need
+  the pending window arrival remain unsupported (END-9).
 
 hgl-rust: partial
 
@@ -233,9 +234,9 @@ hgraph: partial
   one left it (#2040).
 - A node's body observes its latest staged window arrival, including its
   retention and endpoint metadata (TIME-7).
-- Left: Reports a handler selecting on its own window result, a native
-  call borrowing that result in its `when`, and unsupported window reads
-  and operations.
+- Left: Reports a handler whose guard needs its own window's pending
+  arrival, a native call borrowing that result in its `when`, and unsupported
+  window reads and operations.
 
 hgl-rust: partial
 

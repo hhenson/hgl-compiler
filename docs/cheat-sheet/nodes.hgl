@@ -11,6 +11,16 @@ fn amount_with_fee(price: i64, lots: i64) -> i64 {
     when { return price * lots + 1 }
 }
 
+# TIME-9, END-6: the window's previous timestamp controls the guard.
+fn first_reading(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+
+test a_window_guard_uses_the_previous_timestamp {
+    assert eval first_reading(reading: [1, 2]) == [1, _]
+}
+
 struct Quote { bid: i64 }
 
 # TIME-4, ERR-14. Naming the child leaves its payload unread until the guard holds.

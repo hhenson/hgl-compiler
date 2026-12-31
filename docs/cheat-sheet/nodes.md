@@ -14,6 +14,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
 | `let best = prices[0]`, `return leading([best], null)` | Give a held child to an operator in a generic node, as `prices[0]` itself is given | `all_valid` on the list | [ERR-14][err], [GEN-7][gen] |
 | `let copy = items`, `if modified(copy[0]) { return delta_value(copy[0]) }` | Read the first packed input’s change under its own guard, through an alias | `modified` and `delta_value` on the entry | [FN-19][fn], [TIME-4][time], [END-3][end] |
+| `when last_modified(out) == null { out = reading }` | A window node writes while its output has no publication timestamp. The timestamp starts at `null` and is read before the evaluation's writes | Guard uses the timestamp captured before the handlers run | [TIME-9][time], [END-6][end] |
 | `last_modified(items[0])` | Read a packed input's last publication time. It is `null` before the input first publishes | Timestamp of the entry | [FN-19][fn], [TIME-9][time], [END-6][end] |
 | `when valid(getattr_(items["q"], "bid")) && valid([]) { return items["q"].bid }` | A pack entry's field, guarded by its name as a constant | `valid` on the child | [GEN-19][gen], [TIME-9][time] |
 | `fn lot_at<...As>(at: i64, items: ...As) -> i64`, `when valid(at) { return items[0][at] }` | A pack entry's child at an index known when the program runs | none | [TIME-1][time] |

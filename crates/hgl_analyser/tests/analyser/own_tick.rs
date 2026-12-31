@@ -29,6 +29,7 @@ fn the_tick_of_a_nodes_own_result_is_not_read() {
         ("dict<i64, i64>", "modified(out[at])", 18),
         ("dict<i64, i64>", "delta_value(out[1])", 21),
         ("Quote", "modified(out.bid)", 18),
+        ("Quote?", "modified(out.bid)", 18),
         ("Quote", "modified(getattr_(out, \"bid\"))", 18),
         ("Quote", "delta_value(out.bid)", 21),
         ("Quote", "modified(out.sizes[at])", 18),
@@ -43,6 +44,10 @@ fn the_tick_of_a_nodes_own_result_is_not_read() {
             "{read} of {result}"
         );
     }
+    assert_eq!(
+        in_handler("i64", "let n: i64 = modified(out)"),
+        ["m.hgl:5:23 phase/out.tick_read TIME-9"]
+    );
     let checked = module(concat!(
         "fn node(step: i64) -> i64 {\n",
         "    inject out\n",
@@ -162,7 +167,7 @@ fn a_tick_read_in_start_is_the_lifecycle_error_alone() {
         module(&format!(
             "\nfn node(step: i64, ref low: Quote) -> {result} {{ inject out\n start {{\n\
              let x = {read}\n}}\n when {{ return low }} }}\n\
-             struct Quote {{\n bid: i64\n prices: rolling_window<i64, 2>\n}}\n"
+             struct Quote {{\n bid: i64\n prices: rolling_window<i64, 3s>\n}}\n"
         ))
         .summary()
     };
@@ -179,8 +184,20 @@ fn a_tick_read_in_start_is_the_lifecycle_error_alone() {
             "{read}: {found:?}"
         );
     }
+    let checked = module(concat!(
+        "fn node(step: i64) -> rolling_window<i64, 3s> {\n",
+        "    inject out\n",
+        "    start { let x = delta_value(out) }\n",
+        "    when { return step }\n",
+        "}\n",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "phase/out.lifecycle");
     for read in [
         "delta_value(low)",
+        "delta_value(low.prices)",
         "delta_value(low.bid)",
         "removed_value(low.prices)",
     ] {
@@ -190,6 +207,25 @@ fn a_tick_read_in_start_is_the_lifecycle_error_alone() {
             "{read}: {found:?}"
         );
     }
+}
+
+/// FN-16, TYPE-11: a ref child has no readable delta, including duration windows.
+#[test]
+fn a_ref_window_child_delta_reports_only_the_ref_read() {
+    let checked = module(concat!(
+        "struct Quote { prices: rolling_window<i64, 3s> }\n",
+        "fn node(ref low: Quote) -> ref Quote {\n",
+        "    when {\n",
+        "        let d = delta_value(low.prices)\n",
+        "        return low\n",
+        "    }\n",
+        "}\n",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "phase/ref.read");
+    assert_eq!(finding.primary, "low.prices");
 }
 
 /// TIME-9, TYPE-9: what an atomic or a window holds is no endpoint, of an
