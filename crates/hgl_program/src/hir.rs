@@ -1751,6 +1751,10 @@ pub struct ContextualArgument {
     /// whose entries differ, though they fit the first, has no type where one
     /// may yet be expected of it (EXPR-9).
     pub last: bool,
+    /// True where a block with state is among the arguments of the same call:
+    /// each argument is then read in its place alone, in written order, and
+    /// keeps no reading made before that (CTRL-10).
+    pub ordered: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be

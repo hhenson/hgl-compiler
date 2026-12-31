@@ -187,6 +187,11 @@ impl<'a> Typer<'a> {
             }
             placed.arguments.push(argument);
         }
+        // CTRL-10: the block can be in an argument that is not kept.
+        let ordered = given.first_block != given.assigned.len();
+        for source in &mut placed.contextual {
+            source.ordered = ordered;
+        }
         placed
     }
 

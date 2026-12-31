@@ -1800,6 +1800,11 @@ struct Two<V> {
     first: V
     second: V
 }
+struct Three<V> {
+    a: V
+    b: V
+    c: V
+}
 struct Listed<V> {
     first: V
     rest: list<V>
@@ -1932,6 +1937,25 @@ fn a_settled_place_decides_the_arguments_of_a_call_that_fits_it() {
         (
             "as_base()",
             "let a = Two<Base>(first: chosen, second: id(Child(count: 2)))",
+        ),
+        // CTRL-10: a block with state in any argument has each one read in its
+        // place alone, wherever the block stands.
+        (
+            "as_base()",
+            "let a = three(chosen, id(Child(count: 2)), {\nvar n = 1\nn = 2\nas_base()\n})",
+        ),
+        (
+            "as_base()",
+            "let a = three({\nvar n = 1\nn = 2\nas_base()\n}, id(Child(count: 2)), chosen)",
+        ),
+        (
+            "as_base()",
+            "let a = three(id(Child(count: 2)), chosen, id({\nvar n = 1\nn = 2\nas_base()\n}))",
+        ),
+        (
+            "as_base()",
+            "let a = Three(a: chosen, b: id(Child(count: 2)), c: {\n\
+             var n = 1\nn = 2\nas_base()\n})",
         ),
         ("1.5", "let b = {1: chosen, 2: null, 3: id(2.5)}"),
         ("1.5", "let b = {1: chosen, 2: id(1), 3: id<f64>(2)}"),

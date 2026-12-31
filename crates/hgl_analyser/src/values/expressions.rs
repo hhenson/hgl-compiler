@@ -1,56 +1,42 @@
 //! An expression, typed: a literal, a name and the read of a local, a
 //! tuple, a sequence and its pairs (EXPR-3, EXPR-5, EXPR-9). Part of the
-//! typing pass ([`super`]); [`Typer::expression`] hands every other form to
+//! typing pass ([`super`]); [`super::expression_reader`] hands each form to
 //! the module that reads it, and [`super::null_tests`] says what a condition
 //! proves.
 
 use super::candidates::Given;
 use super::deltas::listed;
 use super::endpoints::EndpointShapes;
-use super::modes::Modes;
-use super::read_state::{self, Expected};
-use super::readings::plain;
-use crate::RESULT_FORMS;
 use crate::hir;
-use crate::program::OperatorRef;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
-use crate::values::written::OperandUses;
 use easy_ext::ext;
-use std::borrow::Cow;
 
 use super::lifting::sequence_element;
 use super::{SourceUse, Written};
 use crate::body::{
-    Term, Use,
-    terms::{
-        Aggregate, CollectionMode, CoreName, Head, Literal, NameKey, Operand, Predicate, Primitive,
-    },
+    Term,
+    terms::{CoreName, Head, Literal, Operand, Predicate},
 };
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::ConstantExpressions;
-use super::control::{Outcome, ValueUse};
 use super::fit::{
-    accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
-    is_integer_literal, no_context, not_null, nullable, open, whole,
+    accepts_float, fitted_input_pattern, hook_payload_type, is_integer_literal, no_context,
+    not_null, nullable, open, whole,
 };
 use super::held::{
-    connection_in_ordinary, held_type, ordinary_place, plain_struct, struct_with_a_window,
-    trace_result,
+    connection_in_ordinary, held_type, plain_struct, struct_with_a_window, trace_result,
 };
 use super::operands::{
     Read, branch_is_null, branch_needs_context, branch_takes_its_type, contextual_leaf,
-    takes_its_type, written_null,
 };
 use super::references::RefRead;
 use super::{Fact, Typer};
-use crate::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LocalId, Value, ValueCategory,
-};
+use crate::hir::{BinaryOperator, Expr, ExprKind, Hook, LocalId, Value, ValueCategory};
 use crate::program::Naming;
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::signals::is_signal;
@@ -112,157 +98,7 @@ impl<'a> Typer<'a> {
     /// of the construct around it, which may read it again
     /// ([`Typer::begin_construct`]): so it is counted while it is read.
     pub(super) fn expression(&mut self, node: &SourceUse, expected: Option<&Type>) -> Expr {
-        self.expression_in_flow(node, expected, ValueUse::Required)
-    }
-
-    /// Read an expression whose control-flow context may discard its result.
-    pub(super) fn expression_in_flow(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        value_use: ValueUse,
-    ) -> Expr {
-        self.expression_with_fit(node, expected, value_use, ExpressionFit::Value)
-            .0
-    }
-
-    /// Return the occurrence that produced the expression alongside it.
-    /// EXPR-1 can remove a group, TIME-9 can keep it and CTRL-16 can
-    /// return a selected branch. All three stay in the operand's owner.
-    pub(super) fn expression_with_fit(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        value_use: ValueUse,
-        fit: ExpressionFit,
-    ) -> (Expr, Use) {
-        // FN-12, GEN-5c condition 6: a call here is one the lifted function
-        // takes. A block or conditional says so of its tails instead.
-        let lifted_call = (fit == ExpressionFit::LiftedParameter)
-            .then(|| node.ungrouped())
-            .filter(|inner| !inner.block() && !inner.conditional())
-            .map(|inner| match super::symbols::symbol_span(&inner) {
-                Some(span) => Location::new(self.env.file, span),
-                None => inner.construction().at(),
-            });
-        // EXPR-1, TYPE-10: a block or conditional passes its own
-        // place through to the tail. Literal entries get ordinary places.
-        let fit = if matches!(
-            fit,
-            ExpressionFit::ListParameter | ExpressionFit::LiftedParameter
-        ) {
-            let inner = node.ungrouped();
-            if inner.block() || inner.conditional() {
-                fit
-            } else {
-                ExpressionFit::Value
-            }
-        } else {
-            fit
-        };
-        // TYPE-9: outside a graph a place takes an ordinary value, and a
-        // literal written there is one.
-        let ordinary = expected.map(|expected| {
-            if self.modes.graph() {
-                Cow::Borrowed(expected)
-            } else {
-                ordinary_place(self.env.program, expected)
-            }
-        });
-        let expected = ordinary.as_deref();
-        // GEN-5, EXPR-5: a call whose result its place cannot shape is
-        // read once, whatever its place (#1039). Reject other shapes at
-        // dispatch before looking up or retaining a trial operand.
-        if !self.modes.graph()
-            && !self.modes.type_query()
-            && node.direct()
-            && (matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::Binary(_)),
-                    ..
-                }
-            ) || node.callee().is_some())
-            && let Some(result) = self.closed_result(node)
-        {
-            let value = self.memoised_closed(node, expected, (value_use, fit), result);
-            return (value, node.used);
-        }
-        if lifted_call.is_some() {
-            return self.with_position(Modes::LIFTED_CALL, lifted_call, |typer| {
-                typer.expression_with_fit_read(node, expected, value_use, fit)
-            });
-        }
-        self.expression_with_fit_read(node, expected, value_use, fit)
-    }
-
-    /// [`Typer::expression_with_fit`], read where it stands.
-    pub(super) fn expression_with_fit_read(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        value_use: ValueUse,
-        fit: ExpressionFit,
-    ) -> (Expr, Use) {
-        let shape = if self.modes.reporting_default_slots() {
-            super::reports::open_shape(node.view(), expected)
-        } else {
-            None
-        };
-        let expected = shape.as_ref().or(expected);
-        self.expressing += 1;
-        let reported = self.results.diagnostics.len();
-        // ERR-7: the position is this node's alone. What is read inside it
-        // is the same reading wherever the node stands.
-        let holding = self.modes.holding_capture();
-        let (mut value, source) = self.with_position(
-            Modes::HOLDING_CAPTURE,
-            holding.filter(|place| place.at() != node.at()),
-            |typer| typer.expression_read(node, expected, value_use, fit),
-        );
-        // A call with a settled type already has a result. Only an
-        // unknown type needs the callee's signature to distinguish absence.
-        if value_use == ValueUse::Required
-            && value.ty == Type::Unknown
-            && self.results.diagnostics.len() == reported
-            && let ExprKind::Call { callee, .. } = &value.kind
-            && self.call_has_no_result(callee)
-        {
-            let rule = if callee.generics().contains(&Argument::NoResult) {
-                "GEN-1"
-            } else {
-                "FN-7"
-            };
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                value.at,
-                "this call gives no result and cannot be used as a value".to_string(),
-                rule,
-            ));
-        }
-        if self.results.diagnostics.len() == reported {
-            self.check_whole_capture(&value, holding);
-            if (self.modes.graph() || self.reads_children() || self.node_condition())
-                && !self.modes.type_query()
-            {
-                self.check_read_operands(&mut value, fit);
-            }
-        }
-        self.expressing -= 1;
-        let read = node.view().to(source);
-        self.record_leaf(read, &value);
-        // A recovered use's own site is the written call the set holds.
-        if self.env.inputs.unsettled_results.is_some_and(|calls| {
-            self.carried_site(Some(read.site()))
-                .is_some_and(|site| calls.contains(&site))
-        }) {
-            value.ty = Type::Unknown;
-        }
-        if let Some(expected) = expected {
-            value = self.endpoint_read_form(value, expected);
-        }
-        (value, source)
+        self.read_source_use(node, expected, ExpressionFit::Value).0
     }
 
     /// TYPE-5, TYPE-7, TYPE-14, EXPR-9: a later walk of the HIR can give this leaf
@@ -279,308 +115,9 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// True where `node` writes its value out, a literal, a collection, a
-    /// tuple, a keyed literal or a constructor, so that its place can give
-    /// it a type (EXPR-5, EXPR-8, EXPR-9, TYPE-5).
-    fn written_out(&self, node: &SourceUse) -> bool {
-        if !node.direct() {
-            return false;
-        }
-        match node.term() {
-            Term::Iterate {
-                collect: CollectionMode::List,
-                ..
-            } => true,
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } => node.callee().is_none_or(|callee| {
-                self.named_declarations(&callee)
-                    .is_some_and(|(module, declarations)| {
-                        declarations.iter().all(|&declaration| {
-                            self.env.program.modules[module].declarations[declaration].kind
-                                == DeclarationKind::Struct
-                        })
-                    })
-            }),
-            _ => node.literal() || node.view().aggregate().is_some() && !node.view().pair(),
-        }
-    }
-
-    /// [`Typer::expression`], counted.
-    fn expression_read(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        value_use: ValueUse,
-        fit: ExpressionFit,
-    ) -> (Expr, Use) {
-        // RUN-3 places an eval or run before TIME-9 reads an endpoint
-        // argument. A forbidden one falls through to the placement check.
-        let misplaced_run = matches!(
-            node.term(),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Eval | Primitive::Run),
-                ..
-            }
-        ) && (!self.env.testing() || self.env.anonymous.is_some());
-        // TIME-9: a place that expects an endpoint is given one, and no
-        // value: the argument of an `endpoint<T>` parameter.
-        if let Some(Type::Endpoint(_)) = expected
-            && !misplaced_run
-        {
-            return (self.endpoint_given(node), node.used);
-        }
-        // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
-        // expected", and its atomic twin is W where a `delta<atomic<W?>>`
-        // is expected. A form that takes its type from its place is read
-        // as that payload: its entries and its elements are held to that
-        // type, a list's delta being a dictionary and an atomic's being
-        // the whole value. The place may be one that can be left out, a
-        // `delta<V?>?` or `delta<atomic<W?>>?`, as a struct's delta has
-        // for a field. A block and an `if` keep the place's own type, so
-        // that a branch may give the whole optional delta, and each value
-        // in them is read here in its turn. `null` is neither: it is left
-        // to say so, or to leave the place out.
-        if let Some(lifted) = not_null(expected).and_then(super::fit::delta_payload)
-            // ERR-2: a member or result constructor also takes its type here.
-            && (node.delta_literal() || takes_its_type(node))
-            && !written_null(node)
-        {
-            return self.expression_with_fit(node, Some(&lifted), ValueUse::Required, fit);
-        }
-        // FN-3, TYPE-9: in composition a value written out where an
-        // `atomic<V>` is expected is V's constant, and takes its type from
-        // V. A block and an `if` keep the place's type, so that a branch
-        // may give the connection itself; each value in them is read here
-        // in its turn.
-        if let Some(atomic) = expected.filter(|ty| is_atomic_field(ty))
-            && self.in_composition()
-            && self.written_out(node)
-        {
-            let payload = field_value_type(atomic);
-            return self.expression_with_fit(node, Some(&payload), value_use, fit);
-        }
-        let at = node.at();
-        let own = node.view().own().used;
-        let origin = node.body().origin(own.at);
-        let (kind, ty) = match node.term() {
-            // EXPR-1: each grouping passes its fit and use through one layer.
-            _ if origin.form == crate::body::WrittenForm::Paren => {
-                if let Some(inner) = origin.wrapped.and_then(|at| node.child(Use { at, ..own })) {
-                    return self.expression_with_fit(&inner, expected, value_use, fit);
-                }
-                (ExprKind::Unread, Type::Unknown)
-            }
-            Term::Atom(atom) if node.literal() => self.literal(node, atom, expected),
-            Term::Apply {
-                head: Head::Primitive(Primitive::TypeQuery),
-                ..
-            } => {
-                let (ty, _) = self.type_query_operand(node);
-                (
-                    ExprKind::Literal(Value::Type(Box::new(ty))),
-                    Type::TypeValue,
-                )
-            }
-            Term::Ref(NameKey::Lexical(_)) => return (self.name(node), node.used),
-            // FN-17 condition 7: a name with generic arguments and no
-            // call is a function reference (`function_reference`,
-            // FN-17d), written only as the argument of a parameter that
-            // takes a function. Read anywhere else, it rejects as the
-            // name would.
-            Term::Apply {
-                head: Head::Primitive(Primitive::Specialize),
-                ..
-            } if node.reference() => return (self.function_reference_value(node), node.used),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
-                ..
-            } => self.tuple(node, expected, fit),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
-                ..
-            } => {
-                let reported = self.results.diagnostics.len();
-                // GEN-7d.2: a dependent list type supplies each entry's place.
-                let context = expected
-                    .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
-                    .and_then(|ty| self.symbolic_conversion_type(ty))
-                    .filter(|ty| {
-                        whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
-                    });
-                if context.is_some() {
-                    self.results.defer_type_fit();
-                }
-                let expected = context.as_ref().or(expected);
-                let literal = self.sequence(node, expected, fit);
-                self.written_identity(node, expected, literal, reported)
-            }
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
-                ..
-            } if !node.view().keyed() => self.set_literal(node, expected, fit),
-            _ if node.view().keyed() => {
-                let reported = self.results.diagnostics.len();
-                let literal = self.keyed_literal(node, not_null(expected), fit);
-                self.written_identity(node, expected, literal, reported)
-            }
-            Term::Iterate {
-                collect: CollectionMode::List,
-                ..
-            } => self.list_comprehension(node, expected, fit),
-            Term::Iterate {
-                collect: CollectionMode::Pack,
-                ..
-            } => {
-                self.check_pack_comprehension(node);
-                (ExprKind::Unread, Type::Unknown)
-            }
-            Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
-                ..
-            } => self.pack_key_membership(node),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::Is | Predicate::Cast)),
-                ..
-            } => self.is_test(node),
-            Term::Apply {
-                head: Head::Identity(CoreName::Unary(_)),
-                ..
-            } => self.unary(node, expected),
-            Term::Apply {
-                head: Head::Identity(CoreName::Binary(_)),
-                ..
-            } => self.binary(node, expected),
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } if let Some(form) = self.receiving_form(node, expected) => form,
-            Term::Apply {
-                head: Head::Callable(_),
-                ..
-            } if node.callee().is_some() => self.call(node, expected, value_use.is_used(), fit),
-            Term::Apply {
-                head: Head::Callable(callee),
-                ..
-            } => match node.body().term(callee.term) {
-                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => self
-                    .delta_constructor(node.view())
-                    .unwrap_or_else(|| self.unread_call(node)),
-                Term::Ref(NameKey::Builtin(_)) => {
-                    self.type_call(self.env.program.operand_use(node.owner, node.used))
-                }
-                _ => self.typed_constructor(node, expected),
-            },
-            // GEN-14: comparisons and wider choices already dispatch
-            // through their selected operators and calls. A construction
-            // at the original run retains its application key.
-            Term::Select { .. }
-                if !node.conditional()
-                    && self.env.module.decided(node.owner, node.used) == Some(true) =>
-            {
-                self.typed_constructor(node, expected)
-            }
-            Term::Apply {
-                head: Head::Identity(CoreName::GetAttr),
-                ..
-            } if node.implied() => self.implied_member(node.view(), expected),
-            Term::Apply {
-                head: Head::Identity(CoreName::GetAttr),
-                ..
-            } => self.member(node.view(), expected),
-            // The body has its own scope and result (FN-7, FN-14).
-            // The function itself "is no value" (FN-17): what accepts one,
-            // a parameter that takes a function or a direct call, reads it
-            // before this.
-            Term::Lambda { .. } => self.anonymous_value(node, at),
-            Term::Apply {
-                head: Head::Identity(CoreName::GetItem),
-                ..
-            } => self.index(node.view()),
-            Term::Apply {
-                head: Head::Identity(CoreName::Slice),
-                ..
-            } => self.slice(node, expected),
-            // TST-3: an eval stands among a named test's own
-            // statements, not in a helper or anonymous function.
-            // TST-17: "beside `eval` it writes `run call` (RUN-3),
-            // whose value is the run's output as an eval's is."
-            Term::Apply {
-                head: Head::Primitive(Primitive::Eval | Primitive::Run),
-                ..
-            } => {
-                if misplaced_run {
-                    self.run_outside_own_statements(node)
-                } else {
-                    self.eval(node)
-                }
-            }
-            // A block or an `if` whose value is used.
-            _ if node.block() || node.conditional() => {
-                return self.flow_value(node, expected, value_use, fit);
-            }
-            _ => (ExprKind::Unread, Type::Unknown),
-        };
-        // TST-3: a collection cannot store a trace, even in an `any` entry.
-        let mut escaped = false;
-        let mut check_entry = |entry: &Expr| {
-            if trace_result(entry) {
-                self.trace_storage(entry.at);
-                escaped = true;
-            }
-        };
-        match &kind {
-            ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => {
-                entries.iter().for_each(&mut check_entry);
-            }
-            ExprKind::Pairs(entries) => {
-                for (key, value) in entries {
-                    check_entry(key);
-                    check_entry(value);
-                }
-            }
-            ExprKind::ListComprehension { entry, .. } => check_entry(entry),
-            _ => {}
-        }
-        let (kind, ty) = if escaped {
-            (ExprKind::Unread, Type::Unknown)
-        } else {
-            (kind, ty)
-        };
-        let kind = if self.in_composition() {
-            self.cast_presence(kind)
-        } else {
-            kind
-        };
-        if matches!(kind, ExprKind::Unread) && !node.lambda() {
-            self.forget();
-        }
-        if self.modes.graph() {
-            self.constants_of(&kind);
-        }
-        let value = Expr {
-            kind,
-            ty,
-            at,
-            category: ValueCategory::Unsettled,
-            widened: false,
-        };
-        // TIME-1: a read in a hook of a temporal input's child, by the dot,
-        // by brackets or by a written call (GEN-19b, GEN-19d).
-        if node.projection()
-            || self.reads_children()
-                && (matches!(value.kind, ExprKind::Index { .. })
-                    || self.member_call(node.view()).is_some())
-        {
-            return (self.child_read(node.view(), value), node.used);
-        }
-        (value, node.used)
-    }
-
     /// EXPR-9: a set written out. Out of line, as [`Typer::flow_value`] is.
     #[inline(never)]
-    fn set_literal(
+    pub(super) fn set_literal(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
@@ -615,77 +152,6 @@ impl<'a> Typer<'a> {
         self.written_identity(node, expected, (kind, ty), reported)
     }
 
-    /// FN-17: an anonymous function read as a value. Out of line, as
-    /// [`Typer::flow_value`] is.
-    #[inline(never)]
-    fn anonymous_value(&mut self, node: &SourceUse, at: Location) -> (ExprKind, Type) {
-        let parameters = self.anonymous_parameters(node);
-        let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
-        self.anonymous_body(node, parameters, &result);
-        // FN-10: the parser has reported a bare operand.
-        if self.modes.holding_function() != Some(at) && !node.bare_operand() {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::FUNCTION_VALUE,
-                at,
-                "an anonymous function cannot be read as a value: call it, or give it \
-                 to a parameter that takes a function"
-                    .to_string(),
-                "FN-17",
-            ));
-        }
-        (ExprKind::Unread, Type::Unknown)
-    }
-
-    /// A block or an `if` whose value is used. Out of line: reading
-    /// expressions recurses, and its frames stay small.
-    #[inline(never)]
-    fn flow_value(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        value_use: ValueUse,
-        fit: ExpressionFit,
-    ) -> (Expr, Use) {
-        let at = node.at();
-        let (value, outcome, source) = self.flow_for_expression(node, expected, value_use, fit);
-        // CTRL-10: "A block whose last statement is an
-        // expression has that expression's value and type; any
-        // other block has none."
-        if value_use == ValueUse::Required && matches!(outcome, Some(Outcome::Nothing)) {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TYPE_MISMATCH,
-                at,
-                "this has no value: a block's value is its last statement, when that \
-                 is an expression"
-                    .to_string(),
-                "CTRL-10",
-            ));
-        }
-        // TYPE-14: what is null alone is of the type its place
-        // expects, and rejects where nothing gives it one.
-        if matches!(outcome, Some(Outcome::Null)) {
-            let mut value = value;
-            match expected {
-                // An `any` place makes it an `any?` (TYPE-8), and a
-                // type not known leaves it unknown.
-                Some(expected) => value.ty = nullable(expected.clone()),
-                None => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::NULL_CONTEXT,
-                    at,
-                    "this is null when its condition does not hold, and nothing here \
-                     gives that a type: write the type"
-                        .to_string(),
-                    "TYPE-14",
-                )),
-            }
-            return (value, source);
-        }
-        (value, source)
-    }
-
     /// EXPR-34.9: a mutable binding can later hold another connection.
     pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
         match &value.kind {
@@ -696,7 +162,7 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-34.9: ask the connection once, without reading its payload.
-    fn cast_presence(&self, kind: ExprKind) -> ExprKind {
+    pub(super) fn cast_presence(&self, kind: ExprKind) -> ExprKind {
         if let ExprKind::Binary {
             operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
             left,
@@ -722,7 +188,7 @@ impl<'a> Typer<'a> {
     /// EXPR-34: `T is S` is "a compile-time `bool`", which an instance knows
     /// where it names a generic parameter. `x is S` asks the value that `x`
     /// holds, "and takes it as it is": no `T?` is read for its T.
-    fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
+    pub(super) fn is_test(&mut self, node: &SourceUse) -> (ExprKind, Type) {
         let cast = node.predicate() == Some(Predicate::Cast);
         let boolean = Type::Scalar(Scalar::Bool);
         if !cast && self.tests_type(node) {
@@ -856,7 +322,7 @@ impl<'a> Typer<'a> {
     /// TYPE-12, TIME-9a.3: judge a whole read at its consumer. A field
     /// projection or a connection forwarded to a temporal parameter can
     /// keep its structure.
-    fn check_read_operands(&mut self, expression: &mut Expr, fit: ExpressionFit) {
+    pub(super) fn check_read_operands(&mut self, expression: &mut Expr, fit: ExpressionFit) {
         let kind = &expression.kind;
         if let Some((BinaryOperator::Equal | BinaryOperator::NotEqual, left, right)) = kind.binary()
             && (matches!(left.kind, ExprKind::Literal(Value::Null))
@@ -1037,7 +503,7 @@ impl<'a> Typer<'a> {
 
     /// A literal, with the type its form gives it. `null` has the type
     /// its place expects, which is a nullable one (TYPE-14).
-    fn literal(
+    pub(super) fn literal(
         &mut self,
         node: &SourceUse,
         atom: &Literal,
@@ -1113,7 +579,7 @@ impl<'a> Typer<'a> {
     /// A name: a parameter, a local, a constant of a module, or a
     /// generic value parameter. Calls and members resolve the names
     /// they use as callees or type names before reading ordinary values.
-    fn name(&mut self, node: &SourceUse) -> Expr {
+    pub(super) fn name(&mut self, node: &SourceUse) -> Expr {
         let at = node.at();
         if node.keyed_field()
             && let Some(reports) = self
@@ -1378,7 +844,7 @@ impl<'a> Typer<'a> {
     /// argument of a parameter that takes a function, which the
     /// argument reader takes before this one. A type's name is no
     /// ordinary value either (GEN-13).
-    fn function_reference_value(&mut self, node: &SourceUse) -> Expr {
+    pub(super) fn function_reference_value(&mut self, node: &SourceUse) -> Expr {
         let unread = Expr {
             kind: ExprKind::Unread,
             ty: Type::Unknown,
@@ -1649,7 +1115,7 @@ impl<'a> Typer<'a> {
     /// (GEN-4a), it is that candidate's call. `reported` is the count of
     /// reports before `literal` was read.
     #[inline(never)]
-    fn written_identity(
+    pub(super) fn written_identity(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
@@ -1734,7 +1200,7 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    fn keyed_literal(
+    pub(super) fn keyed_literal(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
@@ -2131,7 +1597,7 @@ impl<'a> Typer<'a> {
 
     /// `(a, b)`. An expected tuple of as many elements gives each its
     /// expected type.
-    fn tuple(
+    pub(super) fn tuple(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
@@ -2187,7 +1653,7 @@ impl<'a> Typer<'a> {
     ///
     /// In a list, colon entries abbreviate tuples. A dictionary or trace
     /// place reads them according to its own rules.
-    fn sequence(
+    pub(super) fn sequence(
         &mut self,
         node: &SourceUse,
         expected: Option<&Type>,
@@ -2651,21 +2117,6 @@ pub(super) fn holds_block(node: &SourceUse) -> bool {
 /// The entries of a literal.
 #[ext(EntrySource)]
 impl SourceUse {
-    /// EXPR-5, EXPR-9: literals, aggregates and prefix operations
-    /// that can be read against the lifted payload of a delta.
-    fn delta_literal(&self) -> bool {
-        self.direct()
-            && (self.literal()
-                || self.view().aggregate().is_some() && !self.view().pair()
-                || matches!(
-                    self.term(),
-                    Term::Apply {
-                        head: Head::Identity(CoreName::Unary(_)),
-                        ..
-                    }
-                ))
-    }
-
     /// EXPR-5, EXPR-9: entries in the aggregate's written order.
     fn entries(&self) -> Vec<SourceUse> {
         self.view().entries().map(Written::retain).collect()
@@ -2697,135 +2148,6 @@ impl SourceUse {
                     .tokens()
                     .any(|t| t.is_less_than() && (!attached || t.span.start == self.span().end))
         })
-    }
-}
-
-impl<'a> Typer<'a> {
-    /// Reads the operator call `node`, whose result is the closed type
-    /// `result` ([`Typer::closed_result`]), or uses a reading of it kept
-    /// in the same context. A reading where nothing or `result` itself is
-    /// expected reads as one where the other is. A trial that expects
-    /// another type of it has the kept reading fitted there: that type
-    /// is no form `result` takes, so the fit reports, as the reading
-    /// would have; the trial asks only whether it reported.
-    pub(super) fn memoised_closed(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-        (value_use, fit): (ValueUse, ExpressionFit),
-        result: Type,
-    ) -> Expr {
-        let at = node.site();
-        let key = Expected::Closed(result.clone(), value_use, fit);
-        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
-        let trial = self.readings.trials > 0;
-        if agreeing {
-            if let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, !trial) {
-                return value;
-            }
-        } else if trial
-            && let Some(place) = expected.filter(|place| plain(place))
-            && let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, false)
-        {
-            // What the reading would have reported is not applied.
-            self.readings.unapplied += 1;
-            return self.fit(value, place, "its place");
-        }
-        let context = if agreeing {
-            self.reading_context()
-        } else {
-            None
-        };
-        let reported = self.results.diagnostics.len();
-        let (value, _) = self.expression_with_fit_read(node, expected, value_use, fit);
-        if let Some(context) = context {
-            if value.ty == result {
-                let clean = self.results.diagnostics.len() == reported;
-                self.keep_reading(
-                    at,
-                    key,
-                    context,
-                    read_state::Read::Value(value.clone()),
-                    clean,
-                );
-            } else {
-                self.drop_reading();
-            }
-        }
-        value
-    }
-
-    /// The result of the operator call written at `node`, where its
-    /// place cannot shape it: the operator's result is a scalar type
-    /// that names none of its generic parameters, and every candidate's
-    /// is that type, so no place infers a generic parameter (GEN-2) or
-    /// tells one candidate from another (GEN-5). A comparison, `==`, and
-    /// a call of such an operator by name. `None` for any other node, and
-    /// in composition and a type's operand, which read their own forms.
-    pub(super) fn closed_result(&mut self, node: &SourceUse) -> Option<Type> {
-        use crate::body::{
-            Term,
-            terms::{CoreName, Head, Operand},
-        };
-        if !node.direct() || super::braces::contains_braced_literal(node.view()) {
-            return None;
-        }
-        let program = self.env.program;
-        let operator = if let Term::Apply {
-            head: Head::Identity(CoreName::Binary(symbol)),
-            ..
-        } = node.term()
-        {
-            // `&&` and `||` short-circuit, and a null presence check is
-            // not a call (EXPR-6, ERR-12).
-            if matches!(symbol, BinaryOperator::And | BinaryOperator::Or)
-                || [Operand::Left, Operand::Right].into_iter().any(|slot| {
-                    node.view()
-                        .operand(slot)
-                        .is_some_and(|operand| operand.null())
-                })
-            {
-                return None;
-            }
-            self.selection.identity(program, symbol.identity())?
-        } else {
-            let callee = node.callee()?;
-            if !callee.is_name() || node.result_tag().is_some() {
-                return None;
-            }
-            let (module, declarations) = self.named_declarations(&callee)?;
-            let [declaration] = declarations else {
-                return None;
-            };
-            if program.modules[module].declarations[*declaration].kind != DeclarationKind::Operator
-            {
-                return None;
-            }
-            OperatorRef {
-                module,
-                declaration: *declaration,
-            }
-        };
-        let Some(Detail::Callable(public)) = program.modules[operator.module]
-            .details
-            .get(operator.declaration)
-        else {
-            return None;
-        };
-        let result @ Type::Scalar(_) = public.result.as_ref()? else {
-            return None;
-        };
-        self.selection
-            .candidates(
-                program,
-                self.env.declaration,
-                operator,
-                true,
-                self.env.test_candidates,
-            )
-            .iter()
-            .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
-            .then(|| result.clone())
     }
 }
 
@@ -2955,104 +2277,5 @@ impl<'a> Typer<'a> {
         self.delta_lost_positions(node, &ty, &written, &arguments);
         self.delta_bounds(node, &ty, &written);
         Some((ExprKind::Delta { arguments }, ty))
-    }
-}
-
-impl<'a> Typer<'a> {
-    /// `Name<arguments>(fields)`: the construction of a generic struct
-    /// with its arguments written.
-    pub(super) fn typed_constructor(
-        &mut self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-    ) -> (ExprKind, Type) {
-        let (Some(name), Some(_)) = (node.name(), node.list_site()) else {
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        let (owner, used) = (node.owner, node.used);
-        let list = node.construction();
-        // ERR-2: `ok` and `err` each take "no generic argument", and
-        // no other result form has one to take. The form is read as it
-        // would be without them.
-        if !node.qualified() && RESULT_FORMS.contains(&name.text.as_ref()) {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Type,
-                    codes::GENERIC_ARGUMENT_COUNT,
-                    Location::new(self.env.file, name.span),
-                    format!("`{}` takes no generic argument", name.text.as_ref()),
-                    "ERR-2",
-                )
-                .with_note("a result's types come from the `result<T, E>` its place expects"),
-            );
-            if let Some(form) = self.result_form(
-                &name,
-                self.env.program.operand_use(list.owner, list.used),
-                expected,
-                ExpressionFit::Value,
-            ) {
-                return form;
-            }
-        }
-        // The type the `read` pass gave `Name<arguments>`.
-        let written = self.written_type_at(owner, used);
-        match written.as_deref() {
-            Some(Type::Named {
-                module,
-                declaration,
-                arguments,
-                widths,
-                ..
-            }) if self.env.program.modules[*module].declarations[*declaration].kind
-                == DeclarationKind::Struct =>
-            {
-                self.construct(
-                    &name,
-                    &list,
-                    *module,
-                    *declaration,
-                    Some((arguments.clone(), widths.clone())),
-                    true,
-                )
-            }
-            // GEN-8: "A call may supply its generic arguments as a
-            // generic constructor does, `count<i64>(3)`." The `read`
-            // pass kept them, the name being a function or an operator.
-            _ => {
-                let generics = self.call_arguments_at(owner, used);
-                // TIME-9: an endpoint operation written with its generic
-                // argument, `delta_value<i64>(out)`, is the form it is
-                // without one, and is held to the same rules; so is one
-                // named through an alias of core, `c::valid<i64>(a)`.
-                if let Some(operation) = self.hook_operation(name.text.as_ref())
-                    && self.language_name(node)
-                {
-                    let read = self.endpoint(operation, &name, &list);
-                    if operation == EndpointOperation::Scheduled {
-                        self.scheduled_generics(node, &name);
-                    } else {
-                        self.endpoint_generics(&name, generics, &read.0);
-                    }
-                    return read;
-                }
-                // So is `scheduled<T>()` where no hook stands: it is
-                // judged as `scheduled()` is there (`call_read`), and
-                // takes no generic argument.
-                if EndpointOperation::language_form(name.text.as_ref())
-                    == Some(EndpointOperation::Scheduled)
-                    && self.language_name(node)
-                {
-                    self.scheduled_outside_hooks(node.at());
-                    self.scheduled_generics(node, &name);
-                    return self.unread_call(&list);
-                }
-                match (generics, self.named_declarations(node)) {
-                    (Some(generics), Some(found)) => {
-                        self.written_call(&name, &list, found, expected, Some(generics))
-                    }
-                    _ => self.unread_call(&list),
-                }
-            }
-        }
     }
 }

@@ -2949,7 +2949,8 @@ impl<'a> Typer<'a> {
         let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
             return false;
         };
-        let keeps = argument.value.ty == *offer
+        let keeps = !source.ordered
+            && argument.value.ty == *offer
             && self.keeps_own_struct((pattern, given.0), (&slot.ty, offer));
         // EXPR-8, EXPR-9: an aggregate is read again as the type of its place,
         // and so is every constructor among its entries.
