@@ -12,8 +12,9 @@
 //! does.
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Barrier;
+use std::sync::{Barrier, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
@@ -27,6 +28,7 @@ use super::*;
 
 mod generated;
 mod packs;
+mod shared_runtime;
 
 const COMMON: &str = "crates/bench_common/src/lib.rs";
 const SCALAR: &str = "crates/bench_scalar/src/lib.rs";
@@ -216,22 +218,12 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
 
 /// What a standalone `cargo build` in the workspace says on standard error.
 fn built_by_hand(directory: &Path) -> String {
-    cargo_by_hand(directory, "build")
+    said_by(by_hand(directory, "build"))
 }
 
-/// What Cargo says on standard error when run offline in an emitted workspace.
-fn cargo_by_hand(directory: &Path, command: &str) -> String {
-    let output = std::process::Command::new("cargo")
-        .args([command, "--offline", "--quiet"])
-        .args(cargo::OWN_BUILD_DIRECTORY)
-        .env_remove("CARGO_TARGET_DIR")
-        // The gate builds the test harness with debug = 0. Use the emitted
-        // profile here so Cargo doesn't ask rustc to strip its debug info.
-        .env_remove("CARGO_PROFILE_DEV_DEBUG")
-        .env_remove("RUSTFLAGS")
-        .current_dir(directory)
-        .output()
-        .unwrap();
+/// What `cargo` says on standard error. It has to succeed.
+fn said_by(mut cargo: std::process::Command) -> String {
+    let output = cargo.output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
         output.status.success(),
@@ -241,9 +233,65 @@ fn cargo_by_hand(directory: &Path, command: &str) -> String {
     said
 }
 
+/// Cargo's `command` in an emitted workspace, offline and with the emitted profile.
+fn by_hand(directory: &Path, command: &str) -> std::process::Command {
+    let mut cargo = std::process::Command::new("cargo");
+    cargo
+        .args([command, "--offline", "--quiet"])
+        .args(cargo::OWN_BUILD_DIRECTORY)
+        .env_remove("CARGO_TARGET_DIR")
+        // The gate builds the test harness with debug = 0. Use the emitted
+        // profile here so Cargo doesn't ask rustc to strip its debug info.
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
+        .env_remove("RUSTFLAGS")
+        .current_dir(directory);
+    cargo
+}
+
+/// How many test threads there are, where the environment says it. The builder
+/// has as many as the step has jobs, and gives each test's Cargo one job.
+fn test_threads() -> Option<NonZeroUsize> {
+    std::env::var("RUST_TEST_THREADS").ok()?.parse().ok()
+}
+
+/// Gives `cargo` the jobs of all the test threads: for a test that runs [`alone`].
+fn with_all_jobs(mut cargo: std::process::Command) -> std::process::Command {
+    if let Some(threads) = test_threads() {
+        cargo.env("CARGO_BUILD_JOBS", threads.to_string());
+    }
+    cargo
+}
+
+/// Read by each test that has a [`scratch`] directory, written by one [`alone`].
+static RUNNING: RwLock<()> = RwLock::new(());
+
+/// Waits until no test has a [`scratch`] directory, and lets none have one while
+/// the value lives. The caller may then use the jobs of all the test threads.
+fn alone() -> RwLockWriteGuard<'static, ()> {
+    // A test that failed poisons the lock, which guards no data.
+    RUNNING.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A directory for a test's workspace, removed when the value is dropped.
-fn scratch() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+pub(crate) struct Scratch {
+    directory: tempfile::TempDir,
+    _running: RwLockReadGuard<'static, ()>,
+}
+
+impl Scratch {
+    /// The directory, which is there until the value is dropped.
+    pub(crate) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// A new directory. A test has one at a time: a second could wait for a test that
+/// is to run [`alone`], which waits for the first.
+pub(crate) fn scratch() -> Scratch {
+    Scratch {
+        _running: RUNNING.read().unwrap_or_else(PoisonError::into_inner),
+        directory: tempfile::tempdir().unwrap(),
+    }
 }
 
 /// Every text of an outcome.
@@ -291,6 +339,7 @@ fn optimisation_applies_to_generated_rust_packages() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn generated_rust_runs_at_each_optimisation_level() {
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let mut checked = Checked::new(directory.path());
     let (_, expected) = checked.run(&checked.output).unwrap();
     assert!(
@@ -591,6 +640,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_changed_source_with_the_same_time_rebuilds_the_executable() {
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let checked = Checked::new(directory.path());
     let path = directory.path().join(SCALAR);
     let (_, passed) = checked.run(&checked.output).unwrap();
@@ -638,9 +688,12 @@ fn a_changed_source_with_the_same_time_rebuilds_the_executable() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let checked = Checked::new(directory.path());
     let divides = checked.divides_by_zero();
-    let (_, ran) = checked.run(&divides).unwrap();
+    let (compiled, ran) = checked.run(&divides).unwrap();
+    // The three generated crates: Cargo takes the copied runtime for its own.
+    assert_eq!(compiled, 3);
     for (index, (outcome, ending)) in ran.iter().enumerate() {
         assert!(matches!(outcome, CaseOutcome::Failed(_)));
         assert_eq!(
@@ -701,7 +754,8 @@ fn two_runs_at_once_in_a_workspace_both_pass() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
-    let directory = scratch();
+    let _alone = alone();
+    let directory = tempfile::tempdir().unwrap();
     let checked = Checked::new(directory.path());
     Workspace::open(Some(directory.path()), &[])
         .unwrap()
@@ -710,7 +764,9 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
     // Build the program from a fresh workspace before running its tests.
     assert_eq!(built_by_hand(directory.path()), "");
     assert!(directory.path().join("target/debug").is_dir());
-    assert_eq!(cargo_by_hand(directory.path(), "test"), "");
+    // This compiles and runs the engine's own tests too.
+    let tests = with_all_jobs(by_hand(directory.path(), "test"));
+    assert_eq!(said_by(tests), "");
 
     let broken = checked.with(SCALAR, "const FILE: &str", "const FILE: i64");
     let reason = checked.run(&broken).unwrap_err();

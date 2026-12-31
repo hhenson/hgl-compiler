@@ -13,7 +13,7 @@ use hgl_lower::simple;
 use hgl_lower::statement::statement_at;
 
 use super::structs::struct_of;
-use super::{Piece, STR, Writer, indent, scalar_type};
+use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed};
 use crate::composites::Shape;
 use crate::names;
@@ -56,11 +56,7 @@ impl Writer<'_> {
         let body = program.modules[self.module].test_bodies[index]
             .as_ref()
             .expect("a planned test has a body");
-        self.locals = names::locals(plan.locals.iter().map(|local| local.name.as_str()));
-        let texts = plan.locals.iter();
-        self.text_locals = texts.map(|l| scalar_type(&l.ty) == Some(STR)).collect();
-        // A test holds no connection.
-        self.structs = vec![false; plan.locals.len()];
+        self.name_locals(&body.locals);
         let binds = plan.statements.len() - body.statements.len();
         for &at in &plan.statements[..binds] {
             self.decline(at, "a `bind` statement in a test");

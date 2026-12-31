@@ -41,6 +41,9 @@ hgraph: partial
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
   parent does not admit, a position past a growing list's end and a dictionary's own entry,
   also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
+- A field `rolling_window<T, N>?` or `atomic<V>?` that was left out is null too where `all_valid`
+  of its struct admits it (TYPE-14, #2871). A window that has a value is read once it holds its
+  minimum. At `rows[i].field` the read is of a nullable, and fails where the field has no value.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
@@ -88,8 +91,9 @@ hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
   readers (TIME-10, ERR-17, #3796).
-- A dictionary map counts even unread arguments for rank before dropping
-  unused ports (item 3, FN-3, #3796). Feedback is left.
+- A dictionary map depends on every argument, also one that no node of a
+  member reads: it counts for rank and keeps its producer (item 3, FN-3,
+  #3796, #4736). Feedback is left.
 
 ## TIME-3
 
