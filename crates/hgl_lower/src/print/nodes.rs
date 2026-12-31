@@ -454,6 +454,16 @@ impl Printer<'_> {
         };
         use ValueKind as K;
         match &value.kind {
+            K::Format(Ok(plan)) => {
+                let _ = writeln!(out, "format {:?}", plan.pattern);
+                for argument in &plan.arguments {
+                    child(out, &argument.value);
+                }
+            }
+            K::Format(Err(failure)) => {
+                let exits = if failure.exits { " exits" } else { "" };
+                let _ = writeln!(out, "format {:?}{exits}", failure.reason);
+            }
             K::Typed(_) => {
                 if let Some(typed) = self.typed {
                     typed.values.update(|count| count + 1);

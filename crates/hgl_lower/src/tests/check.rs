@@ -1396,6 +1396,41 @@ fn a_broken_hook_value_fails_at_the_changed_operand() {
     });
 }
 
+/// FMT-3, CTRL-10. An unresolved pattern drops the arguments, but a return
+/// in one still determines the flow of the enclosing initializer.
+#[test]
+fn unresolved_format_keeps_argument_returns() {
+    use std::fmt::Write;
+
+    // Double the literal past the pattern reader's 64 KiB limit.
+    let mut source = String::from("module m\nconst p0: str = \"x\"\n");
+    for level in 1..=17 {
+        let prev = level - 1;
+        writeln!(source, "const p{level}: str = p{prev} + p{prev}").unwrap();
+    }
+    source.push_str(
+        r#"const fn show(a: bool, b: bool) -> str {
+    let result = if a { format(p17 + "{}", if b { return "early" } else { 1 }) } else { "" }
+    return result
+}
+"#,
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(&program, super::LIMITS, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let id = (module, super::declaration(&program.modules[module], "show"));
+    let function = lowered.functions.get(id, None).unwrap();
+    assert_eq!(check::functions(std::slice::from_ref(function)), Ok(()));
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.lines()
+            .any(|line| line.contains("format Unknown(") && line.ends_with(" exits")),
+        "{dump}"
+    );
+}
+
 /// Break each invariant of a value function separately (FN-1, FN-7, FN-20,
 /// GEN-2).
 #[test]

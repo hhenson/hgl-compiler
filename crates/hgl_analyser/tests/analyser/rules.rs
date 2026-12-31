@@ -1283,6 +1283,36 @@ fn native_parts_match_whether_a_finite_constraint_is_present() {
     );
 }
 
+/// NATIVE-2, GEN-36: both spellings of inequality match in either
+/// direction, even with operands reversed. Positive equality still differs.
+#[test]
+fn native_parts_match_nonbinding_inequality() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            r#"module probe.inequality
+native const fn direct<T, U>(x: T, y: U) -> i64 requires T != U
+native const fn reverse<T, U>(x: T, y: U) -> i64 requires !(T == U)
+native const fn positive<T, U>(x: T, y: U) -> i64 requires T == U
+"#,
+        ),
+        (
+            "provider.hgl",
+            r#"module probe.inequality part provider
+native const fn direct<T, U>(x: T, y: U) -> i64 requires !(T == U) {}
+native const fn reverse<A, B>(x: A, y: B) -> i64 requires B != A {}
+native const fn positive<T, U>(x: T, y: U) -> i64 requires !(T == U) {}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:4:17 name/native.signature NATIVE-2"],
+        "{}",
+        checked.report
+    );
+}
+
 /// NATIVE-2, GEN-3, GEN-8: equality relates positions, regardless of
 /// the names or the order in which the two operands are written.
 #[test]

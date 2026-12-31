@@ -401,7 +401,8 @@ that of a module with a native adaptor of the types marked 2 below, and format 3
 that of one with a native type, with a value function that takes or gives a
 struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
 names `bytes`, `::hglrt::bytes` in C++, and format 5 that of one with a native
-adaptor that has a buffer pool for an option. A committed header of an earlier
+adaptor that has a buffer pool for an option. Format 6 adds declarations that
+carry a distinct delta as a value (CSVC-20.7). A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
@@ -422,7 +423,7 @@ Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
 nullable of one, a `list` of one with no fixed size, a native type of its own
 module, or a struct of what an adaptor's parameter may hold; and a native type
-whose properties are of what that parameter may be (below, both formats).
+whose properties use the parameter types listed below.
 Reported and left out: a native candidate, a native temporal function, a
 generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
 function with no result, a declaration for tests, a property with the name of
@@ -441,10 +442,11 @@ those above:
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
 | | 2 | Any of what a parameter may be, but for a tuple, or one in it, that is not in an `atomic` or a `result` |
 | Either | 3 | Those, with a `requestor_id` or a `request_id` wherever a scalar is, but as the key of a `set` or a `dict` |
+| Either | 6 | A `delta<T>` value uses the offer type of T in both directions (TYPE-16a). For `delta<dict<i64, rolling_window<i64, 2>>>` each update holds one integer |
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type that a module declares, `any` and a
-window are reported (#2106).
+window outside a delta argument are reported (#2106).
 
 A run that binds an adaptor and calls nothing of its channel drops what is
 offered.

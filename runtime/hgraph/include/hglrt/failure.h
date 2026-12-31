@@ -198,11 +198,15 @@ class Failure : public hgraph::ExecutionFailure {
 [[nodiscard]] std::uint64_t failures_raised() noexcept;
 
 /// Failure count for detecting a potentially skipped evaluation (ERR-8).
-/// A failure contained by a capture is excluded once the boundary handles it.
+/// A failure contained by a capture is excluded once the boundary handles it,
+/// and one handled where it was raised once it is discarded.
 [[nodiscard]] std::uint64_t failures_interrupting_evaluation() noexcept;
 
 /// ERR-4, ERR-17: discard a locally handled raise without disturbing
-/// a failure already pending when the handled operation began.
+/// a failure already pending when the handled operation began. `before` is
+/// `failures_raised()` from that time. The raise interrupted no evaluation
+/// (ERR-8). A handled operation holds no other one and no capture, whose
+/// failures would then be excluded twice.
 void discard_handled_failure(std::uint64_t before) noexcept;
 
 /// Counts a failure that is raised as hgraph's own exception and not as a

@@ -35,6 +35,9 @@ void detail::contain_evaluation_failure() noexcept {
 }
 
 void discard_handled_failure(std::uint64_t before) noexcept {
+    // Each raise since `before` ended in the operation, one of its cleanup
+    // among them, and none of them cut an evaluation short.
+    contained += raised - before;
     if (auto* run = detail::CaptureRun::active) {
         std::erase_if(run->raised, [before](const auto& event) { return event.sequence > before; });
         if (run->counted && run->counted->sequence > before) {
