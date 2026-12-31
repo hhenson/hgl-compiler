@@ -242,8 +242,32 @@ impl<'a> Typer<'a> {
         }
         // The link inside the one being read, as its left operand.
         let mut inside: Option<Expr> = None;
+        // GEN-14, condition 3: a rejected application is not read again
+        // as a comparison. The run of comparisons that begins at its name
+        // has no type, and nothing more is reported of it.
+        let mut rejected = links.last().is_some_and(|link| {
+            self.env
+                .program
+                .is_rejected_application(link.owner, link.used)
+        });
         loop {
             let link = links.pop().expect("never empty");
+            rejected = rejected && binary(&link).is_some_and(BinaryOperator::is_comparison);
+            if rejected {
+                self.rejected_link(&link);
+                if links.is_empty() {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
+                self.forget();
+                inside = Some(Expr {
+                    kind: ExprKind::Unread,
+                    ty: Type::Unknown,
+                    at: link.at(),
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                });
+                continue;
+            }
             // The type the place expects is of the whole chain, which
             // is its outermost link: a link inside is an operand, read
             // as an argument is.
@@ -263,6 +287,29 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
                 widened: false,
             });
+        }
+    }
+
+    /// GEN-14: whether `node` is the name of a generic type or callable
+    /// whose `<` the resolver has rejected as a malformed application.
+    pub(super) fn rejected_application(&self, node: &SourceUse) -> bool {
+        node.parent().is_some_and(|parent| {
+            parent.operand(Operand::Left).as_ref() == Some(node)
+                && self
+                    .env
+                    .program
+                    .is_rejected_application(parent.owner, parent.used)
+        })
+    }
+
+    /// One comparison of a rejected application (GEN-14): what it writes
+    /// after its operator is read for its own errors, with nothing asked
+    /// of its type.
+    fn rejected_link(&mut self, link: &SourceUse) {
+        let entries = link.configuration().map(|(_, value)| value);
+        let operands: Vec<_> = entries.chain(link.operand(Operand::Right)).collect();
+        for operand in operands {
+            self.read_source(&operand, Some(&Type::Unknown));
         }
     }
 

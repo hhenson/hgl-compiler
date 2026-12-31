@@ -1043,6 +1043,16 @@ template <class D>
               hglrt::detail::is_nullable_delta<D>::value)
 struct hgraph::scalar_descriptor<D> : hglrt::detail::named_scalar_descriptor<D> {};
 
+/// TYPE-6: a recursive nullable is registered with hgraph as an atomic, as any
+/// other nullable is (nullables.h): the endpoint of an `atomic<Node?>`, and a
+/// position of an atomic tuple.
+template <class T>
+struct std::hash<hglrt::recursive<T>> {
+    std::size_t operator()(const hglrt::recursive<T>& value) const { return ::hglrt::hash_of(value); }
+};
+template <class T>
+struct hgraph::scalar_descriptor<hglrt::recursive<T>> : hglrt::detail::named_scalar_descriptor<hglrt::recursive<T>> {};
+
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
 /// type's name, the first time hgraph asks for its schema.
 template <class T>

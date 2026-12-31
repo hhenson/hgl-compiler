@@ -201,7 +201,46 @@ test a_window_of_lists_of_tuples_in_a_struct {
     assert eval rungs_booked([[(1, 2)], [(3, 4), (5, 6)]]) == [[(1, 2)], [(3, 4), (5, 6)]]
 }
 
+# TYPE-9, TYPE-11 (#4607): a type argument gives the same element, and each
+# sample is held whole as it is in `Ladder`.
+struct Held<T> { prices: rolling_window<T, 3, 1> }
+fn filled(rung: atomic<list<tuple<i64, i64>>>) -> Held<list<tuple<i64, i64>>> {
+    inject out
+    when { out.prices = rung }
+}
+fn held_arrival(held: Held<list<tuple<i64, i64>>>) -> atomic<list<tuple<i64, i64>>> {
+    when modified(held.prices) { return delta_value(held.prices) }
+}
+fn held_size(held: Held<list<tuple<i64, i64>>>) -> i64 {
+    when all_valid(held.prices) { return len(held.prices) }
+}
+fn held_booked(rung: atomic<list<tuple<i64, i64>>>) -> atomic<list<tuple<i64, i64>>> => held_arrival(filled(rung))
+fn held_count(rung: atomic<list<tuple<i64, i64>>>) -> i64 => held_size(filled(rung))
+
+struct Outer {
+    tag: i64
+    held: Held<dict<str, list<tuple<i64, i64>>>>
+}
+fn outer(entry: atomic<dict<str, list<tuple<i64, i64>>>>) -> Outer {
+    inject out
+    when {
+        out.tag = 1
+        out.held.prices = entry
+    }
+}
+fn outer_arrival(outer: Outer) -> atomic<dict<str, list<tuple<i64, i64>>>> {
+    when modified(outer.held.prices) { return delta_value(outer.held.prices) }
+}
+fn outer_booked(entry: atomic<dict<str, list<tuple<i64, i64>>>>) -> atomic<dict<str, list<tuple<i64, i64>>>> =>
+    outer_arrival(outer(entry))
+
+test a_window_of_lists_of_tuples_in_a_generic_struct {
+    assert eval held_booked([[(1, 2)], [(3, 4), (5, 6)], [(1, 2)]]) == [[(1, 2)], [(3, 4), (5, 6)], [(1, 2)]]
+    assert eval held_count([[(1, 2)], [(3, 4)], [(3, 4)], [(5, 6)]]) == [1, 2, 3, 3]
+    assert eval outer_booked([{"a": [(1, 2)]}, {"a": [(3, 4)]}]) == [{"a": [(1, 2)]}, {"a": [(3, 4)]}]
+}
+
 test collection_and_tuple_windows_in_a_struct {
     assert eval count_samples(members: [{1, 2}, {1, 2}], pair: [(1.0, 2), (1.0, 2)]) == [2, 4]
 }
-# eval-run: compiler, 14 tests: The `TSW` of a value the library holds whole, a `std::optional` among them, alone and as a part (#4073)
+# eval-run: compiler, 15 tests: The `TSW` of a value the library holds whole, a `std::optional` among them, alone and as a part (#4073, #4607)
