@@ -659,9 +659,7 @@ fn spread(types: Vec<Type>, in_key: bool) -> Vec<Type> {
         .collect()
 }
 
-/// The most a type may weigh once arguments stand for its parameters.
-/// A type weighs one for itself and for each type inside it.
-pub(crate) const WEIGHT: usize = 10_000;
+pub(crate) use hgl_program::WEIGHT;
 
 /// How much a type weighs: one for itself and for each type inside it.
 /// A query's captured types are copies, and each is charged.
