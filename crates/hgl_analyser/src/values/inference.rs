@@ -694,7 +694,9 @@ impl<'a> Typer<'a> {
             let mut fixed = Vec::new();
             for ty in &patterns {
                 let expected = slot_type(ty, found);
-                if let Some(value) = self.symbolic_pack_value(node, &expected, &place) {
+                if let Some(value) =
+                    self.symbolic_pack_value(node, &expected, &generics[*index].name)
+                {
                     symbolic = Some(value);
                 } else if whole(&expected) {
                     fixed.push(expected);

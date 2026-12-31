@@ -675,6 +675,58 @@ const fn mismatched<...Us{1}>(tag: tuple<...Us>) -> bool => take<SAVED, ...Us>(t
     }
 }
 
+/// GEN-7, GEN-8, GEN-10, GEN-13a, EXPR-5: these declarations have no
+/// callers. Only the positions taken by an open splice can wait.
+#[test]
+fn open_packs_do_not_hide_wrong_constant_arguments() {
+    let checked = findings(
+        r#"struct Many<...Ts> { items: tuple<...Ts> }
+struct Other { x: i64 }
+const fn many<const M: Many<...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn head<const M: Many<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn take<const M: tuple<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn scalar<const N: i64, ...Us>(xs: tuple<...Us>) -> bool => many<N>(xs)
+const fn other<const N: Other, ...Us>(xs: tuple<...Us>) -> bool => many<N, ...Us>(xs)
+const fn prefix<const N: Many<str, ...Us>, ...Us>(xs: tuple<...Us>) -> bool => head<N, ...Us>(xs)
+const fn nested<const N: tuple<list<tuple<...Us>>, ...Us>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn literal<...Us>(xs: tuple<...Us>) -> bool => take<"wrong", ...Us>(xs)
+const fn pair<...Us{1}>(xs: tuple<...Us>) -> bool => take<("wrong", "x"), ...Us>(xs)
+const fn expression<...Us>(xs: tuple<...Us>) -> bool => take<(1 + 2), ...Us>(xs)
+const fn good<const N: Many<i64, ...Us>, ...Us>(xs: tuple<...Us>) -> bool => head<N, ...Us>(xs)
+const fn possible<const N: Many<i64, str>, ...Us>(xs: tuple<...Us>) -> bool => many<N, ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.len(), 7, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip(6..=12) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-8, ERR-9: even before the tuple pack settles, a named argument
+/// must be constant and evaluate successfully. Report each fault once.
+#[test]
+fn named_constants_are_checked_before_pack_instantiation() {
+    let checked = findings(
+        "const fn take<const M: tuple<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn local<...Us>(xs: tuple<...Us>) -> bool => take(xs, M: xs)
+const fn fails<...Us>(xs: tuple<...Us>) -> bool => take(xs, M: 1 // 0)
+",
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    assert!(
+        checked[0].ends_with(" type/generic.argument_constant"),
+        "{checked:?}"
+    );
+    assert!(
+        checked[1].ends_with(" type/constant.failure"),
+        "{checked:?}"
+    );
+}
+
 /// GEN-10, EXPR-5: two occurrences of a pack have the same width as
 /// one only where the pack can be empty.
 #[test]
