@@ -21,6 +21,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval doubled([keep(1us): 7, 1us: 9])` | The generic function `keep(1us)` returns `1us`, so the second key gives `trace.key_order`. Constant keys must increase in both inputs and expectations | [TST-7][tst] |
 | `assert eval doubled([7]) == eval doubled([0s: 7])` | On hgraph both runs publish 14 at the first tick. Runs compare exact deltas by default, even when one returns the delta itself. A written expectation shares its run's notation | [TST-4][tst], [TST-7][tst], [TST-16][tst] |
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
+| `eval doubled(value: [@1970-01-01T00:00Z: 7])` | An input before the default start, one microsecond after the epoch, raises `trace.before_start` during construction | [TST-7][tst] |
 | `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
 | `assert morning != tomorrow` | On hgraph, identical values at different recorded instants differ. Comparison is exact by default. | [TST-4][tst], [TST-16][tst] |

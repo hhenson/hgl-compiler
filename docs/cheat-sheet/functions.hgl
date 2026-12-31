@@ -497,3 +497,11 @@ test a_callback_returns_messages_and_a_score {
     let nested = review((3,), fn(row) => if row[0] > 0 { ([], row) } else { ([], (0,)) })
     assert nested[1] == (3,)
 }
+
+# GEN-3c, GEN-13c: the signs compare equal but select distinct instances.
+const fn reciprocal<const k: f64>() -> f64
+    requires k == 0.0 && k == -0.0 => 1.0 / k
+const fn unresolved_sign() -> f64 {
+    # expect-error(type, "generic.unresolved")
+    return reciprocal()
+}

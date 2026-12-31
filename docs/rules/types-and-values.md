@@ -551,7 +551,7 @@ hgl-rust: partial
 
 analyser: partial
 
-- Left: Check fixed list size as part of the type (#5075).
+- A fixed size belongs to the list type. A delta cannot change it (TYPE-16e).
 - Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths. Shared rows are checked once per expected type position (UNIT-13, `constant_values`, `shared_rows_are_checked_once_per_expected_position`).
 - A present nullable named list checks its actual length at each fixed list dimension, including rows held by name. Null still fits a nullable list (TYPE-14, `constant_values`, `generic_arguments`, #5058).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
@@ -922,9 +922,9 @@ hgraph: partial
 
 ## TYPE-16
 
-analyser: partial
+analyser: done
 
-- Left: Reject a fixed list size change, including at publication (TYPE-16e, ERR-18, #5075).
+- A constant change of fixed size reports `delta.size_mismatch`, including a reduction. A position error in the same phase takes precedence (TYPE-16e, ERR-18).
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), which keeps the `?`. A property of a struct's own delta for a field `V?` leaves the `?` out too, where V is non-ordinary by a part of it or by a struct's fields (#4106). The hgraph target declines a generic struct whose argument makes a field's `?` such a mark, `Held<atomic<Quote>>` with a field `list<T>?`.
@@ -940,7 +940,7 @@ analyser: partial
   #4823). Tests: `membership_conversions`.
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
-- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
+- A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a reduction checks updated positions at publication. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
 - A set member, dictionary key or list position that a generic value parameter supplies is checked for overlap in each instance (TYPE-16h, GEN-7l).
 - A tuple of the type of `updated`, written out or held, is taken where the tuple's delta is expected, with nothing removed: a widening (GEN-5d). A `tuple<A, B>` itself is not (TYPE-16d)
 - A constant name in a struct's `removed` that is no field is `member.unknown`, a constant position in a tuple's outside it `delta.index_bounds`, and either beside a value that cannot be null `delta.overlap` (TYPE-16i). One that a generic value parameter gives is judged in each instance (GEN-7)
@@ -964,7 +964,8 @@ hgraph: partial
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
-- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3). A fixed-list size change alone fails without a code.
+- Publishing a computed fixed size change raises `value.size_mismatch` after position checks (TYPE-16e, ERR-18).
+- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3).
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.

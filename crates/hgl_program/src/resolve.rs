@@ -1137,7 +1137,7 @@ impl<'a> Resolver<'a> {
         if let Some(run) = &module.run {
             self.enter(run.file, run.owner, false);
             self.frames.push(Frame {
-                bound: configuration.into_iter().collect(),
+                bound: configuration.clone().into_iter().collect(),
                 ..Frame::default()
             });
             // RUN-6: a configuration on an application's run statement
@@ -1148,12 +1148,23 @@ impl<'a> Resolver<'a> {
             }
             self.frames.pop();
         }
-        // SVC-11: a `bind`'s options are value code read as a constant's
-        // is, so no local and no `run_config` is in scope. A test's `bind`
-        // sees what the test declares (item 9).
+        // UNIT-14, RUN-6: an application option can see only a preceding
+        // explicit configuration. Test bindings retain their own scope.
         for bind in &module.binds {
             self.enter(bind.file, bind.owner, bind.test.is_some());
             self.test_owner = bind.test;
+            if bind.test.is_none()
+                && let Some((name, binding)) = &configuration
+            {
+                let mut frame = Frame::default();
+                if binding.0.span.start < bind.at.span.start {
+                    frame.bound.insert(name.clone(), *binding);
+                } else {
+                    // UNIT-10: prefer an outer declaration to a premature read.
+                    frame.later.insert(name.clone(), binding.0);
+                }
+                self.frames.push(frame);
+            }
             self.roots(Within::default());
         }
         for &(file, owner) in &module.instantiations {

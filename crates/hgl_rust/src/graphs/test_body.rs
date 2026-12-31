@@ -357,6 +357,23 @@ impl Writer<'_> {
         match given {
             Given::Replayed(replayed) => {
                 let name = names::input(self.inputs.len());
+                // TST-7, ERR-19: fail inside construction, after the host
+                // resolves bounds and before the engine receives any cells.
+                if let Trace::Cells(cells) = &replayed.trace
+                    && let Some(time) = cells
+                        .iter()
+                        .filter_map(|cell| cell.time.as_ref())
+                        .find(|time| simple::micros(time, start).is_some_and(|offset| offset < 0))
+                {
+                    self.piece.engine.insert("Place");
+                    let site = place(self.lowered, self.module, time.at);
+                    let pad = indent(depth);
+                    let _ = writeln!(
+                        wired,
+                        r#"{pad}wiring.fail(::hgl_engine::Fault::new("trace.before_start", {site}));
+{pad}if wiring.failure().is_some() {{ return; }}"#
+                    );
+                }
                 let replay = self.replay(replayed, start);
                 let _ = writeln!(wired, "{}let {name} = {replay};", indent(depth));
                 name
@@ -585,7 +602,8 @@ impl Writer<'_> {
         };
         let what = match simple::micros(time, start) {
             Some(micros) if micros < 0 && matches!(usage, TraceUse::Replay) => {
-                "a time of a trace before the start"
+                // The wiring closure reports this input in given().
+                return None;
             }
             Some(micros) if micros <= LAST_TIME - start => return Some(micros),
             Some(_) => "a time of a trace past the year 9999",
