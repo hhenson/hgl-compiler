@@ -479,7 +479,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     stops.sort_unstable();
     let mesh_alias = result
         .as_ref()
-        .is_some_and(|r| wiring.mesh_aliases.contains(&r.nodes[0]));
+        .and_then(|r| r.nodes.first())
+        .is_some_and(|node| wiring.mesh_aliases.contains(node));
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
