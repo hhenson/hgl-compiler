@@ -13,6 +13,7 @@ use hgl_lower::code::{
 };
 use hgl_lower::nodes::Role;
 
+use crate::collections::PATH;
 use crate::composites::Shape;
 use crate::natives::{self, Native};
 use crate::program::place;
@@ -147,6 +148,11 @@ impl Writer<'_> {
                     let init = match value {
                         Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
                         None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
+                        // The analyser finds a read before the first assignment. Rust
+                        // refuses that assignment in the closure of a `raises`.
+                        None if self.testing && !matches!(repr, Some(Repr::Delta(_))) => {
+                            " = ::std::default::Default::default()".to_owned()
+                        }
                         None => String::new(),
                     };
                     let _ = writeln!(text, "{tab}let mut {}: {ty}{init};", self.locals[*local]);
@@ -160,6 +166,16 @@ impl Writer<'_> {
                     let repr = form.and_then(|(repr, _)| repr);
                     let from = self.fitted(value, repr.as_ref(), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
+                }
+                StatementKind::SetPart {
+                    local,
+                    path,
+                    value,
+                    updates,
+                } => {
+                    let to = (*local, path.as_slice(), *updates);
+                    let set = self.set_part(to, value, statement.at, depth);
+                    text.push_str(&set);
                 }
                 StatementKind::Do { value, .. } => {
                     let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
@@ -293,14 +309,18 @@ impl Writer<'_> {
                         Otherwise::Covered => "unreachable!()".into(),
                         Otherwise::Unmatched => {
                             let at = place(self.lowered, self.module, statement.at);
+                            let into = if self.testing { ".into()" } else { "" };
                             format!(
-                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}));"
+                                "return Err(::hgl_engine::Fault::new(\"switch.unmatched\", {at}){into});"
                             )
                         }
                     };
                     let _ = writeln!(text, "{tab}    _ => {{ {other} }}\n{tab}}}");
                 }
-                StatementKind::Typed(_) => self.decline(statement.at, "a `Typed` statement"),
+                StatementKind::Typed(source) => match self.nested.as_mut() {
+                    Some(nested) => text.push_str(&(**nested)(source, depth)),
+                    None => self.decline(statement.at, "a `Typed` statement"),
+                },
             }
         }
         text
@@ -441,6 +461,9 @@ impl Writer<'_> {
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
             K::Call(call) => self.call(call, value, depth),
+            K::Typed(_) if self.updated.as_ref().is_some_and(|part| part.at == at) => {
+                self.updated_part(at)
+            }
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_)
@@ -596,6 +619,7 @@ impl Writer<'_> {
         if let Source::Default(scope) = &argument.source {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            nested.testing = self.testing;
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
@@ -676,6 +700,9 @@ impl Writer<'_> {
             .map(|index| format!("temp{}", index + 3))
             .collect::<Vec<_>>()
             .join(", ");
+        if self.gets(id) && call.order.len() == 3 {
+            return format!("{{ {before}{PATH}::get({args}) }}");
+        }
         let path = self.names.path(self.module, id, instance);
         self.piece
             .reach
