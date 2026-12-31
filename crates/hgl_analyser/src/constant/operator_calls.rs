@@ -208,17 +208,7 @@ pub(super) fn declared_result(
             | BinaryOperator::Greater
             | BinaryOperator::GreaterEqual
     );
-    let compare = compares.then_some(()).and_then(|()| {
-        let module = &program.modules[core];
-        let mut found = module.scope.get("compare_")?.iter();
-        found
-            .find(|&&declaration| {
-                module.declarations[declaration].kind == DeclarationKind::Operator
-            })
-            .map(|&declaration| (core, declaration))
-    });
-    (of_symbol(program, CoreName::Binary(name)).into_iter())
-        .chain(compare)
+    comparison_operators(program, name, compares)
         .find_map(|operator| {
             let mut results = selectable(program, (owner, used), operator, candidates)
                 .into_iter()
@@ -231,6 +221,27 @@ pub(super) fn declared_result(
             true => Type::Scalar(Scalar::Bool),
             false => result,
         })
+}
+
+/// OPS-12: a comparison can also use core's compare_ fallback.
+fn comparison_operators(
+    program: &Program,
+    name: BinaryOperator,
+    compares: bool,
+) -> impl Iterator<Item = Id> {
+    let compare = compares.then_some(()).and_then(|()| {
+        let core = program.core()?;
+        let module = &program.modules[core];
+        let mut found = module.scope.get("compare_")?.iter();
+        found
+            .find(|&&declaration| {
+                module.declarations[declaration].kind == DeclarationKind::Operator
+            })
+            .map(|&declaration| (core, declaration))
+    });
+    of_symbol(program, CoreName::Binary(name))
+        .into_iter()
+        .chain(compare)
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of
@@ -290,6 +301,37 @@ impl Candidates {
     /// The view given to [`Candidates::in_view`].
     pub(super) fn view(&self) -> Option<TestCandidateScope> {
         self.view
+    }
+
+    /// GEN-5, OPS-12: leave a struct comparison to selection only if a
+    /// visible user candidate could take both operands. A generic input
+    /// with no known shape can still match after inference.
+    pub(super) fn may_compare_struct(
+        &self,
+        program: &Program,
+        name: BinaryOperator,
+        structure: Id,
+    ) -> bool {
+        comparison_operators(program, name, true).any(|operator| {
+            self.of(program, operator).iter().any(|&(module, index)| {
+                if module == operator.0 {
+                    return false;
+                }
+                let Some(owner) = program.modules[module].declarations[index].owner else {
+                    return true;
+                };
+                let body = program.body_tree.owner(owner);
+                options_supplied(program, operator, (owner, body), &[]) != Some(false)
+                    && body.declaration.parameters.iter().all(|parameter| {
+                        parameter
+                            .annotation
+                            .and_then(|ty| written_type(program, (owner, body), ty))
+                            .is_none_or(|place| {
+                                admits(program, place.shape, Shape::Declared(structure))
+                            })
+                    })
+            })
+        })
     }
 
     /// GEN-5: a value call selects among the value candidates that it sees.

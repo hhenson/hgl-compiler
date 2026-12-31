@@ -1657,6 +1657,9 @@ const fn a() -> i64 => settings_of(({width: 4 // 0}))
 const fn b(const c: i64) -> i64 => take((4 // 0) + c)
 const fn d(const c: i64) -> i64 => take(c + (4 // 0))
 const fn e(const c: bool) -> bool => truth(c && (4 // 0 == 1))
+const fn f(const c: i64) -> i64 => take(-((4 // 0) + c))
+const fn g(const c: bool) -> bool => truth(!((4 // 0 == 1) || c))
+const fn least() -> i64 => take(-9223372036854775808)
 "#,
     );
     assert_eq!(
@@ -1664,7 +1667,9 @@ const fn e(const c: bool) -> bool => truth(c && (4 // 0 == 1))
         [
             "27 type/constant.failure",
             "28 type/constant.failure",
-            "29 type/constant.failure"
+            "29 type/constant.failure",
+            "31 type/constant.failure",
+            "32 type/constant.failure",
         ]
     );
 }
@@ -1717,15 +1722,72 @@ const fn relay<const N: i64>(xs: list<i64, 2>) -> list<i64, 2> requires N == 1 =
 /// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
 #[test]
 fn a_struct_comparison_decides_a_negative_size() {
-    let problems = found(
-        r#"const fn chosen(x: Settings) -> i64 => if x == x { -1 } else { 1 }
+    let source = |ty: &str, value: &str, extra: &str| {
+        format!(
+            r#"const fn chosen(x: {ty}) -> i64 => if x == x {{ -1 }} else {{ 1 }}
 native const fn wide<const N: i64>() -> list<i64, N>
-const fn build_it<const X: Settings>() -> bool {
+const fn build_it<const X: {ty}>() -> bool {{
     let xs = wide<chosen(X)>()
     return true
+}}
+const fn trigger() -> bool => build_it<{value}>()
+{extra}
+"#
+        )
+    };
+    // OPS-12, GEN-5: an unrelated overload cannot change core equality.
+    let unrelated = r#"struct Quote { price: i64 }
+struct DifferentQuote { price: i64 }
+impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
+    for (ty, value) in [("Settings", "settings"), ("Outer", "outer")] {
+        for extra in ["", unrelated] {
+            assert_eq!(
+                found(&source(ty, value, extra)),
+                ["30 type/list.size"],
+                "{ty} {extra}"
+            );
+        }
+    }
+    let custom = "impl const fn eq_(lhs: Settings, rhs: Settings) -> bool => false";
+    assert!(found(&source("Settings", "settings", custom)).is_empty());
+    // TST-1: even an exact candidate in a test is invisible to trigger.
+    let local = format!("test local {{\n    {custom}\n    assert true\n}}");
+    assert_eq!(
+        found(&source("Settings", "settings", &local)),
+        ["30 type/list.size"]
+    );
+    // NUM-5: a nested NaN compares unequal even through the same name.
+    let nested = r#"struct Reading { value: f64 }
+struct Sample { reading: Reading }
+const READING_SAMPLE: Sample = Sample(reading: Reading(value: 0.0 / 0.0))"#;
+    let nan = source("Sample", "READING_SAMPLE", nested);
+    assert_eq!(found(&nan), [""; 0]);
+    assert_eq!(
+        found(&nan.replace("x == x", "x != x")),
+        ["30 type/list.size"]
+    );
 }
-const fn trigger() -> bool => build_it<settings>()
+
+/// FN-1, ERR-2, ERR-9, GEN-7l: the selected result side supplies the
+/// payload type. Only the instance with a zero divisor fails.
+#[test]
+fn result_payloads_are_required_constants() {
+    let reports = found(
+        r#"const fn tagged(const r: result<i64, str>) -> bool => true
+const fn failed(const r: result<str, i64>) -> bool => true
+const fn a() -> bool => tagged(ok(4 // 0))
+const fn b() -> bool => failed((err(4 // 0)))
+const fn divide_by<const N: i64>() -> bool => tagged(ok(4 // N))
+const fn good() -> bool => divide_by<2>()
+const fn bad() -> bool => divide_by<0>()
 "#,
     );
-    assert_eq!(problems, ["30 type/list.size"]);
+    assert_eq!(
+        reports,
+        [
+            "26 type/constant.failure",
+            "27 type/constant.failure",
+            "30 type/constant.failure",
+        ]
+    );
 }

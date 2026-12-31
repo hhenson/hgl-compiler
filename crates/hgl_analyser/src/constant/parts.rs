@@ -503,7 +503,7 @@ pub(super) fn read_out(
         ConstantValue::Binary(operator, left, right) => {
             let (left, right) = (boxed(left), boxed(right));
             if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-                && let Some(equal) = named_equality(&left, &right, program, constants)
+                && let Some(equal) = named_equality(*operator, &left, &right, program, constants)
             {
                 return ConstantValue::Bool(equal == (*operator == BinaryOperator::Equal));
             }
@@ -557,6 +557,7 @@ pub(super) fn read_out(
 /// named structs. Compare known fields, since even a field compared
 /// with itself can be unequal (NUM-5). Leave user comparisons alone.
 fn named_equality(
+    operator: BinaryOperator,
     left: &ConstantValue,
     right: &ConstantValue,
     program: &Program,
@@ -572,43 +573,69 @@ fn named_equality(
     if ty != super::given_type(program, right)? {
         return None;
     }
+    program.core()?;
+    let mut steps = super::computed::STEPS;
+    equal_fields(
+        (program, constants),
+        operator,
+        &ty,
+        (left, right),
+        DEPTH,
+        &mut steps,
+    )
+}
+
+/// GEN-7l, NUM-5: project through nested structs before reading the
+/// leaves. Bound both nesting and total work for repeated substructures.
+fn equal_fields(
+    known: (&Program, &Constants),
+    operator: BinaryOperator,
+    ty: &Type,
+    pair: (&ConstantValue, &ConstantValue),
+    depth: usize,
+    steps: &mut usize,
+) -> Option<bool> {
+    let (program, constants) = known;
     let Type::Named {
         module,
         declaration,
+        arguments,
+        kind: NamedKind::Struct,
         ..
     } = ty
     else {
+        let read = |field| {
+            let part = read_from_its_name(field, program, constants)?;
+            (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
+        };
+        return read(pair.0)?.equals(&read(pair.1)?);
+    };
+    let depth = depth.checked_sub(1)?;
+    let of = (*module, *declaration);
+    let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
         return None;
     };
-    let Detail::Struct(structure) = &program.modules[module].details[declaration] else {
+    if constants
+        .left_out
+        .borrow()
+        .candidates()
+        .may_compare_struct(program, operator, of)
+    {
         return None;
-    };
-    let core = program.core()?;
-    for name in ["eq_", "ne_", "compare_"] {
-        for &declaration in program.modules[core].scope.get(name).into_iter().flatten() {
-            let operator = crate::program::OperatorRef {
-                module: core,
-                declaration,
-            };
-            if crate::test_candidates::operator_candidates(program, operator, false)
-                .any(|(module, _, _)| module != core)
-            {
-                return None;
-            }
-        }
     }
     let mut equal = true;
     for member in &structure.members {
-        let field = |of: &ConstantValue| {
-            let read = ConstantValue::Field(
-                Box::new(of.clone()),
-                member.name.clone(),
-                ProjectionType::default(),
-            );
-            let part = read_from_its_name(&read, program, constants)?;
-            (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
-        };
-        equal &= field(left)?.equals(&field(right)?)?;
+        *steps = steps.checked_sub(1)?;
+        let field = |value| ConstantValue::field_of(value, &member.name, ProjectionType::default());
+        let ty = member_type(program, of, arguments, &member.name)?;
+        equal &= equal_fields(
+            known,
+            BinaryOperator::Equal,
+            &ty,
+            (&field(pair.0), &field(pair.1)),
+            depth,
+            steps,
+        )?;
     }
     Some(equal)
 }

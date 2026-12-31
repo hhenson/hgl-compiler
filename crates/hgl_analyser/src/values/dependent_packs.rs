@@ -372,10 +372,10 @@ impl<'a> Typer<'a> {
         let mut deferred = Vec::new();
         let mut owned = Vec::new();
         let declared = &program.modules[module];
-        // The computed entries can still fill this callback's inputs.
+        // FN-19: computed or forwarded entries can still fill this callback's inputs.
         // Its written reference can be read against its template.
         let dependent = dependent
-            .filter(|_| !self.deferred_computed_spread(list))
+            .filter(|_| !self.pending_spread(list, true))
             .map(|slot| {
                 let parameter = &signature.parameters[slot];
                 (slot, &declared.dependent_packs[&parameter.at])
