@@ -2326,11 +2326,11 @@ fn an_operator_given_with_written_arguments_is_tested_with_them() {
         &[
             (
                 "const fn f() -> i64 => call(e<str>)\n",
-                "type/type.mismatch e<str>",
+                "operator/operator.no_candidate e<str>",
             ),
             (
                 "const fn f() -> i64 => call(g<str>)\n",
-                "type/type.mismatch g<str>",
+                "operator/operator.no_candidate g<str>",
             ),
             (
                 "const fn f() -> i64 => call(h<str>)\n",
