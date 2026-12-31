@@ -16,7 +16,9 @@ use crate::constant::{Fault, Scope};
 use crate::hir::{
     Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
 };
+use crate::key_types::UnstableFloats;
 use crate::known_constants::{Evaluated, ValueCalls, condition_value, null_value};
+use crate::layout_queries::LayoutChecks;
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::SourceUse;
@@ -31,6 +33,16 @@ use std::cell::RefCell;
 struct GuardCalls<'a>(&'a Program);
 
 impl ValueCalls for GuardCalls<'_> {
+    // TYPE-1, TYPE-4: a collection in a guard uses the same concrete
+    // key stability and field types as an expect condition.
+    fn stable_key(&self, ty: &Type) -> Option<bool> {
+        self.0.holds_unstable_float(ty).ok().map(|holds| !holds)
+    }
+
+    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>> {
+        self.0.field_types(ty)
+    }
+
     fn omitted(
         &self,
         callee: &crate::hir::Callee,

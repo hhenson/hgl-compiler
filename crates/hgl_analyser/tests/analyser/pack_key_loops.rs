@@ -693,6 +693,27 @@ const fn use_g() -> i64 => g({d}, a: 1)
     }
 }
 
+/// FN-19a, TYPE-1, TYPE-4, TYPE-8, EXPR-9: two struct keys with
+/// boxed fields can coincide only after the guard receives its inputs.
+#[test]
+fn a_pack_guard_counts_distinct_struct_keys() {
+    for (d, count) in [(1, 0), (2, 1)] {
+        let checked = module(&format!(
+            r#"struct Wrapped {{ item: any }}
+const fn entries(a: any, b: any) -> dict<Wrapped, i64> =>
+    {{Wrapped(item: a): 1, Wrapped(item: b): 2}}
+const fn one(a: i64 = 7) -> i64 => a
+const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if len(entries(d, 1)) == 2 {{ xs[k] }}}})
+const fn use_g() -> i64 => g({d}, a: 1)
+"#
+        ));
+        assert!(checked.findings.is_empty(), "d = {d}\n{}", checked.report);
+        let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
+        assert_one_arguments(&checked, &instance, count, "len(entries(d, 1)) == 2");
+    }
+}
+
 /// FN-17, FN-18, UNIT-8, FN-19a: by(5) supplies x and leaves limit
 /// at 10. Swapping the ordinary and configuration slots reverses both outcomes.
 #[test]
