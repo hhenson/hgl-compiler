@@ -139,7 +139,7 @@ impl Writer<'_> {
         let takes = |ty: &Type| {
             struct_of(ty).is_some()
                 || gives(ty)
-                || (port_type(program, ty).is_some() && Window::of(ty).is_none())
+                || (port_type(program, ty).is_some() && Window::of(program, ty).is_none())
         };
         let mut taken = selection.captures.inputs.iter();
         let taken = taken.find(|local| !takes(&self.types[**local]));
