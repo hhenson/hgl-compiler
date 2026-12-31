@@ -1140,14 +1140,17 @@ hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values, i64 
 /// an `i64` index"): a node of its own (`FixedElement`) designates it,
 /// whatever the list's source, as a reader bound to a fixed position cannot
 /// follow an index that moves. Its result is the child's connection, which
-/// a reader observes and follows as the index ticks (TIME-10).
+/// a reader observes and follows as the index ticks (TIME-10). Reads of one
+/// list at one index share the node, also in a child graph that is given the
+/// list twice (FN-3).
 template <class C, auto N>
     requires(!detail::list_schema<hgraph::TSL<C, N>>::growing)
 hgraph::Port<C> element_port(const hgraph::Port<hgraph::TSL<C, N>>& values,
                              const hgraph::Port<hgraph::TS<i64>>& index,
                              std::source_location where = std::source_location::current()) {
-    auto element =
-        hgraph::wire<FixedElement<C, N>>(values.checked_wiring(), values, index, Caller{where}).template as<C>();
+    const auto designated =
+        ::hglrt::shared_node<FixedElement<C, N>>(values.checked_wiring(), values, index, Caller{where});
+    auto element = designated.template as<C>();
     if constexpr (detail::holds_abstract<C>) {
         detail::SelectedStruct selected{hgraph::schema_descriptor<C>::ts_meta()};
         std::vector<GivenSource> parts;
