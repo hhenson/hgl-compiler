@@ -160,9 +160,15 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         let runs: Vec<_> = tests.iter().map(|test| &*test.function).collect();
         let runs: Vec<_> = runs
             .iter()
-            .map(|name| (identity(name), scalar, *name))
+            .map(|name| {
+                (
+                    identity(name),
+                    names.crates[scalar].clone(),
+                    (*name).to_owned(),
+                )
+            })
             .collect();
-        let (file, used) = main(&names, &runs);
+        let (file, used) = main(&runs);
         assert_eq!(file.path, "program/src/main.rs");
         assert_eq!(file.text, golden(&file.path));
         assert_eq!(used.uses, ["bench_scalar", "hgl_test_host"]);
@@ -1307,4 +1313,27 @@ fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(
             "{reports:?}"
         );
     });
+}
+
+/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
+/// its run diagnostic. The module's own test is registered once.
+#[test]
+fn tests_of_applications_with_distinct_constants() {
+    let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
+    let app = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
+        )
+    };
+    let (p, q) = (app("p", 1), app("q", 7));
+    let (output, reports) = written(&[("z.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+    assert_eq!(tests, ["p::own", "q::own", "z::shared"]);
+    assert_eq!(
+        reports
+            .iter()
+            .filter(|line| line.contains("an application's run statement"))
+            .count(),
+        2
+    );
 }

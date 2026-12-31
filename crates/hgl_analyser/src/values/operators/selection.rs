@@ -326,6 +326,33 @@ impl<'a> Typer<'a> {
         if self.solver.cycles() > cycles_before {
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
+        // UNIT-8, GEN-8b,d: use the inferred operand types after pack
+        // expansion. An input hidden by a fixed result cannot defer a call.
+        if selected.len() != 1
+            && (self.results.part() == crate::selections::Part::Default
+                || !self.checking_defaults.is_empty())
+        {
+            match self.default_operand_can_fit(
+                (operator, public),
+                (name.text.as_ref(), at),
+                &candidates,
+                &given,
+                &wanted,
+            ) {
+                Ok(true) => {
+                    self.report_per_instance(at);
+                    return (
+                        self.unselected(given, Form::Named),
+                        output.requested.unwrap_or(Type::Unknown),
+                    );
+                }
+                Err(report) => {
+                    self.report_rejected_selection(*report);
+                    return (self.unselected(given, Form::Named), Type::Unknown);
+                }
+                Ok(false) => {}
+            }
+        }
         // EXPR-12: "Resolve configuration that selects an expression's
         // source result type during source checking." An option a
         // candidate's condition reads is given here as no constant this
@@ -501,7 +528,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-19b: a written call with a constant name reports at that name.
     fn missing_written_member(
-        &self,
+        &mut self,
         call: OperatorCall<'_, 'a>,
         given: &[Given],
     ) -> Option<Diagnostic> {
@@ -518,7 +545,7 @@ impl<'a> Typer<'a> {
         let base = given
             .iter()
             .find(|arg| arg.key.public_parameter(call.public) == Some(0))?;
-        let report = crate::values::places::missing_member(&base.value.ty, &field, name.at())?;
+        let report = self.missing_read(&base.value, &field, name.at())?;
         (report.code.as_str() == codes::MEMBER_UNKNOWN).then_some(report)
     }
 

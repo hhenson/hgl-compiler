@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! out[id] = Quote(..)           <P as EntryParts>::given(Both { .. })
-//! out[id] = quote               <P as EntryParts>::moved(&quote), where that is an input
+//! out[id] = quote               <P as EntryParts>::forwarded(&quote), where that is an input
 //! out[id].bid = price           Change::default(), and then `.first` of it given
 //! ```
 
@@ -106,7 +106,28 @@ impl Writer<'_> {
         let site = place(self.lowered, self.module, at);
         let key = self.fitted(key, Some(&Repr::Scalar(entries.key)), depth + 1);
         let mut text = format!("{tab}let temp2: {} = {key};\n", entries.key);
-        let mut shape = entries.shape.clone();
+        let Some(change) =
+            self.part_change(&entries.shape, parts, Some(value), at, depth, &mut text)
+        else {
+            return String::new();
+        };
+        let outer = indent(depth);
+        format!("{outer}{{\n{text}{tab}temp0.change_entry(temp2, {change}, {site})?;\n{outer}}}\n")
+    }
+
+    /// TIME-7, END-11. The same change describes a part of a fixed
+    /// output and a part of an entry. Evaluate indices before the value.
+    pub(super) fn part_change(
+        &mut self,
+        whole: &Shape,
+        parts: &[Step],
+        value: Option<&Value>,
+        at: Location,
+        depth: usize,
+        text: &mut String,
+    ) -> Option<&'static str> {
+        let tab = indent(depth + 1);
+        let mut shape = whole.clone();
         let mut path = String::new();
         let mut next = 5;
         for step in parts {
@@ -124,10 +145,16 @@ impl Writer<'_> {
                     next += 1;
                     *element
                 }
-                _ => return self.missing(at, "a write of this part of the result"),
+                _ => {
+                    self.decline(at, "a write of this part of the result");
+                    return None;
+                }
             };
         }
-        let change = self.entry_change(&shape, value, depth + 1);
+        let change = match value {
+            Some(value) => self.entry_change(&shape, value, depth + 1),
+            None => format!("{}::removed()", shape.entry_parts()),
+        };
         let _ = writeln!(
             text,
             "{tab}let temp3: {}::Change = {change};",
@@ -136,7 +163,7 @@ impl Writer<'_> {
         let change = if parts.is_empty() {
             "temp3"
         } else {
-            let whole = entries.shape.entry_parts();
+            let whole = whole.entry_parts();
             let _ = writeln!(
                 text,
                 "{tab}let mut temp4 = <{whole}::Change as ::std::default::Default>::default();\n\
@@ -144,8 +171,7 @@ impl Writer<'_> {
             );
             "temp4"
         };
-        let outer = indent(depth);
-        format!("{outer}{{\n{text}{tab}temp0.change_entry(temp2, {change}, {site})?;\n{outer}}}\n")
+        Some(change)
     }
 
     /// What `value`, written to a place of the shape `shape` in an entry, does to its
@@ -176,11 +202,11 @@ impl Writer<'_> {
         if let ValueKind::Read(local) = value.kind
             && self.composite(local).is_some()
         {
-            return format!("{parts}::moved(&{})", self.view(local));
+            return format!("{parts}::forwarded(&{})", self.view(local));
         }
         if let Some(of) = self.passed_part(value) {
             return match self.part_views(of, value.at, depth) {
-                Some(views) => format!("{parts}::moved(&{views})"),
+                Some(views) => format!("{parts}::forwarded(&{views})"),
                 None => String::new(),
             };
         }

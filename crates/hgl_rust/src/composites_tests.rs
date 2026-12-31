@@ -96,7 +96,7 @@ fn ask(p: f64) -> f64 {
             &format!("type Out = ::hgl_engine::composite::InPlace<{both}>;"),
             "let temp0 = wiring.parts(temp0);",
             "(\"bid\", temp0.first.into()), (\"ask\", temp0.rest.first.into()), ])",
-            "temp0.write(temp2);",
+            "temp0.publish(temp3, crate::at(7))?;",
             ".field_or_silent::<f64>(\"ask\", wiring)",
         ],
     );
@@ -252,11 +252,11 @@ test t { eval second([[1.0, 2.0], delta<list<f64, 2>>(updated: {1: 5.0})]) }
     );
 }
 
-/// Each form that is not written is named where it stands. A write of a part is the
-/// second part of slice 3c.
+/// TIME-7, END-11. A write and a clear address one field, and
+/// forwarding an input carries only its changes.
 #[test]
-fn every_other_form_of_a_part_is_named() {
-    let (_, said) = module(
+fn a_node_edits_one_part_and_forwards_an_input() {
+    let (text, said) = module(
         "module m
 struct Quote {
     bid: f64
@@ -264,19 +264,26 @@ struct Quote {
 }
 fn half(p: f64) -> Quote {
     inject out
-    when { out.bid = p }
+    when {
+        out.bid = p
+        if out.bid > 0.0 { invalidate(out.ask) }
+    }
 }
 fn passed(q: Quote) -> Quote { when all_valid(q) { return q } }
 fn mixed(p: tuple<Quote, i64>) -> i64 { when all_valid(p) { return p[1] } }
 ",
     );
-    assert_eq!(
-        said,
-        [
-            "8: a `Typed` statement",
-            "10: a read of the whole of the input `q`",
-            "11: the type `tuple<Quote, i64>` of the input `p`",
-        ]
+    assert_eq!(said, ["14: the type `tuple<Quote, i64>` of the input `p`",]);
+    holds(
+        &text,
+        &[
+            "temp0.edit_parts::<2>",
+            "temp4.first = temp3;",
+            "temp0.parts().first.value()",
+            "temp4.rest.first = temp3;",
+            "temp0.clear(temp4)",
+            "::forwarded(&q)",
+        ],
     );
 }
 
@@ -308,16 +315,16 @@ fn held(xs: atomic<list<f64, 2>>) -> f64 { when { return xs[0] } }
         &[
             "let xs: ::std::vec::Vec<f64> = ::std::vec::Vec::<f64>::from([",
             "::hgl_engine::composite::Row([temp3, temp4]) }",
-            "InPlace::of(::hgl_engine::composite::row::<f64, 2>(&xs))",
+            "::given(::hgl_engine::composite::row::<f64, 2>(&xs))",
             "xs.value().map(|temp3| temp3.0.to_vec())",
         ],
     );
 }
 
-/// TIME-1, TIME-7: what has no form to be published in, or to be read as, is named.
+/// TIME-1, TIME-7. Read the value written earlier in the evaluation.
 #[test]
-fn a_composite_read_whole_is_named() {
-    let (_, said) = module(
+fn a_composite_output_can_be_read_whole() {
+    let (text, said) = module(
         "module m
 struct Quote {
     bid: f64
@@ -331,15 +338,16 @@ fn again(p: f64) -> Quote {
     }
 }
 fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+fn copied(q: Quote) -> Quote {
+    when all_valid(q) {
+        var saved = q
+        return saved
+    }
+}
 ",
     );
-    assert_eq!(
-        said,
-        [
-            "10: a read of the whole of the result",
-            "13: `Pass::Entries` in a call of `len`",
-        ]
-    );
+    assert_eq!(said, ["13: `Pass::Entries` in a call of `len`",]);
+    holds(&text, &["::read(&temp0.parts())", "::read(&q)"]);
 }
 
 /// TST-7, TYPE-16. Dense rows retain time order around a sparse update.
