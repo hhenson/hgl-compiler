@@ -270,6 +270,9 @@ impl Writer<'_> {
         let output = self.node.and_then(|node| node.output.as_ref());
         output.is_some_and(|output| match &output.ty {
             Type::Atomic(whole) => self.shape(whole).is_some(),
+            Type::RollingWindow { value, .. } => {
+                matches!(self.shape(value), Some(Shape::Members(_)))
+            }
             ty => self.shape(ty).is_some(),
         })
     }
@@ -336,14 +339,7 @@ impl Writer<'_> {
     /// EXPR-9. A list of scalars put together as an ordinary value. No other
     /// composite has a form outside a result.
     pub(super) fn make_list(&mut self, make: &Make, value: &Value, depth: usize) -> String {
-        let element = match self.shape(&value.ty) {
-            Some(Shape::List(element, _)) => match *element {
-                Shape::Leaf(ty) => Some(ty),
-                _ => None,
-            },
-            _ => None,
-        };
-        let Some(ty) = element else {
+        let Some(Repr::Elements(ty)) = Repr::of(&value.ty) else {
             let what = format!("a value of the type `{}` outside a result", value.ty);
             return self.missing(value.at, what);
         };

@@ -50,3 +50,73 @@ test plain { eval nothing([1]) }
     );
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
+
+/// END-3, END-9, ERR-14. Compare the two independent windows with the
+/// baseline. The three graphs that need map stay separate from these readers.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn changes_match_the_baseline() {
+    let source = include_str!("../../../../../runtime/rust/tests/baseline/windows.hgl");
+    let baseline = include_str!("../../../../../runtime/rust/tests/baseline/hgraph.txt");
+    let start = baseline.find("test bench.windows::displace").unwrap();
+    let end = baseline.find("test bench.windows::member_counts").unwrap();
+    let directory = scratch();
+    let (_, made) = ran(directory.path(), &[("windows.hgl", source)]);
+    let mut expected = format!("target hgl-rust\n{}", &baseline[start..end]);
+    for case in ["member_counts", "member_times", "join_on_exit"] {
+        expected.push_str(&format!("test bench.windows::{case}\nnot run\n"));
+    }
+    assert_eq!(made, expected);
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// TST-16, FN-11, FN-12, TIME-7, TYPE-11. The trace omits exits, the
+/// lifted reader waits for the minimum, and a rewrite replaces one arrival.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn arrivals_and_held_values() {
+    let source = "module m
+fn pair(x: i64) -> rolling_window<i64, 2> { when { return x } }
+fn recent(x: i64) -> rolling_window<i64, 2us, 0us> { when { return x } }
+fn size(x: i64) -> i64 => len(pair(x))
+const fn total(xs: list<i64>) -> i64 => xs[0] + xs[1]
+fn sums(x: i64) -> i64 => total(pair(x))
+fn read(w: rolling_window<i64, 2>) -> i64 { when all_valid(w) { return w[0] } }
+fn timed(w: rolling_window<i64, 2us, 0us>) -> i64 { when all_valid(w) { return len(w) } }
+fn own(x: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when { out = x
+        let held: list<i64> = out
+        return held[0] + x }
+}
+fn own_time(x: i64) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { out = x
+        return out[0] + x }
+}
+struct Quote { price: i64 }
+fn maybe(x: i64) -> rolling_window<i64?, 2, 1> { when { return if x > 0 { x } else { null } } }
+fn sets(x: i64) -> rolling_window<set<i64>, 2, 1> { when { return {x, x} } }
+fn lists(x: i64) -> rolling_window<list<i64>, 2, 1> { when { return [x] } }
+fn dicts(x: i64) -> rolling_window<dict<i64, i64>, 2, 1> { when { return {x: x} } }
+fn pairs(x: i64) -> rolling_window<tuple<i64, i64>, 2, 1> { when { return (x, x) } }
+fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price: x) } }
+fn snapshots(x: i64) -> i64 =>
+    len(maybe(x)) + len(sets(x)) + len(lists(x)) + len(dicts(x)) + len(pairs(x)) + len(quotes(x))
+test arrivals {
+    assert eval snapshots([0, 2]) == [6, 12, _, 11]
+    assert eval pair([2, _, 5]) == [2, _, 5]
+    assert eval recent([2, 4, _, 7]) == [2, 4, _, 7]
+    assert eval read([2, _, 5, 6]) == [_, _, 2, 5]
+    assert eval timed([2, 4, _, 7]) == [1, 2, _, 2, 1]
+    assert eval size([2, _, 5]) == [_, _, 2]
+    assert eval sums([2, 5, 6]) == [_, 7, 11]
+    assert eval own([2, 5, 6]) == [4, 9, 15]
+    assert eval own_time([2, 5, _, 6]) == [4, 9, _, 15]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert!(made.ends_with("passed\n"), "{made}");
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}

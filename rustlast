@@ -1,0 +1,30 @@
+    Blocking waiting for file lock on build directory
+   Compiling psm v0.1.32
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-9Fnqt0sc' (errno=Operation not permitted)
+          xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-HrWs5WvM' (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-Kald0JYR' (errno=Operation not permitted)
+         cc: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-WCiMfABd' (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `hgl_rust` (build script) generated 2 warnings
+   Compiling stacker v0.1.25
+   Compiling hgl_program v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_program)
+   Compiling hgl_analyser v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_analyser)
+   Compiling hgl_lower v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_lower)
+   Compiling hgl_rust v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_rust)
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-FlZCXDwQ' (errno=Operation not permitted)
+          xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-nrtpS70M' (errno=Operation not permitted)
+
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-l5ogkQQr' (errno=Operation not permitted)
+          xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-XWRzOppD' (errno=Operation not permitted)
+
+warning: `hgl_rust` (test "runtime") generated 1 warning
+warning: `hgl_rust` (test "boundary") generated 1 warning

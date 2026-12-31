@@ -532,6 +532,11 @@ impl<'a> Writer<'a> {
         }
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
+            if selected.is_some_and(natives::is_length)
+                && let Some(made) = self.window_length(lifted)
+            {
+                return made;
+            }
             if selected.is_some_and(|id| {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
             }) || natives::boolean_equality(program, module, declaration, call.callee.generics())

@@ -17,10 +17,11 @@ use crate::composites;
 use crate::program::place;
 
 impl Writer<'_> {
-    /// Whether `local` is an input that is a window.
+    /// Whether `local` is a window endpoint.
     fn is_window(&self, local: LocalId) -> bool {
         let local = &self.bindings[local];
-        local.role == Role::Input && matches!(local.ty, Type::RollingWindow { .. })
+        matches!(local.role, Role::Input | Role::Out)
+            && matches!(local.ty, Type::RollingWindow { .. })
     }
 
     /// The held values of the window `local`, as an iterator over references,
@@ -30,7 +31,7 @@ impl Writer<'_> {
         format!("{}.read({at})?", self.view(local))
     }
 
-    /// The input that `value` reads, where that is a window.
+    /// The endpoint that `value` reads, where that is a window.
     fn window(&self, value: &Value) -> Option<LocalId> {
         match value.kind {
             ValueKind::Read(local) if self.is_window(local) => Some(local),
@@ -41,11 +42,8 @@ impl Writer<'_> {
     /// TYPE-11, ERR-14. A window read whole is a list of its own. `None` where
     /// `local` is no window.
     pub(super) fn window_list(&mut self, local: LocalId, at: Location) -> Option<String> {
-        if !matches!(self.bindings[local].ty, Type::RollingWindow { .. }) {
-            return None;
-        }
         if !self.is_window(local) {
-            return Some(self.missing(at, "a read of the node's own window"));
+            return None;
         }
         let held = self.held(local, at);
         Some(format!("{held}.cloned().collect::<::std::vec::Vec<_>>()"))
@@ -57,7 +55,7 @@ impl Writer<'_> {
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
         if locals
             .iter()
-            .any(|&local| self.bindings[local].role != Role::Input)
+            .any(|&local| self.bindings[local].role != Role::Input && !self.is_window(local))
         {
             return self.missing(at, "the `all_valid` endpoint question of the result");
         }
@@ -87,12 +85,6 @@ impl Writer<'_> {
     /// EXPR-7. The list and the index are each evaluated once, in the order
     /// written (EXPR-2). An index below zero counts from the end.
     pub(super) fn element(&mut self, of: &Element, value: &Value, depth: usize) -> String {
-        let Some(repr @ Repr::Elements(_)) = Repr::of(&of.list.ty) else {
-            return self.missing(
-                value.at,
-                format_args!("an element of the type `{}`", of.list.ty),
-            );
-        };
         let index = self.value(&of.index, depth);
         let index = format!("let temp4: i64 = {index}; ");
         let (list, length, found) = if let Some(local) = self.window(&of.list) {
@@ -103,6 +95,12 @@ impl Writer<'_> {
                 "temp3.nth(temp5)",
             )
         } else {
+            let Some(repr @ Repr::Elements(_)) = Repr::of(&of.list.ty) else {
+                return self.missing(
+                    value.at,
+                    format_args!("an element of the type `{}`", of.list.ty),
+                );
+            };
             let list = self.list(&of.list, of.index.changes, depth);
             (
                 format!("let temp3: &{} = &{list}; ", repr.text()),

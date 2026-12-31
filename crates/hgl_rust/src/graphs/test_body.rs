@@ -17,6 +17,7 @@ use crate::collections::{Entries, Keyed};
 use crate::composites::Shape;
 use crate::names;
 use crate::program::place;
+use crate::windows::Window;
 
 /// The last instant of the year 9999, in microseconds from the epoch (TYPE-2).
 /// Replay times may lie past the run's exclusive end
@@ -166,7 +167,17 @@ impl Writer<'_> {
                 // CEVAL-1: the result is recorded. A target with none is a
                 // sink (TST-8).
                 if plan.record.is_some() {
-                    let result = self.operand(&run.result, plan.at);
+                    let mut result = self.operand(&run.result, plan.at);
+                    // TST-16. Exits wake followers but make no trace cell.
+                    if let Some(record) = &plan.record
+                        && let Some(window) = Window::of(self.lowered.program, &record.ty)
+                    {
+                        let kind = if window.timed() { "time" } else { "count" };
+                        result =
+                            format!("{{ let window = {result}; wiring.{kind}_arrivals(window) }}");
+                        let _ = writeln!(wired, "{}let arrivals = {result};", indent(depth + 1));
+                        result = "arrivals".into();
+                    }
                     let _ = writeln!(wired, "{}wiring.result({result});", indent(depth + 1));
                 }
             }
@@ -304,14 +315,23 @@ impl Writer<'_> {
             };
             return self.entries_trace((cells, &entries), &replayed.ty, start);
         }
-        let ty = self.scalar(&replayed.ty, replayed.at);
-        let cells = match &replayed.trace {
-            Trace::Cells(cells) => self.cells(cells, start, TraceUse::Replay),
-            _ => {
-                self.decline(replayed.at, "a trace that is not written out");
-                String::new()
-            }
+
+        // TST-16. Check the connection before its cells so an unsupported
+        // type is reported at the argument, even for an empty trace.
+        let window = Window::of(program, &replayed.ty);
+        let ty = match &replayed.ty {
+            Type::RollingWindow { value, .. } if window.is_some() => value.as_ref(),
+            ty => ty,
         };
+        let ty = self.scalar(ty, replayed.at);
+        let Trace::Cells(cells) = &replayed.trace else {
+            self.decline(replayed.at, "a trace that is not written out");
+            return String::new();
+        };
+        let cells = self.cells(cells, start, TraceUse::Replay);
+        if let Some(window) = window {
+            return window.replay(&cells);
+        }
         format!("wiring.replay::<{ty}>(vec![{cells}])")
     }
 
@@ -469,6 +489,11 @@ impl Writer<'_> {
         }
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);
+        }
+        if let Type::RollingWindow { value, .. } = ty
+            && let Some(scalar) = super::scalar_type(value)
+        {
+            return scalar.to_owned();
         }
         let scalar = super::scalar_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));

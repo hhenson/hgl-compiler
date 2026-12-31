@@ -658,8 +658,11 @@ hgl-rust: partial
   input, with the analysed bounds. A graph passes one on. A node reads the
   held list whole, by index and by length, and fails with `value.unset_read`
   below the minimum (#4507).
-- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
-  as an input or a result of an `eval`, and their arrival and removed value.
+- A window also holds nullable scalars, lists, sets and dictionaries of scalars,
+  tuples and structs with supported fields. A scalar window supplies a lifted
+  list reader and an arrival trace (#4524).
+- Left: windows as struct fields, `CmpResult`, arbitrary nested payloads and
+  traces of non-scalar arrivals.
 
 ## TYPE-12
 

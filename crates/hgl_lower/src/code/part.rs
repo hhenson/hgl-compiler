@@ -121,7 +121,7 @@ impl Values<'_> {
             }
     }
 
-    /// What `whole` is made of, where it is a struct, a tuple or a fixed list
+    /// What `whole` is made of, where it is a struct, a tuple or a list
     /// with every part written, or the change of a struct or a tuple with the parts
     /// that it sets, each null where it has no update (TYPE-16c). `None` where a field takes its default, whose value has a scope of
     /// its own (TYPE-5), and for a change that names what it removes.
@@ -153,11 +153,8 @@ impl Values<'_> {
             {
                 self.entries(entries)
             }
-            (ExprKind::Sequence(entries), Type::List { size, .. })
-                if fixed_list_size(size.as_ref()).is_some() =>
-            {
-                self.entries(entries)
-            }
+            // EXPR-9, TYPE-11. A list arriving in a window can be unsized.
+            (ExprKind::Sequence(entries), Type::List { .. }) => self.entries(entries),
             _ => return None,
         };
         Some(Make { parts })

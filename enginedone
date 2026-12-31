@@ -1,0 +1,819 @@
+    Blocking waiting for file lock on build directory
+   Compiling hgl_engine v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/runtime/rust)
+    Finished `test` profile [optimized + debuginfo] target(s) in 28.06s
+     Running unittests src/lib.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/104ca58ccd4a13de/out/hgl_engine-104ca58ccd4a13de)
+
+running 327 tests
+test branch::tests::starts_bind_no_links ... ok
+test branch::tests::stopped_map_forgets_both_walks ... ok
+test branch::tests::subscriptions_follow_the_new_member ... ok
+test capture::tests::paused_map_finishes_each_due_member_once ... ok
+test capture::tests::failure_does_not_walk_the_tail ... ok
+test collections::entries::tests::a_change_has_a_text_for_each_kind ... ok
+test collections::entries::tests::a_trace_gives_and_expects_parts ... ok
+test collections::tests::a_dictionary_publishes_its_net_change ... ok
+test collections::tests::a_literal_has_each_key_once ... ok
+test collections::tests::a_record_meets_a_cell ... ok
+test collections::tests::a_set_publishes_what_changed ... ok
+test collections::tests::an_invalidated_entry_takes_no_value ... ok
+test collections::tests::an_invalidate_of_nothing_is_no_publication ... ok
+test composite::tests::a_later_walk_takes_the_parts_away ... ok
+test composite::tests::a_value_of_one_evaluation_alone_is_no_loss ... ok
+test composite::tests::an_earlier_loss_stands ... ok
+test due::tests::a_million_nodes_have_four_levels ... ok
+test due::tests::a_node_added_between_two_is_taken ... ok
+test due::tests::a_set_of_no_node_is_empty ... ok
+test due::tests::a_set_that_grows_keeps_what_is_due ... ok
+test due::tests::nodes_come_in_order_at_every_size ... ok
+test due::tests::split_changes_and_wakes_survive_growth_independently ... ok
+test given::tests::the_clock_of_the_computer_is_left_alone ... ok
+test given::tests::utc_floors_before_the_epoch ... ok
+test hints::tests::a_hint_joins_a_time_that_is_being_taken ... ok
+test hints::tests::a_place_is_used_again ... ok
+test collections::tests::an_update_costs_the_same_at_any_size ... ok
+test hints::tests::replacements_preserve_other_timers ... ok
+test hints::tests::retirement_splices_only_the_local_branches ... ok
+test hints::tests::hints_come_by_their_time ... ok
+test hints::tests::retiring_an_owner_reuses_entries ... ok
+test host::mesh::graph_tests::a_store_that_cannot_be_copied_fails_the_turn ... ok
+test host::mesh::graph_tests::alias_moves_while_its_dictionary_changes ... ok
+test host::mesh::graph_tests::both_ways_round ... ok
+test branch::tests::paused_branches ... ok
+test host::mesh::graph_tests::basket_visits_only_changed_edges ... ok
+test host::mesh::graph_tests::clock_and_wiring_store ... ok
+test host::mesh::graph_tests::circle_grows_after_reading_an_error ... ok
+test host::mesh::graph_tests::diamond ... ok
+test host::mesh::graph_tests::default_alias_cannot_forward_slot_zero - should panic ... ok
+test host::mesh::graph_tests::dictionary_retention_starts_at_the_first_edit ... ok
+test host::mesh::graph_tests::drop_panic_during_retirement_shutdown_and_rollback ... ok
+test host::mesh::graph_tests::hidden_runs_survive_repair ... ok
+test host::mesh::graph_tests::instances_and_struct_keys ... ok
+test capture::tests::permanent_failure_retires_the_host ... ok
+test host::mesh::graph_tests::last_reader_leaves_during_a_pause ... ok
+test host::mesh::graph_tests::losing_the_selection_key_releases_retention ... ok
+test host::mesh::graph_tests::moving_away_from_a_self_circle_keeps_the_error ... ok
+test host::mesh::graph_tests::moving_dictionary_reader_closes_a_circle_with_an_alias ... ok
+test host::mesh::graph_tests::moving_from_a_restarted_capture_keeps_the_first_failure ... ok
+test host::mesh::graph_tests::moving_from_a_resolver_uses_the_old_entry ... ok
+test host::mesh::graph_tests::moving_opaque_aliases_borrow_the_old_and_new_endpoint ... ok
+test host::mesh::graph_tests::moving_reader_sees_the_original_set_history ... ok
+test host::mesh::graph_tests::only_live_moving_readers_retain_results ... ok
+test host::mesh::graph_tests::panics_stop_live_members_and_name_the_key ... ok
+test host::mesh::graph_tests::changing_graph_against_recursion ... ok
+test host::mesh::graph_tests::recursive_instance_limit ... ok
+test host::mesh::graph_tests::selection_then_map ... ok
+test host::mesh::graph_tests::requested_chain_has_linear_rank_work ... ok
+test host::mesh::graph_tests::start_failure_releases_the_partly_built_run ... ok
+test host::mesh::graph_tests::stop_while_paused ... ok
+test host::mesh::graph_tests::text_circle_and_repair ... ok
+test host::mesh::graph_tests::random_diamonds_and_handovers ... ok
+test host::mesh::graph_tests::the_first_result_chooses_the_second_ask ... ok
+test host::mesh::outside_tests::a_broken_circle_ends_the_same_through_any_pause ... ok
+test host::mesh::plans::retiring_members_unlink_their_pending_hints ... ok
+test host::mesh::tests::a_handover_keeps_state_and_resumes_a_pending_selection ... ok
+test host::mesh::tests::a_new_internal_error_updates_a_hidden_result_before_repair ... ok
+test host::mesh::tests::a_selection_holds_its_own_edge_even_when_the_keys_match ... ok
+test host::mesh::tests::a_self_read_grows_into_another_mesh_then_splits ... ok
+test host::mesh::outside_tests::a_tick_reaches_the_asker_of_its_member_alone ... ok
+test host::mesh::tests::a_steady_key_keeps_its_stamp_as_readers_trade_places ... ok
+test host::mesh::tests::a_deep_chain_reverses_and_retires_without_recursing ... ok
+test host::mesh::tests::diamond_in_one_turn_and_one_tick_per_reader ... ok
+test host::mesh::tests::every_path_in_a_circle_across_meshes_and_a_reader_outside ... ok
+test host::mesh::tests::a_sparse_tick_has_the_same_count_at_both_sizes ... ok
+test host::mesh::tests::compare_each_turn_with_reachability_and_plain_recursion ... ok
+test host::mesh::tests::releasing_all_but_one_client_visits_a_ring_once_per_pass ... ok
+test host::mesh::tests::repair_to_a_cold_key_loses_once_or_holds_a_computed_error ... ok
+test host::mesh::tests::reversal_and_an_uphill_read_see_todays_tick ... ok
+test host::tests::a_key_with_another_slot_keeps_what_is_known_of_it ... ok
+test host::mesh::tests::rotating_the_leader_keeps_only_one_ring_allocation ... ok
+test host::tests::a_member_starts_in_the_turn_in_which_one_of_its_key_stopped ... ok
+test host::tests::a_member_with_no_key_is_not_in_the_result ... ok
+test host::tests::a_key_without_a_value_from_outside_is_told_to_no_member ... ok
+test host::tests::a_passive_connection_from_outside_wakes_no_host ... ok
+test host::tests::a_passive_connection_from_outside_is_told_to_no_member ... ok
+test host::tests::a_turn_walks_what_is_due_and_nothing_else ... ok
+test host::tests::activity::members_that_are_passive_are_due_and_do_not_run ... ok
+test host::mesh::graph_tests::sparse_tick_reaches_three_plans ... ok
+test host::tests::a_slot_has_so_many_members_and_no_more ... ok
+test host::tests::activity::waits_do_not_change_random_activity_2 ... ok
+test host::tests::activity::waits_do_not_change_the_cases ... ok
+test host::tests::an_unused_stop_in_a_member_is_none ... ok
+test host::tests::activity::waits_do_not_change_random_activity_3 ... ok
+test host::tests::bounded_member_timer_retirement ... ok
+test host::tests::activity::waits_do_not_change_random_activity_1 ... ok
+test host::tests::given::a_member_that_cannot_drop_a_wake_has_no_stop ... ok
+test host::tests::members_start_in_the_middle_of_a_walk ... ok
+test host::tests::activity::waits_do_not_change_random_activity_0 ... ok
+test host::tests::refs::a_dictionary_read_in_both_ways_is_told_once ... ok
+test host::tests::given::waits_do_not_change_the_cases ... ok
+test host::tests::refs::a_fixed_candidate_from_outside_runs_the_resolver_of_every_member ... ok
+test host::tests::no_two_members_have_the_same_number ... ok
+test host::tests::refs::a_key_can_wake_who_wants_it_between_two_members ... ok
+test host::tests::refs::a_key_of_text_runs_the_resolvers_of_its_readers ... ok
+test host::tests::refs::a_key_that_ticks_wakes_the_members_of_members_that_read_it ... ok
+test host::tests::refs::a_key_that_ticks_runs_its_readers_and_no_other ... ok
+test host::tests::refs::a_passive_reference_wakes_no_node_at_the_start ... ok
+test host::tests::refs::a_passive_reference_wakes_no_node_of_a_member_that_starts ... ok
+test host::tests::refs::a_reference_away_and_back_runs_no_resolver ... ok
+test host::tests::refs::a_saved_entry_is_wanted_until_it_goes ... ok
+test host::tests::refs::an_entry_away_and_back_runs_no_resolver ... ok
+test host::tests::refs::an_endpoint_of_another_type_is_no_candidate_further_on ... ok
+test host::tests::refs::an_entry_that_left_without_a_value_is_told_once ... ok
+test host::tests::refs::a_slot_has_so_many_entries_and_no_more ... ok
+test host::tests::one_key_is_the_same_work_among_many ... ok
+test host::tests::refs::waits_do_not_change_random_references_0 ... ok
+test host::tests::refs::waits_do_not_change_the_cases ... ok
+test host::tests::refs::waits_do_not_change_random_references_1 ... ok
+test host::tests::refs::wants_live_with_their_members ... ok
+test host::tests::replacement::a_batch_of_members_that_comes_back_is_linear_work ... ok
+test host::tests::replacement::a_failure_before_gather_on_another_walk_preserves_the_loss_at_stop ... ok
+test host::tests::replacement::a_member_removed_on_another_walk_sees_the_loss_at_stop ... ok
+test host::tests::refs::waits_do_not_change_random_references_2 ... ok
+test host::tests::replacement::a_new_member_stopped_on_its_first_walk_has_lost_nothing ... ok
+test host::tests::replacement::a_replacement_can_reuse_the_slot_for_another_key ... ok
+test host::tests::replacement::a_quiet_replacement_slot_keeps_the_old_slots_notification ... ok
+test host::tests::replacement::a_replacement_wakes_those_who_want_the_old_key ... ok
+test host::tests::replacement::a_shorter_book_at_the_same_time_retires_both_members ... ok
+test host::tests::replacement::a_stop_before_gather_does_not_read_another_key ... ok
+test host::tests::replacement::a_waiting_key_that_comes_back_in_a_cycle_keeps_its_slot ... ok
+test host::tests::replacement::an_empty_replacement_stops_the_old_member ... ok
+test host::tests::replacement::another_book_at_the_same_time_expires_an_entry ... ok
+test host::tests::replacement::repeated_flips_queue_each_member_once ... ok
+test host::tests::replacement::what_a_stopped_member_held_stays_for_the_cycle ... ok
+test host::tests::replacement::the_next_cycle_counts_a_split_first_seen_on_the_last_one ... ok
+test host::tests::waits::a_cycle_that_wakes_alone_made_runs_no_resolver ... ok
+test host::tests::waits::waits_do_not_change_random_wakes_0 ... ok
+test host::tests::waits::waits_do_not_change_random_wakes_1 ... ok
+test host::tests::refs::waits_do_not_change_random_references_3 ... ok
+test host::tests::waits::waits_do_not_change_the_cases ... ok
+test host::tests::waits::waits_do_not_change_random_wakes_2 ... ok
+test host::tests::waits::waits_do_not_change_random_wakes_3 ... ok
+test host::tests::refs::waits_do_not_change_what_is_told_of_an_entry_that_leaves ... ok
+test host::tests::waits_do_not_change_random_members_of_members_1 ... ok
+test host::tests::waits_do_not_change_random_members_of_members_3 ... ok
+test host::tests::waits_do_not_change_the_small_programs ... ok
+test layouts::tests::changed_values_add_layouts_until_an_if_ends_them ... ok
+test layouts::tests::each_call_into_a_round_has_its_own ... ok
+test layouts::tests::the_call_past_the_bound_fails ... ok
+test layouts::tests::the_same_values_refer_to_one_layout ... ok
+test memory::tests::a_drop_that_panics_leaks_the_rest ... ok
+test memory::tests::a_frame_drops_each_value_once_last_first ... ok
+test memory::tests::a_layout_past_4_gib_fails ... ok
+test memory::tests::a_link_at_or_above_the_split_panics ... ok
+test memory::tests::a_link_at_the_wrong_level_panics ... ok
+test memory::tests::a_link_of_another_layout_panics ... ok
+test memory::tests::a_link_reads_the_output_of_a_node_below ... ok
+test memory::tests::a_member_that_fails_drops_what_was_made ... ok
+test memory::tests::a_node_reads_the_entry_of_its_key ... ok
+test memory::tests::a_node_reads_the_frames_of_its_hosts ... ok
+test memory::tests::a_place_that_never_had_a_value_shows_none ... ok
+test memory::tests::a_read_at_or_above_the_split_panics ... ok
+test memory::tests::a_record_that_is_not_there_panics ... ok
+test memory::tests::a_record_without_room_panics ... ok
+test memory::tests::a_scalar_stamp_fits_one_word_through_the_last_cycle ... ok
+test memory::tests::a_second_walk_keeps_the_history_of_an_in_place_publication ... ok
+test memory::tests::a_split_at_each_place_sees_what_is_below ... ok
+test memory::tests::a_split_keeps_its_history_without_giving_it_to_a_child ... ok
+test memory::tests::a_start_makes_each_value_once_and_in_order ... ok
+test memory::tests::a_start_makes_every_value ... ok
+test memory::tests::a_start_that_fails_drops_only_what_it_made ... ok
+test memory::tests::a_type_of_more_alignment_than_a_frame_fails ... ok
+test memory::tests::a_valid_place_loses_its_value ... ok
+test memory::tests::a_write_publishes_in_its_cycle ... ok
+test memory::tests::a_write_then_invalidate_of_an_invalid_place_is_silent ... ok
+test memory::tests::an_assignment_drops_the_old_value ... ok
+test memory::tests::an_init_that_fails_drops_what_was_made ... ok
+test memory::tests::an_init_that_panics_drops_what_was_made ... ok
+test memory::tests::an_offset_is_not_stored ... ok
+test memory::tests::an_offset_of_an_equal_layout_panics ... ok
+test memory::tests::an_offset_of_another_layout_panics ... ok
+test memory::tests::last_modified_of_an_output_is_from_before_the_evaluation ... ok
+test memory::tests::members_start_in_any_slot ... ok
+test memory::tests::one_member_is_written_while_others_are_read ... ok
+test memory::tests::one_region_holds_successive_layouts ... ok
+test memory::tests::outside_history_starts_with_the_reader ... ok
+test memory::tests::overflowing_reader_counts_panic_at_the_block_limit ... ok
+test memory::tests::quote_remembers_which_fields_were_held_before_the_cycle ... ok
+test host::tests::waits_do_not_change_random_members ... ok
+test memory::tests::records_of_many_types_are_called_in_both_orders ... ok
+test memory::tests::registrations_are_at_most_150_lines ... ok
+test memory::tests::restoring_a_stamp_keeps_its_history ... ok
+test memory::tests::the_link_of_an_entry_names_no_output ... ok
+test memory::tests::the_cells_of_a_trace_are_dropped_with_what_they_hold ... ok
+test memory::tests::the_module_is_at_most_1010_lines ... ok
+test memory::tests::the_room_of_records_past_4_gib_panics ... ok
+test memory::tests::three_nodes_read_below_and_write_their_own ... ok
+test memory::tests::two_frames_of_a_layout_own_their_values ... ok
+test memory::tests::two_writes_are_one_change ... ok
+test memory::tests::two_threads_read_one_split ... ok
+test memory::tests::values_of_many_sizes_are_each_read_back ... ok
+test memory::tests::unsafe_stays_in_memory_and_stored ... ok
+test numbers::tests::texts_do_not_meet ... ok
+test pending::tests::a_step_reads_few_of_many_wakes ... ok
+test host::tests::waits_do_not_change_random_members_of_members_0 ... ok
+test pending::tests::two_wakes_of_one_name_are_told_apart ... ok
+test places::tests::each_slot_has_its_place ... ok
+test places::tests::empty_values_take_a_byte_each ... ok
+test publications::tests::a_split_reports_the_strongest_change_in_either_order ... ok
+test refs::fields::tests::a_second_walk_uses_the_same_cycle_baseline ... ok
+test refs::fields::tests::direct_reads_retain_field_history_across_walks ... ok
+test refs::fields::tests::moving_between_books_preserves_the_previous_quote ... ok
+test refs::fields::tests::moving_between_quotes_preserves_the_previous_fields ... ok
+test refs::fields::tests::nested_snapshot_preserves_a_quiet_field ... ok
+test refs::fields::tests::validity_is_recursive_at_the_write_boundary ... ok
+test refs::key::tests::keys_are_equal_by_type_and_value ... ok
+test sched::tests::a_cycle_is_a_step_after_the_last ... ok
+test sched::tests::a_late_clock_runs_a_wake_at_its_time ... ok
+test sched::tests::a_simulation_goes_to_the_first_wake ... ok
+test sched::tests::a_step_passes_no_wake ... ok
+test sched::tests::an_arrival_makes_a_cycle_at_the_clock ... ok
+test sched::tests::real_time_ends_at_its_end ... ok
+test sched::tests::real_time_waits_between_one_microsecond_wakes ... ok
+test sched::tests::real_time_waits_for_a_future_start ... ok
+test services::tests::books_are_separate_even_with_one_assigned_dictionary ... ok
+test services::tests::desk_serves_each_entry_after_one_step ... ok
+test services::tests::feed_in_graph_and_members ... ok
+test services::tests::feedback_has_one_wake_per_net_change ... ok
+test services::tests::follows_only_the_current_endpoint ... ok
+test services::tests::handoffs_and_last_leave_across_graph_and_members ... ok
+test services::tests::ten_thousand_members_make_one_tick ... ok
+test shape::tests::a_cast_and_a_write_keep_every_other_field ... ok
+test shape::tests::a_null_gives_a_silent_struct ... ok
+test shape::tests::an_abstract_struct_answers_only_for_its_parents ... ok
+test shape::tests::an_open_answer_fails_the_build_at_its_place ... ok
+test shape::tests::the_order_of_the_parents_does_not_matter ... ok
+test table::dict::tests::a_lost_value_leaves_its_key_in_place ... ok
+test table::dict::tests::a_returning_key_keeps_its_write_barrier ... ok
+test table::dict::tests::a_transient_member_still_ends_its_generation ... ok
+test table::dict::tests::absent_invalidation_preserves_the_last_generation ... ok
+test table::dict::tests::bound_writes_check_identity_and_invalidation ... ok
+test table::dict::tests::explicit_invalidation_bars_only_the_invalidated_place ... ok
+test table::dict::tests::failed_writer_stamps_only_completed_writes ... ok
+test table::dict::tests::first_publication_then_loss_then_publication ... ok
+test table::dict::tests::gather::gather_delivers_each_writer_revision_once ... ok
+test table::dict::tests::gather::gather_detects_replacement_at_equal_revision ... ok
+test table::dict::tests::gather::gather_includes_a_key_without_an_entry_value ... ok
+test table::dict::tests::gather::gather_keeps_renewal_separate_from_cycle_delta ... ok
+test pending::tests::random_wakes_agree_with_the_model ... ok
+test host::tests::waits_do_not_change_random_members_of_members_2 ... ok
+test table::dict::tests::null_is_a_value_and_a_loss_can_keep_the_key ... ok
+test table::dict::tests::retirement_rewalk_and_drain ... ok
+test table::dict::tests::slot_numbers_extend_beyond_24_bits ... ok
+test table::dict::tests::the_first_reserved_number_fails_by_name - should panic ... ok
+test table::endpoint::parts::tests::a_change_of_nothing_is_no_tick ... ok
+test table::endpoint::parts::tests::a_later_walk_adds_to_the_first ... ok
+test table::endpoint::parts::tests::a_part_ticks_alone ... ok
+test table::endpoint::parts::tests::an_entry_can_be_there_in_part ... ok
+test table::endpoint::parts::tests::an_invalidated_entry_takes_no_part ... ok
+test table::endpoint::parts::tests::an_entry_removed_and_given_again_starts_empty ... ok
+test table::endpoint::tests::a_free_slot_is_not_looked_at ... ok
+test table::endpoint::tests::a_later_quiet_walk_does_not_repeat_keys ... ok
+test table::endpoint::tests::a_new_reader_finds_all_entries_new ... ok
+test table::endpoint::tests::a_mark_is_the_number_of_no_slot ... ok
+test table::endpoint::tests::a_returning_key_leaves_its_old_value_until_an_edit_in_a_later_cycle ... ok
+test table::endpoint::tests::a_rewalk_cannot_reuse_an_exhausted_slot ... ok
+test table::endpoint::tests::a_slot_at_its_last_generation_is_not_used_again ... ok
+test table::endpoint::tests::a_text_is_a_key ... ok
+test table::endpoint::tests::a_value_stays_in_an_exhausted_slot_until_an_edit_in_a_later_cycle ... ok
+test table::endpoint::tests::an_edit_after_a_whole_write_is_published ... ok
+test table::endpoint::tests::an_empty_dictionary_is_valid ... ok
+test table::endpoint::tests::an_entry_that_left_is_never_met_again ... ok
+test table::endpoint::tests::an_entry_of_an_earlier_dictionary_is_never_met ... ok
+test table::endpoint::tests::an_evaluation_reports_its_net_change ... ok
+test table::endpoint::tests::an_invalid_dictionary_stays_without_deltas_on_a_second_walk ... ok
+test table::endpoint::tests::an_unwind_ends_the_evaluation ... ok
+test table::endpoint::tests::invalidating_the_whole_retires_the_entries ... ok
+test table::endpoint::tests::removing_a_key_with_no_value ... ok
+test table::endpoint::tests::restoration_in_one_evaluation_updates_the_same_target ... ok
+test table::set::tests::adjacent_members ... ok
+test table::set::tests::first_empty_ticks_then_quiet_writes_keep_the_stamp ... ok
+test table::set::tests::keys_ignore_the_entry_plane ... ok
+test table::set::tests::loss_and_the_write_barrier ... ok
+test table::set::tests::two_walks_then_drain ... ok
+test table::set::tests::two_writes_give_one_net_delta ... ok
+test table::tests::a_batch_that_returns_updates_both_lists_in_linear_work ... ok
+test table::tests::a_kept_slot_after_its_last_generation_is_given_up ... ok
+test table::tests::a_kept_slot_stays_with_its_key ... ok
+test table::tests::a_key_has_another_slot_for_each_member_in_a_cycle ... ok
+test table::tests::a_reset_table_is_another_in_the_same_space ... ok
+test table::tests::a_slot_released_in_this_cycle_can_be_kept_again ... ok
+test table::tests::a_slot_that_nothing_touched_can_move ... ok
+test table::dict::tests::laws::scalar_text_and_struct_follow_the_seven_laws ... ok
+test table::tests::collection_headers_fit_frame_alignment ... ok
+test table::tests::bounded_splits_continue_on_updates ... ok
+test table::tests::drain_during_a_split ... ok
+test table::tests::invalidations_and_quiet_restores ... ok
+test table::tests::keys_of_an_entry_are_news_without_a_publication ... ok
+test table::tests::last_generation_never_wraps ... ok
+test table::tests::later_removals_share_one_search_across_returns ... ok
+test table::tests::members_are_found_through_every_step_of_a_split ... ok
+test table::tests::rewalks_and_replacements ... ok
+test table::set::tests::model_and_replica ... ok
+test table::tests::separate_returns_share_one_search ... ok
+test table::tests::the_laws_detect_planted_faults ... ok
+test table::tests::slot_storage_stays_put ... ok
+test trial::tests::a_wake_by_hand_is_of_its_run ... ok
+test trial::tests::a_wake_by_hand_is_of_no_member ... ok
+test trial::tests::trial_settings_survive_unwinding ... ok
+test types::tests::fingerprint_reuses_repeated_children ... ok
+test window::tests::a_rewrite_displaces_only_the_original_value ... ok
+test window::ring::bounded_blocks_stay_with_the_window ... ok
+test window::tests::checked_count_reads_distinguish_null_from_an_unset_read ... ok
+test window::tests::count_endpoint_distinguishes_validity_from_readiness ... ok
+test window::tests::equal_values_have_separate_lifetimes ... ok
+test window::tests::exits_across_blocks_lend_the_original_values ... ok
+test window::tests::exits_outside_the_engine_clock ... ok
+test window::tests::output_reads_follow_rewrites ... ok
+test window::tests::readiness_tracks_the_span_of_the_held_arrivals ... ok
+test wiring::refs::tests::binary_diamond_has_one_candidate ... ok
+test wiring::refs::tests::early_start_delivers_the_first_name ... ok
+test wiring::refs::tests::twelve_to_the_ninth_paths_need_no_u32_count ... ok
+test window::tests::random_writes_silences_and_skipped_exits ... ok
+test table::tests::integer_and_owned_text_keys_follow_the_seven_laws ... ok
+test numbers::tests::keys_in_a_row_or_in_steps_do_not_meet ... ok
+
+test result: ok. 327 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.88s
+
+     Running tests/counts.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/b9ee28187ac22d68/out/counts-b9ee28187ac22d68)
+
+running 68 tests
+test a_map_gives_back_what_it_holds ... ok
+test a_key_that_waits_for_the_other_dictionary_leaves_nothing ... ok
+test a_cycle_allocates_nothing ... ok
+test a_node_with_an_input_and_a_const_takes_64_bytes_of_the_plan ... ok
+test a_map_has_one_hint_in_the_queue_of_the_run ... ok
+test a_node_without_state_takes_16_bytes_of_the_frame ... ok
+test a_node_with_many_wakes_has_one_hint ... ok
+test a_plan_allocates_nothing_for_each_node ... ok
+test a_run_with_timers_allocates_nothing_once_it_has_grown ... ok
+test a_start_allocates_the_same_at_every_size ... ok
+test a_tick_of_a_trace_allocates_nothing ... ok
+test a_turn_of_a_map_allocates_nothing_once_it_has_grown ... ok
+test a_wake_asked_for_again_allocates_nothing ... ok
+test a_selection_in_a_member_takes_little_more_than_an_entry ... ok
+test a_walk_evaluates_the_nodes_that_are_due_and_no_other ... ok
+test activity::an_activity_takes_8_bytes_of_the_frame ... ok
+test activity::members_that_are_passive_run_no_body ... ok
+test activity::switching_an_input_allocates_nothing ... ok
+test alarms::held_inputs_need_no_growth ... ok
+test alarms::input_and_result_deltas_grow_once ... ok
+test alarms::member_hints_grow_once ... ok
+test alarms::root_hints_grow_only_with_the_next_replay ... ok
+test an_alarm_and_an_unused_scheduler_allocate_nothing ... ok
+test bounded_instance_timer_retirement ... ok
+test a_million_tags_take_the_memory_of_ten ... ok
+test bounded_timer_replacements ... ok
+test branches::clustered_alarms_on_return ... ok
+test branches::bounded_member_switch_storage ... ok
+test branches::clustered_member_alarms_on_return ... ok
+test branches::distinct_alarms_on_return ... ok
+test branches::earlier_alarms_on_return ... ok
+test branches::first_alarms_on_return ... ok
+test branches::first_member_alarms_on_return ... ok
+test branches::flips_ticks_and_quiet_cycles ... ok
+test branches::flat_alarms_on_return ... ok
+test branches::inner_join_reuses_member_alone ... ok
+test branches::inner_join_reuses_member_and_subscription ... ok
+test branches::map_reuses_member_switches ... ok
+test branches::map_reuses_storage_for_held_keys ... ok
+test branches::map_reuses_subscriptions ... ok
+test branches::map_stops_without_allocating ... ok
+test branches::member_alarms_on_return ... ok
+test branches::nested_flips_reuse_storage ... ok
+test branches::member_switch_follows_held_key ... ok
+test branches::subscriptions_can_outnumber_members ... ok
+test first_cycle_can_split_a_shared_deadline_without_allocating ... ok
+test given::a_record_a_drop_and_a_value_allocate_nothing ... ok
+test given::a_request_on_the_wall_clock_reads_it_once ... ok
+test given::a_simulation_reads_no_clock_that_no_node_reads ... ok
+test given::a_timer_is_small ... ok
+test given::wakes_on_the_wall_clock_share_the_one_hint_of_their_node ... ok
+test members_of_members_that_select_allocate_nothing_once_they_have_grown ... ok
+test activity::a_million_ticks_of_a_passive_input_run_no_body ... ok
+test members_that_select_by_text_allocate_nothing_once_they_have_grown ... ok
+test parts_in_place_allocate_nothing ... ok
+test members_that_select_allocate_nothing_once_they_have_grown ... ok
+test stopping_two_members_without_a_return_allocates_nothing ... ok
+test text_shares_one_long_block_and_lends_the_layout ... ok
+test the_end_of_a_part_costs_the_same_among_many ... ok
+test the_memory_of_a_timer_is_reported ... ok
+test the_plan_of_a_map_is_the_same_for_any_number_of_members ... ok
+test the_plan_of_members_that_select_is_the_same_for_any_number ... ok
+test the_start_of_a_member_with_a_timer_allocates_nothing ... ok
+test waiting_members_have_one_hint_in_the_queue_of_the_run ... ok
+test yielding_a_value_allocates_nothing ... ok
+test clearing_every_split_value_stays_within_the_member_budget ... ok
+test a_member_takes_96_bytes_beside_its_key_and_frame ... ok
+test reduce::reduce_costs_at_most_sixteen_bytes_a_key_and_no_allocations_per_tick ... ok
+
+test result: ok. 68 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.78s
+
+     Running tests/graph/main.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/100cab8a27f4b5bd/out/graph-100cab8a27f4b5bd)
+
+running 325 tests
+test activity::a_node_that_is_woken_for_nothing_does_not_run ... ok
+test activity::a_node_that_switches_an_input_has_an_activity ... ok
+test activity::a_node_says_which_inputs_it_switches ... ok
+test activity::an_input_mask_cannot_name_an_absent_input ... ok
+test activity::random_activity_agrees_with_the_model_0 ... ok
+test activity::the_cases_give_their_rows_in_their_cycles ... ok
+test branches::a_cancelled_alarm_does_not_wake_its_replacement ... ok
+test branches::a_held_wire_counts_where_it_is_read ... ok
+test branches::a_text_is_given_and_named ... ok
+test branches::a_text_selects ... ok
+test branches::an_unread_argument_keeps_its_producer ... ok
+test branches::child_failures_keep_their_phase_path_and_cleanup ... ok
+test branches::duplicate - should panic ... ok
+test branches::empty_on_entry ... ok
+test branches::flips_run_the_hooks_in_order ... ok
+test branches::further_walks_do_not_repeat_the_sample ... ok
+test branches::map_restarts_with_changed_keys ... ok
+test branches::map_stop_failure_on_flip ... ok
+test branches::member_loss_at_stop ... ok
+test branches::members_remember_their_own_entry ... ok
+test activity::random_activity_agrees_with_the_model_1 ... ok
+test branches::nested_loss_at_stop ... ok
+test branches::passive_loss_after_entry ... ok
+test branches::passive_loss_on_flip ... ok
+test branches::scalar_samples_and_fresh_state ... ok
+test branches::selector_returns ... ok
+test branches::split_arrives_on_flip ... ok
+test branches::stop_remembers_each_input ... ok
+test branches::switch_in_each_member ... ok
+test branches::unmatched ... ok
+test branches::unread_conditional ... ok
+test branches::what_follows_a_selection_fails_last ... ok
+test capture::a_captured_map_port_forwards_vacant_members ... ok
+test capture::a_due_grandchild_cannot_cross_a_restart ... ok
+test capture::a_failed_sink_leaves_no_timer_or_value_reader ... ok
+test capture::a_reference_lead_does_not_restart_a_capture ... ok
+test capture::a_shared_lead_restarts_only_as_an_argument ... ok
+test capture::a_write_before_failure_and_the_error_arrive_together ... ok
+test capture::an_unread_argument_counts_for_the_capture_rank ... ok
+test capture::empty_replaces_empty_on_restart ... ok
+test capture::error_keeps_the_failing_member_and_raise_site ... ok
+test capture::failed_start_keeps_the_error_of_rollback_too ... ok
+test capture::failed_teardown_does_not_publish_an_error ... ok
+test capture::lifecycle_failures_and_panics_escape_both_boundaries ... ok
+test capture::map_finishes_due_members_and_the_successor_replaces_old_keys ... ok
+test capture::only_a_tick_in_a_later_cycle_can_restart_the_part ... ok
+test capture::passive_publication_restarts_but_a_loss_does_not ... ok
+test capture::permanent_stop_belongs_to_one_member_lifetime ... ok
+test capture::restart_failure_escapes_before_the_new_evaluation ... ok
+test capture::silent_successor_retains_even_vacant_keys_until_first_value ... ok
+test capture::starts_and_stops_even_with_no_cycles ... ok
+test composites::a_graph_reads_the_parts_of_an_output ... ok
+test composites::a_node_reads_the_list_of_another ... ok
+test composites::a_part_is_a_result ... ok
+test composites::a_part_is_found_at_any_depth ... ok
+test composites::a_position_counts_from_either_end ... ok
+test composites::a_reader_of_a_part_comes_after_its_node ... ok
+test branches::random_branches ... ok
+test composites::an_input_is_the_connections_of_its_parts ... ok
+test composites::an_output_has_the_same_parts_each_time ... ok
+test composites::the_parts_go_with_the_whole ... ok
+test drivers::a_late_clock_catches_up ... ok
+test drivers::a_step_past_a_wake_is_refused ... ok
+test drivers::a_wake_at_the_end_does_not_run ... ok
+test drivers::an_arrival_has_its_own_cycle ... ok
+test drivers::bounded_run_stops_before_latest_end ... ok
+test drivers::no_cycle_runs_at_the_end - should panic ... ok
+test ending::a_node_that_fails_leaves_no_hint ... ok
+test ending::a_part_that_ends_stops_its_nodes ... ok
+test ending::a_part_that_fails_ends_and_the_rest_goes_on ... ok
+test ending::a_part_that_starts_after_a_cycle_gets_the_next ... ok
+test ending::a_part_that_starts_before_the_run_leaves_the_wakes_of_others ... ok
+test ending::a_part_that_starts_in_a_cycle_leaves_the_wakes_of_others ... ok
+test ending::a_part_that_starts_in_a_cycle_runs_in_it ... ok
+test ending::a_part_whose_stop_fails_ends_all_the_same ... ok
+test ending::an_untimed_instance_keeps_its_scheduler_identity ... ok
+test ending::the_wakes_of_an_ended_part_make_no_cycle ... ok
+test given::a_clock_tells_the_time_of_its_run ... ok
+test given::a_clock_that_breaks_as_a_cycle_begins_stops_the_nodes ... ok
+test given::a_clock_that_breaks_at_the_start_fails_the_run ... ok
+test given::a_cycle_time_is_never_below_zero ... ok
+test given::a_duration_on_the_wall_clock_is_checked_from_there ... ok
+test given::a_log_has_the_records_from_its_level_on ... ok
+test given::a_log_that_panics_ends_the_run ... ok
+test given::a_log_that_panics_does_not_hide_the_failure_of_a_stop ... ok
+test given::a_part_for_a_later_time_keeps_the_beginning_of_the_cycle ... ok
+test given::a_part_that_joins_a_cycle_counts_from_its_beginning ... ok
+test given::a_node_says_what_it_reads_and_what_it_may_drop ... ok
+test given::a_part_that_joins_a_cycle_was_told_of_before - should panic ... ok
+test given::a_run_goes_to_another_thread ... ok
+test given::a_run_in_real_time_starts_at_the_present ... ok
+test given::a_run_without_time_starts_and_stops_its_nodes ... ok
+test given::a_wake_on_the_wall_clock_comes_at_its_time_there ... ok
+test given::a_wake_replaces_that_of_its_tag_on_either_clock ... ok
+test given::a_wall_delay_is_checked_before_reading_utc ... ok
+test given::bounds_catch_a_broken_wall_clock ... ok
+test given::bounds_check_the_first_datetime ... ok
+test given::bounds_lie_between_never_and_forever ... ok
+test given::each_run_begins_with_the_store_of_the_wiring ... ok
+test given::ended_instance_keeps_the_last_result ... ok
+test given::the_cases_give_their_rows ... ok
+test given::ended_run_ignores_every_driver ... ok
+test given::the_clock_of_the_computer_does_not_go_back ... ignored, reads the clock of the computer
+test given::the_count_of_dropped_wakes_is_logged_however_a_node_ends ... ok
+test given::the_first_use_of_a_key_binds_its_type ... ok
+test given::the_levels_rise_in_the_order_of_core ... ok
+test given::the_run_owns_its_output_key ... ok
+test given::wall_clock_estimates_must_be_datetimes ... ok
+test hooks::a_graph_is_stopped_after_a_cycle_that_failed ... ok
+test hooks::a_start_that_fails_stops_what_had_started ... ok
+test hooks::a_stop_that_fails_does_not_end_the_stopping ... ok
+test hooks::an_init_that_fails_starts_nothing ... ok
+test hooks::an_instance_goes_on_when_another_stops ... ok
+test hooks::state_is_made_in_the_order_of_memory_and_hooks_run_by_rank ... ok
+test keys::one_reference_names_entries_by_keys_of_two_types ... ok
+test activity::random_activity_agrees_with_the_model_3 ... ok
+test keys::the_maps_are_at_their_lines ... ok
+test activity::random_activity_agrees_with_the_model_2 ... ok
+test keys::the_programs_run_to_their_last_cell ... ok
+test map_ends::a_dictionary_that_leaves_loses_only_what_had_a_value ... ok
+test map_ends::a_map_that_fails_settles_its_result ... ok
+test map_ends::a_member_stops_in_the_cycle_of_its_start ... ok
+test map_ends::a_member_that_comes_back_is_new ... ok
+test map_ends::a_panic_in_a_member_of_a_member ... ok
+test map_ends::a_panic_in_a_hook_of_a_member ... ok
+test map_ends::a_panic_is_reported_before_a_failure ... ok
+test map_ends::a_panicking_hash_during_refresh_still_stops_every_member ... ok
+test map_ends::a_run_that_fails_before_the_turn_of_a_map ... ok
+test map_ends::a_stop_after_a_start_that_failed_fails ... ok
+test map_ends::a_start_of_a_member_fails ... ok
+test map_ends::a_stop_at_the_end_of_the_run_fails ... ok
+test map_ends::a_stop_before_the_turn_loses_only_what_had_a_value ... ok
+test map_ends::a_stop_of_a_member_fails ... ok
+test map_ends::an_init_of_a_member_fails ... ok
+test map_ends::invalidating_the_whole_ends_the_member_and_selection ... ok
+test map_ends::nested_init_escapes ... ok
+test map_ends::nested_stop_escapes ... ok
+test map_ends::nested_start_escapes ... ok
+test map_ends::two_members_fail ... ok
+test map_ends::stop_finds_a_new_split_before_gather ... ok
+test maps::a_key_without_a_value_wakes_only_a_map ... ok
+test maps::a_key_without_a_value_in_an_entry_wakes_the_map_over_it ... ok
+test maps::a_member_may_give_its_key ... ok
+test maps::a_map_is_valid_with_its_dictionary ... ok
+test maps::a_member_splits_a_dictionary_from_outside ... ok
+test maps::a_member_that_starts_loses_nothing ... ok
+test maps::a_passive_connection_from_outside_wakes_no_member ... ok
+test maps::a_plan_is_shared_by_two_runs ... ok
+test maps::a_sink_in_a_member_keeps_the_map ... ok
+test maps::a_second_walk_delivers_only_the_new_keys ... ok
+test maps::a_wire_of_the_wrong_wiring_is_refused ... ok
+test maps::an_entry_may_gain_and_clear_its_value_before_it_leaves ... ok
+test maps::an_entry_without_a_value_is_not_lost ... ok
+test maps::mapped_out_gives_what_hgraph_gave ... ok
+test keys::members_do_the_same_whatever_the_type_of_their_key ... ok
+test keys::references_do_the_same_whatever_the_type_of_the_key ... ok
+test maps::the_small_programs_give_their_cells ... ok
+test maps::what_members_do_not_use_is_left_out ... ok
+test maps::the_baseline_programs_give_what_hgraph_gave ... ok
+test mesh::a_broken_circle_makes_a_cycle_though_none_of_it_is_left ... ok
+test mesh::a_capture_around_an_ask_from_outside_holds_the_asker_alone ... ok
+test mesh::a_capture_breaks_the_circle_that_it_reads ... ok
+test mesh::a_capture_in_a_member_keeps_the_last_value ... ok
+test mesh::a_circle_with_another_way_round_stays ... ok
+test mesh::a_failure_in_a_member_passes_the_capture_of_its_asker ... ok
+test mesh::a_further_walk_mends_no_broken_circle ... ok
+test mesh::a_key_from_one_mesh_asks_another ... ok
+test mesh::a_map_follows_the_members_that_its_entries_name ... ok
+test mesh::a_member_is_a_client_of_a_subscribe ... ok
+test mesh::a_member_loses_only_what_it_had ... ok
+test mesh::a_member_that_lives_is_read_at_once ... ok
+test mesh::a_mesh_has_a_turn_in_each_walk_that_reaches_it ... ok
+test mesh::a_new_key_waits_for_a_cycle_and_so_does_a_release ... ok
+test mesh::an_entry_in_a_member_is_a_client_too ... ok
+test mesh::a_request_that_arrives_in_time_keeps_the_member ... ok
+test mesh::askers_everywhere_share_one_member ... ok
+test mesh::both_members_of_a_broken_circle_give_the_err_once ... ok
+test mesh::the_last_reader_inside_lets_go_as_one_outside_asks ... ok
+test mesh::members_read_a_feed ... ok
+test mesh::two_askers_exchange_their_keys ... ok
+test misuse::a_graph_does_not_start_at_never - should panic ... ok
+test misuse::a_node_refuses_a_wire_of_another_wiring - should panic ... ok
+test misuse::a_graph_starts_before_forever ... ok
+test misuse::a_run_has_one_result - should panic ... ok
+test misuse::a_result_is_read_as_its_type - should panic ... ok
+test misuse::an_instance_refuses_a_node_of_another_wiring - should panic ... ok
+test misuse::an_instance_does_not_start_at_never_or_before ... ok
+test misuse::the_result_refuses_a_wire_of_another_wiring - should panic ... ok
+test order::a_foreign_second_wire_leaves_the_graph_usable ... ok
+test order::a_graph_is_walked_twice_at_one_time ... ok
+test order::an_unread_argument_counts_for_the_map_rank ... ok
+test order::following_a_reference_adds_no_rank ... ok
+test order::the_failure_of_the_lower_rank_is_reported ... ok
+test order::time_does_not_go_back - should panic ... ok
+test order::the_last_node_of_a_diamond_runs_once ... ok
+test panics::a_panic_ends_the_graph_and_names_its_node ... ok
+test panics::a_panic_in_a_start_stops_what_had_started ... ok
+test panics::a_panic_in_an_init_starts_nothing ... ok
+test panics::a_panic_in_a_stop_does_not_end_the_stopping ... ok
+test panics::a_stop_may_panic_after_a_failure ... ok
+test programs::chain_of_10_gives_hgraphs_cell ... ok
+test programs::chain_of_1_gives_hgraphs_cell ... ok
+test programs::chain_of_100_gives_hgraphs_cell ... ok
+test programs::chain_out_gives_hgraphs_cells ... ok
+test programs::control_gives_hgraphs_cell ... ok
+test programs::fan_out_gives_hgraphs_cell ... ok
+test programs::stateful_gives_hgraphs_cell ... ok
+test reduce::a_batch_reaches_each_pair_once ... ok
+test programs::stateful_out_gives_hgraphs_cells ... ok
+test reduce::a_panicking_payload_keeps_the_first_failure_and_stops_the_rest ... ok
+test reduce::a_panicking_step_still_stops_the_rest_of_the_chain ... ok
+test reduce::a_panicking_step_still_stops_the_rest_of_the_tree ... ok
+test reduce::an_invalid_pair_does_not_tick_the_other_side ... ok
+test reduce::only_the_parent_restarts_after_a_child_loses_its_value ... ok
+test reduce::ordered_accumulator_can_have_another_type_and_lose_its_value ... ok
+test reduce::ordered_steps_run_only_from_the_change ... ok
+test reduce::one_percent_burst_runs_each_affected_step_once ... ok
+test reduce::remove_and_restore_preserve_unaffected_steps ... ok
+test reduce::replacing_the_backing_dictionary_keeps_the_ordered_step ... ok
+test reduce::replacing_the_dictionary_keeps_the_tree_step_until_an_input_leaves ... ok
+test reduce::seed_notifications_belong_to_one_walk ... ok
+test reduce::tree_steps_survive_growth ... ok
+test reduce::two_distant_leaves_share_one_root_call ... ok
+test reduce::waits_and_gave_none_differ_below_the_root ... ok
+test refs::a_split_switched_to_an_entry_expires ... ok
+test refs::an_entry_switched_to_a_split_follows_the_next_occupant ... ok
+test refs::an_entry_that_comes_back_with_another_key_is_a_new_one_everywhere ... ok
+test refs::an_entry_that_leaves_without_a_value_is_heard_of_everywhere ... ok
+test reduce::reduce_against_a_fresh_fold ... ok
+test maps::random_members_agree_with_the_model ... ok
+test refs::every_way_to_a_dictionary_tells_the_same ... ok
+test refs::random_references_agree_with_the_model_0 ... ok
+test maps::random_members_of_members_agree_with_the_model ... ok
+test refs::stamps::failed_teardown_leaves_the_reader_at_its_last_publication ... ok
+test refs::stamps::failure_after_a_second_missing_key_keeps_the_first_time ... ok
+test refs::stamps::failure_on_a_second_walk_at_one_time_keeps_the_new_name ... ok
+test refs::stamps::invalidation_before_failure_survives_at_stop ... ok
+test refs::stamps::name_before_failure_survives_at_stop ... ok
+test refs::stamps::stop_sees_request_history_when_only_the_resolver_ran ... ok
+test refs::stamps::timestamp_at_stop_after_a_silent_entry ... ok
+test refs::stamps::timestamp_of_a_key_coming_and_going ... ok
+test refs::stamps::timestamp_of_an_alias ... ok
+test refs::stamps::timestamp_of_two_missing_keys ... ok
+test refs::the_cases_give_their_rows ... ok
+test rewalk::a_later_alarm_can_activate_a_passive_input ... ok
+test rewalk::a_later_walk_checks_each_kind_of_input ... ok
+test rewalk::a_member_entering_on_a_later_walk_hears_its_inputs_once ... ok
+test rewalk::a_renewed_key_has_one_cycle_delta ... ok
+test rewalk::a_saved_entry_expires_without_a_second_designation ... ok
+test rewalk::a_whole_input_can_deliver_keys_twice ... ok
+test rewalk::a_whole_input_can_publish_and_invalidate_at_one_time ... ok
+test rewalk::a_write_to_another_key_does_not_repeat_a_selection ... ok
+test rewalk::cancelling_tick_counts_still_wake_the_reader ... ok
+test rewalk::only_this_walk_can_wake_a_switched_reader ... ok
+test rewalk::repeated_writes_to_one_slot_reach_a_splitter ... ok
+test rewalk::repeated_writes_to_one_slot_reach_wants ... ok
+test selections::a_lost_field_is_removed ... ok
+test selections::a_missing_child_has_no_value ... ok
+test selections::a_move_samples_every_field_and_an_edit_only_the_changed_one ... ok
+test selections::a_nested_selection_reconnects_after_key_loss ... ok
+test selections::a_partial_recovery_keeps_the_pre_cycle_fields ... ok
+test selections::a_saved_position_does_not_follow_a_new_occupant ... ok
+test selections::an_intermediate_ask_does_not_leave_a_loss ... ok
+test selections::direct_and_selected_readers_agree_across_replacement_and_loss ... ok
+test selections::graph_and_node_match_the_readers_previous_snapshot ... ok
+test selections::nested_removals_end_with_the_readers_value ... ok
+test selections::nested_writes_share_history_only_for_the_same_child ... ok
+test selections::positions_follow_growth_rebinding_and_loss ... ok
+test sources::a_failed_write_stops_at_the_yield_even_after_suspension ... ok
+test sources::failure_names_the_operation_and_keeps_the_publication ... ok
+test sources::only_a_delivery_resumes_the_body ... ok
+test sources::random_yields_agree_with_the_model ... ok
+test sources::removing_a_member_retires_its_suspended_source ... ok
+test sources::stop_sees_the_body_and_restart_rebuilds_it ... ok
+test refs::random_references_agree_with_the_model_1 ... ok
+test timers::a_division_by_zero_is_reported ... ok
+test timers::a_source_yields_at_its_times ... ok
+test timers::a_start_that_fails_stops_the_one_before ... ok
+test timers::a_timer_that_is_set_again_fires_once ... ok
+test timers::a_wake_asked_for_in_start_is_the_first_evaluation ... ok
+test timers::a_wake_in_the_past_is_dropped ... ok
+test timers::a_wake_is_delivered_to_one_evaluation ... ok
+test timers::an_earlier_wake_replaces_its_hint ... ok
+test timers::an_input_goes_before_an_alarm ... ok
+test timers::only_the_last_wake_asked_for_makes_a_cycle ... ok
+test timers::the_failure_of_the_lower_rank_is_reported_first ... ok
+test traces::a_run_may_end_before_its_trace ... ok
+test traces::a_failure_ends_a_trace ... ok
+test traces::a_time_before_the_start_is_refused - should panic ... ok
+test traces::a_time_that_no_run_gets_to_makes_no_cycle ... ok
+test traces::a_trace_with_no_value_makes_no_cycle ... ok
+test traces::a_trace_is_of_any_type_and_may_be_unused ... ok
+test traces::a_value_is_published_once ... ok
+test traces::each_value_has_a_cycle_of_its_own ... ok
+test traces::every_value_is_published_as_it_is ... ok
+test traces::times_that_do_not_rise_are_refused - should panic ... ok
+test traces::two_traces_with_a_value_at_one_time_make_one_cycle ... ok
+test unused::a_graph_of_no_use_is_empty ... ok
+test unused::a_sink_keeps_what_it_reads ... ok
+test unused::an_unused_branch_has_no_life ... ok
+test unused::an_unused_node_is_left_out ... ok
+test waits::a_duration_that_is_not_positive_fails_at_its_call ... ok
+test waits::a_wake_after_the_last_time_is_out_of_range ... ok
+test refs::random_references_agree_with_the_model_2 ... ok
+test waits::random_waits_agree_with_the_model_1 ... ok
+test waits::random_waits_agree_with_the_model_0 ... ok
+test waits::the_cases_give_their_rows_in_their_cycles ... ok
+test waking::a_built_list_is_passive_as_one_input ... ok
+test waking::a_loss_wakes_a_reader ... ok
+test waking::a_passive_input_wakes_nobody_and_its_latest_value_is_read ... ok
+test waking::a_write_taken_back_wakes_nobody ... ok
+test waking::a_write_wakes_a_reader ... ok
+test waking::an_equal_value_written_again_wakes_a_reader ... ok
+test waking::an_evaluation_without_a_write_wakes_nobody ... ok
+test windows::count_changes_only_at_arrivals ... ok
+test windows::count_samples_hide_both_changes ... ok
+test windows::ending_a_member_cancels_its_exit ... ok
+test windows::equal_duration_windows_share_a_node ... ok
+test windows::only_exits_before_the_end_are_delivered ... ok
+test refs::random_references_agree_with_the_model_3 ... ok
+test windows::unread_exits_have_no_cycle ... ok
+test windows::withdrawal_at_or_before_expiry_forgets_the_history ... ok
+test windows::random_durations_match_the_trace ... ok
+test waits::random_waits_agree_with_the_model_2 ... ok
+test waits::random_waits_agree_with_the_model_3 ... ok
+
+test result: ok. 324 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 8.54s
+
+     Running tests/stored.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/494bef2544e4ec24/out/stored-494bef2544e4ec24)
+
+running 1 test
+test the_macro_writes_the_struct_and_its_stored ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/types.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/b7b833fc480a1d34/out/types-b7b833fc480a1d34)
+
+running 13 tests
+test empty_text_does_not_erase_a_tuple_position ... ok
+test definition_and_layout_are_checked_before_lending_bytes ... ok
+test a_nullable_can_be_part_of_a_key_but_cannot_be_the_key ... ok
+test changing_a_child_of_the_same_width_invalidates_the_header ... ok
+test equal_shape_and_display_name_do_not_make_one_type ... ok
+test keys_order_and_text_follow_the_parts ... ok
+test nominal_scalars_keep_their_origin_across_the_layout ... ok
+test order_law_detects_a_cycle_and_checks_ordered_composites ... ok
+test ordered_composites_use_equivalence_even_with_a_more_specific_part_equality ... ok
+test position_twelve_participates_in_the_layout_text_and_order ... ok
+test scalar_and_text_sizes ... ok
+test shared_value_pairs ... ok
+test values_and_their_definitions_follow_the_six_laws ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/window.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/d02a2d9543b4a248/out/window-d02a2d9543b4a248)
+
+running 2 tests
+test growth_is_bounded_and_the_peak_is_reusable ... ok
+test no_requests_after_filling ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running benches/table.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_engine/364420dfdfe5c92d/out/table-364420dfdfe5c92d)
+Empty, quiet tick, update and steady churn allocated nothing.
+Dict<i64, f64> cell 24 B, slot 40 B before indexing (memory-types §3 estimated 32 B, Option tag and padding add 8 B).
+   Doc-tests hgl_engine
+
+running 3 tests
+test runtime/rust/src/types/composites.rs - types::composites::value_struct (line 131) ... ok
+test runtime/rust/src/types/scalars.rs - types::scalars::scalar (line 22) ... ok
+test runtime/rust/src/types/composites.rs - types::composites::value_struct (line 147) ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 26 tests
+test runtime/rust/src/given.rs - given::Given (line 105) - compile ... ok
+test runtime/rust/src/refused.rs - refused (line 10) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 105) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 137) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 24) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 17) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 28) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 39) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 33) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 142) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 47) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 53) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 58) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 63) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 79) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 87) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 71) - compile fail ... ok
+test runtime/rust/src/refused.rs - refused (line 96) - compile fail ... ok
+test runtime/rust/src/run.rs - run::Run (line 30) - compile ... ok
+test runtime/rust/src/stored.rs - stored::stored (line 20) - compile ... ok
+test runtime/rust/src/replay.rs - replay::Wiring::replay (line 135) - compile ... ok
+test runtime/rust/src/types.rs - types::Part (line 25) - compile fail ... ok
+test runtime/rust/src/table/dict.rs - table::dict::Dict (line 34) - compile fail ... ok
+test runtime/rust/src/types/scalars.rs - types::scalars::scalar (line 34) - compile fail ... ok
+test runtime/rust/src/types/composites.rs - types::composites::value_struct (line 137) - compile fail ... ok
+test runtime/rust/src/wiring.rs - wiring::Wiring (line 598) - compile ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+all doctests ran in 2.09s; merged doctests compilation took 0.51s

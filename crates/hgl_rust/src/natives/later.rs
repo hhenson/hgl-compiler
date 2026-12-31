@@ -11,7 +11,7 @@ const CAPABILITIES: &str = "Capability emission (2c.3)";
 #[cfg(test)]
 const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
 #[cfg(test)]
-const LENGTH: &str = "Written in value code (`nodes::lists`). A lifted call waits";
+const LENGTH: &str = "Written in value code and lifted over a window (`graphs::lifted`)";
 #[cfg(test)]
 const HELD: &str = "Written in value code (`nodes::keyed`). A lifted call waits";
 #[cfg(test)]
@@ -82,7 +82,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("export native const fn all_valid<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn modified<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn delta_value<T>(input: endpoint<T>) -> delta<T>", ENDPOINTS),
-    ("export native const fn removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>) -> V", ENDPOINTS),
+    ("export native const fn removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>) -> V", "Written for input windows (`nodes::values`)"),
     ("export native const fn last_modified<T>(input: endpoint<T>) -> datetime?", ENDPOINTS),
     ("export native const fn invalidate<T>(input: endpoint<T>)", ENDPOINTS),
     ("export native const fn is_active<T>(input: endpoint<T>) -> bool", ACTIVITY),

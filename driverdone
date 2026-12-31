@@ -1,0 +1,100 @@
+    Blocking waiting for file lock on build directory
+   Compiling psm v0.1.32
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-9Fnqt0sc' (errno=Operation not permitted)
+          xcrun: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-HrWs5WvM' (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-Kald0JYR' (errno=Operation not permitted)
+         cc: error: couldn't create cache file '/var/folders/qs/wxggpny14f348dbhjxj012g80000f2/T/xcrun_db-WCiMfABd' (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `hgl_rust` (build script) generated 2 warnings
+   Compiling stacker v0.1.25
+   Compiling hgl_program v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_program)
+   Compiling hgl_analyser v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_analyser)
+   Compiling hgl_lower v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_lower)
+   Compiling hgl_runner v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_runner)
+   Compiling hgl_driver v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_driver)
+   Compiling hgl_rust v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_rust)
+   Compiling hgl_rust_driver v2026.12.18 (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/src/crates/hgl_rust_driver)
+    Finished `test` profile [optimized + debuginfo] target(s) in 46.75s
+     Running unittests src/lib.rs (/Library/_hgl-v3/bot/work/.tasks/hgl-compiler-4524/hgl-compiler-4524/tmp/author-cargo/target/debug/build/hgl_rust_driver/5004becc84cdacfc/out/hgl_rust_driver-5004becc84cdacfc)
+
+running 66 tests
+test cargo::tests::a_shared_build_directory_is_not_used ... ignored, needs Cargo, which builds two crates
+test cargo::tests::a_newer_rust_is_not_old ... ok
+test cargo::tests::a_missing_or_old_rust_is_named_with_the_oldest_one ... ok
+test cargo::tests::another_failure_is_not_blamed_on_hgl ... ok
+test cargo::tests::a_library_artifact_cannot_replace_the_program_executable ... ok
+test cargo::tests::cargo_builds_for_the_host_with_unwinding_despite_ambient_settings ... ignored, needs Cargo, which builds a crate
+test tests::a_changed_source_with_the_same_time_rebuilds_the_executable ... ignored, needs Cargo, which builds the generated crates
+test tests::a_failure_has_its_place_and_a_stop_is_one_tests_own ... ignored, needs Cargo, which builds the generated crates
+test cargo::tests::code_that_does_not_compile_is_a_fault_of_hgl ... ok
+test cargo::tests::cargo_is_started_offline_with_the_jobs_and_without_the_flags ... ok
+test tests::every_generated_crate_forbids_unsafe_code ... ok
+test tests::generated::a_bounds_failure_names_the_eval_inside_raises ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::a_failure_names_the_right_eval_on_one_line ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::a_graph_from_result_does_not_shadow_the_test_return_type ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::a_test_that_is_not_written_leaves_the_others_to_run ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::a_trailing_loop_after_return_compiles_and_matches_hgraph ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::an_epoch_expectation_compares_by_time ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::an_eval_with_no_bounds_stops_before_latest_end ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::any_name_compiles_and_nothing_is_warned_of ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::arithmetic::a_generated_chain_is_built_within_the_gate ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::arithmetic::equal_calls_fail_at_the_first_call ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::arithmetic::the_record_of_the_arithmetic_is_hgraphs ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::assertions_match_the_sdk ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::branches::branches_compile_in_the_other_places ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::branches::branches_have_one_record_on_both_targets ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::composites::composites_compile_in_the_other_places ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::composites::fixed_parts_have_one_record_on_both_targets ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::format::formatted_text_has_one_record_on_both_targets ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::keyed::an_evaluation_keeps_its_laws_in_generated_code ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::keyed::collections_compile_in_the_other_places ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::keyed::entries_of_parts_compile_in_the_other_places ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::keyed::entry_parts_have_one_record_on_both_targets ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::keyed::keyed_parts_have_one_record_on_both_targets ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::cells_keep_what_a_handler_wrote ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::written_node_cycles_allocate_nothing ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::written_node_nulls_keep_their_payload_type ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::written_node_operations_run_and_fail_at_their_own_lines ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::written_node_return_discards_unreachable_tail ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::written_nodes_match_the_hgraph_record ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::nodes::written_nodes_test_compound_nulls ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::scalar_defaults_packs_comparisons_and_policies ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::scalar_value_functions_and_assertions ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::shapes::a_leaf_keeps_its_fields_through_graph_calls ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::shapes::a_struct_connection_makes_no_node ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::sinks::scalar_sink_plans_contain_only_live_nodes ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::sinks::scalar_sink_records_match_hgraph ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::the_record_of_the_traces_is_hgraphs ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::trace_shapes_bounds_and_escaping_failures ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::windows::arrivals_and_held_values ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::windows::changes_match_the_baseline ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::windows::rolling_windows_have_one_record_on_both_targets ... ignored, needs Cargo, which builds the generated crates
+test tests::generated::windows::windows_and_lists_compile_in_the_other_places ... ignored, needs Cargo, which builds the generated crates
+test tests::generated_rust_runs_at_each_optimisation_level ... ignored, needs Cargo, which builds the generated crates
+test tests::optimisation_applies_to_generated_rust_packages ... ok
+test tests::packs::core_cases_that_pass ... ignored, needs Cargo, which builds the generated crates
+test tests::packs::reasons_group_names_and_types_across_files ... ok
+test tests::a_partial_write_records_only_the_sources_it_wrote ... ok
+test tests::an_unchanged_file_is_not_written_again ... ok
+test tests::a_workspace_does_not_adopt_unrecorded_sources ... ok
+test tests::the_emitted_workspace_builds_and_a_fault_in_it_is_ours ... ignored, needs Cargo, which builds the generated crates
+test tests::retrying_a_partial_workspace_write_preserves_handwritten_sources ... ok
+test tests::the_record_is_hgraphs_and_a_second_run_compiles_nothing ... ignored, needs Cargo, which builds the generated crates
+test tests::two_runs_at_once_in_a_workspace_both_pass ... ignored, needs Cargo, which builds the generated crates
+test tests::the_manifests_name_every_package_and_its_place ... ok
+test tests::retrying_preserves_foreign_source_records ... ok
+test tests::rewriting_a_workspace_prunes_stale_generated_files ... ok
+
+test result: ok. 16 passed; 0 failed; 50 ignored; 0 measured; 0 filtered out; finished in 0.38s
+
+   Doc-tests hgl_rust_driver
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -44,7 +44,13 @@ hgraph: done
 lowering: partial
 
 - A hook's proved payload read records the success or error arm and its payload type (`code::Taken`, #3556).
-- Left: tag tests and child endpoint paths still use typed expressions.
+- A tag test carries its operand and requested arm in `code::ResultOp` (#4524).
+- Left: child endpoint paths.
+
+hgl-rust: partial
+
+- Scalar window changes keep their result tag across value calls. A proved
+  success gives its payload. General error payloads remain open (#4524).
 
 hgraph: done
 
@@ -467,7 +473,8 @@ hgl-rust: partial
 
 - Checked reads of a hand-wired window report `value.unset_read` for a list
   below the minimum, an absent arrival or an absent departure (#3798).
-  Generated reads remain open.
+  Generated nodes can retain that fault in a scalar result for either
+  change (#4524). Checked whole-window results remain open.
 
 ## ERR-15
 

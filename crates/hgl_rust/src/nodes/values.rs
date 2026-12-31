@@ -8,8 +8,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, NamedKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
-    StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
+    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -26,6 +26,8 @@ use super::{Writer, indent, scalar_type};
 pub(super) enum Repr {
     Scalar(&'static str),
     Optional(&'static str),
+    /// ERR-14. A scalar success or the fault of a checked read.
+    Checked(&'static str),
     Elements(&'static str),
     Entries(&'static str, &'static str),
     /// The change of a set or a dictionary (TYPE-16).
@@ -52,6 +54,9 @@ impl Repr {
             Type::Dict { key, value } => {
                 Some(Self::Entries(scalar_type(key)?, scalar_type(value)?))
             }
+            Type::Result { value, error } if **error == Type::Error => {
+                scalar_type(value).map(Self::Checked)
+            }
             Type::Delta(of) => Keyed::of(of).map(Self::Delta),
             Type::Scalar(Scalar::Bytes) => Some(Self::Scalar(BYTES)),
             Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Bytes) => {
@@ -68,6 +73,7 @@ impl Repr {
             Self::Elements(ty) => format!("::std::vec::Vec<{ty}>"),
             Self::Entries(key, value) => format!("::std::vec::Vec<({key}, {value})>"),
             Self::Delta(of) => of.value("Delta"),
+            Self::Checked(ty) => format!("::std::result::Result<{ty}, ::hgl_engine::Fault>"),
             Self::Optional(ty) => format!("::std::option::Option<{ty}>"),
             Self::Composite => unreachable!("no type of its own has this form"),
         }
@@ -139,18 +145,31 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                 } => {
                     // TIME-7. The whole value is evaluated before it is written.
-                    let expected = self.publishes_parts().then_some(Repr::Composite);
+                    let expected = if self.publishes_parts() {
+                        Some(Repr::Composite)
+                    } else if let Some(Type::RollingWindow { value, .. }) = self
+                        .node
+                        .and_then(|node| node.output.as_ref())
+                        .map(|out| &out.ty)
+                    {
+                        Repr::of(value)
+                    } else {
+                        None
+                    };
                     let written = self.fitted(value, expected, depth);
                     let value = self.written(value, written);
                     // TYPE-11, END-5. A value given to a window of a tick count
                     // arrives there.
-                    let publish = if self.arrives { "arrive" } else { "write" };
+                    let publish = if self.inline_time {
+                        "update_window(Some(temp2), &mut self.temp6)"
+                    } else if self.arrives {
+                        "arrive(temp2)"
+                    } else {
+                        "write(temp2)"
+                    };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(
-                        text,
-                        "{tab}let temp2 = {value};\n{tab}temp0.{publish}(temp2);"
-                    );
+                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
@@ -451,6 +470,32 @@ impl Writer<'_> {
                 format!("{{\n{statements}{tail}{}}}", indent(depth))
             }
             K::Call(call) => self.call(call, value, depth),
+            // END-3, END-9, ERR-14. Only the plain form propagates a
+            // missing change. A result place keeps it for the caller.
+            K::Typed(_) if let Some(op) = value.result_op.as_ref() => match op {
+                // ERR-3. Inspect the tag without raising a stored failure.
+                ResultOp::Test(success, of) => {
+                    let method = if *success { "is_ok" } else { "is_err" };
+                    format!("({}).{method}()", self.value(of, depth))
+                }
+                ResultOp::Arrival(local) | ResultOp::Departure(local) => {
+                    let method = if matches!(op, ResultOp::Arrival(_)) {
+                        "delta_value"
+                    } else {
+                        "removed_value"
+                    };
+                    let checked = matches!(value.ty, Type::Result { .. });
+                    let at = place(self.lowered, self.module, at);
+                    let read = format!("{}.{method}({at}).cloned()", self.view(*local));
+                    if checked { read } else { format!("{read}?") }
+                }
+            },
+            K::Take(Taken::Success, of) if matches!(Repr::of(&of.ty), Some(Repr::Checked(_))) => {
+                format!("({})?", self.value(of, depth))
+            }
+            K::OrNull(of) if matches!(Repr::of(&of.ty), Some(Repr::Checked(_))) => {
+                format!("({}).ok()", self.value(of, depth))
+            }
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_) if let Some(of) = &value.part => self.part(of, value, composite, depth),
@@ -759,6 +804,7 @@ impl Writer<'_> {
                         | Repr::Entries(..)
                         | Repr::Delta(_)
                         | Repr::Scalar(crate::graphs::STR | BYTES)
+                        | Repr::Checked(crate::graphs::STR)
                         | Repr::Optional(crate::graphs::STR | BYTES),
                     )
                     | None => {

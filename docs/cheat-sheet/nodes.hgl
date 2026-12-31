@@ -195,9 +195,17 @@ fn dropped(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(gone) { return gone.value }
     }
 }
+# END-3, END-9. Arrivals can be read before the minimum.
+fn arrived(prices: rolling_window<i64, 2>) -> i64 {
+    when modified(prices) {
+        let fresh: result<i64, error> = delta_value(prices)
+        if is_ok(fresh) { return fresh.value }
+    }
+}
 fn left(price: i64) -> i64 => dropped(last_two(price))
 
 test leaves_a_window {
+    assert eval arrived([1, _, 3]) == [1, _, 3]
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
 }
 

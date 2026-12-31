@@ -28,6 +28,7 @@ impl<'a> Writer<'a> {
             result: None,
             node: None,
             arrives: false,
+            inline_time: false,
             starting: false,
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
