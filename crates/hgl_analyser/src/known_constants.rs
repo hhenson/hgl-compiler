@@ -832,6 +832,9 @@ impl<'a> Reader<'a> {
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
+            ExprKind::NullRead { value, .. } => {
+                return self.null_read(expression, value, next, generics);
+            }
             // TYPE-8, GEN-8: an instance boxes its typed payload explicitly.
             // Keep the box around even a null payload for FN-20 comparisons.
             ExprKind::Widen(inner) if expression.ty == Type::Scalar(Scalar::Any) => {
@@ -886,6 +889,25 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// ERR-12: a `T?` read as its T, `expression`, is the value it holds. A
+    /// null fails the read, and so has no value here (ERR-9). Apart from
+    /// [`Self::read`], whose stack frame each nested read repeats.
+    fn null_read(
+        &mut self,
+        expression: &Expr,
+        value: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        let mut held = self.read(value, depth, generics)?;
+        if matches!(held.kind, ExprKind::Literal(Value::Null)) {
+            return Err(self.fails());
+        }
+        held.at = expression.at;
+        held.ty = expression.ty.clone();
+        Ok(held)
     }
 
     /// EXPR-7, SVC-13: after the channel walk counts the operands, retain a

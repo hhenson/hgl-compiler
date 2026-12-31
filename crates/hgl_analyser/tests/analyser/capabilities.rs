@@ -658,6 +658,193 @@ test conflict { eval different(key: "app.key") }
     );
 }
 
+/// The nodes the next cases give a key: each puts its value under `tag`.
+const TAGGED_PUTS: &str = "module m
+fn save(value: i64, const tag: str) -> i64 {
+    inject global_state
+    when {
+        put(global_state, tag, value)
+        return value
+    }
+}
+fn text(value: str, const tag: str) -> str {
+    inject global_state
+    when {
+        put(global_state, tag, value)
+        return value
+    }
+}
+";
+
+/// Checks each source after `TAGGED_PUTS`, against the code and the place
+/// of each report.
+fn check_tagged(cases: &[(&str, &str, &[&str])]) {
+    for (name, source, expected) in cases {
+        let checked = check(&[("m.hgl", &format!("{TAGGED_PUTS}{source}"))]);
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|report| format!("m.hgl:{report} TIME-12"))
+            .collect();
+        assert_eq!(checked.summary(), expected, "{name}: {}", checked.report);
+    }
+}
+
+/// TIME-12, ERR-12: a key read from a `str?` is as fixed as its value.
+#[test]
+fn store_key_checks_read_a_nullable_key() {
+    let node = |name: &str, parameter: &str, uses: &str| {
+        format!(
+            "fn {name}(value: i64{parameter}) -> i64 {{\n    inject global_state\n    \
+             when {{\n        {uses}\n        return value\n    }}\n}}\n"
+        )
+    };
+    let named = node("keep", "", "put(global_state, KEY, value)");
+    let given = node("keep", ", const key: str?", "put(global_state, key, value)");
+    let tested = node(
+        "keep",
+        ", const key: str?",
+        "if key != null { put(global_state, key, value) }",
+    );
+    let field = node(
+        "keep",
+        ", const names: Names",
+        "put(global_state, names.key, value)",
+    ) + "struct Names { key: str? }\n";
+    let top = |argument: &str| format!("fn top(value: i64) -> i64 => keep(value, {argument})\n");
+    let other = "fn other(value: str) -> str => text(value, \"a\")\n";
+    let reserved: &[&str] = &["23:30 injectable/store.reserved_key"];
+    // The later use written is the node's, after `text`'s.
+    let later: &[&str] = &["19:9 injectable/store.key_type"];
+    check_tagged(&[
+        (
+            "a constant",
+            &(named.clone() + "const KEY: str? = \"run.output\"\n"),
+            &["19:27 injectable/store.reserved_key"],
+        ),
+        (
+            "a constant of another key",
+            &(named + "const KEY: str? = \"mine\"\n"),
+            &[],
+        ),
+        (
+            "a parameter",
+            &(given.clone() + &top("\"run.output\"")),
+            reserved,
+        ),
+        (
+            "a tested parameter",
+            &(tested.clone() + &top("\"run.output\"")),
+            reserved,
+        ),
+        ("null, tested", &(tested + &top("null")), &[]),
+        (
+            "a field",
+            &(field + &top("Names(key: \"run.output\")")),
+            &["24:30 injectable/store.reserved_key"],
+        ),
+        ("two types", &(given.clone() + &top("\"a\"") + other), later),
+        ("two keys", &(given + &top("\"b\"") + other), &[]),
+    ]);
+}
+
+/// TIME-12, MAP-2: a constant that `map` hands to a named callback fixes
+/// the callback's key, through the calls that reach the `map` too.
+#[test]
+fn store_key_checks_follow_a_constant_through_map() {
+    let all = "fn all(values: dict<str, i64>, const tag: str) -> dict<str, i64> => \
+               map(save, values, tag)\n";
+    let walk = |next: &str| {
+        format!(
+            "fn walk(value: i64, const depth: i64, const tag: str) -> i64 {{\n    \
+             if depth == 0 {{ return save(value, tag) }}\n    else {{\n        \
+             let inner = map(walk, {{\"a\": value}}, depth - 1, {next})\n        \
+             return value\n    }}\n}}\n\
+             fn top(value: i64) -> i64 => walk(value, 1, \"run.output\")\n"
+        )
+    };
+    check_tagged(&[
+        (
+            "by key",
+            "fn f(values: dict<str, i64>) -> dict<str, i64> => map(save, values, \"run.output\")\n",
+            &["16:55 injectable/store.reserved_key"],
+        ),
+        (
+            "by name",
+            "fn f(values: dict<str, i64>) -> dict<str, i64> => map(save, values, tag: \"run.output\")\n",
+            &["16:55 injectable/store.reserved_key"],
+        ),
+        (
+            "by position",
+            "fn f(values: list<i64>) -> list<i64> => map(save, values, \"run.output\")\n",
+            &["16:45 injectable/store.reserved_key"],
+        ),
+        (
+            "another key",
+            "fn f(values: dict<str, i64>) -> dict<str, i64> => map(save, values, \"run.output.mine\")\n",
+            &[],
+        ),
+        (
+            "through a parameter",
+            &(all.to_string()
+                + "fn f(values: dict<str, i64>) -> dict<str, i64> => all(values, \"run.output\")\n"),
+            &["17:51 injectable/store.reserved_key"],
+        ),
+        (
+            "a default",
+            "fn own(value: i64, const tag: str = \"run.output\") -> i64 => save(value, tag)\n\
+             fn f(values: dict<str, i64>) -> dict<str, i64> => map(own, values)\n",
+            &["17:55 injectable/store.reserved_key"],
+        ),
+        (
+            "two types",
+            "fn f(values: dict<str, i64>) -> dict<str, i64> => map(save, values, \"a\")\n\
+             fn g(value: str) -> str => text(value, \"a\")\n",
+            &["12:9 injectable/store.key_type"],
+        ),
+        // The run decides a key that differs on the way round, and the
+        // text fixes one handed round unchanged.
+        ("a changing cycle", &walk("tag + \".x\""), &[]),
+        (
+            "a cycle that hands it on",
+            &walk("tag"),
+            &["23:30 injectable/store.reserved_key"],
+        ),
+    ]);
+}
+
+/// TIME-12, FN-14: the body of an anonymous function called where it is
+/// written, or through a `let`, gives a key as any other body does.
+#[test]
+fn store_key_checks_read_a_called_anonymous_function() {
+    let direct = |key: &str| {
+        format!("fn f(value: i64) -> i64 => (fn(x: i64) -> i64 => save(x, \"{key}\"))(value)\n")
+    };
+    let bound = |key: &str| {
+        format!(
+            "fn f(value: i64) -> i64 {{\n    let store = fn(x: i64) -> i64 => \
+             save(x, \"{key}\")\n    return store(value)\n}}\n"
+        )
+    };
+    let other = "fn g(value: str) -> str => text(value, \"a\")\n";
+    let typed: &[&str] = &["12:9 injectable/store.key_type"];
+    check_tagged(&[
+        (
+            "direct",
+            &direct("run.output"),
+            &["16:50 injectable/store.reserved_key"],
+        ),
+        (
+            "bound",
+            &bound("run.output"),
+            &["17:38 injectable/store.reserved_key"],
+        ),
+        ("direct, two types", &(direct("a") + other), typed),
+        ("bound, two types", &(bound("a") + other), typed),
+        ("direct, two keys", &(direct("b") + other), &[]),
+        ("bound, two keys", &(bound("b") + other), &[]),
+    ]);
+}
+
 /// A generic store use binds its payload type in each instance (CAP-6, TIME-12).
 #[test]
 fn store_key_types_are_compared_across_instances() {

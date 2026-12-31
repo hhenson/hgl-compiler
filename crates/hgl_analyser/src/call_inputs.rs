@@ -6,6 +6,7 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
+use crate::const_inputs::{collection_callback, map_parameters};
 use crate::instance::{InstanceDefaults, InstanceReads};
 use crate::layout_queries::LayoutChecks;
 use crate::values::FieldDefaultInstances;
@@ -91,37 +92,6 @@ pub(crate) fn native_collection_callback<'p, 'a>(
         return None;
     }
     collection_callback(program, (module, declaration), arguments, name)
-}
-
-fn collection_callback<'p, 'a>(
-    program: &'p Program,
-    (module, declaration): (usize, usize),
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != name {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
-    let slot = signature
-        .parameters
-        .iter()
-        .position(|item| item.name == "f")?;
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(slot))?
-        .value;
-    let ExprKind::StaticCallable(target) = &callback.kind else {
-        return None;
-    };
-    Some((signature, callback, target))
 }
 
 /// A growing-list reduction grouped from the left (RED-2, RED-3, RED-5).
@@ -328,26 +298,6 @@ fn set_member(ty: &Type, key: &Type) -> Option<Type> {
     let member = key.without_key_parts();
     let whole = Type::atomic(member.clone());
     [member, whole].into_iter().find(|given| takes(ty, given))
-}
-
-// MAP-2: the same dependent pack keys select fixed and dynamic children.
-fn map_parameters(
-    parameters: &[crate::FunctionParameter],
-) -> impl Iterator<Item = (usize, &crate::FunctionParameter, PackKey)> {
-    parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            item.declared()
-                .is_none_or(|declared| !declared.configuration)
-        })
-        .enumerate()
-        .map(|(ordinal, (parameter, item))| {
-            let arg_key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                PackKey::Name(name.to_string())
-            });
-            (parameter, item, arg_key)
-        })
 }
 
 /// MAP-2, MAP-7: the split inputs of an anonymous fixed-position callback.
