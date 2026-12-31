@@ -105,8 +105,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let default = defaults.get(index)?.as_ref()?;
-                let argument =
-                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
+                let argument = defaulted_argument(self, default.clone(), index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -362,7 +361,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let argument = defaulted_argument(self, read.constant, index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };

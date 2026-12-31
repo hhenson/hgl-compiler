@@ -543,7 +543,7 @@ impl<'a> Typer<'a> {
                 };
                 let default = generic_default(self.env.program, declaration, generic)?;
                 let read = self.read_default(&default, ty, (own, found));
-                let value = defaulted_argument(self.env.program, read.constant, index, own, found)?;
+                let value = defaulted_argument(self, read.constant, index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },

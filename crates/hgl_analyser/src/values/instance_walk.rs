@@ -1473,6 +1473,10 @@ impl InstanceWalk<'_> {
         let mut exhausted = false;
         let made_here = |call: &&Made| !replaced.contains(&call.at) && branches.composes(call.at);
         for call in inner.iter().filter(made_here) {
+            // TST-1, UNIT-14: use the same candidates for folding and selection.
+            let view = call.test_candidates.or(made.test_candidates);
+            self.module_constants.see(view);
+            let known = (program, &self.module_constants);
             // A call of an operation the body requires is a call of
             // the candidate this instance's caller answers it with
             // (GEN-16); any other has the instance's arguments and
@@ -1504,7 +1508,7 @@ impl InstanceWalk<'_> {
                                 placed(ty, declared)
                             }))
                         }
-                        _ => given_in(program, argument, map, declared),
+                        _ => given_in(known, argument, map, declared),
                     };
                     let judged = self.reached.judging.contains(&call.callee);
                     let packs = (map, enclosing_packs);
@@ -1564,7 +1568,7 @@ impl InstanceWalk<'_> {
                             .iter()
                             .map(|answer| {
                                 answered_in(
-                                    program,
+                                    known,
                                     answer,
                                     map,
                                     declared,
@@ -1597,7 +1601,7 @@ impl InstanceWalk<'_> {
                 forwarded,
                 laws: call.laws.clone(),
                 answers,
-                test_candidates: call.test_candidates.or(made.test_candidates),
+                test_candidates: view,
                 at: call.at,
                 via: None,
             });

@@ -267,7 +267,7 @@ analyser: partial
 
 analyser: partial
 
-- Forwarded constants are checked against the callee’s signature sizes (GEN-7l, TYPE-10, TYPE-11). A guard can compare named structs with known fields, including nested fields, using core equality (NUM-5). Only visible user comparisons that may take the operands and unresolved fields still wait. Tests in `constant_parts`.
+- Forwarded constants are checked against the callee’s signature sizes (GEN-7l, TYPE-10, TYPE-11). A guard can compare named structs with known fields, including nested fields, using core equality (NUM-5). Folding waits for unresolved fields or a visible user comparison that can take the operands at any depth. It checks the resolved input types and whether trailing options can be omitted in the caller’s candidate scope (OPS-2, OPS-12, GEN-6, TST-1, UNIT-14). Tests in `constant_parts`.
 - A dependent named spread leaves the written arguments subject to declaration checks. Binding the callback’s inputs waits for the spread keys (GEN-7c, FN-19). Tests in `dependent_packs`.
 - An operator operand written as a keyed dictionary takes its place from the candidate in each membership trial. Every listed type must admit the call at the declaration, and each instance selects its own candidate (GEN-3b, GEN-7b, GEN-7e, EXPR-9, #4211).
 - A written type reaches tuple entries and the payload of `ok` or `err` in each instance, including a dictionary nested inside the argument and passed through `...any`. When one tuple entry resolves to `any`, boxing the tuple preserves the written types of the other entries (GEN-5g, GEN-7e, GEN-8, EXPR-5, ERR-2, #4468). Tests include `pass_selection` and `demo.written_selection`.

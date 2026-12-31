@@ -563,10 +563,12 @@ fn named_equality(
     program: &Program,
     constants: &Constants,
 ) -> Option<bool> {
-    if !matches!(
-        (left, right),
-        (ConstantValue::Named { .. }, ConstantValue::Named { .. })
-    ) {
+    if constants.defer_comparisons
+        || !matches!(
+            (left, right),
+            (ConstantValue::Named { .. }, ConstantValue::Named { .. })
+        )
+    {
         return None;
     }
     let ty = super::given_type(program, left)?;
@@ -596,6 +598,18 @@ fn equal_fields(
     steps: &mut usize,
 ) -> Option<bool> {
     let (program, constants) = known;
+    // OPS-2: core equality selects a comparison at every field and
+    // collection element. Named structs expose their fields below,
+    // not their generic arguments.
+    let view = constants.left_out.borrow();
+    if ty.any_part_within(
+        &|part| view.candidates().may_compare(program, operator, part),
+        &|_| false,
+        &|part| !matches!(part, Type::Named { .. }),
+    ) {
+        return None;
+    }
+    drop(view);
     let Type::Named {
         module,
         declaration,
@@ -615,14 +629,6 @@ fn equal_fields(
     let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
         return None;
     };
-    if constants
-        .left_out
-        .borrow()
-        .candidates()
-        .may_compare_struct(program, operator, of)
-    {
-        return None;
-    }
     let mut equal = true;
     for member in &structure.members {
         *steps = steps.checked_sub(1)?;

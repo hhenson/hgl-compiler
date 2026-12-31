@@ -957,13 +957,7 @@ impl<'r> Requested<'r> {
                 let read = typer.read_default(&default, declared, (&own, asked));
                 let known = (typer.env.program, &typer.constants);
                 let Some(why) = read.fault(&own, asked, known) else {
-                    return Ok(defaulted_argument(
-                        typer.env.program,
-                        read.constant,
-                        index,
-                        &own,
-                        asked,
-                    ));
+                    return Ok(defaulted_argument(typer, read.constant, index, &own, asked));
                 };
                 if public
                     .result
@@ -1183,7 +1177,7 @@ impl<'r> Requested<'r> {
                     // Preserve the failure for judged_defaults (GEN-2d.7).
                     return Some(Argument::Constant(unsaid()));
                 }
-                defaulted_argument(typer.env.program, read.constant, index, &theirs, all)
+                defaulted_argument(typer, read.constant, index, &theirs, all)
             },
             |all| typer.bind_unheld(operator, &public.generics, (&[], &retained_at), all),
         );

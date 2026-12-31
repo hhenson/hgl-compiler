@@ -142,6 +142,8 @@ pub(crate) enum QueryType {
 /// constant has that one value wherever it is read").
 #[derive(Default)]
 pub(crate) struct Constants {
+    /// TST-1, UNIT-14: a projection without a caller cannot select equality.
+    defer_comparisons: bool,
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
@@ -177,6 +179,15 @@ pub(crate) struct Constants {
 }
 
 impl Constants {
+    /// Read projections that have no candidate view without choosing a
+    /// structural comparison for an unknown caller (TST-1, UNIT-14).
+    pub(crate) fn unscoped() -> Self {
+        Self {
+            defer_comparisons: true,
+            ..Self::default()
+        }
+    }
+
     /// A cache for the early `read` pass that defers `type(e)` queries until
     /// signatures, struct fields, and body locals are available (TYPE-18).
     pub(crate) fn deferred() -> Self {
@@ -195,6 +206,7 @@ impl Constants {
         }
         self.known.borrow_mut().clear();
         self.parts.borrow_mut().clear();
+        self.settled.borrow_mut().clear();
         *self.left_out.borrow_mut() = Followed::in_view(view);
     }
 
@@ -4874,7 +4886,11 @@ fn constructed<'m>(
 /// GEN-8c: an operation on a named constant's field or entry can
 /// become concrete after substitution. Keep a direct read by name
 /// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
-pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -> ConstantValue {
+pub(crate) fn fold_instance_operation(
+    value: ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> ConstantValue {
     if !matches!(
         value,
         ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
@@ -4882,7 +4898,7 @@ pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -
     {
         return value;
     }
-    let read = parts::read_out(&value, program, &Constants::default());
+    let read = parts::read_out(&value, program, constants);
     if fails_when_given(&read, &|_| None) {
         return value;
     }
@@ -4922,7 +4938,7 @@ pub(crate) fn fold_projected_entries(
     (has_boolean_index(value)
         && contains_query(value, &|part| matches!(part, ConstantValue::Named { .. })))
     .then(|| {
-        let value = parts::read_out(value, program, &Constants::default());
+        let value = parts::read_out(value, program, &Constants::unscoped());
         if fails_when_given(&value, &|_| None) {
             value
         } else {

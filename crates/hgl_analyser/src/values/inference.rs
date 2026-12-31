@@ -1146,7 +1146,7 @@ impl<'a> Typer<'a> {
                             continue;
                         }
                         if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self.env.program, constant, index, &own, found)
+                            defaulted_argument(self, constant, index, &own, found)
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
@@ -4672,7 +4672,7 @@ pub(super) fn unsaid() -> Constant {
 /// or one the call leaves unresolved, which gives it no value: GEN-8, "A
 /// call rejects when it leaves a generic parameter unresolved".
 pub(super) fn defaulted_argument(
-    program: &crate::Program,
+    typer: &Typer<'_>,
     mut constant: Constant,
     index: usize,
     own: &[Location],
@@ -4695,7 +4695,10 @@ pub(super) fn defaulted_argument(
         .zip(found)
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
-    constant.value = program.specialize_constant(&constant.value, &map);
+    constant.value = typer
+        .env
+        .program
+        .specialize_constant(&typer.constants, &constant.value, &map);
     Some(Argument::Constant(constant))
 }
 

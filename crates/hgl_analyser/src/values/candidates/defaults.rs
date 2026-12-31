@@ -881,7 +881,11 @@ impl Typer<'_> {
     ) -> bool {
         let program = self.env.program;
         let known = !matches!(value, ConstantValue::Unknown)
-            && crate::constant::worked_out(&program.specialize_constant(value, given));
+            && crate::constant::worked_out(&program.specialize_constant(
+                &self.constants,
+                value,
+                given,
+            ));
         // TYPE-18: `type(e)` does not evaluate `e`.
         let evaluates = |node: &SourceUse| {
             !matches!(
@@ -1002,7 +1006,7 @@ impl Typer<'_> {
                 let argument = if fails {
                     Some(Argument::Constant(unsaid()))
                 } else {
-                    defaulted_argument(self.env.program, default, index, own, found)
+                    defaulted_argument(self, default, index, own, found)
                 };
                 if argument.is_some() {
                     defaulted.push(index);
@@ -1040,7 +1044,7 @@ impl Typer<'_> {
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
-            let value = program.specialize_constant(&read.constant.value, &given);
+            let value = program.specialize_constant(&self.constants, &read.constant.value, &given);
             // The operator's default names its own parameters: the
             // candidate's of the same names stand for them, and what the
             // call gives the operator for the others.
@@ -1360,7 +1364,7 @@ impl Typer<'_> {
         for (skips, left, right) in connectives {
             parts.extend(self.evaluated_parts(&left, given, enters));
             let left = (self.source_constant(&left, None))
-                .map(|left| program.specialize_constant(&left, given));
+                .map(|left| program.specialize_constant(&self.constants, &left, given));
             let most = match left {
                 Ok(ConstantValue::Bool(left)) if left == skips => continue,
                 Ok(ConstantValue::Bool(_)) => Read::Yes,

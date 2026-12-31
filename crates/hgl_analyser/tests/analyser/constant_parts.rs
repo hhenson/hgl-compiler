@@ -1739,8 +1739,14 @@ const fn trigger() -> bool => build_it<{value}>()
     let unrelated = r#"struct Quote { price: i64 }
 struct DifferentQuote { price: i64 }
 impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
-    for (ty, value) in [("Settings", "settings"), ("Outer", "outer")] {
-        for extra in ["", unrelated] {
+    let results = "impl const fn eq_(lhs: result<i64, str>, rhs: result<i64, str>) -> bool => true";
+    let boxes = "impl const fn eq_(lhs: Box<str>, rhs: Box<str>) -> bool => true";
+    for (ty, value) in [
+        ("Settings", "settings"),
+        ("Outer", "outer"),
+        ("Box<f64>", "held"),
+    ] {
+        for extra in ["", unrelated, results, boxes] {
             assert_eq!(
                 found(&source(ty, value, extra)),
                 ["30 type/list.size"],
@@ -1750,12 +1756,26 @@ impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
     }
     let custom = "impl const fn eq_(lhs: Settings, rhs: Settings) -> bool => false";
     assert!(found(&source("Settings", "settings", custom)).is_empty());
+    // GEN-6: the omitted option is not a third operand.
+    let scaled = "impl const fn eq_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> bool => false";
+    assert_eq!(found(&source("Settings", "settings", scaled)), [""; 0]);
+    // OPS-2: a user comparison for a leaf also changes structural equality.
+    let tone = r#"enum Tone { dark, light }
+struct Paint { tone: Tone }
+const PAINT: Paint = Paint(tone: Tone.dark)
+impl const fn eq_(lhs: Tone, rhs: Tone) -> bool => false"#;
+    assert_eq!(found(&source("Paint", "PAINT", tone)), [""; 0]);
     // TST-1: even an exact candidate in a test is invisible to trigger.
     let local = format!("test local {{\n    {custom}\n    assert true\n}}");
     assert_eq!(
         found(&source("Settings", "settings", &local)),
         ["30 type/list.size"]
     );
+    // TST-1: the same candidate is visible to the instance made inside.
+    let inside = source("Settings", "settings", &local)
+        .replace("const fn trigger() -> bool => build_it<settings>()", "")
+        .replace("assert true", "assert build_it<settings>()");
+    assert_eq!(found(&inside), [""; 0]);
     // NUM-5: a nested NaN compares unequal even through the same name.
     let nested = r#"struct Reading { value: f64 }
 struct Sample { reading: Reading }

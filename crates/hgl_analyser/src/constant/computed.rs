@@ -127,6 +127,10 @@ pub(crate) fn computed(
     // reading holds it as, so this reading keeps its own.
     let constants = Constants {
         defer_type_queries: scope.constants.defer_type_queries,
+        defer_comparisons: scope.constants.defer_comparisons,
+        left_out: RefCell::new(super::Followed::in_view(
+            scope.constants.left_out.borrow().view(),
+        )),
         followed: Some(Calls::default()),
         settled: scope.constants.settled.clone(),
         ..Constants::default()

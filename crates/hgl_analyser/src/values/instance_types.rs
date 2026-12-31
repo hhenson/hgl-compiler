@@ -397,7 +397,11 @@ impl<'g> SignalInputs<'g> {
                             // GEN-17: a key a value parameter gives is known
                             // here. One a loop binds is not: the body's
                             // reading judges each pass.
-                            let key = self.program.specialize_constant(&key.value, &self.map);
+                            let key = self.program.specialize_constant(
+                                &crate::constant::Constants::unscoped(),
+                                &key.value,
+                                &self.map,
+                            );
                             matches!(key, ConstantValue::Str(_) | ConstantValue::Int(_))
                                 && pack.member(&key).is_some_and(is_signal)
                         })

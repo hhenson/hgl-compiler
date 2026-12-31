@@ -51,7 +51,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         ),
     ] {
         let compared = binary(Equal, repeats, left);
-        let folded = fold_instance_operation(compared.clone(), &program);
+        let folded = fold_instance_operation(compared.clone(), &program, &Constants::default());
         assert!(
             matches!(folded, ConstantValue::Binary(Equal, ..)),
             "{folded:?}"
@@ -61,7 +61,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         assert!(matches!(unvalued, Some(Unvalued::Repeats(_))));
         let skipped = binary(Or, Bool(true), compared);
         assert_eq!(
-            fold_instance_operation(skipped, &program).same(&Bool(true)),
+            fold_instance_operation(skipped, &program, &Constants::default()).same(&Bool(true)),
             Some(true)
         );
     }
@@ -71,7 +71,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         set(vec![text("x"), text("y")]),
     );
     assert_eq!(
-        fold_instance_operation(apart, &program).same(&Bool(true)),
+        fold_instance_operation(apart, &program, &Constants::default()).same(&Bool(true)),
         Some(true)
     );
 }

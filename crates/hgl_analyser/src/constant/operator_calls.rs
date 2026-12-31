@@ -31,7 +31,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{Scalar, Type};
+use crate::types::{Detail, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -289,6 +289,37 @@ pub(super) fn of_symbol(program: &Program, name: CoreName) -> Vec<Id> {
         .collect()
 }
 
+/// OPS-2, TYPE-3: compare resolved types, including a named type's
+/// application. An open parameter can still be inferred at selection.
+fn comparison_input(program: &Program, operand: &Type, input: &Type) -> bool {
+    let (operand, input) = (super::non_null(operand), super::non_null(input));
+    if let (
+        Type::Named {
+            module,
+            declaration,
+            ..
+        },
+        Type::Named {
+            module: other,
+            declaration: parent,
+            ..
+        },
+    ) = (operand, input)
+    {
+        let actual = (*module, *declaration);
+        let expected = (*other, *parent);
+        if actual != expected {
+            return descends(program, actual, expected);
+        }
+        // GEN-2: Box<str> cannot take Box<f64>, but Box<T> may.
+        return input == operand
+            || crate::type_facts::mentions_any(input)
+            || input.identity().is_none()
+            || operand.identity().is_none();
+    }
+    super::fits(operand, input)
+}
+
 impl Candidates {
     /// None listed yet, for a reader that sees the candidates of `view`.
     pub(super) fn in_view(view: Option<TestCandidateScope>) -> Self {
@@ -303,33 +334,38 @@ impl Candidates {
         self.view
     }
 
-    /// GEN-5, OPS-12: leave a struct comparison to selection only if a
-    /// visible user candidate could take both operands. A generic input
-    /// with no known shape can still match after inference.
-    pub(super) fn may_compare_struct(
-        &self,
-        program: &Program,
-        name: BinaryOperator,
-        structure: Id,
-    ) -> bool {
+    /// GEN-5, GEN-6, OPS-12: defer a comparison when a visible user
+    /// candidate can take both operands with all its options omitted.
+    pub(super) fn may_compare(&self, program: &Program, name: BinaryOperator, ty: &Type) -> bool {
         comparison_operators(program, name, true).any(|operator| {
             self.of(program, operator).iter().any(|&(module, index)| {
                 if module == operator.0 {
                     return false;
                 }
-                let Some(owner) = program.modules[module].declarations[index].owner else {
+                let unit = &program.modules[module];
+                let Some(Detail::Callable(signature)) = unit.details.get(index) else {
+                    // The early constant pass can precede signature resolution.
+                    return true;
+                };
+                let mut slots = signature.positional_parameters();
+                for _ in 0..2 {
+                    let Some((_, input)) = slots.next() else {
+                        return true;
+                    };
+                    if !comparison_input(program, ty, &input.ty) {
+                        return false;
+                    }
+                }
+                // FN-18, UNIT-8: trailing ordinary parameters are options
+                // too. Braced options may inherit the operator's default.
+                if !slots.all(|(_, p)| p.has_default || matches!(p.ty, Type::Nullable(_))) {
+                    return false;
+                }
+                let Some(owner) = unit.declarations[index].owner else {
                     return true;
                 };
                 let body = program.body_tree.owner(owner);
                 options_supplied(program, operator, (owner, body), &[]) != Some(false)
-                    && body.declaration.parameters.iter().all(|parameter| {
-                        parameter
-                            .annotation
-                            .and_then(|ty| written_type(program, (owner, body), ty))
-                            .is_none_or(|place| {
-                                admits(program, place.shape, Shape::Declared(structure))
-                            })
-                    })
             })
         })
     }
