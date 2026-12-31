@@ -56,6 +56,19 @@ pub struct Value {
     pub make: Option<Box<Make>>,
     /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
     pub collection: Option<Box<Collection>>,
+    /// ERR-3, ERR-14. A result test or a read of this cycle's window change.
+    pub result_op: Option<ResultOp>,
+}
+
+/// ERR-3, END-9. A result test, or what a window published or lost.
+#[derive(Debug, Clone)]
+pub enum ResultOp {
+    /// Test success when true, failure otherwise.
+    Test(bool, Box<Value>),
+    /// END-3. The value arriving in the input window.
+    Arrival(LocalId),
+    /// END-9. The value leaving the input window.
+    Departure(LocalId),
 }
 
 impl Value {
@@ -376,6 +389,7 @@ impl Values<'_> {
             let mut value = Value {
                 format,
                 element,
+                result_op: self.result_op(expr),
                 ..self.typed(expr)
             };
             if self.reads.plans_parts() && value.element.is_none() {
@@ -387,6 +401,47 @@ impl Values<'_> {
             }
             value
         })
+    }
+
+    /// ERR-14. Keep the distinction between a checked delta and a bare
+    /// read in the type of the enclosing value.
+    fn result_op(&self, expr: &Expr) -> Option<ResultOp> {
+        let read = match &expr.kind {
+            ExprKind::TagTest { success, value } => {
+                return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
+            }
+            ExprKind::CheckedDelta(read) => read.as_ref(),
+            _ => expr,
+        };
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &read.kind
+        {
+            let (module, declaration) = callee.declaration()?;
+            let operation = self.calls.operations.get(module, declaration)?;
+            let [argument] = arguments.as_slice() else {
+                return None;
+            };
+            let ExprKind::EndpointOf(local) = argument.value.kind else {
+                return None;
+            };
+            return (operation.get().name == "removed_value"
+                && self.reads.input(local)
+                && matches!(self.locals[local].ty, Type::RollingWindow { .. }))
+            .then_some(ResultOp::Departure(local));
+        }
+        let ExprKind::Endpoint {
+            operation: EndpointOperation::DeltaValue,
+            inputs: Some(inputs),
+        } = &read.kind
+        else {
+            return None;
+        };
+        let [local] = inputs.as_slice() else {
+            return None;
+        };
+        (self.reads.input(*local) && matches!(self.locals[*local].ty, Type::RollingWindow { .. }))
+            .then_some(ResultOp::Arrival(*local))
     }
 
     /// `expr` as a typed leaf.
@@ -438,6 +493,7 @@ impl Values<'_> {
             compare: None,
             make: None,
             collection: None,
+            result_op: None,
         }
     }
 

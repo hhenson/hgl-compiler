@@ -156,10 +156,14 @@ pub struct Reduction {
     pub gives: Output,
 }
 
-fn problem(issue: KeyedMapProblem) -> Unwritten {
+/// The refusal of a map that is one of core's, and cannot be bound.
+pub(super) fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
-        KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
-        KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
+        KeyedMapProblem::ConstantKey(at) => Unwritten::ruled_out(at, "MAP-9"),
+        // FN-17a, item 4: a child written in place can declare no parameter that
+        // takes a function.
+        KeyedMapProblem::FunctionArgument(at) => Unwritten::ruled_out(at, "FN-17"),
+        KeyedMapProblem::DeferredFunction(at) => Unwritten::new(at, &reasons::MAP_DEFERRED),
     }
 }
 
@@ -453,13 +457,8 @@ impl Builder<'_, '_> {
             unreachable!("bound callback")
         };
         if let Callee::Anonymous(function) = callee {
-            let bound = anonymous_arguments(site.locals, function, arguments).ok_or_else(|| {
-                if reduction {
-                    Unwritten::new(call.at, &reasons::REDUCTION_CAPTURE)
-                } else {
-                    Unwritten::new(function.at, &reasons::MAP_CAPTURE)
-                }
-            })?;
+            let bound = anonymous_arguments(site.locals, function, arguments)
+                .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-14"))?;
             for (position, argument) in bound.iter().enumerate().skip(arguments.len()) {
                 let value = &argument.value;
                 let (ty, port) = if reduction && !lifted {
@@ -533,7 +532,7 @@ impl Builder<'_, '_> {
         } else {
             let error = target
                 .err()
-                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::WIRE_NATIVE));
+                .unwrap_or_else(|| Unwritten::ruled_out(call.at, "MAP-1"));
             child.steps = vec![Step::Wire(super::Wire {
                 at: call.at,
                 what: Wired::Alias { of: Err(error) },

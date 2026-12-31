@@ -65,8 +65,8 @@ struct Changes {
 }
 test fields {
     let changes = Changes(
-        numbers: delta<list<i64>>(updated: [0: 1]),
-        words: delta<list<str>>(updated: [0: \"one\"]),
+        numbers: delta<list<i64>>(updated: {0: 1}),
+        words: delta<list<str>>(updated: {0: \"one\"}),
     )
     for name, val in changes {
         let same = { eval echo([val]) } == [val]

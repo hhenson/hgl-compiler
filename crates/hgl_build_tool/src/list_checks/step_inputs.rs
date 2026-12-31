@@ -461,9 +461,17 @@ fn each_way_to_name_an_input_is_found() {
 
 #[test]
 fn a_build_input_that_is_not_there_yet_is_found() {
-    let script = r#"fn main() { fs::read(Path::new("../extra").join("new")); }"#;
-    let (_root, tree) = crate_with("", script);
-    assert!(crate_inputs(&tree, "a", false).contains("extra/new"));
+    for read in [
+        r#"fs::read(Path::new("../extra").join("new"))"#,
+        r#"OpenOptions::new().read(true).open("../extra/new")"#,
+        r#"File::options().read(true).open(concat!("../ext", "ra/new"))"#,
+        r#"Path::new("../extra/new").exists()"#,
+    ] {
+        let script = format!("fn main() {{ {read}; }}");
+        let (_root, tree) = crate_with("", &script);
+        let found = crate_inputs(&tree, "a", false);
+        assert!(found.contains("extra/new"), "{read}: {found:?}");
+    }
 }
 
 /// A path that is known only when the script runs, in each way to make one.
@@ -473,6 +481,10 @@ fn a_build_input_that_cannot_be_told_is_refused() {
         r#"root.join("extra").join(name)"#,
         r#"root.join(format!("{name}.txt"))"#,
         r#"fs::read(format!("../extra/{name}"))"#,
+        r#"OpenOptions::new().read(true).open(name)"#,
+        r#"names.map(fs::read_to_string)"#,
+        r#"name.read_dir()"#,
+        r#"Command::new("cat").arg("../extra/in.txt")"#,
         r#"path.push(name)"#,
         r#"println!("{}", root.join(name).display())"#,
         r#"Path::new("../extra/in.txt").with_file_name(name)"#,

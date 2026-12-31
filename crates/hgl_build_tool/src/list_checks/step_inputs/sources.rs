@@ -19,14 +19,21 @@ use super::{Tree, parent, resolve};
 /// The macros that read a file when the crate is compiled.
 const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
 
-/// The functions that read what their first argument names.
-const READS: [&str; 6] = [
+/// The functions that read what their first argument names, or ask about it.
+const READS: [&str; 13] = [
     "canonicalize",
     "copy",
+    "exists",
+    "is_dir",
+    "is_file",
+    "metadata",
     "open",
     "read",
     "read_dir",
+    "read_link",
     "read_to_string",
+    "symlink_metadata",
+    "try_exists",
 ];
 
 /// The methods that change a path in a way that this check does not follow.
@@ -604,6 +611,9 @@ impl Script<'_> {
             Expr::Macro(read) if last_name(&read.mac.path) == "env" => {
                 self.variable(&first_text(read.mac.tokens.clone())?)
             }
+            Expr::Macro(read) if last_name(&read.mac.path) == "concat" => {
+                concatenated(&read.mac).map(Value::Text)
+            }
             Expr::Call(call) if call.args.len() == 1 => {
                 let Expr::Path(function) = &*call.func else {
                     return None;
@@ -660,6 +670,12 @@ impl Script<'_> {
         self.places.insert(place);
         true
     }
+}
+
+/// The text of a `concat!` of string literals.
+fn concatenated(called: &syn::Macro) -> Option<String> {
+    let pieces = List::<Expr>::parse_terminated.parse2(called.tokens.clone());
+    pieces.ok()?.iter().map(text_of).collect()
 }
 
 /// `resolve`, with "" for the root itself.
@@ -727,6 +743,13 @@ impl<'ast> Visit<'ast> for Script<'_> {
         let method = plain(&call.method);
         if CHANGES.contains(&method.as_str()) {
             self.unknown.insert(shown(given));
+        } else if method == "open" && given.is_some() {
+            // `OpenOptions`, which takes the path last.
+            self.take(&call.args[0], given);
+        } else if given.is_none() && READS.contains(&method.as_str()) {
+            // A path's own, such as `path.read_dir()`. With an argument, `read`
+            // and `read_to_string` fill it from a file that is open already.
+            self.take(&call.receiver, Some(&call.receiver));
         } else if method == "push" {
             // Also a list's and a text's: a tuple or a character is no path.
             let other = match given {
@@ -745,19 +768,48 @@ impl<'ast> Visit<'ast> for Script<'_> {
         if let Expr::Path(function) = &*call.func
             && READS.contains(&last_name(&function.path).as_str())
             && let Some(given) = call.args.first()
-            && self.take(given, Some(given))
         {
-            call.args
-                .iter()
-                .skip(1)
-                .for_each(|more| self.visit_expr(more));
+            let taken = usize::from(self.take(given, Some(given)));
+            let rest = call.args.iter().skip(taken);
+            rest.for_each(|given| self.visit_expr(given));
             return;
         }
         visit::visit_expr_call(self, call);
     }
 
+    /// A function that reads and is handed on, as in `names.map(fs::read)`, or
+    /// another program, which can read anything.
+    fn visit_expr_path(&mut self, name: &'ast syn::ExprPath) {
+        let last = last_name(&name.path);
+        let mut segments = name.path.segments.iter();
+        if segments.any(|part| plain(&part.ident) == "Command") {
+            self.unknown.insert("Command".into());
+        } else if READS.contains(&last.as_str()) && !self.bound.contains(&last) {
+            self.unknown.insert(last);
+        }
+    }
+
+    /// Under another name a function that reads would go unseen.
+    fn visit_use_rename(&mut self, renamed: &'ast syn::UseRename) {
+        let name = plain(&renamed.ident);
+        if name == "Command" || READS.contains(&name.as_str()) {
+            self.unknown.insert(name);
+        }
+    }
+
     fn visit_lit_str(&mut self, text: &'ast syn::LitStr) {
         self.texts.push(text.value());
+    }
+
+    fn visit_expr_macro(&mut self, called: &'ast syn::ExprMacro) {
+        // A `concat!` is one text, and its pieces name nothing.
+        if last_name(&called.mac.path) == "concat"
+            && let Some(text) = concatenated(&called.mac)
+        {
+            self.texts.push(text);
+            return;
+        }
+        visit::visit_expr_macro(self, called);
     }
 
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
