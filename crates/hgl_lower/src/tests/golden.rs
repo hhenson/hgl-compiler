@@ -13,12 +13,16 @@
 //! Renew them with
 //!
 //! ```text
-//! HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden
+//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements the_plan_of_
 //! ```
 //!
 //! and read the diff: each changed line is a change to what lowering
-//! gives a target.
+//! gives a target. Core declaration references in debug payloads use names
+//! and callable heads so a new core declaration does not renumber them.
 
+use std::fmt::Write;
+
+use hgl_analyser::{Detail, Module, Program, Role};
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
@@ -159,6 +163,23 @@ fn the_printed_form_is_stable() {
     assert_eq!(printed(path, text), printed(path, text));
 }
 
+/// All payload layouts name a core type while fixture IDs and strings stay intact.
+#[test]
+fn golden_names_only_core_declaration_references() {
+    let program = program(&[("m.hgl", "module m\nstruct Fixture {}\n")]);
+    let core = program.module_index("core").unwrap();
+    let fixture = program.module_index("m").unwrap();
+    let weekdays = super::declaration(&program.modules[core], "Weekdays");
+    let literal = format!(r#""escaped \" declaration: ({core}, {weekdays})""#);
+    let printed = format!(
+        "  module: {core},\n  declaration: {weekdays},\n  declared: ({core}, {weekdays}),\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+    );
+    let expected = format!(
+        "  declaration: `core::Weekdays`,\n  declared: `core::Weekdays`,\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+    );
+    assert_eq!(name_core_declarations(&program, &printed), expected);
+}
+
 /// The golden text of one fixture.
 fn printed(path: &str, text: &str) -> String {
     let program = program(&[(path, text)]);
@@ -181,7 +202,122 @@ fn printed(path: &str, text: &str) -> String {
     if path.starts_with("functions/") {
         out.push_str(&print::functions(&lowered, module));
     }
+    name_core_declarations(&program, &out)
+}
+
+/// Names core references in the printer's debug payloads for snapshot comparison.
+pub(super) fn name_core_declarations(program: &Program, printed: &str) -> String {
+    let Some(module) = program.module_index("core") else {
+        return printed.to_string();
+    };
+    let core = &program.modules[module];
+    let mut out = String::with_capacity(printed.len());
+    let mut rest = printed;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut field_start = true;
+    while let Some(ch) = rest.chars().next() {
+        if !quoted
+            && field_start
+            && let Some((field, index, after)) = core_reference(rest, module)
+        {
+            let name = core_declaration_name(core, index);
+            write!(out, "{field}: `{name}`").expect("writing to a String");
+            rest = after;
+            field_start = false;
+            continue;
+        }
+        // Debug strings escape embedded quotes and line breaks.
+        match ch {
+            '\n' => {
+                quoted = false;
+                escaped = false;
+            }
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        field_start = ch.is_whitespace();
+    }
     out
+}
+
+/// Reads both debug layouts: a declaration ID tuple, or adjacent module and
+/// declaration fields. Payload layout can put the fields on separate lines.
+fn core_reference(text: &str, core: usize) -> Option<(&'static str, usize, &str)> {
+    if let Some(text) = text.strip_prefix("module: ") {
+        let (module, text) = text.split_once(',')?;
+        if module.parse::<usize>().ok()? != core {
+            return None;
+        }
+        let text = text.trim_start().strip_prefix("declaration: ")?;
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (index, after) = text.split_at(digits);
+        if after.starts_with([',', ' ']) {
+            return Some(("declaration", index.parse().ok()?, after));
+        }
+        return None;
+    }
+    for (prefix, field) in [
+        ("declaration: (", "declaration"),
+        ("declared: (", "declared"),
+        ("operator: (", "operator"),
+    ] {
+        if let Some(text) = text.strip_prefix(prefix) {
+            let (module, text) = text.split_once(',')?;
+            if module.parse::<usize>().ok()? != core {
+                return None;
+            }
+            let (index, after) = text.trim_start().split_once(')')?;
+            return Some((field, index.parse().ok()?, after));
+        }
+    }
+    None
+}
+
+/// A core name with the declared head of each callable, including open types.
+fn core_declaration_name(core: &Module, index: usize) -> String {
+    let declaration = &core.declarations[index];
+    let mut name = String::new();
+    if !declaration.kind.binds_name() {
+        name.push_str("impl ");
+    }
+    if declaration.kind.role() == Some(Role::Value) {
+        name.push_str("const ");
+    }
+    write!(name, "{}::{}", core.path, declaration.name).expect("writing to a String");
+    if let Detail::Callable(signature) = &core.details[index] {
+        if !signature.generics.is_empty() {
+            name.push('<');
+            for (number, generic) in signature.generics.iter().enumerate() {
+                if number != 0 {
+                    name.push_str(", ");
+                }
+                write!(name, "{generic}").expect("writing to a String");
+            }
+            name.push('>');
+        }
+        name.push('(');
+        for (number, parameter) in signature.parameters.iter().enumerate() {
+            if number != 0 {
+                name.push_str(", ");
+            }
+            if parameter.configuration {
+                write!(name, "{{{parameter}}}").expect("writing to a String");
+            } else {
+                write!(name, "{parameter}").expect("writing to a String");
+            }
+        }
+        name.push(')');
+        if let Some(result) = &signature.result {
+            let reference = if signature.reference { "ref " } else { "" };
+            write!(name, " -> {reference}{result}").expect("writing to a String");
+        }
+    }
+    name
 }
 
 /// GEN-2, CTRL-6, CTRL-12, FN-7. The concrete body keeps the original
