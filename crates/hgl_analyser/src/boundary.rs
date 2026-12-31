@@ -208,6 +208,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 6: instance reads.
     "values/tables.rs",
     "values/instance_checks.rs",
+    "values/instance_walk.rs",
     "values/forwarding_walk.rs",
     "values/omitted_defaults.rs",
     "values/instance_requests.rs",
@@ -451,6 +452,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
     ("values/instance_checks.rs", 0),
+    ("values/instance_walk.rs", 0),
     ("values/forwarding_walk.rs", 0),
     ("values/omitted_defaults.rs", 0),
     ("values/instance_requests.rs", 0),

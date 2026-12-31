@@ -54,12 +54,12 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 
 ## Functions and modules
 
-[Functions and modules](cheat-sheet/functions.md): files, imports, operators, dispatch, generics and packs.
+[Functions and modules](cheat-sheet/functions.md): files, imports, operators, dispatch, generics, packs and native functions.
 
 ## Other forms
 
-[Other forms](cheat-sheet/other-forms.md): meshes, native functions, operators by name, buffer pools and warnings.
+[Other forms](cheat-sheet/other-forms.md): meshes, operators by name, buffer pools and warnings.
 
 ## Also not yet
 
-Each refused form is on the page of its topic. The [sources](cheat-sheet/) named `not_yet_*.hgl` hold the code.
+By topic: [values](cheat-sheet/values.md#also-not-yet), [time](cheat-sheet/time.md#also-not-yet) and [loops](cheat-sheet/loops.md#also-not-yet).

@@ -44,6 +44,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack gives `combined` to `regrouped`, whose required law is checked at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
+| `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` borrows the input or `out` itself. Both borrows are forbidden in `start`, and an endpoint parameter cannot be marked `const` | a C++ node | [NATIVE-1][native], [TYPE-12][types], [TIME-5][time], [TIME-7][time], [TIME-9][time] |
+| `native const fn trim(value: str) -> str` | [`hgl prepare`](../architecture/cli.md#preparing-providers) writes the module's header and creates its source once. It refuses to write inside `HGL_LIBRARY_CACHE` even before the directory exists and reports errors looking for old headers | a C++ function | [NATIVE-4][native], [NATIVE-7][native] |
+| `native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V`, `native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}` | The part repeats the constraint. Generic positions match even when the names and the order of conjuncts and equality operands change. Omitting the constraint gives `native.signature` | checked only | [NATIVE-2][native], [GEN-3][gen], [GEN-8][gen] |
+| `(fn() -> duration => age(price))()` | A hook lambda passes the endpoint to `age` even before the first price arrives. This example is checked only: a provider for the hgraph target cannot declare a native function that borrows an endpoint. The generic `age<T>` above is refused as generic. The same hook over `native const fn age(input: endpoint<f64>) -> duration` also checks only, since a provider's header has no C++ type for an endpoint parameter | a callback | [FN-14][fn], [TIME-9][time], [TIME-1][time] |
 | `const fn type(x: i64) -> i64 => x`, `operator type(x: i64) -> i64` | A function or operator named `type` reports `name.reserved`. A callback parameter named `type` reports `name.duplicate`. An ordinary parameter such as `type: i64` is allowed. | none | [UNIT-10][unit], [UNIT-12][unit], [TYPE-18][types] |
 
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
@@ -52,3 +56,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i4586]: https://github.com/hhenson/hgl-compiler/issues/4586
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[native]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
