@@ -38,6 +38,9 @@ impl TestEqualities {
     }
 }
 
+/// Why a call whose selection no reading has completed is not judged.
+const UNJUDGED: &str = "The inputs or output did not settle candidate selection.";
+
 /// GEN-7: whether a known binding depends on a parameter declared at `own`.
 fn names_generic(bindings: &[Option<Binding>], own: &[Location]) -> bool {
     bindings.iter().flatten().any(|binding| match binding {
@@ -666,6 +669,25 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-8, FN-17: the operator reference at `at` writes the output
+    /// `written`, and is rejected before a candidate of it is judged.
+    pub(super) fn report_written_request(&self, at: Location, written: &Type) {
+        if let Some(reports) = self.results.reports()
+            && super::fit::whole(written)
+        {
+            let requested = Requested {
+                ty: written.clone(),
+                written: true,
+            };
+            let outcome = Outcome::NotJudged { reason: UNJUDGED };
+            reports.push(Event::Decision(
+                at,
+                self.env.test_candidates,
+                Rc::new((Some(requested), outcome)),
+            ));
+        }
+    }
+
     /// GEN-2, GEN-7: an open component cannot decide its own call.
     /// Keep compound contexts for operand inference so their closed
     /// components still reach the corresponding inputs.
@@ -770,9 +792,7 @@ impl<'a> Typer<'a> {
                     ty: ty.clone(),
                     written: false,
                 }),
-            outcome: Outcome::NotJudged {
-                reason: "The inputs or output did not settle candidate selection.",
-            },
+            outcome: Outcome::NotJudged { reason: UNJUDGED },
             basis: None,
             members: Vec::new(),
         }
