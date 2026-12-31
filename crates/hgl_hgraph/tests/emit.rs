@@ -73,6 +73,8 @@ mod file_order;
 mod fixed_lists;
 #[path = "emit/formatting.rs"]
 mod formatting;
+#[path = "emit/given_functions.rs"]
+mod given_functions;
 #[path = "emit/indexed_writes.rs"]
 mod indexed_writes;
 #[path = "emit/input.rs"]
