@@ -53,7 +53,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     };
     std::vector<Raised> raised;
     // The last failure raised as hgraph's own exception (`count_failure`). Its
-    // error bears no number, so only an unnumbered one can be it.
+    // error bears no number of its own.
     std::optional<Raised> counted;
 
     void record(const Raised& event) {
@@ -71,7 +71,9 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     /// an exception that is no failure of HGL's or hgraph's (ERR-1).
     [[nodiscard]] std::optional<Raised> raise_of(const hgraph::CanonicalError& returned) const {
         const auto sequence = raise_number(returned);
-        if (!sequence) {
+        // Native code may give such a failure the raw code of one that it
+        // caught. The number is then older, and the raise is the later one.
+        if (!sequence || (counted && counted->sequence > *sequence)) {
             return counted;
         }
         const auto found = std::ranges::find(raised, *sequence, &Raised::sequence);

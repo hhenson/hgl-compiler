@@ -6,9 +6,10 @@
 #include <hglrt/control.h>
 #include <hglrt/failure.h>
 
+#include <atomic>
 #include <charconv>
+#include <chrono>
 #include <format>
-#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -53,22 +54,30 @@ static void count(bool propagated) noexcept {
 
 void count_failure(bool propagated) noexcept {
     count(propagated);
-    if (auto* run = detail::CaptureRun::active; run && !run->escaping) {
+    // One counted while an exception unwinds is of its cleanup.
+    if (auto* run = detail::CaptureRun::active;
+        run && !run->escaping && std::uncaught_exceptions() == run->in_flight) {
         run->counted = detail::CaptureRun::Raised{raised, run->current, propagated, {}};
     }
 }
 
 namespace {
-/// What the code of a numbered error begins with. ERR-16 lets a program choose
-/// any text for a code, so a fixed mark could be one. This one is drawn anew by
-/// each process and is in no error that a program reads.
+/// Whether this process has numbered an error. Until then there is no mark to
+/// look for, and an error of the SDK's is read as it is.
+std::atomic<bool> numbering = false;
+
+/// What the code of a numbered error begins with. A program may choose any
+/// text for a code (ERR-16), so the mark differs from process to process. It
+/// guards against chance and not against an attacker, so the clock and an
+/// address do, which unlike a random device cannot fail.
 const std::string& raise_mark() {
-    static const std::string mark = [] {
-        std::random_device draw;
-        return std::format("\x1fhgl.raise {:08x}{:08x}{:08x}{:08x} ", draw(), draw(), draw(), draw());
-    }();
+    static const std::string mark =
+        std::format("\x1fhgl.raise {:x} {:x} ", std::chrono::steady_clock::now().time_since_epoch().count(),
+                    reinterpret_cast<std::uintptr_t>(&numbering));
     return mark;
 }
+
+constexpr std::size_t number_digits = 16;
 
 /// The number of a raise, and the code that HGL gave its error.
 struct Numbered {
@@ -79,23 +88,31 @@ struct Numbered {
 /// The mark, the number, and then `-` for no code or `+` and the code itself,
 /// which so can hold any text.
 hgraph::CanonicalError numbered(hgraph::CanonicalError stated, std::uint64_t number) {
-    stated.code = std::format("{}{}{}{}", raise_mark(), number, stated.code ? '+' : '-', stated.code.value_or(""));
+    stated.code = std::format("{}{:016x}{}{}", raise_mark(), number, stated.code ? '+' : '-', stated.code.value_or(""));
+    numbering = true;
     return stated;
 }
 
 /// Reads what `numbered` wrote. None for any other code.
 std::optional<Numbered> read_number(const std::optional<std::string>& code) {
-    if (!code || !code->starts_with(raise_mark())) {
+    if (!code || !numbering || !code->starts_with(raise_mark())) {
+        return std::nullopt;
+    }
+    const auto written = std::string_view{*code}.substr(raise_mark().size());
+    if (written.size() <= number_digits) {
         return std::nullopt;
     }
     Numbered found;
-    const char* const end = code->data() + code->size();
-    const auto [rest, failed] = std::from_chars(code->data() + raise_mark().size(), end, found.number);
-    if (failed != std::errc{} || rest == end) {
+    const char* const end = written.data() + number_digits;
+    const auto [rest, failed] = std::from_chars(written.data(), end, found.number, 16);
+    if (failed != std::errc{} || rest != end) {
         return std::nullopt;
     }
-    if (*rest == '+') {
-        found.code.emplace(rest + 1, end);
+    const auto stated = written.substr(number_digits + 1);
+    if (*end == '+') {
+        found.code.emplace(stated);
+    } else if (*end != '-' || !stated.empty()) {
+        return std::nullopt;
     }
     return found;
 }

@@ -165,8 +165,10 @@ error make_error(std::string message, std::optional<std::string> code = std::nul
 /// An HGL execution failure (ERR-1): hgraph's `ExecutionFailure`, carrying
 /// the error it fails with, and the place in the source it was raised at.
 /// In a run, the code in the `ExecutionFailure` beneath also holds the number
-/// of the raise, for a capture to know it by. Native code that catches one as
-/// hgraph's reads its error with `error::from_sdk`.
+/// of the raise, for a capture to know it by. That raw text is no code of a
+/// program's: native code that catches one as hgraph's reads its error with
+/// `error::from_sdk`. Where it gives the raw text to another error, that error
+/// has the code that the text stands for.
 class Failure : public hgraph::ExecutionFailure {
   public:
     /// The failure with `failure`, raised at `where`. (In the class, `error`

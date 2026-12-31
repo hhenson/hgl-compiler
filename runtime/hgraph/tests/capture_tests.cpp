@@ -827,6 +827,63 @@ TEST_CASE("an error keeps any code that a program gives it (ERR-4, ERR-16)") {
     SUBCASE("raised as hgraph's own exception") { check_odd_codes<true>(); }
 }
 
+/// Catches a failure as hgraph's own exception and gives its raw code to a new
+/// one: as it is for 0 and 1, and spoilt for 2 and 3. 1 and 3 have a code.
+struct ReuseRawCode {
+    static constexpr auto name = "test::reuse_raw_code";
+    inline static std::string spoilt;
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
+        const i64 given = value.value();
+        hgraph::CanonicalError next{.code = std::nullopt, .message = "another", .context = std::nullopt};
+        try {
+            if (given % 2 == 0) {
+                fail_first();
+            }
+            hglrt::fail("test.code", "caught");
+        } catch (const hgraph::ExecutionFailure& caught) {
+            next.code = caught.error().code;
+        }
+        if (given == 2) {
+            // Nothing follows the sign for no code.
+            next.code->append("x");
+        } else if (given == 3) {
+            // The sign before the code is none that the runtime writes.
+            next.code->at(next.code->rfind("+test.code")) = '*';
+        }
+        if (given >= 2) {
+            spoilt = *next.code;
+        }
+        hglrt::count_failure();
+        throw hgraph::ExecutionFailure{next};
+    }
+};
+
+struct CapturedReuse {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<ReuseRawCode>(wiring, value);
+    }
+};
+
+TEST_CASE("a raw code given to another error brings its code and not its place (ERR-4, ERR-17)") {
+    const auto captured = [](i64 given) {
+        errors.clear();
+        (void)hglrt::testing::run([given](hgraph::Wiring& wiring, datetime) {
+            const auto boundary = hglrt::capture<CapturedReuse>(wiring, replayed(wiring, Dense<i64>{given}));
+            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+        });
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().message == "another");
+        // The raise that was caught had a place. This one gives none.
+        CHECK(errors.front().place.where.line() == 0);
+        return errors.front().code;
+    };
+    CHECK(captured(0) == std::nullopt);
+    CHECK(captured(1) == "test.code");
+    // What the runtime did not write is a code like any other.
+    CHECK(captured(2) == ReuseRawCode::spoilt);
+    CHECK(captured(3) == ReuseRawCode::spoilt);
+}
+
 /// Throws the host's exception from the `start` of a second part, or from the
 /// `stop` of the first.
 template <bool stopping>
