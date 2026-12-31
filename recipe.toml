@@ -292,6 +292,9 @@ needs = ["step:test-programs", "step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph
 # Full runs ignore paths, including nightly and release (#3791).
 # Caps marked #2975 are about 1.3 times the highest peak in v2's records of 117 Linux
 # builds (2026-12-03 to 12-22).
+# The four use `-g1`, line tables only, not the `-g` of Debug, to compile faster. Whole
+# builds on Linux took 1,703 for 1,984 processor seconds (runtime-plain) and 2,787 for
+# 3,114 (runtime-sanitize); macOS was not measured (#4713).
 [[step]]
 name = "runtime-plain"
 compile = "build"
@@ -307,7 +310,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-plain"
-cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-plain
@@ -339,7 +342,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-sanitize"
-cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DHGLRT_SANITIZE=ON \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-sanitize
@@ -372,7 +375,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-plain"
-cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-plain
@@ -404,7 +407,7 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-sanitize"
-cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DHGLRT_SANITIZE=ON \
+cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DHGLRT_SANITIZE=ON \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
 cmake --build "$build"
 "$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-sanitize
