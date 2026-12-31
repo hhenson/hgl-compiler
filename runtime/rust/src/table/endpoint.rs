@@ -277,27 +277,53 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// ERR-8. Copy the first result of a part as one replacement. Later
     /// turns visit only the slots edited in this walk. Vacant members
     /// still have keys, including when the last valid member lost its value.
-    pub(crate) fn retain_dict(&mut self, input: In<'_, Dict<K, V>>, replace: bool) -> News
+    ///
+    /// `ticked` tells a publication from a change of keys alone.
+    pub(crate) fn retain_dict(
+        &mut self,
+        input: In<'_, Dict<K, V>>,
+        ticked: bool,
+        replace: bool,
+    ) -> News
     where
         V: Clone,
     {
         let Some(source) = input.delta_source() else {
-            self.invalidate();
-            return if self.changed() {
-                News::Value
-            } else {
-                News::None
-            };
+            return self.lose_dict();
         };
         let now = self.now();
         source.copy_entries(self.edit(), now, replace, V::clone);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
-        // when both dictionaries are empty and the delta is empty.
-        if replace && input.valid() {
+        // when both dictionaries are empty and the delta is empty. So does
+        // a source that ticks without a change, as a selection in it can.
+        if (replace || ticked) && input.valid() {
             self.publish();
             News::Value
-        } else {
+        } else if input.valid() {
             self.settle()
+        } else {
+            // MAP-10. A `map` with no valid member has keys and no value. With no key
+            // either it is not the empty dictionary: it never published one, or lost it.
+            self.lose_value();
+            self.lost_or_keyed()
+        }
+    }
+
+    /// Takes the value and the keys away (END-4). A `map` over it hears of keys that had
+    /// no value too (MAP-10).
+    pub(crate) fn lose_dict(&mut self) -> News {
+        self.invalidate();
+        self.lost_or_keyed()
+    }
+
+    /// What the readers find of a dictionary with no value.
+    fn lost_or_keyed(&self) -> News {
+        if self.changed() {
+            News::Value
+        } else if each!(self.stored(), table => table.so_far()).1 {
+            News::Keys
+        } else {
+            News::None
         }
     }
 

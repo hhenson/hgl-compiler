@@ -813,8 +813,8 @@ impl<'a> Typer<'a> {
             return Some(Type::Unknown);
         }
         let ty = self.project_pack_pass_type(&ty, part.at());
-        // TYPE-9: outside a graph a local holds an ordinary value.
-        Some(if self.modes.graph() {
+        // TYPE-9, TST-5: locals in trace cells also hold ordinary values.
+        Some(if self.in_composition() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
@@ -1677,7 +1677,7 @@ impl<'a> Typer<'a> {
         // of its own "has properties, none is assigned". Each is
         // read-only wherever the value is reached from:
         // `items[0].size`.
-        if let Some((what, rule)) = Self::read_only_inside(&target) {
+        if let Some((what, rule)) = self.read_only_inside(&target) {
             self.retract_unproven_reads(reported, &target);
             self.results.diagnostics.emit(error(
                 Category::Name,
@@ -1721,26 +1721,34 @@ impl<'a> Typer<'a> {
             };
         }
         let value = match operator {
-            // TIME-7: such a window takes what a window result takes.
-            None if is_out && matches!(target.ty, Type::RollingWindow { .. }) => {
-                self.published(value, &target.ty, "the place").0
-            }
             // TIME-7: a place in `out` passes on an input of its type.
             None if is_out => {
-                let value = self.read_source_with_fit(
-                    value,
-                    Some(&target.ty),
-                    super::expressions::ExpressionFit::Publication,
-                );
-                // TYPE-9: the place can already have the payload type
-                // of an atomic child. Consult its declared endpoint.
+                // TYPE-9, TYPE-16e: a collection endpoint accepts its delta.
+                // A collection read from an atomic child still takes only
+                // the whole payload. A window takes an arrival.
                 let declared = self.child_type(&target);
-                if self.reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty)) {
-                    value
+                if matches!(target.ty, Type::RollingWindow { .. })
+                    || matches!(
+                        target.ty,
+                        Type::List { .. } | Type::Set(_) | Type::Dict { .. }
+                    ) && declared.as_ref() == Some(&target.ty)
+                {
+                    self.published(value, &target.ty, "the place").0
                 } else {
-                    let whole = ordinary_place(self.env.program, &target.ty);
-                    let value = self.relayed(value, &whole);
-                    self.fit(value, &target.ty, "the type of the place")
+                    let value = self.read_source_with_fit(
+                        value,
+                        Some(&target.ty),
+                        super::expressions::ExpressionFit::Publication,
+                    );
+                    if self
+                        .reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty))
+                    {
+                        value
+                    } else {
+                        let whole = ordinary_place(self.env.program, &target.ty);
+                        let value = self.relayed(value, &whole);
+                        self.fit(value, &target.ty, "the type of the place")
+                    }
                 }
             }
             None => {

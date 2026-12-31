@@ -560,19 +560,6 @@ impl Emitter<'_> {
             }
         }
     }
-
-    /// The type of the endpoint `local` of a hook: an input's own, or the
-    /// node's result for `out`.
-    fn endpoint_type(&self, scope: &Scope, local: usize) -> Option<Type> {
-        match self.role(local) {
-            Role::Input => Some(scope.body.locals[local].ty.omission_removed().clone()),
-            Role::Out => self
-                .temporal
-                .as_ref()
-                .and_then(|context| context.result.clone()),
-            _ => None,
-        }
-    }
 }
 
 impl Family for Lists {
@@ -692,7 +679,7 @@ impl Family for Lists {
                 operation: EndpointOperation::AllValid,
                 inputs: Some(inputs),
             } if inputs.len() == 1 => {
-                let ty = emitter.endpoint_type(scope, inputs[0])?;
+                let ty = super::structs::endpoint_type(emitter, &scope.body.locals, inputs[0])?;
                 shape(&ty)?;
                 let view = emitter.view(&scope.body.locals, inputs[0])?;
                 Some(format!("::{namespace}::fn_all_valid({view})"))

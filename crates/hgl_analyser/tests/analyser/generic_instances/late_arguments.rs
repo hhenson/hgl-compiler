@@ -2020,6 +2020,12 @@ fn a_late_list_can_supply_a_parent() {
                 "repeated(Child(count: 1), (Child(count: 2), chosen))",
                 &[],
             ),
+            // GEN-2b.7: a sibling cannot widen Child to a common parent.
+            (
+                "[Other(count: 3)]",
+                "repeated(Child(count: 1), (Child(count: 2), chosen))",
+                MISMATCH,
+            ),
         ],
     );
 }

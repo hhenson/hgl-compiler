@@ -1,0 +1,86 @@
+## COLL-1
+
+analyser: partial
+
+- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). Projected keys and `bytes` remain unsupported.
+
+hgraph: done
+
+- `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
+
+hgl-rust: partial
+
+- The shared cases check `len` of text in Unicode code points and bytes in
+  octets. Emission for these types waits.
+- Value code reads the length of a list and of a window (#4507). A lifted `len`, and
+  that of a set or dictionary, still wait.
+
+## COLL-2
+
+hgraph: done
+
+- `has` of a dictionary (#1337). For abstract children, check the parent and
+  probe the requested entry for validity (TIME-9a.3, #4824).
+
+## COLL-3
+
+hgraph: done
+
+- `has` of a set (#1337).
+
+## COLL-4
+
+hgraph: done
+
+- `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
+
+## COLL-5
+
+hgraph: done
+
+- Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
+
+## COLL-6
+
+analyser: done
+
+- Binds `entry in values` to `in_(entry, values)` for lists, sets, dictionary keys and dictionary entries (#1339).
+
+hgraph: done
+
+- Uses the selected core function in value code and lifted calls (EXPR-21, FN-6). The values cheat sheet tests collection membership and ticks from either operand.
+
+## COLL-7
+
+analyser: done
+
+- Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
+
+hgraph: done
+
+- Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
+
+## COLL-8
+
+hgraph: planned
+
+- `+` of two lists or dictionaries, and of a list and an entry, is core's HGL, which runs as any. So are two sets, and a set and a member. The cheat sheet's `collections_in_value_code` runs them.
+
+## COLL-9
+
+hgraph: planned
+
+- `-` of two dictionaries, of two sets, and of a set and a member is core's HGL, which runs as any. The cheat sheet's `collections_in_value_code` runs it.
+
+## COLL-10
+
+hgraph: planned
+
+- Lifts the candidates of COLL-8 and COLL-9 (hgl_core#751).
+
+## COLL-11
+
+hgraph: partial
+
+- A set and a dictionary keep the first value of a key and compare a key by its declared parts, in literals, `has`, `remove`, an index and an assignment (#3966). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
+- Left: `+` and `-` of two collections, and `make_set_` and `make_dict_` called by name, are not tested with such keys.
