@@ -2613,7 +2613,13 @@ impl<'a> Typer<'a> {
             self.learn_from(places, contexts, reading, value, learned, takes);
             return None;
         }
-        let read_as = first_place((pattern, node), unfound, places.generics, &learned.found);
+        let read_as = first_place(
+            (pattern, node),
+            unfound,
+            places.generics,
+            &learned.found,
+            widenable.map(|_| learned.by_argument.as_slice()),
+        );
         // TYPE-9, TST-5: known parts of a provisional constructor field
         // shape an ordinary trace value while the other parts are inferred.
         let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
@@ -3156,13 +3162,14 @@ impl<'a> Typer<'a> {
     /// settles, and the graph instance decides it again (GEN-7), as `replayed`
     /// says. The other fields are read as the struct found meanwhile.
     fn widen_or_reopen(&self, found: &mut Option<Argument>, actual: &Type, replayed: bool) -> bool {
-        let Some(Argument::Type(decided)) = &*found else {
+        let Some(Argument::Type(decided)) = found else {
             return false;
         };
         if self.widens(decided, actual) {
-            *found = Some(Argument::Type(actual.clone()));
-            return false;
+            *decided = actual.clone();
         }
+        // GEN-7: a later occurrence in this same argument may still
+        // supply a parent of the intermediate type during replay.
         replayed && self.may_widen(decided)
     }
 
@@ -3454,7 +3461,7 @@ impl Typer<'_> {
     ) -> Expr {
         let found = vec![None; generics.len()];
         let own = unfound(generics, &found);
-        let first = first_place((pattern, node), &own, generics, &found);
+        let first = first_place((pattern, node), &own, generics, &found, None);
         let selected = matches!(*first, Type::Dict { .. }).then_some(&*first);
         let mut value = self.read_source(node, selected.or(expected));
         if typed_by_place(node) {
@@ -4270,6 +4277,7 @@ fn first_place<'r>(
     unfound: &[Location],
     generics: &[GenericParameter],
     found: &[Option<Argument>],
+    widening: Option<&[bool]>,
 ) -> Cow<'r, Type> {
     let known_so_far = |ty: &Type| {
         let unknown = Argument::Type(Type::Unknown);
@@ -4311,12 +4319,19 @@ fn first_place<'r>(
         }),
         _ if (literal.sequence()
             || literal.view().aggregate() == Some(Aggregate::Braces) && literal.view().keyed())
-            && mentions(pattern, unfound)
+            && (widening.is_some() || mentions(pattern, unfound))
             && let Some(Type::Dict { key, value }) = not_null(Some(pattern)) =>
         {
             // Nothing is expected of a side that is not known whole, and
             // [`collected`] then says which collection its entries are.
             let side = |declared: &Type| {
+                // EXPR-9, GEN-2b.6–7: a whole expected column would hide
+                // a parent supplied by its entries. Keep fixed columns.
+                if widening.is_some_and(|by_argument| {
+                    widenable(declared, generics, Takes::Parameters, by_argument, found).is_some()
+                }) {
+                    return Type::Unknown;
+                }
                 Some(known_so_far(declared))
                     .filter(whole)
                     .unwrap_or(Type::Unknown)
@@ -4503,6 +4518,29 @@ fn visit_widening_inputs(
         {
             visit(index, &mut found[index], &Type::Unknown);
         }
+    }
+}
+
+/// GEN-5, GEN-10, GEN-2b.6–7: a late tuple split can supply an
+/// operator's first binding as well as evidence for widening it.
+/// Preserve the origin of every binding already present.
+pub(super) fn settle_argument_tuples(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    by_argument: &mut [bool],
+) {
+    if inputs.is_empty() {
+        return;
+    }
+    let open: Vec<_> = found
+        .iter()
+        .enumerate()
+        .filter_map(|(index, binding)| binding.is_none().then_some(index))
+        .collect();
+    settle_tuple_inputs(inputs, generics, found);
+    for index in open {
+        by_argument[index] |= found[index].is_some();
     }
 }
 

@@ -2037,3 +2037,22 @@ fn a_later_pack_width_exposes_a_parent() {
         )],
     );
 }
+
+/// GEN-2b.6, GEN-7: the first tuple entry widens Round to Solid.
+/// The second still has to settle and widens Solid to Shape in replay.
+#[test]
+fn a_partial_tuple_can_widen_the_same_parameter_twice() {
+    check(
+        "abstract struct Shape { id: i64 }\n\
+         abstract struct Solid : Shape {}\n\
+         struct Round : Solid {}\n\
+         const fn as_solid() -> Solid => Round(id: 1)\n\
+         const fn as_shape() -> Shape => Round(id: 2)\n\
+         const fn repeated<V>(a: V, b: tuple<V, list<V>>) -> bool => true",
+        &[(
+            "[as_shape()]",
+            "repeated(Round(id: 0), (as_solid(), chosen))",
+            &[],
+        )],
+    );
+}

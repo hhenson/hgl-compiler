@@ -123,7 +123,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list, unsaid, widen_inputs,
+    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
+    settle_argument_tuples, unsaid, widen_inputs,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
@@ -5148,14 +5149,16 @@ fn candidate_bindings(
                 && found[index].is_some()
             {
                 settle_atomic_result(signature, place, index, &mut found);
+                by_argument[index] = false;
             }
         }
     }
     if let Some((index, place)) = open_atomic {
-        super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+        settle_argument_tuples(&tuple_inputs, generics, &mut found, &mut by_argument);
         settle_atomic_result(signature, place, index, &mut found);
+        by_argument[index] = false;
     }
-    super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+    settle_argument_tuples(&tuple_inputs, generics, &mut found, &mut by_argument);
     widen_inputs(&tuple_inputs, generics, &by_argument, &mut found, widens);
     // GEN-2b (item 4), GEN-5: a tuple known in part, `(1, null)`, decides no
     // pack. A later input that is whole does, and where there is none the

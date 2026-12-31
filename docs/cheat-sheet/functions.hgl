@@ -202,6 +202,10 @@ operator pick_many<T>(one: T, many: list<T>) -> i64
 impl const fn pick_many<T>(one: T, many: list<T>) -> i64 => 1
 const fn picked_count(x: Round, xs: list<Shape>) -> i64 => pick_many(x, xs)
 
+# EXPR-9, GEN-2b.6. The key decides K while the value widens T.
+const fn pick_keyed<T, K>(one: T, many: dict<K, T>) -> T => one
+const fn keyed_name(x: Round, y: Shape) -> str => pick_keyed(x, {1: y}).name
+
 # GEN-2d, CTRL-10. Only branches giving a row supply its length.
 const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N
 const fn columns(c: bool) -> i64 => cols([if c { [1, 2] } else { [3, 4] }])

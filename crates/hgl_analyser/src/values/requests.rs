@@ -12,7 +12,8 @@ use super::fit::{
 };
 use super::held::held_type;
 use super::inference::{
-    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions, widen_inputs,
+    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions,
+    settle_argument_tuples, widen_inputs,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
@@ -374,7 +375,7 @@ impl<'a> Typer<'a> {
             }
         }
         let tuples = public_tuples(public, supplied);
-        settle_tuple_inputs(&tuples, generics, found);
+        settle_argument_tuples(&tuples, generics, found, &mut by_argument);
         widen_inputs(&tuples, generics, &by_argument, found, &|a, b| {
             self.widens(a, b)
         });

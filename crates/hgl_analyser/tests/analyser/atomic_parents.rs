@@ -682,6 +682,8 @@ const fn pair<T>(a: T, b: tuple<T, list<T>>) -> i64 => 1
 operator tag<T>(a: T, b: list<T>) -> i64
 impl const fn tag<T>(a: T, b: list<T>) -> i64 => 1
 const fn key(x: Round) -> i64 => keyed(x, {{1: x}})
+const fn wider_value(x: Round, y: Shape) -> i64 => keyed(x, {{1: y}})
+const fn wider_pair(x: Round, y: Shape) -> i64 => keyed(x, [(1, y)])
 const fn repeated(x: Round, xs: list<Shape>) -> i64 => pair(x, (x, xs))
 const fn by_operator(x: Round, xs: list<Shape>) -> i64 => tag(x, xs)
 "
@@ -707,4 +709,36 @@ const fn fixed(x: Round, xs: list<Shape>) -> {result} => {call}
             checked.report
         );
     }
+}
+
+/// EXPR-9, GEN-2b.7: inferring the dictionary key leaves the written
+/// value parameter fixed.
+#[test]
+fn a_dictionary_value_cannot_widen_a_written_type() {
+    let checked = module(&format!(
+        "{SHAPES}\
+const fn keyed<T, K>(x: T, d: dict<K, T>) -> i64 => 1
+const fn fixed(x: Round, y: Shape) -> i64 => keyed<Round>(x, {{1: y}})
+"
+    ));
+    assert!(
+        checked.report.contains("type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b.6–7, GEN-5, GEN-10: the third tuple fixes the split of
+/// both earlier tuples. One decides T and the other supplies its parent.
+#[test]
+fn operator_tuples_can_decide_then_widen_a_type_after_splitting() {
+    let signature = "tag<T, ...Us, ...Vs>(a: tuple<...Us, T, ...Vs>, b: tuple<...Us, list<T>, ...Vs>, c: tuple<...Us>) -> i64";
+    let checked = module(&format!(
+        "{SHAPES}\
+operator {signature}
+impl const fn {signature} => 1
+const fn choose(x: Round, xs: list<Shape>) -> i64 => tag((1, x, true), (1, xs, true), (1,))
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
