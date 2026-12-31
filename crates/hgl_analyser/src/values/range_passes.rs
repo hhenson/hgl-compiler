@@ -26,7 +26,7 @@ use crate::body::{
     terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Role, Term},
     walk,
 };
-use crate::hir::{Expr, ExprKind, LocalId, PackKey, ValueCategory};
+use crate::hir::{Expr, LocalId, PackKey, ValueCategory};
 use crate::program::{Binding, LocalKind};
 use crate::program_tables::Entry;
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Type};
@@ -79,18 +79,6 @@ impl Typer<'_> {
             }
         }
         Some(passes)
-    }
-
-    /// Whether the constant reader works out the bounds of the range
-    /// `sequence`: an operator of the program's own in one gives a count that
-    /// is not known here, and the range stays as it is written.
-    pub(super) fn bounds_answered_by_core(&self, sequence: &Expr) -> bool {
-        match &sequence.kind {
-            ExprKind::Range { lower, upper } => {
-                self.answered_by_core(lower) && self.answered_by_core(upper)
-            }
-            _ => false,
-        }
     }
 
     /// Reads one of `count` passes, in which `name` is `value`.

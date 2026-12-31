@@ -1190,6 +1190,18 @@ impl<'a> Typer<'a> {
         core
     }
 
+    /// Whether the constant reader works out the bounds of the range
+    /// `sequence`: an operator of the program's own in one gives a count that
+    /// is not known here, and the range stays as it is written.
+    pub(super) fn bounds_answered_by_core(&self, sequence: &Expr) -> bool {
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => {
+                self.answered_by_core(lower) && self.answered_by_core(upper)
+            }
+            _ => false,
+        }
+    }
+
     /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
     pub(super) fn constant_index(
         &self,

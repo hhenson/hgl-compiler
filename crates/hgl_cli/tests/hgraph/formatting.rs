@@ -328,16 +328,13 @@ fn keyed_dictionary_format_patterns_emit() {
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
 }
 
-/// FMT-2 and GEN-13: reader traversal limits do not make an unbounded set
-/// of instances. Keys count the decoded text.
+/// FMT-2, GEN-13, UNIT-13: a chain of 70 module constants gives a pattern, and
+/// the text a pattern gives has a limit. Keys count the decoded text.
 #[cfg(feature = "nightly")]
 #[test]
 fn bounds_const_format_pattern_reads() {
     let root = scratch("const-format-pattern-budget");
-    let mut chain = "const C0: str = \"<\"\n".to_owned();
-    for level in 1..=70 {
-        writeln!(chain, "const C{level}: str = C{}", level - 1).unwrap();
-    }
+    let chain = constant_chain();
     let relay = |pattern: &str| {
         format!("{chain}const fn relay(const pattern: str) -> str => show({pattern}, 1.5)\n")
     };
@@ -361,7 +358,7 @@ fn bounds_const_format_pattern_reads() {
             "deep",
             chain.as_str(),
             "show(C70 + \"{}\", 1.5)".to_owned(),
-            false,
+            true,
         ),
         (
             "shallow",
@@ -373,13 +370,13 @@ fn bounds_const_format_pattern_reads() {
             "relay_left",
             deep_left.as_str(),
             "relay(\"{}\")".to_owned(),
-            false,
+            true,
         ),
         (
             "relay_right",
             deep_right.as_str(),
             "relay(\"{}\")".to_owned(),
-            false,
+            true,
         ),
         (
             "relay_shallow",
@@ -415,6 +412,34 @@ fn bounds_const_format_pattern_reads() {
             assert!(!output.exists());
         }
     }
+}
+
+/// The constant `C0`, the text `<`, and seventy more, each the one before it.
+fn constant_chain() -> String {
+    let links = (1..=70).map(|level| format!("const C{level}: str = C{}\n", level - 1));
+    "const C0: str = \"<\"\n".to_owned() + &links.collect::<String>()
+}
+
+/// FMT-2, FMT-3, GEN-13, UNIT-13: what the patterns of a long chain of module
+/// constants print, given directly and joined to a `const` parameter.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn patterns_of_a_long_constant_chain_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let source = format!(
+        "module demo.constant_chain\n{}{}",
+        constant_chain(),
+        r#"const fn show(const pattern: str, value: f64) -> str => format(pattern, value)
+const fn before(const pattern: str) -> str => show(C70 + pattern, 1.5)
+const fn after(const pattern: str) -> str => show(pattern + C70, 1.5)
+test direct { assert show(C70 + "{}", 1.5) == "<1.5" }
+test left { assert before("{}") == "<1.5" }
+test right { assert after("{}") == "1.5<" }
+"#
+    );
+    let _ = printed_cases("constant-chain", "demo.constant_chain", &source, 3);
 }
 
 /// Each declaration doubles its predecessor's text without doubling the

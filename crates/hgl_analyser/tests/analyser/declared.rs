@@ -1084,6 +1084,101 @@ const fn h() -> i64 => paired(1, 2)
 const fn i() -> i64 => paired(1) #! type/pack.name GEN-17
 const fn j() -> i64 => next(1, 2)
 const fn l() -> i64 => next(1) #! type/pack.name GEN-17
+const fn m1() -> i64 => next("a", 1)
+const fn o() -> i64 => next(1, "a")
+const fn looped<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            for j in arg_keys(Us) {
+                if j != k { let held: At<k + 1, ...Us>? = null }
+            }
+        }
+    }
+    return 0
+}
+const fn p() -> i64 => looped(1)
+const fn q() -> i64 => looped("a", 1) #! type/pack.name GEN-17
+const fn r() -> i64 => looped(1, "a")
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-4a: a comparison that the program adds is its own code, so both
+/// arms apply their structs, as the body reader checks both (#3924).
+#[test]
+fn a_comparison_of_the_programs_own_leaves_out_no_struct() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+impl const fn lt_(lhs: i64, rhs: i64) -> bool => true
+fn guard(x: i64) -> i64 {
+    for i in 0..<1 {
+        if i < 1 { let a = 1 } else { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return x
+}
+fn core(x: i64) -> i64 {
+    for i in 0..<1 {
+        if i == 0 { let a = 1 } else { let held: Pick<i64>? = null }
+    }
+    return x
+}
+fn around(x: i64) -> i64 {
+    for i in 0..<1 {
+        if i < 0 {
+            if i == 0 { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+        }
+    }
+    return x
+}
+fn given(const n: i64, x: i64) -> i64 {
+    for i in 0..<n {
+        if i == 5 { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return x
+}
+fn gives(x: i64) -> i64 => given(1, x)
+"#,
+    )]);
+}
+
+/// CTRL-15, GEN-7a, GEN-7j: a list whose size names a parameter has its passes
+/// in each instance, and size 0 has none (#3924).
+#[test]
+fn a_list_of_a_parameters_size_applies_a_struct_where_it_has_a_pass() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+const fn sized<const N: i64>(xs: list<i64, N>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn more<const N: i64>(xs: list<i64, N>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn uncalled<const N: i64>(xs: list<i64, N>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn open(xs: list<i64>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    return 0
+}
+const fn two(xs: list<i64, 2>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    return 0
+}
+const fn zero(xs: list<i64, 0>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn none(xs: list<i64, 0>) -> i64 => sized<0>(xs)
+const fn some(xs: list<i64, 2>) -> i64 => more<2>(xs) #! type/pack.name GEN-17
 "#,
     )]);
 }

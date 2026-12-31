@@ -526,12 +526,20 @@ impl Builder<'_, '_> {
             {
                 order.include(&default);
                 let at = default.at;
+                // UNIT-8: a null makes only an input "whose type is written
+                // `T?`" never valid. That of an `atomic<V?>` is its constant.
+                let silent_null = matches!(default.ty, Type::Nullable(_))
+                    && written_optional(self.site.program, callee, index, parameter);
                 let value = default_operand(index, default);
+                // TYPE-14: a `?` that marks omission is no part of what the
+                // constant publishes.
+                let published = omission_removed(self.site.program, ty);
                 Ok(self.push(
                     at,
                     Wired::Constant {
                         value,
-                        ty: ty.clone(),
+                        ty: published.clone(),
+                        silent_null,
                     },
                     ty,
                     false,
@@ -542,6 +550,23 @@ impl Builder<'_, '_> {
             None => Err(Unwritten::new(at, &reasons::WIRE_TEMPORAL)),
         }
     }
+}
+
+/// UNIT-8, TYPE-14: whether parameter `index` of `callee` is written `T?`. A
+/// parameter written `T` is not, "whatever a call binds that parameter to".
+fn written_optional(
+    program: &Program,
+    callee: &Callee,
+    index: usize,
+    parameter: &Parameter,
+) -> bool {
+    let declared = callee.declaration().and_then(|(module, declaration)| {
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(signature)) => signature.parameters.get(index),
+            _ => None,
+        }
+    });
+    matches!(declared.unwrap_or(parameter).ty, Type::Nullable(_))
 }
 
 /// True where `value`, written for a temporal parameter of `ty`, is the

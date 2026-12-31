@@ -1117,6 +1117,11 @@ pub enum ConstantValue {
         /// TYPE-14: whether a lift can observe absence. Substitution
         /// may need this fact without access to the declaration.
         nullable: bool,
+        /// GEN-8, EXPR-5: the constant written as a generic argument, by its
+        /// module and declaration, where its value is this one: `M` of
+        /// `const M: Base? = CHILD`. The argument is held to the type `M` is
+        /// declared with. It is no part of which constant this is.
+        alias: Option<Box<(usize, usize)>>,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once
