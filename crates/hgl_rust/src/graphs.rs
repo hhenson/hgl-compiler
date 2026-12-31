@@ -146,6 +146,19 @@ pub(crate) fn scalar_type(ty: &Type) -> Option<&'static str> {
     }
 }
 
+/// FN-3, TYPE-5, TYPE-10. A graph can pass the same array of wires to
+/// many parameters. Borrow it so those arguments need only one copy,
+/// even when a tuple contains the array.
+fn borrows(signature: &Signature, slot: usize) -> bool {
+    signature.parameters.get(slot).is_some_and(|parameter| {
+        !parameter.constant
+            && matches!(
+                parameter.ty,
+                Type::List { size: Some(_), .. } | Type::Tuple(_)
+            )
+    })
+}
+
 /// Writes one piece of module `module`.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
@@ -153,6 +166,8 @@ pub(crate) struct Writer<'a> {
     module: usize,
     /// The Rust name of each local of the body, by its place there.
     locals: Vec<String>,
+    /// Graph parameters whose wires the caller owns (FN-3).
+    borrowed: BTreeSet<usize>,
     /// Which of them are assigned again: a `var` (CTRL-14).
     vars: Vec<bool>,
     /// Which of them are connections of a struct, whose Rust is no `Copy`.
@@ -188,6 +203,7 @@ impl<'a> Writer<'a> {
             names,
             module,
             locals: Vec::new(),
+            borrowed: BTreeSet::new(),
             vars: Vec::new(),
             structs: Vec::new(),
             text_locals: Vec::new(),
@@ -269,7 +285,13 @@ impl<'a> Writer<'a> {
             } else {
                 self.wire_type(&parameter.ty, parameter.at)
             };
-            let _ = write!(parameters, ", {}: {ty}", self.locals[local]);
+            let borrow = if borrows(signature, local) {
+                self.borrowed.insert(local);
+                "&"
+            } else {
+                ""
+            };
+            let _ = write!(parameters, ", {}: {borrow}{ty}", self.locals[local]);
         }
         let result = match &signature.result {
             Some(ty) => {
@@ -510,17 +532,26 @@ impl<'a> Writer<'a> {
         } else {
             format!("::{}", self.names.crates[module])
         };
-        let phase = program.modules[module].phases[declaration];
-        self.invoked(
-            &format!("{path}::{function}"),
-            call,
-            at,
-            phase == Some(Phase::Graph),
-        )
+        let unit = &program.modules[module];
+        let graph = if unit.phases[declaration] == Some(Phase::Graph) {
+            let Detail::Callable(signature) = &unit.details[declaration] else {
+                unreachable!("a graph has a callable signature");
+            };
+            Some(instance.map_or(signature, |instance| &instance.signature))
+        } else {
+            None
+        };
+        self.invoked(&format!("{path}::{function}"), call, at, graph)
     }
 
     /// The call of the Rust function `path` with the arguments of `call`.
-    fn invoked(&mut self, path: &str, call: &Call, at: Location, graph: bool) -> String {
+    fn invoked(
+        &mut self,
+        path: &str,
+        call: &Call,
+        at: Location,
+        graph: Option<&Signature>,
+    ) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
@@ -528,6 +559,15 @@ impl<'a> Writer<'a> {
         let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
         for (slot, input) in call.evaluation_order() {
+            let borrow = graph.is_some_and(|signature| borrows(signature, slot));
+            // A forwarded parameter is already a reference.
+            if borrow
+                && let Ok(from) = &input.from
+                && let Some(name) = self.borrowed_local(from)
+            {
+                arguments[slot] = name.to_owned();
+                continue;
+            }
             arguments[slot] = match &input.from {
                 Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
                     let value = self.operand(from, at);
@@ -540,11 +580,14 @@ impl<'a> Writer<'a> {
                     continue;
                 }
             };
+            if borrow {
+                arguments[slot].insert(0, '&');
+            }
         }
         arguments.insert(0, "wiring".to_string());
         // FN-3, RUN-4. Enter after the defaults. The block drops the guard
         // as soon as the graph returns, even inside a loop or a branch.
-        if graph {
+        if graph.is_some() {
             self.piece.engine.insert("Place");
             let site = place(self.lowered, self.module, at);
             let _ = write!(
@@ -752,8 +795,22 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A borrowed graph input can be passed on or indexed directly.
+    fn borrowed_local(&self, operand: &Operand) -> Option<&str> {
+        match operand {
+            Operand::Local { local, .. } if self.borrowed.contains(local) => {
+                Some(&self.locals[*local])
+            }
+            _ => None,
+        }
+    }
+
     /// A connection by its name, or an ordinary value. `at` is the step's.
     fn operand(&mut self, operand: &Operand, at: Location) -> String {
+        // Bindings, node inputs and results take the wires by value.
+        if let Some(name) = self.borrowed_local(operand) {
+            return format!("*{name}");
+        }
         match operand {
             // A struct's connection can be read again after this use.
             Operand::Local { local, .. } if self.structs[*local] => {

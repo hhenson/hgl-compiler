@@ -118,6 +118,10 @@ hgl-rust: partial
   The generated test host reserves a 16 MiB stack. Tested in
   `wiring_bounds_active_graph_calls`, `large_graph_frames_stop_before_the_call_limit`
   and `a_child_shares_the_graph_call_bound`.
+- Graphs borrow fixed-list and tuple inputs so forwarding one connection
+  many times does not reserve a wire array per argument on entry. Results
+  remain owned. Tested in `graphs_borrow_composite_arguments` and
+  `one_call_can_forward_a_large_input_many_times`.
 - Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
@@ -471,6 +475,7 @@ lowering: partial
 
 hgraph: partial
 
+- Reference writes use the node’s first-use order for follower slots (`wide_reference_selector_keeps_field_slots`, #4829).
 - Writes node `ref` inputs and results. A return can sample a ref-parameter designation,
   designate a whole ordinary input, or designate a child of an input, `ref` or not: a
   fixed-list position, a growing-list position, a dictionary entry, or a struct field or

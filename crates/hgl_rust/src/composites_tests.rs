@@ -174,6 +174,31 @@ test t { eval value([Order(qty: 2.0, price: 3.0)]) }
     );
 }
 
+/// FN-3, TYPE-5, TYPE-10. Forwarding a composite borrows its wires, while
+/// a graph giving the composite back returns an owned value.
+#[test]
+fn graphs_borrow_composite_arguments() {
+    let (text, said) = module(
+        "module m
+fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
+fn forward(xs: list<i64, 1024>) -> i64 => pick(xs, xs)
+fn identity(pair: tuple<i64, bool>) -> tuple<i64, bool> => pair
+fn make(x: i64, flag: bool) -> tuple<i64, bool> => identity((x, flag))
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "xs: &[Wire<i64>; 1024]",
+            "crate::pick(wiring, xs, xs)",
+            "pair: &::hgl_engine::composite::Both<",
+            "    *pair\n",
+            "crate::identity(wiring, &temp",
+        ],
+    );
+}
+
 /// CEVAL-1, TYPE-16: the trace of a list is one of each element, and a delta gives
 /// those that it updates.
 #[test]
@@ -190,6 +215,7 @@ test t { eval second([[1.0, 2.0], delta<list<f64, 2>>(updated: {1: 5.0})]) }
         &[
             "[wiring.replay::<f64>(vec![(0, 1.0)]), \
              wiring.replay::<f64>(vec![(0, 2.0), (1, 5.0)])]",
+            "crate::second(wiring, &input0)",
             "xs[1]",
         ],
     );

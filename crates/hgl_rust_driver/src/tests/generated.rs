@@ -803,40 +803,77 @@ test bad { eval g([0]) }
     assert!(failure.contains("expect x > 0"), "{failure}");
 }
 
-/// FN-3, RUN-4. At opt-level zero the copies of these fixed lists take
-/// at least 256 KiB per call. The stack bound must fire before 64 calls.
+/// FN-3, RUN-4. Keep an owned local for each row, so successive graph
+/// frames still exercise the growth check with borrowed arguments.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn large_graph_frames_stop_before_the_call_limit() {
     let mut parameters = String::new();
+    let mut locals = String::new();
     let mut arguments = String::new();
     for i in 0..32 {
         parameters.push_str(&format!(", row{i}: list<i64, 1024>"));
-        arguments.push_str(&format!(", row{i}"));
+        locals.push_str(&format!("    let saved{i} = row{i}\n"));
+        arguments.push_str(&format!(", saved{i}"));
     }
     let source = format!(
         "module wide
 export fn again(x: i64{parameters}) -> i64 {{
     var last = x
-    for i in 0..<1 {{ last = again(last{arguments}) }}
+{locals}    for i in 0..<1 {{ last = again(last{arguments}) }}
     return last
 }}
 test linked {{ assert true }}
 "
     );
+    check_large_graph(&source, 32);
+}
+
+/// FN-3, RUN-4. At opt-level zero, copying one array for each outgoing
+/// argument would reserve over 16 MiB on entry, even before the loop.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn one_call_can_forward_a_large_input_many_times() {
+    let parameters = (0..2100)
+        .map(|i| format!(", row{i}: list<i64, 1024>"))
+        .collect::<String>();
+    let arguments = ", row".repeat(2100);
+    let source = format!(
+        "module wide
+fn consume_rows(x: i64{parameters}) -> i64 => x
+export fn again(x: i64, row: list<i64, 1024>) -> i64 {{
+    var last = x
+    for i in 0..<1 {{ last = again(last, row) }}
+    return consume_rows(last{arguments})
+}}
+test linked {{ assert true }}
+"
+    );
+    check_large_graph(&source, 1);
+}
+
+/// Supply the rows from Rust so the probe measures the generated graph
+/// independently of the code for replaying a large trace.
+fn check_large_graph(source: &str, count: usize) {
     let directory = scratch();
-    let mut output = Checked::from_source(directory.path(), &source).output;
-    let rows = ", [x; 1024]".repeat(32);
+    let mut output = Checked::from_source(directory.path(), source).output;
+    let line = source
+        .lines()
+        .position(|line| line.contains("last = again("))
+        .unwrap()
+        + 1;
+    let rows = ", &row".repeat(count);
     let probe = format!(
         r#"
 fn main() {{
     std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
         let mut wiring = hgl_engine::Wiring::new();
         let x = wiring.replay(vec![(0, 1_i64)]);
+        let row = [x; 1024];
         wide::again(&mut wiring, x{rows});
         let failure = wiring.failure().unwrap();
         assert_eq!(failure.code, "graph.depth_limit");
-        assert_eq!(failure.at.line, 4);
+        assert_eq!(failure.at.line, {line});
         assert_eq!(failure.phase, hgl_engine::Phase::Build);
     }}).unwrap().join().unwrap();
 }}

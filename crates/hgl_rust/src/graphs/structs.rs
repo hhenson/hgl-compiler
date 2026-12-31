@@ -313,6 +313,11 @@ impl Writer<'_> {
             parent => (parent, false),
         };
         let shape = Shape::of(self.lowered.program, whole).ok_or(PART)?;
+        // Rust follows references for field access and indexing (EXPR-7).
+        let mut base = || match of {
+            Ok(operand) if let Some(name) = self.borrowed_local(operand) => name.to_owned(),
+            _ => self.taken(of, at),
+        };
         match by {
             Selector::Member {
                 save_parent: false,
@@ -324,7 +329,7 @@ impl Writer<'_> {
                 };
                 let place = composites::member(*index);
                 let part = members.get(*index).ok_or(PART)?;
-                let of = self.taken(of, at);
+                let of = base();
                 if !atomic {
                     return Ok(of + &place);
                 }
@@ -348,7 +353,7 @@ impl Writer<'_> {
                 if !(0..length).contains(&place) {
                     return Err("a part of a connection at an index outside the list");
                 }
-                Ok(format!("{}[{place}]", self.taken(of, at)))
+                Ok(format!("{}[{place}]", base()))
             }
             _ => Err(PART),
         }
