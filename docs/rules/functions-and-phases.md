@@ -340,6 +340,10 @@ hgraph: partial
   core's LIFT-11, #1608). A new failure of an argument is raised first (ERR-12,
   ERR-15), then every argument is asked, then defaults and values are bound.
 
+hgl-rust: partial
+
+- Lifted calls wait for a required window to reach its minimum. Window defaults remain open. (#4524)
+
 ## FN-12
 
 analyser: partial
@@ -363,6 +367,10 @@ hgraph: partial
   (FN-7, CTRL-6, CTRL-10).
 - A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
 - Left: whole reads of the forms TYPE-9 does not write.
+
+hgl-rust: partial
+
+- A lifted list parameter receives held values oldest first when the element has the same Rust type in the window and the function. Lifted `len` counts in place. Nested windows and converting fixed lists inside composite elements remain open (#4524).
 
 ## FN-13
 

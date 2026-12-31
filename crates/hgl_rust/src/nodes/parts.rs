@@ -270,6 +270,9 @@ impl Writer<'_> {
         let output = self.node.and_then(|node| node.output.as_ref());
         output.is_some_and(|output| match &output.ty {
             Type::Atomic(whole) => self.shape(whole).is_some(),
+            Type::RollingWindow { value, .. } => {
+                matches!(self.shape(value), Some(Shape::Members(_)))
+            }
             ty => self.shape(ty).is_some(),
         })
     }
