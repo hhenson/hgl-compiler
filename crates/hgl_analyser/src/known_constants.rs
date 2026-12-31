@@ -145,6 +145,10 @@ struct LabelRead {
     read_default: LabelDefault,
 }
 
+/// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
+/// on demand, including in a helper body reached during evaluation.
+pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
+
 /// One bounded read of a known value.
 pub(crate) struct Reader<'a> {
     program: &'a Program,
@@ -178,6 +182,7 @@ pub(crate) struct Reader<'a> {
     functions: Functions,
     /// What says of the calls such a read runs what only the call decides.
     value_calls: Option<&'a dyn ValueCalls>,
+    defaults: Option<&'a ResolveDefaults<'a>>,
     /// Set where the read stopped at what has no value whoever evaluates it:
     /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
     /// Unset, it stopped at what this reader does not run.
@@ -312,6 +317,7 @@ pub(crate) fn constant_argument(
     program: &Program,
     calls: &dyn ValueCalls,
     argument: &Expr,
+    defaults: Option<&ResolveDefaults<'_>>,
 ) -> Evaluated<Expr> {
     match written_constant(program, argument) {
         Evaluated::Value(()) => {}
@@ -322,6 +328,7 @@ pub(crate) fn constant_argument(
     reader.read_string_helpers = false;
     reader.frame = Some(Vec::new());
     reader.value_calls = Some(calls);
+    reader.defaults = defaults;
     match reader.read(argument, INPUT_DEPTH, &[]) {
         Ok(value) => Evaluated::Value(value),
         Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
@@ -523,6 +530,7 @@ impl<'a> Reader<'a> {
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         }
     }
@@ -1474,6 +1482,7 @@ impl<'a> Reader<'a> {
             composed: None,
             frame: None,
             value_calls: None,
+            defaults: None,
             no_value: false,
         };
         let read = scope.read(expression, depth, &[]);
@@ -1745,6 +1754,38 @@ impl<'a> Reader<'a> {
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
+        // GEN-2d: instance lookup and the frame's generic bindings must
+        // see the same call. Copy only a call whose arguments changed.
+        let mut resolved;
+        let expression = if let Some(resolve) = self.defaults
+            && let ExprKind::Call { callee, .. } = &expression.kind
+            && let Some(arguments) = resolve(callee)
+        {
+            resolved = expression.clone();
+            let ExprKind::Call {
+                callee: Callee::Function { generics, .. } | Callee::Candidate { generics, .. },
+                ..
+            } = &mut resolved.kind
+            else {
+                return Err(Unread);
+            };
+            *generics = arguments;
+            &resolved
+        } else {
+            expression
+        };
+        self.resolved_call_value(expression, depth, generics)
+    }
+
+    /// FN-17, FN-20: evaluate a non-builtin call with its GEN-2d defaults in place.
+    fn resolved_call_value(
+        &mut self,
+        expression: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind

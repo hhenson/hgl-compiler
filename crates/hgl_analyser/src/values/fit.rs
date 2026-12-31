@@ -37,6 +37,23 @@ use crate::hir::{
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
 
+/// TYPE-10: give a list literal the length its place requests when it matches.
+fn fit_list_length(value: &mut Expr, expected: &Type) {
+    if let ExprKind::Sequence(entries) = &value.kind
+        && let Type::List {
+            element,
+            size: None,
+        } = &value.ty
+        && let Type::List {
+            size: Some(size), ..
+        } = expected
+        && i64::try_from(entries.len())
+            .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
+    {
+        value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
+    }
+}
+
 /// GEN-3e: an instance can still supply an abstract struct for an open type.
 pub(super) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
     match ty {
@@ -318,22 +335,8 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        // TYPE-10: a list a call gives a value parameter written without a
-        // type is one of its length where the place asks for that.
         let mut value = value;
-        if let ExprKind::Sequence(entries) = &value.kind
-            && let Type::List {
-                element,
-                size: None,
-            } = &value.ty
-            && let Type::List {
-                size: Some(size), ..
-            } = expected
-            && i64::try_from(entries.len())
-                .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
-        {
-            value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
-        }
+        fit_list_length(&mut value, expected);
         // GEN-3b, GEN-7d: of a value parameter whose type is one of those
         // `type(N) in {i64, str}` lists, the place admits every one.
         if value.ty == Type::Unknown

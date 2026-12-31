@@ -571,17 +571,8 @@ impl<'a> Typer<'a> {
             public,
             ..
         } = call;
-        // GEN-8: the generic arguments the call writes are the
-        // operator's: with `operator convert<T, V>(value: V) -> T`,
-        // "`convert<f64>(count)` supplies T". With them in place the
-        // operator's result is the output requested, when nothing of it
-        // is left to resolve: `convert<f64>(count)` asks for an `f64`.
-        // They can also fix types of the operator's public parameters.
-        // GEN-8: "A generic value parameter the call does not give takes
-        // its default, when it has one. An operator's takes part in the
-        // output requested, in GEN-2's order: what the call writes, then
-        // what its place expects, then its arguments, and the default
-        // where none of them says."
+        // GEN-8, GEN-2: written arguments fix public types first, then
+        // the place, operands and defaults settle the remaining parameters.
         // `explicit` is what the call writes, before its place says anything.
         let ExplicitGenerics {
             fixed: mut explicit,
