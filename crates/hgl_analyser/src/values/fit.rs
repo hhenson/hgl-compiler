@@ -17,7 +17,6 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
-use super::control::covers_every_value;
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
@@ -31,8 +30,8 @@ use crate::declared::{
     agree, agree_with_input_pattern, mentions, names_one_of, same_type, substitute_within,
 };
 use crate::hir::{
-    Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
-    ExprKind, IfInference, LocalId, Stmt, UnaryOperator, Value, ValueCategory,
+    Argument as Operand, BinaryOperator, Callee, Case, ConfigurationRead, EndpointOperation, Expr,
+    ExprKind, IfInference, LabelValue, LocalId, Stmt, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
@@ -1588,6 +1587,27 @@ pub(super) fn have_returned(program: &Program, statements: &[Stmt]) -> bool {
     (statements.iter()).any(|statement| returns(Some(program), statement))
 }
 
+/// CTRL-6: true where the values worked out for the labels of `cases` are all
+/// those of `ty`, a `bool` or an enum. A label that only an instance gives a
+/// value proves nothing here (GEN-13).
+fn labels_cover(program: &Program, ty: &Type, cases: &[Case]) -> bool {
+    let has = |value: LabelValue| cases.iter().any(|case| case.value.as_ref() == Some(&value));
+    match ty {
+        Type::Scalar(Scalar::Bool) => has(LabelValue::Bool(true)) && has(LabelValue::Bool(false)),
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => match program.modules[*module].details.get(*declaration) {
+            Some(Detail::Enum(read)) => {
+                (0..read.members.len()).all(|member| has(LabelValue::Member(member)))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// CTRL-5, CTRL-6: true where every path through `statement` returns. With no
 /// `program` a `switch` whose cases all return is taken to cover its selector,
 /// which only an instance may be able to say (GEN-7).
@@ -1624,8 +1644,9 @@ fn returns(program: Option<&Program>, statement: &Stmt) -> bool {
             cases.iter().all(|case| ends(&case.body))
                 && match default {
                     Some(default) => ends(default),
-                    None => program
-                        .is_none_or(|program| covers_every_value(program, selector, cases, true)),
+                    None => {
+                        program.is_none_or(|program| labels_cover(program, &selector.ty, cases))
+                    }
                 }
         }
         _ => false,

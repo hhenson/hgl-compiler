@@ -13,6 +13,16 @@ use tempfile::TempDir;
 /// user's cache directory is not the place (a test sets it).
 pub const CACHE: &str = "HGL_LIBRARY_CACHE";
 
+/// Whether `path` ends in `/.`, with or without more separators after it.
+fn ends_in_dot(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let separator = |byte: &u8| std::path::is_separator((*byte).into());
+    let Some(last) = bytes.iter().rposition(|byte| !separator(byte)) else {
+        return false;
+    };
+    bytes[last] == b'.' && last > 0 && separator(&bytes[last - 1])
+}
+
 /// The directory that holds every fetched tree, one `NAME/COMMIT/` each.
 #[derive(Clone, Debug)]
 pub struct Cache {
@@ -41,12 +51,17 @@ impl Cache {
                     )
                 })?,
         };
-        let root = std::path::absolute(&root)
+        let mut absolute = std::path::absolute(&root)
             .map_err(|error| format!("{} cannot be made absolute: {error}", root.display()))?;
-        Ok(Cache::new(root))
+        // `absolute` drops a last `/.`, which asks for a directory that can
+        // be searched. `hgl prepare` checks the name as it is written.
+        if ends_in_dot(&root) {
+            absolute.push(".");
+        }
+        Ok(Cache::new(absolute))
     }
 
-    /// The `libraries` directory.
+    /// The `libraries` directory, with a last `/.` where the name has one.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -65,7 +80,13 @@ impl Cache {
     /// The directory of the tree of library `name` at `commit`. It is used
     /// only for a lock entry of that name and that commit (LIB-11).
     pub fn tree(&self, name: &str, commit: &str) -> PathBuf {
-        self.root.join(name).join(commit)
+        self.library(name).join(commit)
+    }
+
+    /// The directory of the trees of library `name`. Going by components
+    /// leaves out a last `/.` of the root.
+    fn library(&self, name: &str) -> PathBuf {
+        self.root.components().collect::<PathBuf>().join(name)
     }
 
     /// Whether the tree of `name` at `commit` is in place.
@@ -77,7 +98,7 @@ impl Cache {
     /// that library so the rename into place stays on one file system. It
     /// is removed when the value is dropped.
     pub(crate) fn stage(&self, name: &str) -> io::Result<TempDir> {
-        let directory = self.root.join(name);
+        let directory = self.library(name);
         fs::create_dir_all(&directory)?;
         tempfile::Builder::new()
             .prefix(".fetch-")
