@@ -1,6 +1,6 @@
 module review.moved_members
 
-# eval-run: compiler, 15 tests: the members that hgraph's links say a set's reader held before it moved #3021 #4911
+# eval-run: compiler, 17 tests: the members that hgraph's links say a set's reader held before it moved #3021 #4911
 # CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c: a move to another set adds what the
 # reader did not hold and removes what it holds no more. Two sets with the same
 # members give a tick that names no change.
@@ -268,4 +268,32 @@ test a_growing_list_sampled_again_gives_a_size_that_changed {
     assert eval same_sizes(side: [true, false],
         sizes: [[1, 2], delta<list<i64>>(removed: {1,}, size_modified: 1)]) ==
         [(true, false, false), (false, true, false)]
+}
+
+# CTRL-13.1: a position that was there with no value, and gets an empty set in the
+# cycle, is an update. The one beside it is given again as it was, and is none.
+fn position_told(rows: list<set<i64>>) -> i64 {
+    when modified(rows) {
+        for index, row in delta_value(rows).updated { return index }
+        return 9
+    }
+}
+fn same_positions(side: bool, rows: list<set<i64>>) -> i64 => position_told(if side { rows } else { rows })
+
+test a_position_with_its_first_value_is_an_update {
+    assert eval same_positions(side: [true, false, true], rows: [
+        delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {1,})}, size_modified: 2),
+        [{1,}, {,}],
+        _,
+    ]) == [0, 1, 9]
+}
+
+# CTRL-13.1: the entries of a map's result follow outputs of their own.
+fn given_row(row: set<i64>) -> set<i64> => row
+fn same_mapped(side: bool, rows: dict<str, set<i64>>) -> bool => same_rows(side, map(given_row, rows))
+
+test a_mapped_dictionary_sampled_again_follows_its_entries {
+    assert eval same_mapped(side: [true, false], rows: [{"r": {1, 2}}]) == [false, true]
+    assert eval same_mapped(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 3}}]) == [false, false]
+    assert eval same_mapped(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 2}, "s": {,}}]) == [false, false]
 }

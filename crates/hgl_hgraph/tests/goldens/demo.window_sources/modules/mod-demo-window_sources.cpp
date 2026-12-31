@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-window_sources.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::window_sources_hgl::m_

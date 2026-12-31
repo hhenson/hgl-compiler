@@ -556,6 +556,10 @@ struct Relayed {
         hgraph::TSInputBuilderFactory::checked_builder_for(*schema, hgraph::TSEndpointSchema::peered(schema))};
 
     Relayed() { input.view(&quiet, start).bind_output(relay.view(start)); }
+    /// With a source of the form `made`, as one whose entries follow outputs of their own.
+    explicit Relayed(const hgraph::TSEndpointSchema& made) : source{made} {
+        input.view(&quiet, start).bind_output(relay.view(start));
+    }
 
     void select(datetime now) { relay.view(now).bind_forwarding_target_sampled(source.view(now)); }
     [[nodiscard]] hgraph::TSInputView reader(datetime now) { return input.view(&quiet, now); }
@@ -650,17 +654,89 @@ TEST_CASE("an entry published again with the set it held has no update in a seco
     };
     put(start, 1, {1, 2});
     put(start, 2, {});
+    {
+        // A key with no value yet.
+        const auto view = rows.source.view(start);
+        const hgraph::Value name{i64{4}};
+        auto writing = view.as_dict().begin_mutation(start);
+        REQUIRE_FALSE(writing.at(name.view()).has_current_value());
+    }
     rows.select(start);
     publish_again(1);
     publish_again(2);
     put(next, 3, {});
+    put(next, 4, {});
+    {
+        // hgraph marks the first value of a key that was there, and not the key.
+        const auto view = rows.source.view(next);
+        const auto entries = view.data_view().as_dict();
+        const hgraph::Value name{i64{4}};
+        const auto slot = entries.find_slot(name.view());
+        CHECK(entries.slot_added(slot));
+        CHECK_FALSE(entries.membership_slot_added(slot));
+    }
     hglrt::detail::note_held(rows.relay.view(next));
     REQUIRE(rows.relay.view(next).resample_forwarding_target());
 
-    // 1 and 2 were held. 3 is new, and is an update though it is empty.
+    // 1 and 2 were held. 3 is a new key and 4 has its first value. Each is an
+    // update though it is empty.
     const auto change = rows.delta(next);
-    CHECK(change.updated.size() == 1);
+    CHECK(change.updated.size() == 2);
     CHECK(change.updated.contains(3));
+    CHECK(change.updated.contains(4));
+    CHECK(change.removed.empty());
+}
+
+// CTRL-13.1: a map's result is a dictionary whose entries each follow an output.
+TEST_CASE("an entry with a source of its own is measured by what it held in a second sample") {
+    using Rows = hgraph::TSD<i64, IdsSchema>;
+    const auto next = start + 1us;
+    const auto* ids = hgraph::schema_descriptor<IdsSchema>::ts_meta();
+    hgraph::TSOutput held{ids};
+    hgraph::TSOutput late{ids};
+    hgraph::TSOutput left{ids};
+    hgraph::TSOutput taken{ids};
+    Relayed<Rows> rows{hgraph::TSEndpointSchema::non_peered_dict(hgraph::schema_descriptor<Rows>::ts_meta(),
+                                                                 hgraph::TSEndpointSchema::peered(ids))};
+    const auto publish = [](hgraph::TSOutput& output, datetime now, const Ids& members) {
+        const auto view = output.view(now);
+        const auto written = hglrt::keyed_form<IdsSchema>::whole(members);
+        static_cast<void>(view.as_set().begin_mutation(now).copy_value_from(written.view()));
+    };
+    const auto follow = [&](datetime now, i64 key, hgraph::TSOutput& output) {
+        const hgraph::Value name{key};
+        const auto view = rows.source.view(now);
+        {
+            auto writing = view.as_dict().begin_mutation(now);
+            static_cast<void>(writing.at(name.view()));
+        }
+        view.as_dict().at(name.view()).bind_forwarding_target_sampled(output.view(now));
+    };
+    publish(held, start, {1, 2});
+    publish(left, start, {1, 2});
+    publish(taken, start, {1, 3});
+    follow(start, 1, held);
+    follow(start, 2, late);
+    follow(start, 3, left);
+    rows.select(start);
+
+    // The source of 1 publishes again with no change. The one of 2 publishes for the
+    // first time. 3 moves to another source, and 4 is new and follows the one of 1.
+    held.view(next).as_set().begin_mutation(next).touch();
+    publish(late, next, {});
+    follow(next, 3, taken);
+    follow(next, 4, held);
+    hglrt::detail::note_held(rows.relay.view(next));
+    REQUIRE(rows.relay.view(next).resample_forwarding_target());
+
+    const auto change = rows.delta(next);
+    CHECK_FALSE(change.updated.contains(1));
+    REQUIRE(change.updated.contains(2));
+    CHECK(change.updated.at(2) == hglrt::set_delta<i64>{});
+    REQUIRE(change.updated.contains(3));
+    CHECK(change.updated.at(3) == hglrt::set_delta<i64>{{3}, {2}});
+    REQUIRE(change.updated.contains(4));
+    CHECK(change.updated.at(4) == hglrt::set_delta<i64>{{1, 2}, {}});
     CHECK(change.removed.empty());
 }
 

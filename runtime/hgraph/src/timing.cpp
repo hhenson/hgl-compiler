@@ -726,7 +726,18 @@ hgraph::TSDataView sampled_again(const hgraph::TSInputView& view) {
     const auto now = view.evaluation_time();
     const auto* sampled = resampled_above(view, now);
     if (sampled == nullptr) {
-        return {};
+        // An entry or a position below such a sample can move by itself in the
+        // cycle. Its own link knows what it followed, and nothing for a new one.
+        if (!view.has_parent_input()) {
+            return {};
+        }
+        const auto parent = view.parent_input();
+        const auto shown = view.input_data_view();
+        const auto* moved = hgraph::detail::target_link_storage(shown);
+        return moved != nullptr && moved_in(*moved, now) && parent.is_bindable() &&
+                       resampled_above(parent, now) != nullptr
+                   ? moved->previous_target_view()
+                   : hgraph::TSDataView{};
     }
     const auto& data = view.data_view();
     const auto* own = hgraph::detail::target_link_storage(data);
@@ -736,12 +747,42 @@ hgraph::TSDataView sampled_again(const hgraph::TSInputView& view) {
     return own == sampled || !moved_in(*own, now) ? own->producer_view() : own->previous_target_view();
 }
 
+/// CTRL-13.1: whether the entry of `entries` that shows `part` held a value before
+/// the cycle `now`. hgraph's `slot_added` is of values, not of keys: it is true also
+/// of a key that was there with no value and gets its first one in the cycle
+/// (`membership_slot_added` is the one of keys).
+bool entry_held_before(const hgraph::TSDDataView& entries, const hgraph::TSDataView& part,
+                       hgraph::DateTime now) {
+    const bool changed = entries.structural_delta_current(now);
+    const auto place = part.child_id();
+    if (place < entries.slot_capacity() && entries.slot_occupied(place) &&
+        entries.at_slot(place).data() == part.data()) {
+        return entries.slot_published(place) && !(changed && entries.slot_added(place));
+    }
+    // The entry follows a source of its own, as a map's result does, and `place` is
+    // not its slot. It is new if a slot that got its first value follows that source.
+    // A link that moved in the cycle is another entry's: `part` is what one that
+    // moved had before.
+    if (changed) {
+        for (auto slot = entries.next_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = entries.next_added_slot(slot)) {
+            const auto added = entries.at_slot(slot);
+            const auto* link = hgraph::detail::target_link_storage(added);
+            if (link != nullptr && !moved_in(*link, now) && link->producer_view().data() == part.data()) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /// CTRL-13.1: whether the place of `view` in what holds it held a value before the
 /// cycle, at every depth, where a selection samples the source that the reader has
 /// already (`sampled_again`). An entry can be new in the cycle, and so can a position
 /// of a growing list. The time of a publication does not tell: a source can publish
-/// a value that it held. False also of an entry that follows a source of its own,
-/// which does not know its slot here.
+/// a value that it held. A position that was there with no value is told by its
+/// writer (`writing_position`), which `held_before` asks. False also of a position
+/// that follows a source of its own, which does not know its index here.
 bool place_was_held(const hgraph::TSInputView& view) {
     if (!view.has_parent_input()) {
         return true;
@@ -757,15 +798,12 @@ bool place_was_held(const hgraph::TSInputView& view) {
     }
     const auto now = view.evaluation_time();
     const auto part = sampled_again(view);
-    const auto place = part.child_id();
     if (around.schema()->kind == hgraph::TSTypeKind::TSD) {
-        const auto entries = around.as_dict();
-        if (place >= entries.slot_capacity() || !entries.slot_occupied(place) ||
-            entries.at_slot(place).data() != part.data() || !entries.slot_published(place) ||
-            (entries.structural_delta_current(now) && entries.slot_added(place))) {
+        if (!entry_held_before(around.as_dict(), part, now)) {
             return false;
         }
     } else if (around.schema()->is_unbounded_tsl()) {
+        const auto place = part.child_id();
         if (place >= around.as_list().previous_size(now) || place >= around.indexed_child_count() ||
             around.indexed_child_at(place).data() != part.data()) {
             return false;

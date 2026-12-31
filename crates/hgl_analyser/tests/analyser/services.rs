@@ -155,6 +155,23 @@ request marked{const timeout: duration = 1s}(value: i64) -> response<i64, i64>
     )]);
 }
 
+/// SVC-7 item 4, UNIT-8: check computed defaults even without a client.
+#[test]
+fn a_timeout_computed_by_a_value_function_is_checked_at_declaration() {
+    let checked = module(concat!(
+        "const fn zero() -> duration => 0s\n",
+        "const fn positive() -> duration => 1s\n",
+        "request ask{timeout: duration = zero()}(x: i64) -> response<i64, i64>\n",
+        "request wait_for{timeout: duration = positive()}(x: i64) -> response<i64, i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:33 local:type/service.timeout SVC-7"],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-9: a declaration the parser could not read whole is reported once,
 /// and its shape is not judged.
 #[test]
