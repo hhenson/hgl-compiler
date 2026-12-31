@@ -85,6 +85,21 @@ bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     }
 }
 
+bool has_keys(const hgraph::TSInputView& source) {
+    if (is_dictionary(source.schema())) {
+        return !source.as_dict().empty();
+    }
+    if (holds_dictionary(*source.schema())) {
+        const auto size = source.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            if (has_keys(source.indexed_child_at(i))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
     const auto entries = dictionary.as_dict();
     if (!entries.contains(key)) {
@@ -604,10 +619,9 @@ bool a_part_moved(const hgraph::TSInputView& source) {
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     detail::remember_first_value(target);
-    if (!source.valid() && is_dictionary(source.schema())) {
+    if (!source.valid()) {
+        // SET-1: a dictionary at any depth of it can still hold keys.
         silence(target, source);
-    } else if (!source.valid()) {
-        withdraw_entry(target);
     } else if (target.valid() && source.schema()->kind != hgraph::TSTypeKind::TS && source.delta_is_sampled_rebind()) {
         // CTRL-2: the delta of a source that follows another connection now
         // does not name what the one before held and this one does not.
@@ -658,6 +672,10 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
                     detail::writing_position(target, i, detail::PositionWrite::Invalidate);
                 }
                 forward_map_entry(target.indexed_child_at(i), child);
+            } else if (holds_dictionary(*child.schema())) {
+                // SET-1: the keys of a dictionary in it change with no tick of
+                // it, also in a cycle in which a sibling ticks.
+                forward_silent_keys(target.indexed_child_at(i), child);
             }
         }
     }

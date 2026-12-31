@@ -229,6 +229,10 @@ pub enum Wired {
         value: Operand,
         /// The connection's type.
         ty: Type,
+        /// The default of an optional parameter or field left out, whose type
+        /// has a null: a null leaves the connection never valid, where that of
+        /// any other parameter is published (UNIT-8, TYPE-4, TYPE-5).
+        silent_null: bool,
     },
     /// A connection that never ticks: an omitted temporal input (UNIT-8),
     /// or the result where a graph returns no value (CTRL-14).
@@ -803,6 +807,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             Wired::Constant {
                 value,
                 ty: ty.clone(),
+                silent_null: false,
             },
             ty,
             false,

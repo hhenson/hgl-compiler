@@ -30,7 +30,8 @@ void follow_keys(const hgraph::TSOutputView& child, const hgraph::TSInputView& p
 
 /// EXPR-17, TIME-9: bring the growing list `target` in step with the fixed
 /// list `parts`, whose positions it has. It has them from the first cycle in
-/// which one is valid, and is not valid before.
+/// which one is valid or, with no value, holds a key (SET-1). It is valid only
+/// while one is.
 void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInputView& parts) {
     remember_first_value(target);
     const auto size = parts.data_view().indexed_child_count();
@@ -38,7 +39,8 @@ void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInput
     if (held != size) {
         bool some = false;
         for (std::size_t at = 0; at < size && !some; ++at) {
-            some = parts.indexed_child_at(at).valid();
+            const auto part = parts.indexed_child_at(at);
+            some = part.valid() || keyed_detail::has_keys(part);
         }
         if (!some) {
             return;
@@ -47,7 +49,7 @@ void publish_made_list(const hgraph::TSOutputView& target, const hgraph::TSInput
     }
     for (std::size_t at = 0; at < size; ++at) {
         const auto part = parts.indexed_child_at(at);
-        if (held != size ? part.valid() : has_news(part)) {
+        if (held != size ? part.valid() || keyed_detail::has_keys(part) : has_news(part)) {
             keyed_detail::forward_map_entry(target.indexed_child_at(at), part);
         } else if (held == size) {
             follow_keys(target.indexed_child_at(at), part);

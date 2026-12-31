@@ -213,6 +213,17 @@ test a_success_waits_for_a_whole_value {
     ) == [false, true, false]
 }
 
+# ERR-15: compared with `null` in a graph, a failure is a null and ends nothing.
+fn lots_found(value: i64) -> result<i64?, error> {
+    when {
+        if value < 0 { return err(error(message: "negative input")) }
+        if value == 0 { return ok(null) }
+        return ok(value)
+    }
+}
+fn no_lots_found(value: i64) -> bool => lots_found(value) == null
+test a_failure_is_absent { assert eval no_lots_found(value: [1, 0, -1]) == [false, true, true] }
+
 # A failure is raised where a value is taken from an `err`.
 const fn doubled(value: i64) -> i64 {
     let checked_value: i64 = checked(value, value)
