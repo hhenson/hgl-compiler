@@ -1946,6 +1946,39 @@ fn no_channel() -> i64 => heard{reset: open()}() #! name/argument.unknown EXPR-2
 
 // ---- Names (SVC-43) ----
 
+/// SVC-43, SVC-16 item 1, LEX-10: a receiving form calls only the inner
+/// channel. A qualified call still reserves its import alias.
+#[test]
+fn receiving_forms_do_not_reserve_unrelated_channel_names() {
+    marked(&[
+        ("a.hgl", "module a\nexport channel wire() -> i64\n"),
+        (
+            "m.hgl",
+            r#"module m
+channel conflate() -> i64
+channel burst() -> i64
+channel wire() -> i64
+feed heard() -> i64
+fn values(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }
+adaptor relay{conflate: i64 = 1} serves heard {
+    heard = conflate(wire())
+}
+adaptor batch{burst: i64 = 1} serves heard {
+    heard = values(burst{max_burst: burst}(wire()))
+}
+"#,
+        ),
+        (
+            "q.hgl",
+            r#"module q
+use a as burst
+feed heard() -> i64
+adaptor relay{burst: i64 = 1} serves heard { heard = burst::wire() } #! local:name/adaptor.hides_served SVC-43
+"#,
+        ),
+    ]);
+}
+
 /// SVC-43: no binding of an adaptor takes the name of a channel its body
 /// calls, or an alias one is called through.
 #[test]
