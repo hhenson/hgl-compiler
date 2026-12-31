@@ -2611,7 +2611,7 @@ fn add_value_packs(
                     && pack.forwarded_from == source.forwarded_from
                     && pack.types == source.types
                 {
-                    pack.keys_forwarded = true;
+                    pack.key_source = source.key_source;
                 } else if width(pack) == Some(names.len() as u64) {
                     super::arguments::capture_named_pack_keys(pack, names.into_iter());
                 }

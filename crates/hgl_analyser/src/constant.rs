@@ -1697,6 +1697,7 @@ pub(crate) fn known_pack_membership(
     key: &ConstantValue,
 ) -> Option<ConstantValue> {
     (pack.forwarded_from.is_none()
+        && !pack.keys_pending()
         && !pack.infer_from_arguments
         && matches!(key, ConstantValue::Int(_) | ConstantValue::Str(_)))
     .then(|| ConstantValue::Bool(pack.member(key).is_some()))

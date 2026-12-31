@@ -194,7 +194,7 @@ impl Given<'_> {
         let slot = self.parameters.iter().position(|slot| slot.at == pack)?;
         let given = (self.type_packs.iter()).find(|given| given.parameter == slot)?;
         // The names of its entries are given on with it (GEN-17a).
-        if given.keys_forwarded {
+        if given.key_source == Some(source) {
             return Some(source);
         }
         let positional = (given.keys.iter()).all(|key| matches!(key, PackKey::Position(_)))

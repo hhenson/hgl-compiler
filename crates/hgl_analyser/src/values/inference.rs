@@ -2968,9 +2968,9 @@ impl<'a> Typer<'a> {
                 if input.pack == Some(Pack::Named)
                     && !callback_names
                     && (given.computed || self.env.inputs.pack_inputs.is_none())
+                    && self.forwards_named_spread(list, places, &given.assigned, slot, &pack)
                 {
-                    pack.keys_forwarded |=
-                        self.forwards_named_spread(list, places, &given.assigned, slot, &pack);
+                    pack.key_source = pack.forwarded_from;
                 }
             }
         }

@@ -1619,6 +1619,53 @@ mod tests {
     }
 
     #[test]
+    fn a_stated_sequence_gets_only_the_keys_from_its_instance() {
+        // GEN-17a: a tuple equality has already supplied the types.
+        let program = analyse_callback(
+            "module m\nconst fn relay<...Us>(g: const fn(...{Us}) -> bool) -> bool => true\n",
+        );
+        let module = program.module("m").unwrap();
+        let Detail::Callable(signature) = &module.details[module.scope["relay"][0]] else {
+            panic!("relay is not callable");
+        };
+        let supplied = TypePackArgument::keyed(0, vec![entry("a", Scalar::I64)]);
+        let mut bound = TypePackArgument::positional(0, supplied.types.clone());
+        bound.key_source = Some(signature.generics[0].at);
+        bound.pending_keys = Some(Box::new(crate::hir::PendingPackKeys {
+            start: 0,
+            present: supplied.keys.clone(),
+            absent: Vec::new(),
+        }));
+        // GEN-17b: a placeholder has no key, even at a known position.
+        assert!(bound.member(&ConstantValue::Int(0)).is_none());
+        let named = ConstantValue::Str("a".into());
+        assert_eq!(bound.member(&named), supplied.types.first());
+        // GEN-17b: the name alone gives no position in a mixed pack.
+        let mut mixed = bound.clone();
+        mixed.types.push(Type::Scalar(Scalar::Bool));
+        mixed.keys.push(PackKey::Position(1));
+        assert!(mixed.member(&named).is_none());
+        // GEN-17a/b: position zero is occupied. Only the bool can be a.
+        mixed
+            .pending_keys
+            .as_mut()
+            .unwrap()
+            .present
+            .push(PackKey::Position(0));
+        assert_eq!(mixed.member(&named), mixed.types.get(1));
+        assert_eq!(
+            mixed.pending_membership(&PackKey::Name("other".into())),
+            Some(false)
+        );
+        assert_eq!(mixed.pending_membership(&PackKey::Position(2)), Some(false));
+        let key = ConstantValue::Int(0);
+        assert!(crate::constant::known_pack_membership(&bound, &key).is_none());
+        PackTypes::new(&signature.generics, std::slice::from_ref(&supplied))
+            .place_forwarded(&mut bound);
+        assert_eq!(bound, supplied);
+    }
+
+    #[test]
     fn fixed_slots_match_as_a_call_and_keep_source_types_and_order() {
         // GEN-17: the fixed template prefix does not belong to Ps, which
         // still keeps the defaulted slot. FN-8: As keeps the arguments'

@@ -419,7 +419,11 @@ impl<'a> Typer<'a> {
             .reflected
             .and_then(|generic| type_packs.iter().find(|pack| pack.parameter == generic))
             .and_then(|pack| {
-                let entry = pack.keys.iter().position(|candidate| candidate == key)?;
+                // GEN-17a: a placeholder position cannot name a literal's input.
+                let entry = pack
+                    .known_keys()
+                    .iter()
+                    .position(|candidate| candidate == key)?;
                 Some(&pack.types[entry])
             })
             .filter(|ty| fitting.contains(ty));
