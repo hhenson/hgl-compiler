@@ -208,17 +208,7 @@ pub(super) fn declared_result(
             | BinaryOperator::Greater
             | BinaryOperator::GreaterEqual
     );
-    let compare = compares.then_some(()).and_then(|()| {
-        let module = &program.modules[core];
-        let mut found = module.scope.get("compare_")?.iter();
-        found
-            .find(|&&declaration| {
-                module.declarations[declaration].kind == DeclarationKind::Operator
-            })
-            .map(|&declaration| (core, declaration))
-    });
-    (of_symbol(program, CoreName::Binary(name)).into_iter())
-        .chain(compare)
+    comparison_operators(program, name, compares)
         .find_map(|operator| {
             let mut results = selectable(program, (owner, used), operator, candidates)
                 .into_iter()
@@ -231,6 +221,27 @@ pub(super) fn declared_result(
             true => Type::Scalar(Scalar::Bool),
             false => result,
         })
+}
+
+/// OPS-12: a comparison can also use core's compare_ fallback.
+fn comparison_operators(
+    program: &Program,
+    name: BinaryOperator,
+    compares: bool,
+) -> impl Iterator<Item = Id> {
+    let compare = compares.then_some(()).and_then(|()| {
+        let core = program.core()?;
+        let module = &program.modules[core];
+        let mut found = module.scope.get("compare_")?.iter();
+        found
+            .find(|&&declaration| {
+                module.declarations[declaration].kind == DeclarationKind::Operator
+            })
+            .map(|&declaration| (core, declaration))
+    });
+    of_symbol(program, CoreName::Binary(name))
+        .into_iter()
+        .chain(compare)
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of
@@ -290,6 +301,16 @@ impl Candidates {
     /// The view given to [`Candidates::in_view`].
     pub(super) fn view(&self) -> Option<TestCandidateScope> {
         self.view
+    }
+
+    /// OPS-12: before selection, only the absence of user candidates
+    /// establishes that a comparison must use core.
+    pub(super) fn has_user_comparison(&self, program: &Program, name: BinaryOperator) -> bool {
+        comparison_operators(program, name, name == BinaryOperator::Equal).any(|operator| {
+            self.of(program, operator)
+                .iter()
+                .any(|id| id.0 != operator.0)
+        })
     }
 
     /// GEN-5: a value call selects among the value candidates that it sees.

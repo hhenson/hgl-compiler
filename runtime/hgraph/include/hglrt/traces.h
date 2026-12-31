@@ -1346,6 +1346,20 @@ Recorded<TargetDelta> replay_items_as(const Recording<T, D>& trace, datetime sta
     return items;
 }
 
+/// CTRL-10, CEVAL-2: replay the selected recording with the usual start check.
+template <class... Recordings>
+auto replay_items(const TraceChoice<Recordings...>& trace, datetime start) {
+    return std::visit([&](const auto& selected) { return replay_items(selected, start); },
+                      trace.recording);
+}
+
+/// TYPE-14: apply nullable widening to the selected recording.
+template <class TargetDelta, class... Recordings>
+Recorded<TargetDelta> replay_items_as(const TraceChoice<Recordings...>& trace, datetime start) {
+    return std::visit([&](const auto& selected) { return replay_items_as<TargetDelta>(selected, start); },
+                      trace.recording);
+}
+
 /// What a `const fn` is given for a trace (TST-16): "for a result type T a
 /// `list<tuple<datetime, delta<T>>>`, one tuple for each publication, in
 /// time order". An eval's trace gives what its run recorded. A trace

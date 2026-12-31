@@ -233,7 +233,8 @@ impl TestPlan {
     /// operand, following value tails and immutable trace bindings.
     pub fn expression_origins(&self, expr: &Expr, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
         let mut origins = Vec::new();
-        if self.collect_origins(expr, locals, &mut origins) {
+        let mut visited = HashSet::new();
+        if self.collect_origins(expr, locals, &mut origins, &mut visited) {
             origins
         } else {
             Vec::new()
@@ -245,14 +246,15 @@ impl TestPlan {
         expr: &Expr,
         locals: &[Local],
         origins: &mut Vec<TraceOrigin<'a>>,
+        visited: &mut HashSet<LocalId>,
     ) -> bool {
         if let Some(branches) = expr.kind.branch_values() {
             return branches
                 .into_iter()
-                .all(|branch| self.collect_origins(branch, locals, origins));
+                .all(|branch| self.collect_origins(branch, locals, origins, visited));
         }
         if let Some(local) = expr.local_read() {
-            return self.collect_local_origins(local, locals, origins);
+            return self.collect_local_origins(local, locals, origins, visited);
         }
         self.recording(expr.at, Node::Expression(expr))
             .is_some_and(|source| {
@@ -265,13 +267,16 @@ impl TestPlan {
     /// An unresolved non-null arm leaves the choice without a plan.
     pub fn recording_origins(&self, value: &Value, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
         let mut origins = Vec::new();
+        let mut visited = HashSet::new();
         let unresolved = value.any_result(&mut |arm| {
-            if let Some(local) = arm.local() {
-                !self.collect_local_origins(local, locals, &mut origins)
+            if arm.null_only {
+                false
+            } else if let Some(local) = arm.local() {
+                !self.collect_local_origins(local, locals, &mut origins, &mut visited)
             } else if let Some(expr) = arm.expression() {
-                !self.collect_origins(expr, locals, &mut origins) && !arm.null_only
+                !self.collect_origins(expr, locals, &mut origins, &mut visited)
             } else {
-                !arm.null_only
+                true
             }
         });
         if unresolved { Vec::new() } else { origins }
@@ -280,7 +285,8 @@ impl TestPlan {
     /// TST-16: the possible sources of a test-local trace.
     pub fn local_origins(&self, local: LocalId, locals: &[Local]) -> Vec<TraceOrigin<'_>> {
         let mut origins = Vec::new();
-        if self.collect_local_origins(local, locals, &mut origins) {
+        let mut visited = HashSet::new();
+        if self.collect_local_origins(local, locals, &mut origins, &mut visited) {
             origins
         } else {
             Vec::new()
@@ -292,9 +298,14 @@ impl TestPlan {
         local: LocalId,
         locals: &[Local],
         origins: &mut Vec<TraceOrigin<'a>>,
+        visited: &mut HashSet<LocalId>,
     ) -> bool {
+        // Shared bindings only contribute their origins on the first visit.
+        if !visited.insert(local) {
+            return true;
+        }
         if let Some(choice) = self.trace_choices.get(&local) {
-            return self.collect_origins(choice, locals, origins);
+            return self.collect_origins(choice, locals, origins, visited);
         }
         self.trace_origin(local, locals).is_some_and(|source| {
             origins.push(source);

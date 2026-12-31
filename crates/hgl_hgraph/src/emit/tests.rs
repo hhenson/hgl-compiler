@@ -549,20 +549,31 @@ impl Emitter<'_> {
     }
 
     /// TST-4, EXPR-2: evaluate the traces once in written order, then
-    /// compare them as a value or as an assertion with mismatch details.
-    fn trace_comparison(
-        &mut self,
-        left: &str,
-        right: &str,
-        function: &str,
-        negate: bool,
-    ) -> String {
+    /// compare them as a value.
+    fn trace_comparison(&mut self, left: &str, right: &str, negate: bool) -> String {
         let held_left = names::temporary("left", self.temporary());
         let held_right = names::temporary("right", self.temporary());
-        let function = names::testing(function);
+        let function = names::testing("same");
         let not = if negate { "!" } else { "" };
         format!(
-            "[&]() {{ const auto {held_left} = {left}; const auto {held_right} = {right}; return {not}{function}({held_left}, {held_right}); }}()"
+            "[&]() -> bool {{ const auto {held_left} = {left}; const auto {held_right} = {right}; return {not}{function}({held_left}, {held_right}); }}()"
+        )
+    }
+
+    /// TST-4, EXPR-2: evaluate the assertion's operands in written order
+    /// before asking the harness to report a mismatch.
+    fn trace_assertion(&mut self, left: &str, right: &str, negated: bool, depth: usize) -> String {
+        let indent = INDENT.repeat(depth);
+        let inner = INDENT.repeat(depth + 1);
+        let held_left = names::temporary("left", self.temporary());
+        let held_right = names::temporary("right", self.temporary());
+        let expect = if negated {
+            names::testing("expect_different")
+        } else {
+            names::testing("expect_same")
+        };
+        format!(
+            "{indent}[&] {{\n{inner}const auto {held_left} = {left};\n{inner}const auto {held_right} = {right};\n{inner}{expect}({held_left}, {held_right});\n{indent}}}();\n"
         )
     }
 }
@@ -637,7 +648,7 @@ impl Family for Tests {
                 scope.acted = true;
                 let written_left = emitter.compared_expression(scope, left, right);
                 let written_right = emitter.compared_expression(scope, right, left);
-                Some(emitter.trace_comparison(&written_left, &written_right, "same", *negated))
+                Some(emitter.trace_comparison(&written_left, &written_right, *negated))
             }
             ExprKind::Trace(cells) => match trace_payload(&value.ty) {
                 Some(ty) => Some(emitter.trace_cells(scope, cells, value.at, &ty)),
@@ -749,14 +760,12 @@ impl Family for Tests {
                 {
                     let written_left = emitter.compared_expression(scope, left, right);
                     let written_right = emitter.compared_expression(scope, right, left);
-                    let expect = if *negated {
-                        "expect_different"
-                    } else {
-                        "expect_same"
-                    };
-                    let comparison =
-                        emitter.trace_comparison(&written_left, &written_right, expect, false);
-                    text.push_str(&format!("{indent}{comparison};\n"));
+                    text.push_str(&emitter.trace_assertion(
+                        &written_left,
+                        &written_right,
+                        *negated,
+                        depth,
+                    ));
                 } else if let Some(condition) = emitter.code_condition(scope, holds) {
                     let check = names::testing("check");
                     text.push_str(&format!("{indent}{check}({condition});\n"));
@@ -780,13 +789,7 @@ impl Family for Tests {
         };
         let written_left = emitter.compared(scope, left, statement, Some(right));
         let written_right = emitter.compared(scope, right, statement, Some(left));
-        let expect = if *negated {
-            "expect_different"
-        } else {
-            "expect_same"
-        };
-        let comparison = emitter.trace_comparison(&written_left, &written_right, expect, false);
-        text.push_str(&format!("{indent}{comparison};\n"));
+        text.push_str(&emitter.trace_assertion(&written_left, &written_right, *negated, depth));
         true
     }
 }

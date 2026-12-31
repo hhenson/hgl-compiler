@@ -61,6 +61,8 @@ test conditional_recordings {
     var first = true
     let picked = if first { whole } else { change }
     assert picked == eval changed([[1]])
+    # TST-5, CEVAL-2: an eval can replay the selected recording.
+    assert eval same(picked) == [[1]]
     first = false
     assert (if first { picked } else { change }) == eval same([[2]])
     assert (if first { whole } else { change }) != picked
