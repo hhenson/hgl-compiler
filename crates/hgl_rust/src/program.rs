@@ -11,7 +11,7 @@
 //! [`blocked`](crate::Test::blocked) by the first form that it needs
 //! ([`hgl_lower::pieces::blocked`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -105,26 +105,20 @@ pub(crate) struct TestPiece {
 /// core's that is not written.
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     let program = lowered.program;
-    let core = program.core();
     let names = ProgramNames::of(lowered);
+    let core = names.core;
     let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();
     decline_cycles(&mut written);
+    if let Some(core) = core {
+        decline_core_calls(&mut written, core);
+    }
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
     };
     let mut found = Found::new();
-    // UNIT-11, GEN-2: a user piece can be blocked only through core,
-    // which has no reporting pass of its own. Report a shared cause once.
-    let mut reported = HashSet::new();
-    let mut blocked = |piece: &Piece, diagnostics: &mut Diagnostics| {
-        let reason = blocked_by(&written, &mut found, &piece.reach)?;
-        if reported.insert((reason.primary, reason.message.clone())) {
-            diagnostics.emit(reason.clone());
-        }
-        Some(reason)
-    };
+    let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
 
     let mut output = Output::default();
     let mut runs = Vec::new();
@@ -134,19 +128,20 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         if core == Some(index) {
             continue;
         }
+        let own = made.functions();
+        let own = own.chain(made.tests.iter().map(|test| &test.piece));
+        for broken in own.filter_map(|piece| piece.reach.broken.as_ref()) {
+            diagnostics.emit(broken.clone());
+        }
         // UNIT-14: its functions are written as a module's are.
         if let Some(run) = &module.run_body {
             diagnostics.emit(unsupported(run.at, "an application's run statement"));
         }
         let clear: Vec<&Piece> = made
             .functions()
-            .filter(|piece| blocked(piece, diagnostics).is_none() && !piece.text.is_empty())
+            .filter(|piece| !piece.text.is_empty() && blocked(piece).is_none())
             .collect();
-        let reasons: Vec<_> = made
-            .tests
-            .iter()
-            .map(|test| blocked(&test.piece, diagnostics))
-            .collect();
+        let reasons: Vec<_> = made.tests.iter().map(|test| blocked(&test.piece)).collect();
         let runnable: Vec<&TestPiece> = made
             .tests
             .iter()
@@ -195,6 +190,45 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         output.crates.push(made);
     }
     output
+}
+
+/// UNIT-11. Attach a core refusal at the user call before propagating it
+/// to other functions and tests. Unused core pieces have no such call.
+fn decline_core_calls(written: &mut [Pieces], core: usize) {
+    let mut found = Found::new();
+    for (module, made) in written.iter().enumerate() {
+        if module == core {
+            continue;
+        }
+        for piece in made.each() {
+            if piece.reach.broken.is_some() {
+                continue;
+            }
+            for (used, _) in &piece.core_calls {
+                if found.contains_key(used) {
+                    continue;
+                }
+                let reach = Reach {
+                    uses: [used.clone()].into(),
+                    ..Reach::default()
+                };
+                let reason = blocked_by(written, &mut found, &reach);
+                found.insert(used.clone(), reason);
+            }
+        }
+    }
+    for (module, made) in written.iter_mut().enumerate() {
+        if module == core {
+            continue;
+        }
+        for piece in made.each_mut().filter(|piece| piece.reach.broken.is_none()) {
+            piece.reach.broken = piece.core_calls.iter().find_map(|(used, at)| {
+                let mut reason = found.get(used)?.clone()?;
+                reason.primary = *at;
+                Some(reason)
+            });
+        }
+    }
 }
 
 /// What is said of a call that would make two crates use each other.

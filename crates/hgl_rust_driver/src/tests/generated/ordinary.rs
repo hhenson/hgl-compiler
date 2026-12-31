@@ -112,3 +112,68 @@ fn an_instance_calls_a_crate_that_its_module_does_not_import() {
         "target hgl-rust\ntest client::through\npassed\ntest client::whole\npassed\n"
     );
 }
+
+/// EXPR-7, EXPR-9, EXPR-18, ERR-6, UNIT-13. Exercise repeated reads and
+/// appends at the sizes of #4830, including a snapshot before an append.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn repeated_reads_and_appends_keep_their_values() {
+    let limits = (0..1024)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = r#"module repeated
+const LIMITS: list<i64> = [LIMIT_VALUES]
+const fn limit(i: i64) -> i64 => LIMITS[i]
+const fn listed(n: i64) -> str {
+    var text = ""
+    for i in 0..<n { text += "x" }
+    let before = text
+    text += text
+    return before + text
+}
+const fn total(d: dict<i64, i64>) -> i64 {
+    var sum = 0
+    for k, v in d { sum += d[k] }
+    return sum
+}
+const fn lookup(d: dict<i64, i64>, i: i64) -> i64 => d[i]
+fn held(x: i64) -> rolling_window<i64, 8192, 1> { when { return x } }
+fn newest(w: rolling_window<i64, 8192, 1>) -> i64 { when all_valid(w) { return w[-1] } }
+export fn latest(x: i64) -> i64 => newest(held(x))
+test t { assert limit(-1) == 1023 }
+"#
+    .replace("LIMIT_VALUES", &limits);
+    let directory = scratch();
+    let mut output = Checked::from_source(directory.path(), &source).output;
+    run_probe(
+        directory.path(),
+        &mut output,
+        r#"
+fn main() {
+    assert_eq!(repeated::listed(10000).unwrap().as_str(), "x".repeat(30000));
+    assert_eq!((0..1024).map(|i| repeated::limit(i).unwrap()).sum::<i64>(), 523776);
+    assert_eq!(repeated::limit(-1).unwrap(), 1023);
+    let entries = (0..2000).map(|i| (i, i)).collect();
+    assert_eq!(repeated::total(entries).unwrap(), 1999000);
+    let d = hgl_engine::collections::dict(vec![(1, 2), (1, 3)]);
+    assert_eq!(repeated::lookup(d.clone(), 1).unwrap(), 3);
+    assert_eq!(repeated::lookup(d, 2).unwrap_err().code, "value.missing_key");
+
+    // END-9, EXPR-7. Each arrival is the newest while the window fills.
+    use hgl_engine::{Driver, Next, Run, Wiring};
+    let mut wiring = Wiring::new();
+    let input = wiring.replay((1..=8192).map(|t| (t - 1, t)).collect());
+    let result = repeated::latest(&mut wiring, input);
+    wiring.result(result);
+    let mut run = Run::start(&wiring.plan().into(), 1, 8193).unwrap();
+    for tick in 1..=8192 {
+        assert_eq!(run.next(Driver::Simulation), Next::Cycle(tick));
+        run.cycle(tick).unwrap();
+        assert_eq!(run.root().result::<i64>().unwrap().value(), Some(&tick));
+    }
+    run.end().unwrap();
+}
+"#,
+    );
+}

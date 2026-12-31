@@ -73,8 +73,13 @@ impl<'a> Typer<'a> {
         let Some(admitted) = options.admitted else {
             return;
         };
+        // GEN-5b: a private diagnostic probe must not count a
+        // changing candidate as admitted on a connection.
+        let lifting =
+            options.template_role.is_none() && self.excludes_changing(candidates, given).is_some();
         let skipped = candidates
             .iter()
+            .filter(|of| !lifting || !self.cannot_lift(of))
             .filter(|of| !admitted.borrow().contains(&(of.0, of.1)));
         self.judge_apart(operator, skipped, (given, wanted), options, |_, _| {});
     }

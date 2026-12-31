@@ -137,7 +137,10 @@ analyser: done
 
 hgl-rust: partial
 
-- Reports unsupported core dependencies reached by user code before writing a workspace. Unused core declarations stay out. The target still lacks some core operations, including `debug_print` (DBG-2).
+- A core function is emitted only when reached. A rejected core instance blocks
+  emission at the user call (#4830). The CLI regression covers `debug_print`
+  alongside a supported export (DBG-2, #4130).
+- Left: temporal instances with collection type arguments and `debug_print`.
 
 ## UNIT-12
 
@@ -200,7 +203,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683).
+- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683). Indexing a computed list borrows the stored value (EXPR-7, #4830).
 - Left: a computed constant in a graph, and one of a type that value code does not hold.
 
 ## UNIT-14
