@@ -550,7 +550,7 @@ impl<'a> Printer<'a> {
     fn key(&self, line: &mut Line, key: &Key) -> String {
         match key {
             Key::Condition(value) => value.to_string(),
-            Key::Label(label) => format!("case {}", line.payload("label", label)),
+            Key::Label(label, _) => format!("case {}", line.payload("label", label)),
             Key::Default => "default".to_string(),
             Key::Unmatched => "unmatched".to_string(),
         }

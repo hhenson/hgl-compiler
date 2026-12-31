@@ -24,6 +24,8 @@ fn branches_have_one_record_on_both_targets() {
 fn branches_compile_in_the_other_places() {
     let source = "module m
 const far: i64 = 9
+const sum: i64 = far + 1
+const again: i64 = sum
 fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
 fn early(ended: bool, x: i64) -> i64 {
     if ended { return x }
@@ -35,6 +37,7 @@ fn assigned(route: i64, x: i64, y: i64) -> i64 {
     switch route {
         case 1: last = y
         case far: last = doubled(y)
+        case again: last = 0 - y
         default: last = x
     }
     return last
@@ -71,9 +74,19 @@ const fn zero() -> i64 => 0
 const fn bad() -> i64 => 1 // zero()
 fn shifted(x: i64, const by: i64 = bad()) -> i64 => x + by
 fn broken(on: bool, x: i64) -> i64 => if on { shifted(x) } else { x }
+fn second(ignored: i64, x: i64) -> i64 => x
+fn unread(on: bool, x: i64, y: i64) -> i64 {
+    let quotient = 7 // x
+    return if on { second(quotient, y) } else { y }
+}
+fn replaced(on: bool, x: i64, y: i64) -> i64 {
+    var last = 7 // x
+    if on { last = doubled(y) } else { last = y }
+    return last
+}
 test results {
     assert eval early([true, false, _], [5, _, 7]) == [5, 11, 15]
-    assert eval assigned([1, 9, 3], [10, _, _], [20, _, _]) == [20, 40, 10]
+    assert eval assigned([1, 9, 10, 3], [10, _, _, _], [20, _, _, _]) == [20, 40, -20, 10]
     assert eval given_later([true, false], [3, _]) == [6, 3]
     assert eval flagged([true, false], [3, _]) == [6, 3]
     assert eval repeated([true, false], [1, _], 2) == [4, 1]
@@ -84,6 +97,13 @@ test no_result {
     assert raises(\"numeric.division_by_zero\") { eval checked([false, true], [0]) }
     eval left([true], [0])
     assert raises(\"numeric.division_by_zero\") { eval left([false], [0]) }
+}
+# TIME-2, FN-3. An argument that no node reads keeps its producer. A value that
+# every branch replaces does not.
+test dependencies {
+    assert eval unread([true, false], [7, _], [1, _]) == [1, 1]
+    assert raises(\"numeric.division_by_zero\") { eval unread([false], [0], [1]) }
+    assert eval replaced([true, false], [0, _], [1, _]) == [2, 1]
 }
 test failures {
     assert eval strict([\"buy\"], [1]) == [2]

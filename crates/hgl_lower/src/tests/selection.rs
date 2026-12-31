@@ -2,7 +2,7 @@
 //! lowering gives a target (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13,
 //! CTRL-14, FN-9).
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, Expr, ExprKind, LabelValue, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::instances::{CallableLimits, Instances};
@@ -418,7 +418,7 @@ fn a_switch_that_assigns_a_var_gives_it() {
         .branches
         .iter()
         .map(|branch| match &branch.key {
-            Key::Label(_) => "label",
+            Key::Label(..) => "label",
             Key::Default => "default",
             _ => "other",
         })
@@ -510,7 +510,7 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
         choice
             .arms
             .iter()
-            .all(|arm| matches!(arm.key, Key::Label(_)))
+            .all(|arm| matches!(arm.key, Key::Label(..)))
     );
     let at = At::new(&program, "partial", 0);
     assert!(!crate::graphs::always_returns(
@@ -2202,4 +2202,78 @@ fn an_empty_range_that_returns_is_dropped() {
     assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
     let expanded = expand_returning_loops(&program, written, 1).unwrap();
     assert_eq!(expanded.locals.len(), written.locals.len() + 1);
+}
+
+/// CTRL-6, UNIT-13: a label has the value it comes to, also through constants.
+#[test]
+fn a_label_has_its_resolved_value() {
+    let source = "module m
+const sum: i64 = 1 + 1
+const alias: i64 = sum + 1
+const again: i64 = alias
+fn numbers(n: i64, x: i64) -> i64 {
+    switch n {
+        case -7: { return x }
+        case sum: { return x }
+        case again: { return x }
+        default: { return x }
+    }
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (chosen, _) = selection(At::new(&program, "numbers", 0).lower(0));
+    let values: Vec<_> = chosen
+        .branches
+        .iter()
+        .filter_map(|branch| match &branch.key {
+            Key::Label(_, value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, [-7, 2, 3].map(|value| Some(LabelValue::Int(value))));
+}
+
+/// TIME-2, FN-3, CTRL-14: a `var` that every branch replaces is no dependency. One
+/// that a branch reads, leaves alone, or assigns only in an inner `if` is.
+#[test]
+fn a_var_that_every_branch_replaces_is_overwritten() {
+    let source = "module m
+fn replaced(on: bool, x: i64, y: i64) -> i64 {
+    var last = x
+    if on { last = y } else { last = y }
+    return last
+}
+fn read(on: bool, x: i64, y: i64) -> i64 {
+    var last = x
+    if on { last = last + y } else { last = y }
+    return last
+}
+fn left(on: bool, x: i64, y: i64) -> i64 {
+    var last = x
+    if on { last = y }
+    return last
+}
+fn inner(on: bool, x: i64, y: i64) -> i64 {
+    var last = x
+    if on { if on { last = y } } else { last = y }
+    return last
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    for (name, overwritten) in [
+        ("replaced", true),
+        ("read", false),
+        ("left", false),
+        ("inner", false),
+    ] {
+        let at = At::new(&program, name, 1);
+        let (chosen, _) = selection(at.lower(1));
+        let last = at.local("last");
+        assert!(chosen.captures.inputs.contains(&last), "{name}");
+        assert_eq!(
+            chosen.captures.overwritten.contains(&last),
+            overwritten,
+            "{name}"
+        );
+    }
 }

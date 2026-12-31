@@ -82,8 +82,8 @@ pub struct Cases<'a, K, V> {
     branches: Vec<(Option<K>, Wiring)>,
     edges: Vec<Edge>,
     uses: Uses,
-    /// TIME-2. The host depends on all that a branch takes, read or not.
-    rank: u32,
+    /// All that the branches take, read or not ([`Wiring::taken`]).
+    taken: Vec<Edge>,
     /// The first failure in what follows the selection, and how many more
     /// selections around it that follows ([`Wiring::continues`]).
     late: Option<(Fault, u32)>,
@@ -119,8 +119,8 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
         {
             self.late.get_or_insert((fault, around));
         }
-        self.rank = self.rank.max(self.around.child_rank(&child));
         child.result(result);
+        self.taken.extend(child.taken());
         let (edges, uses) = child.edges_around(0, |_| false);
         self.edges.extend(edges);
         self.uses.sink |= uses.sink;
@@ -197,16 +197,16 @@ impl Wiring {
             branches: Vec::new(),
             edges: vec![selector],
             uses: Uses::default(),
-            rank: 0,
+            taken: Vec::new(),
             late: None,
             result: std::marker::PhantomData,
         };
         wire(&mut cases);
         let Cases {
             branches,
-            edges,
+            mut edges,
             mut uses,
-            rank,
+            taken,
             late,
             ..
         } = cases;
@@ -229,10 +229,15 @@ impl Wiring {
             omitted_else,
             place: HostPlace::new(uses.stops),
         });
-        let host = self.host(kind, index, edges, uses);
-        let placed = &mut self.graph.nodes[host.node.index as usize];
-        placed.rank = placed.rank.max(rank);
-        host
+        // TIME-2, FN-3. The host depends on all that a branch takes, read or not:
+        // that has its rank, and stays in the graph.
+        // These come last, as the record reads only what is before them.
+        for input in taken {
+            if edges.iter().all(|edge| edge.node() != input.node()) {
+                edges.push(input);
+            }
+        }
+        self.host(kind, index, edges, uses)
     }
 }
 

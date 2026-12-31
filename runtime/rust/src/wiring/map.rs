@@ -666,6 +666,18 @@ impl Wiring {
         self.outer.as_ref().map_or(&[], |outer| &outer.ports)
     }
 
+    /// What its ports lead to, as passive inputs of the host, which wake nobody.
+    pub(super) fn taken(&self) -> impl Iterator<Item = Edge> {
+        self.ports().iter().map(|port| {
+            let names = if port.how == Through::Name {
+                Edge::NAMES
+            } else {
+                0
+            };
+            Edge::new(port.around, Edge::PASSIVE | names)
+        })
+    }
+
     /// Whether a node of it is a dictionary around, read by key.
     pub(super) fn is_by_key(&self, node: u32) -> bool {
         if !self

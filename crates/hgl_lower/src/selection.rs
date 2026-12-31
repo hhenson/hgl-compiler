@@ -33,7 +33,9 @@ use crate::{
     },
     work::{Work, note, note_all},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
+use hgl_analyser::hir::{
+    Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
+};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{EndpointShapes as _, Program, Type};
 use hgl_diagnostics::Location;
@@ -41,9 +43,9 @@ use hgl_diagnostics::Location;
 use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
-    ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, configured, continued, expression_always_returns, may_return, named_in,
-    nested_return, parts, returning_temporal_if, taken, temporal_return,
+    ArgumentReturn, alternative_statements, always_returns, anonymous_captures, argument_arms,
+    assigned_outside, block_arm, configured, continued, expression_always_returns, may_return,
+    named_in, nested_return, parts, returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -103,8 +105,10 @@ impl Form {
 pub enum Key {
     /// The condition's value, a branch of an `if`.
     Condition(bool),
-    /// A `case` label of a `switch`, a typed source constant (CTRL-6).
-    Label(Box<Expr>),
+    /// A `case` label of a `switch`, a typed source constant, and the value it
+    /// comes to, by which labels are compared (CTRL-6). There is none where the
+    /// analyser could not resolve it.
+    Label(Box<Expr>, Option<LabelValue>),
     /// `default`: any value no label has.
     Default,
     /// A value no label has, in a `switch` with no `default`: the branch
@@ -143,6 +147,9 @@ impl Output {
 pub struct Captures {
     /// Connections bound whole at the graph boundary (CTRL-7).
     pub inputs: Vec<usize>,
+    /// Those of `inputs` that every branch of a selection assigns before all else and
+    /// none reads. No branch depends on what one held before (TIME-2, FN-3).
+    pub overwritten: Vec<usize>,
     /// Ordinary configuration in local order, excluding the live store.
     pub configured: Vec<usize>,
     /// All outer names of the run's store, which each child binds as it is
@@ -465,7 +472,10 @@ pub(crate) fn statement(
             let labels = || cases.iter().map(|case| case.label.clone()).collect();
             let mut branches: Vec<(Key, Vec<Stmt>)> = cases
                 .iter()
-                .map(|case| (Key::Label(Box::new(case.label.clone())), case.body.clone()))
+                .map(|case| {
+                    let label = Box::new(case.label.clone());
+                    (Key::Label(label, case.value.clone()), case.body.clone())
+                })
                 .collect();
             match default {
                 Some(default) => branches.push((Key::Default, default.clone())),
@@ -1527,7 +1537,10 @@ fn selection(
         .collect();
     configured.retain(|local| !stores.contains(local));
     // Rc shares one immutable boundary across all the child graphs.
+    let overwritten = inputs.iter().copied();
+    let overwritten = overwritten.filter(|&var| overwrites(var, &branches));
     let captures = Rc::new(Captures {
+        overwritten: overwritten.collect(),
         inputs,
         configured,
         stores,
@@ -1590,6 +1603,37 @@ fn selection(
         branches,
     }));
     Ok(name)
+}
+
+/// CTRL-14: true where each of `branches` assigns `var` whole in a statement of its
+/// own, assigns it nowhere deeper, and never reads it. An assignment inside another
+/// `if` can leave the old connection, so it does not count.
+fn overwrites(var: LocalId, branches: &[Pending]) -> bool {
+    let matched = |branch: &&Pending| !matches!(branch.key, Key::Unmatched);
+    branches.iter().filter(matched).all(|branch| {
+        let whole = |statement: &&Stmt| {
+            matches!(statement, Stmt::Assign { local, operator: None, .. } if *local == var)
+        };
+        let own = branch.statements.iter().filter(whole).count();
+        let (mut assigned, mut read) = (0, false);
+        let mut visit = |node: Node| match node {
+            Node::Statement(Stmt::Assign { local, .. }) if *local == var => assigned += 1,
+            // EXPR-3: a write of a part keeps the others.
+            Node::Statement(Stmt::AssignPlace { place, .. }) => {
+                read |= place.place_root().local_read() == Some(var);
+            }
+            Node::Expression(expr) => {
+                read |= matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if local == var)
+                    || anonymous_captures(expr).contains(&var);
+            }
+            _ => {}
+        };
+        walk_statement_nodes(&branch.statements, &mut visit);
+        if let Some(value) = &branch.value {
+            value.walk_nodes(&mut visit);
+        }
+        own > 0 && own == assigned && !read
+    })
 }
 
 /// The statements of `branch`, a graph of its own in which only what it

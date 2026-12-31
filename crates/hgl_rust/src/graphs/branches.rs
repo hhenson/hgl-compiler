@@ -16,10 +16,10 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
+use hgl_analyser::hir::LabelValue;
 use hgl_diagnostics::Location;
 use hgl_lower::choice::Block;
 use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
-use hgl_lower::simple::{self, Leaf};
 
 use super::{STR, Writer, indent, keyword, scalar_type};
 use crate::program::place;
@@ -141,16 +141,15 @@ impl Writer<'_> {
         let mut cases = String::from("|cases| {\n");
         for branch in &selection.branches {
             let label = match &branch.key {
-                Key::Label(label) => match simple::label(self.lowered.program, label) {
-                    Some(Leaf::Text(text)) => format!("case({STR}::from({text:?}), "),
-                    Some(Leaf::Simple(value)) => {
-                        format!("case({}, ", self.value(Some(value), label.at))
-                    }
-                    None => {
-                        self.decline(label.at, "a `case` label that is no literal");
-                        continue;
-                    }
-                },
+                Key::Label(_, Some(LabelValue::Int(value))) => format!("case({value}, "),
+                Key::Label(_, Some(LabelValue::Bool(value))) => format!("case({value}, "),
+                Key::Label(_, Some(LabelValue::Str(text))) => {
+                    format!("case({STR}::from({text:?}), ")
+                }
+                Key::Label(label, _) => {
+                    self.decline(label.at, "a `case` label whose value is not known");
+                    continue;
+                }
                 Key::Default => "default(".to_owned(),
                 // CTRL-6: the engine fails where no case matches.
                 Key::Unmatched => continue,
@@ -176,6 +175,10 @@ impl Writer<'_> {
         let mut text = String::from("|wiring| {\n");
         // CTRL-7: bound whole, and all of them in each branch (TIME-2).
         for &local in &captures.inputs {
+            if captures.overwritten.contains(&local) {
+                text.push_str(&self.reserved(local, selection.at, depth + 1));
+                continue;
+            }
             let name = &self.locals[local];
             let mutable = if self.vars[local] { "mut " } else { "" };
             let _ = writeln!(text, "{tab}let {mutable}{name} = wiring.outer({name});");

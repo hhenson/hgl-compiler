@@ -58,28 +58,49 @@ fn opened(open: bool, x: i64) -> i64 => if open { x }
 fn a_switch_has_a_case_for_each_label() {
     let (text, said) = written(
         "const low: i64 = 3
+const next: i64 = low + 1
 fn by_text(side: str, x: i64) -> i64 {
     switch side { case \"buy\": { return doubled(x) }
         default: { return x } }
 }
 fn by_number(n: i64, x: i64) -> i64 {
     var last = x
-    switch n { case low: last = doubled(x) }
+    switch n { case next: last = doubled(last) }
+    return last
+}
+",
+    );
+    assert_eq!(said, ["4: the constant `next`"]);
+    let parts = [
+        "    wiring.switch(const { &::hgl_engine::NodeDesc { name: \"switch\", at: crate::at(6) } }, side, |cases| {\n",
+        "        cases.case(::hgl_engine::types::Str::from(\"buy\"), |wiring| {\n",
+        "        cases.default(|wiring| {\n",
+        "    last = wiring.switch(",
+        "        cases.case(4, |wiring| {\n",
+        "            let mut last = wiring.outer(last);\n",
+    ];
+    holds(&text, &parts);
+    assert_eq!(text.matches("cases.default(").count(), 1, "{text}");
+}
+
+/// TIME-2, FN-3, CTRL-14: a `var` that every branch replaces is not taken in.
+#[test]
+fn a_replaced_var_is_not_taken() {
+    let (text, said) = written(
+        "fn replaced(on: bool, x: i64, y: i64) -> i64 {
+    var last = x
+    if on { last = doubled(y) } else { last = y }
     return last
 }
 ",
     );
     assert_eq!(said, [""; 0]);
-    let parts = [
-        "    wiring.switch(const { &::hgl_engine::NodeDesc { name: \"switch\", at: crate::at(5) } }, side, |cases| {\n",
-        "        cases.case(::hgl_engine::types::Str::from(\"buy\"), |wiring| {\n",
-        "        cases.default(|wiring| {\n",
-        "    last = wiring.switch(",
-        "        cases.case(3, |wiring| {\n",
-        "            let mut last = wiring.outer(last);\n",
-    ];
-    holds(&text, &parts);
-    assert_eq!(text.matches("cases.default(").count(), 1, "{text}");
+    assert!(!text.contains("wiring.outer(last)"), "{text}");
+    assert_eq!(
+        text.matches("let mut last: Wire<i64>;").count(),
+        2,
+        "{text}"
+    );
 }
 
 /// CTRL-5, ERR-17: what follows an early `return` is in the branch that goes on.

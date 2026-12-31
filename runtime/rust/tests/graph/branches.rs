@@ -442,6 +442,47 @@ fn a_text_is_given_and_named() {
     assert_eq!(&*steps[0].key, "fail");
 }
 
+/// TIME-2 item 3, FN-3 item 5. What a branch takes and no node reads keeps its
+/// producer, also through a selection inside. Its ticks
+/// change no result.
+#[test]
+fn an_unread_argument_keeps_its_producer() {
+    for nested in [false, true] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true)]);
+        let x = row(&mut w, "7");
+        let source = row(&mut w, "1 2");
+        let unread = w.node::<Pass>(1, (source,));
+        let result = w.if_then(IF, side, |a| {
+            let (side, x, unread) = (a.outer(side), a.outer(x), a.outer(unread));
+            if nested {
+                a.if_then(IF, side, |b| {
+                    b.outer(unread);
+                    b.outer(x)
+                })
+            } else {
+                x
+            }
+        });
+        w.result(result);
+        fail(&["run 1"]);
+        let failed = drive::<i64>(w, |_| {}, |_, _| {}).unwrap_err();
+        fail(&[]);
+        log();
+        assert_eq!(failed.first.at.line, 1, "nested {nested}");
+        assert!(failed.first.path.steps.is_empty());
+    }
+    shows("7 _", |w| {
+        let side = w.replay(vec![(0, true)]);
+        let x = row(w, "7");
+        let unread = row(w, "1 2");
+        w.if_then(IF, side, |b| {
+            b.outer(unread);
+            b.outer(x)
+        })
+    });
+}
+
 /// CTRL-5, ERR-17, FN-3. Each branch that goes on has a copy of what follows the
 /// selection. A failure there comes after one in the work of a later branch, and
 /// one in the branch itself before. A failure leaves with its graph.
