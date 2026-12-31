@@ -1124,32 +1124,23 @@ fn echo_tree(tree: Tree<i64>) -> Tree<i64> => tree
 /// the optional payload whole, including the indirect link back to Node.
 #[test]
 fn generic_nullable_atomics_have_one_endpoint() {
-    let emitted = emit(&[(
-        "m.hgl",
-        "module m
-struct MarketDepth<T> {
-    bid: T
-    levels: atomic<list<i64>?>
-}
-abstract struct Quoted<T> {
-    bid: T
-    levels: atomic<list<i64>?>
-}
-struct VenueDepth : Quoted<f64> {}
-struct Node<T> {
-    value: T
-    next: atomic<Node<T>?> = null
-}
-fn echo(node: Node<i64>) -> Node<i64> => node
-fn depth(d: MarketDepth<f64>) -> MarketDepth<f64> => d
-fn venue(d: VenueDepth) -> VenueDepth => d
-",
-    )]);
+    let emitted = emit_with(
+        &[(
+            "demo.nullable_atomics.hgl",
+            include_str!(
+                "../../../hgl_cli/tests/hgraph/fixtures/struct_connections/demo.nullable_atomics.hgl"
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
     assert_eq!(emitted.reported, [] as [&str; 0]);
+    for name in ["connected_levels", "linked_nodes"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
     emitted.writes(&[
         "::hgraph::Field<\"levels\", ::hglrt::whole_value<::std::optional<::hglrt::list<::hgraph::Int>>>>",
         "::hgraph::Field<\"levels\", ::hgraph::TS<::std::optional<::hglrt::list<::hgraph::Int>>>>",
-        "::hgraph::Field<\"next\", ::hglrt::whole_value<::hglrt::recursive<::hgl::m_hgl::m_::Node_hgl<T_p_>>>>",
-        "::hgraph::Field<\"next\", ::hgraph::TS<::hglrt::recursive<::hgl::m_hgl::m_::Node_hgl<::hgraph::Int>>>>",
+        "::hgraph::Field<\"next\", ::hglrt::whole_value<::hglrt::recursive<::hgl::demo_hgl::nullable_atomics_hgl::m_::Node_hgl<T_p_>>>>",
+        "::hgraph::Field<\"next\", ::hgraph::TS<::hglrt::recursive<::hgl::demo_hgl::nullable_atomics_hgl::m_::Node_hgl<::hgraph::Int>>>>",
     ]);
 }
