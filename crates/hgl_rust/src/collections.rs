@@ -1,6 +1,7 @@
-//! The Rust types of sets and dictionaries of scalars. Part of the hgl-rust
-//! transpiler: `composites` names the type of a connection by it, `nodes` what a
-//! node reads and writes, and `graphs` the traces and the records of a test.
+//! The Rust types of sets, of dictionaries of scalars and of those whose entries are
+//! structs, tuples or fixed lists. Part of the hgl-rust transpiler: `composites` names
+//! the type of a connection by it, `nodes` what a node reads and writes, and `graphs`
+//! the traces and the records of a test.
 //!
 //! ```text
 //! type              a connection          a plain value       a change
@@ -8,11 +9,22 @@
 //! dict<str, f64>    Wire<Dict<Str, f64>>  Vec<(Str, f64)>     DictDelta<Str, f64>
 //! ```
 //!
-//! A dictionary is one output, whose entries are read and written by key. A set or a
-//! dictionary of anything but scalars has no form here yet.
+//! A dictionary is one output, whose entries are read and written by key. One whose
+//! entries have parts ([`Entries`]) has each in place in the engine's table, so that a
+//! part is read, written and stamped alone:
+//!
+//! ```text
+//! dict<str, Quote>  Wire<Dict<Str, InPlace<P>>>, where P is the `places` of the shape
+//! a plain value     Vec<(Str, Both<f64, Both<f64, ()>>)>
+//! a change          DictDelta<Str, Both<Moved<f64>, Both<Moved<f64>, ()>>>
+//! ```
+//!
+//! A set of anything but scalars, and a dictionary of sets, of dictionaries or of
+//! lists that grow, has no form here yet.
 
-use hgl_analyser::Type;
+use hgl_analyser::{Program, Type};
 
+use crate::composites::{self, Shape};
 use crate::graphs::{CMP, scalar_type};
 
 /// Where the engine has the ordinary values.
@@ -75,5 +87,46 @@ impl Keyed {
         };
         let made = self.made("Delta");
         format!("{made} {{ {property}: {given}, removed: {removed} }}")
+    }
+}
+
+/// A dictionary whose entries have parts (TYPE-9): structs, tuples or fixed lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entries {
+    /// The Rust type of its keys.
+    pub(crate) key: &'static str,
+    /// What an entry is made of.
+    pub(crate) shape: Shape,
+}
+
+impl Entries {
+    /// The one that `ty` is. `None` for any other type, and where the engine does not
+    /// keep the keys or an entry.
+    pub(crate) fn of(program: &Program, ty: &Type) -> Option<Self> {
+        let Type::Dict { key, value } = ty else {
+            return None;
+        };
+        let key = scalar_type(key).filter(|&key| key != CMP)?;
+        let shape = Shape::of(program, value).filter(Shape::is_kept)?;
+        Some(Self { key, shape })
+    }
+
+    /// The HGL type of an entry of `ty`, where that is such a dictionary.
+    pub(crate) fn held<'t>(program: &Program, ty: &'t Type) -> Option<&'t Type> {
+        Self::of(program, ty)?;
+        match ty {
+            Type::Dict { value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The Rust type of what a connection carries.
+    pub(crate) fn endpoint(&self) -> String {
+        format!("::hgl_engine::Dict<{}, {}>", self.key, self.entry())
+    }
+
+    /// The Rust type of an entry in the engine's table.
+    pub(crate) fn entry(&self) -> String {
+        format!("{}::InPlace<{}>", composites::PATH, self.shape.places())
     }
 }

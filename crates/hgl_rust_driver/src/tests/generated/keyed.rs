@@ -1,4 +1,5 @@
-//! Sets and dictionaries of scalars in nodes and graphs.
+//! Sets and dictionaries in nodes and graphs: of scalars, and of structs, tuples and
+//! fixed lists.
 
 use super::*;
 
@@ -11,6 +12,18 @@ fn keyed_parts_have_one_record_on_both_targets() {
     one_record_on_both_targets(
         include_str!("../../../tests/goldens/keyed.hgl"),
         include_str!("../../../tests/goldens/keyed.txt"),
+    );
+}
+
+/// TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
+/// write of an entry that has parts, whole and by a part. The test
+/// `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn entry_parts_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/entries.hgl"),
+        include_str!("../../../tests/goldens/entries.txt"),
     );
 }
 
@@ -138,6 +151,122 @@ test reads {
 test composes {
     assert eval early([1, 2], [1, 2]) == [{1: 3}, {2: 4}]
     assert eval name_of([{1: \"x\", 2: \"y\"}], [1, 2, 3]) == [\"x\", \"y\", _]
+}
+",
+    );
+}
+
+/// TIME-7, TIME-10, TYPE-5, TYPE-16, END-4, END-11, COLL-1, COLL-2: an entry of parts in
+/// the places that the golden program leaves out. A struct in a struct, a change that a
+/// node makes, an input and a part of one passed on, an entry that a graph gives to
+/// another node, one that moves with its key, an `invalidate`, and a text.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn entries_of_parts_compile_in_the_other_places() {
+    passes(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Line {
+    name: str
+    main: Quote
+}
+fn lined(id: str, x: i64) -> dict<str, Line> {
+    inject out
+    when {
+        if x == 1 { out[id] = Line(main: Quote(bid: x, ask: 9), name: id) }
+        if x == 2 { out[id].main.bid = x }
+        if x == 3 { return delta<dict<str, Line>>(updated: {id: delta<Line>(main: delta<Quote>(ask: x))}) }
+        if x == 4 { out[id].main = Quote(bid: x, ask: x) }
+        if x == 5 { return {id: Line(name: \"new\", main: Quote(bid: x, ask: x))} }
+    }
+}
+fn relayed(book: dict<str, Quote>, tick: bool) -> dict<str, Quote> {
+    when valid(book) { return book }
+}
+fn latest(id: str, quote: Quote) -> dict<str, Quote> {
+    inject out
+    when valid(id) && valid(quote) { out[id] = quote }
+}
+fn mains(book: dict<str, Line>, id: str) -> dict<str, Quote> {
+    inject out
+    when valid(book[id].main) { out[id] = book[id].main }
+}
+fn main_of(id: str, x: i64) -> dict<str, Quote> => mains(lined(id, x), id)
+fn width(q: Quote) -> i64 { when all_valid(q) { return q.ask - q.bid } }
+fn width_of(book: dict<i64, Quote>, id: i64) -> i64 => width(book[id])
+fn pair_of(book: dict<i64, tuple<i64, bool>>) -> bool {
+    let pair = book[1]
+    return pair[1]
+}
+fn dropped(id: str, x: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        if x == 0 { invalidate(out[id]) } else { out[id].bid = x }
+        if x < 0 { out[id].ask = x }
+    }
+}
+fn barred(id: str) -> dict<str, Quote> {
+    inject out
+    when {
+        invalidate(out[id])
+        out[id].bid = 1
+    }
+}
+fn told(book: dict<str, Quote>, id: str) -> str {
+    when {
+        let one: bool = valid(book[id])
+        return format(\"{} {} {} {}\", len(book), has(book, id), one, all_valid(book[id]))
+    }
+}
+test changes_of_parts {
+    assert eval lined([\"a\", \"a\", \"a\", \"a\", \"b\"], [1, 2, 3, 4, 5]) == [
+        {\"a\": Line(name: \"a\", main: Quote(bid: 1, ask: 9))},
+        delta<dict<str, Line>>(updated: {\"a\": delta<Line>(main: delta<Quote>(bid: 2))}),
+        delta<dict<str, Line>>(updated: {\"a\": delta<Line>(main: delta<Quote>(ask: 3))}),
+        delta<dict<str, Line>>(updated: {\"a\": delta<Line>(main: delta<Quote>(bid: 4, ask: 4))}),
+        {\"b\": Line(name: \"new\", main: Quote(bid: 5, ask: 5))},
+    ]
+}
+test passed_on {
+    assert eval relayed([{\"a\": Quote(bid: 1, ask: 2)}, delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(ask: 3)}), _], [_, _, true]) == [
+        {\"a\": Quote(bid: 1, ask: 2)},
+        delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(ask: 3)}),
+        _,
+    ]
+    assert eval latest([\"a\", _, \"a\"], [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3), _]) == [
+        {\"a\": Quote(bid: 1, ask: 2)},
+        delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(ask: 3)}),
+        _,
+    ]
+    assert eval main_of([\"a\", \"a\"], [1, 2]) == [
+        {\"a\": Quote(bid: 1, ask: 9)},
+        delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 2)}),
+    ]
+}
+test in_a_graph {
+    assert eval width_of([
+        {1: Quote(bid: 1, ask: 3), 2: Quote(bid: 1, ask: 9)},
+        delta<dict<i64, Quote>>(updated: {2: delta<Quote>(bid: 2)}),
+        _,
+        delta<dict<i64, Quote>>(removed: {1,}),
+    ], [1, _, 2, 2]) == [2, _, 7, _]
+    assert eval pair_of([{1: (1, true)}, delta<dict<i64, tuple<i64, bool>>>(updated: {2: (1, false)}), {1: (2, false)}]) == [true, _, false]
+}
+test a_value_taken_away {
+    assert eval dropped([\"a\", \"b\", \"b\"], [1, -1, 0]) == [
+        delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)}),
+        delta<dict<str, Quote>>(updated: {\"b\": delta<Quote>(bid: -1, ask: -1)}),
+        delta<dict<str, Quote>>(removed: {\"b\",}),
+    ]
+    assert raises(\"value.write_after_invalidate\") { eval barred([\"a\"]) }
+}
+test asked {
+    assert eval told([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)}), {\"a\": Quote(bid: 1, ask: 1)}], [\"a\", _, \"b\"]) == [
+        \"1 true true false\", \"1 true true true\", \"1 false false false\",
+    ]
 }
 ",
     );

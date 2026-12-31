@@ -9,7 +9,8 @@
 //! ```
 //!
 //! A list stands for the members or the entries in each. None of them promises an
-//! order, so two are compared without one, and a text is sorted.
+//! order, so two are compared without one, and a text is sorted. A dictionary whose
+//! entries are structs, tuples or lists has forms of its own (`entries`).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -22,6 +23,9 @@ use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
 use crate::types::Value;
 use crate::views::{In, Out, Time};
+
+mod entries;
+pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]
@@ -46,7 +50,8 @@ impl<K> Default for SetDelta<K> {
     }
 }
 
-/// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c).
+/// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c). Of one whose entries
+/// have parts, V is the change of an entry.
 #[derive(Clone, Debug)]
 pub struct DictDelta<K, V> {
     /// The entries that were published, each with its value.

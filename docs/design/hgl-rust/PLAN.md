@@ -149,8 +149,9 @@ statement. The second part has writes and `invalidate` of one part, a list of re
 the facts on writes, and stamps at the end of an evaluation above 8.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
-one by key, whole or as a change, and a graph follows one entry. Left of slice 3b on generated code: a
-dictionary of structs, of fixed lists or of dictionaries, a key that is an `atomic` struct or has chosen
+one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
+lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). Left of
+slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
 fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part

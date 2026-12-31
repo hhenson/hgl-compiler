@@ -234,6 +234,80 @@ fn kept(x: i64) -> i64 {
     assert!(statements("kept")[0].plan.is_none());
 }
 
+/// TIME-7, TYPE-16, EXPR-2, CTRL-12: a write of a part of an entry has the way to it,
+/// from its key on. A read of a part of an ordinary value in a local and a struct's
+/// change have plans too, but for a change that names what it removes.
+#[test]
+fn the_parts_of_an_entry_have_plans() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Row {
+    sizes: list<i64, 2>
+    tag: i64
+}
+fn kept(k: str, i: i64, x: i64) -> dict<str, Row> {
+    inject out
+    when {
+        out[k].sizes[i] = x
+        out[k] = delta<Row>(tag: x)
+        out[k] = delta<Row>(tag: x, removed: {\"sizes\",})
+    }
+}
+fn total(book: dict<str, Row>) -> i64 {
+    when {
+        var sum = 0
+        for key, row in book { sum = row.tag }
+        return sum
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let plans = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        let statements = handlers[0].body.code.statements.iter();
+        statements
+            .map(|statement| statement.plan.as_deref())
+            .collect::<Vec<_>>()
+    };
+    let written: Vec<_> = plans("kept")
+        .into_iter()
+        .map(|plan| match plan {
+            Some(StatementKind::Publish {
+                to,
+                change: Change::Whole(value),
+            }) => (to, value),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let [(part, value), (entry, given), (_, removed)] = written.as_slice() else {
+        panic!("{written:?}");
+    };
+    let [Step::Key(key), Step::Member(0), Step::Position(index)] = part.path.as_slice() else {
+        panic!("{part:?}");
+    };
+    assert_eq!(
+        (key.local(), index.local(), value.local()),
+        (Some(0), Some(1), Some(2))
+    );
+    assert!(matches!(entry.path.as_slice(), [Step::Key(_)]));
+    let made = given.make.as_ref().unwrap();
+    assert!(matches!(made.parts.as_slice(), [(1, value)] if value.local() == Some(2)));
+    assert!(removed.make.is_none());
+    let plans = plans("total");
+    let Some(StatementKind::For { body, .. }) = plans[1] else {
+        panic!("{plans:?}");
+    };
+    let Some(StatementKind::Set { value, .. }) = body.statements[0].plan.as_deref() else {
+        panic!("{body:?}");
+    };
+    let part = value.part.as_ref().unwrap();
+    assert!(matches!(part.path.as_slice(), [Step::Member(1)]));
+}
+
 /// TIME-7, TYPE-16, END-6, END-8, END-11: a write and an `invalidate` of an entry of
 /// `out`, a read and a question of one of an input, a change and what an input published have plans beside the typed
 /// leaves. A property that is read of a change has none yet.

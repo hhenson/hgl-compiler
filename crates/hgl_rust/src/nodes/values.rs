@@ -14,6 +14,7 @@ use hgl_lower::code::{
 use hgl_lower::nodes::Role;
 
 use crate::collections::Keyed;
+use crate::composites::Shape;
 use crate::natives::{self, Native};
 use crate::program::place;
 
@@ -30,8 +31,9 @@ pub(super) enum Repr {
     /// The change of a set or a dictionary (TYPE-16).
     Delta(Keyed),
     /// The engine's form of a composite, for the result of a node and what it is
-    /// made of (`composites`). It is only expected: a list in a local is
-    /// [`Elements`](Self::Elements), of a fixed length too.
+    /// made of (`composites`), and for a struct or a tuple in a local. It is only
+    /// expected: a list in a local is [`Elements`](Self::Elements), of a fixed length
+    /// too.
     Composite,
 }
 
@@ -73,6 +75,17 @@ impl Repr {
 }
 
 impl Writer<'_> {
+    /// The form of a local of the type `ty`, and its Rust type. A struct or a tuple has
+    /// one in a node alone, where lowering plans what is read of it.
+    fn local_form(&self, ty: &Type) -> Option<(Repr, String)> {
+        if let Some(repr) = Repr::of(ty) {
+            return Some((repr, repr.text()));
+        }
+        self.node?;
+        let shape = self.shape(ty)?;
+        Some((Repr::Composite, shape.value()))
+    }
+
     /// CTRL-5. Preserve statement order, including Publish followed by Leave.
     pub(super) fn block(&mut self, block: &Block, depth: usize) -> String {
         let mut text = String::new();
@@ -83,10 +96,9 @@ impl Writer<'_> {
                 StatementKind::Let { local, value, .. } => {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
-                    if let Some(repr) = Repr::of(ty) {
+                    if let Some((repr, ty)) = self.local_form(ty) {
                         let from = self.fitted(value, Some(repr), depth);
                         let name = &self.locals[*local];
-                        let ty = repr.text();
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
                     } else if value.has_call_text() {
                         self.decline(value.at, "a formatter with `Call.text`");
@@ -110,6 +122,13 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                 } if let Some(keyed) = self.publishes_keyed() => {
                     let written = self.publish_keyed(keyed, (to, value), statement.at, depth);
+                    text.push_str(&written);
+                }
+                StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(entries) = self.publishes_entries() => {
+                    let written = self.publish_entries(&entries, (to, value), statement.at, depth);
                     text.push_str(&written);
                 }
                 StatementKind::Publish {
@@ -142,7 +161,7 @@ impl Writer<'_> {
                     let _ = writeln!(text, "{tab}return Ok({value});");
                 }
                 StatementKind::Var { local, value } => {
-                    let Some(repr) = Repr::of(&self.bindings[*local].ty) else {
+                    let Some((repr, ty)) = self.local_form(&self.bindings[*local].ty) else {
                         self.decline(statement.at, "a non-scalar variable");
                         continue;
                     };
@@ -151,20 +170,15 @@ impl Writer<'_> {
                         None if matches!(repr, Repr::Optional(_)) => " = None".to_owned(),
                         None => String::new(),
                     };
-                    let _ = writeln!(
-                        text,
-                        "{tab}let mut {}: {}{init};",
-                        self.locals[*local],
-                        repr.text()
-                    );
+                    let _ = writeln!(text, "{tab}let mut {}: {ty}{init};", self.locals[*local]);
                 }
                 StatementKind::Set { local, value }
                 | StatementKind::Do {
                     value,
                     effect: Effect::Store(local),
                 } => {
-                    let repr = Repr::of(&self.bindings[*local].ty);
-                    let from = self.fitted(value, repr, depth);
+                    let form = self.local_form(&self.bindings[*local].ty);
+                    let from = self.fitted(value, form.map(|(repr, _)| repr), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
                 }
                 StatementKind::Do { value, .. } => {
@@ -245,7 +259,20 @@ impl Writer<'_> {
                         Some(entries) => entries,
                         None => self.value(value, depth),
                     };
+                    // A list of scalars has another form in an entry than in a local.
+                    let mut first = String::new();
+                    let entries = self.entries(&value.ty);
                     let pattern = match (Repr::of(&value.ty), binds.as_slice()) {
+                        (None, [(key, _), (held, _)]) if let Some(entries) = &entries => {
+                            let held_name = &self.locals[*held];
+                            if matches!(entries.shape, Shape::List(..))
+                                && Repr::of(&self.bindings[*held].ty).is_some()
+                            {
+                                first =
+                                    format!("{tab}    let {held_name} = {held_name}.0.to_vec();\n");
+                            }
+                            format!("({}, {held_name})", self.locals[*key])
+                        }
                         (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
                         (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
                             format!("({}, {})", self.locals[*key], self.locals[*value])
@@ -256,7 +283,10 @@ impl Writer<'_> {
                         }
                     };
                     let pass = self.block(body, depth + 1);
-                    let _ = writeln!(text, "{tab}for {pattern} in ({sequence}) {{\n{pass}{tab}}}");
+                    let _ = writeln!(
+                        text,
+                        "{tab}for {pattern} in ({sequence}) {{\n{first}{pass}{tab}}}"
+                    );
                 }
                 StatementKind::For { .. } => {
                     self.decline(statement.at, "a range without one binding")
@@ -309,7 +339,7 @@ impl Writer<'_> {
         let intrinsic = Repr::of(&value.ty);
         let composite = matches!(expected, Some(Repr::Composite));
         if composite && !self.composes(value) {
-            let what = format!("this value of the type `{}` as a result", value.ty);
+            let what = format!("this value of the type `{}`", value.ty);
             return self.missing(at, what);
         }
         let repr = if composite {
@@ -420,7 +450,7 @@ impl Writer<'_> {
             K::Call(call) => self.call(call, value, depth),
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.part => self.part(of, value, depth),
+            K::Typed(_) if let Some(of) = &value.part => self.part(of, value, composite, depth),
             K::Typed(_) if let Some(of) = &value.collection => self.collection(of, value, depth),
             K::Typed(_) if let Some(make) = &value.make => {
                 if composite {
@@ -704,6 +734,10 @@ impl Writer<'_> {
                     return read;
                 }
                 let binding = &self.bindings[local];
+                if self.entries_of(local).is_some() {
+                    let what = format!("a read of the whole of the dictionary `{}`", binding.name);
+                    return self.missing(at, what);
+                }
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
                 }
@@ -724,7 +758,8 @@ impl Writer<'_> {
                         | Repr::Delta(_)
                         | Repr::Scalar(crate::graphs::STR | BYTES)
                         | Repr::Optional(crate::graphs::STR | BYTES),
-                    ) => {
+                    )
+                    | None => {
                         format!("{name}.clone()")
                     }
                     _ => name.clone(),

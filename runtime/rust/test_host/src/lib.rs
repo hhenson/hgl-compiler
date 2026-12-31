@@ -34,7 +34,8 @@
 //!   a process of its own, and ends that (TST-17).
 //!
 //! Scalar records use nested text, including quotes on strings. That of a set or a
-//! dictionary has its change and what it holds.
+//! dictionary has its change and what it holds. An entry can be a struct, a tuple or a
+//! list of a fixed length, whose names the generated test supplies.
 
 #![forbid(unsafe_code)]
 
@@ -119,7 +120,10 @@ macro_rules! own_cell {
 own_cell!((), hgl_value_rules::compare::CmpResult);
 
 use hgl_engine::Key;
-use hgl_engine::collections::{DictEdit, DictRecord, Held, SetEdit, SetRecord};
+use hgl_engine::collections::{
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, SetEdit, SetRecord,
+};
+use hgl_engine::composite::{Described, EntryParts};
 use hgl_engine::types::Str;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
@@ -202,6 +206,35 @@ recorded_collection!(
     [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
     hgl_engine::Dict<K, V>, DictRecord<K, V>, DictEdit<K, V>
 );
+
+// The same for a dictionary whose entries have parts. `D` has their names.
+impl<K: Key, P: EntryParts, D: Described> Recorded for EntriesRecord<K, P, D> {
+    type Cell = EntriesCell<K, P, D>;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring, held: Held) {
+        wiring.record_entries::<K, P, D>(held);
+    }
+}
+
+impl<K: Key, P: EntryParts, D: Described> Cell for EntriesCell<K, P, D> {
+    type Of = EntriesRecord<K, P, D>;
+
+    fn met_by(&self, seen: &Self::Of) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+
+    fn holds(&self) -> bool {
+        self.is_whole()
+    }
+}
 
 impl Recorded for () {
     type Cell = Self;

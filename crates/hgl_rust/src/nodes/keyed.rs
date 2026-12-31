@@ -4,7 +4,8 @@
 //! An input is read in place, through the engine's view: a loop, a size, a key and
 //! an entry copy nothing else. A whole one in a local is a list of its own. The
 //! engine finds the net change of an evaluation, and refuses a write after an
-//! `invalidate` (END-4, END-5).
+//! `invalidate` (END-4, END-5). What a dictionary needs whose entries have parts is in
+//! `entries`.
 
 use std::fmt::Write as _;
 
@@ -39,7 +40,9 @@ impl Writer<'_> {
         let ValueKind::Read(local) = value.kind else {
             return None;
         };
-        self.keyed(local)?;
+        if self.keyed(local).is_none() {
+            self.entries_of(local)?;
+        }
         Some(self.held_whole(local, value.at))
     }
 
@@ -69,7 +72,8 @@ impl Writer<'_> {
     pub(super) fn looped(&self, value: &Value) -> Option<String> {
         match value.kind {
             ValueKind::Read(local) if self.bindings[local].role == Role::Input => {
-                self.each_of(local, value.at)
+                let wholes = self.whole_entries(local, value.at);
+                wholes.or_else(|| self.each_of(local, value.at))
             }
             _ => None,
         }
@@ -85,7 +89,11 @@ impl Writer<'_> {
         if (held.parameter, key.parameter) != (0, 1) || key.value.changes {
             return self.missing(call.site, "this call of `has`");
         }
+        let entries = self.keyed_view(&held.value);
+        let entries = entries.and_then(|_| self.entries(&held.value.ty));
         let (ty, listed) = match Repr::of(&held.value.ty) {
+            // Only the engine's own is read, in place.
+            _ if let Some(entries) = &entries => (entries.key, ""),
             Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
             Some(Repr::Entries(ty, _)) => (ty, "temp3.iter().any(|temp5| temp5.0 == temp4)"),
             _ => {
@@ -144,6 +152,9 @@ impl Writer<'_> {
     /// EXPR-9, TYPE-16, END-3, END-11. A set, a dictionary or a change that is
     /// written out, the change that an input published, and an `invalidate`.
     pub(super) fn collection(&mut self, of: &Collection, value: &Value, depth: usize) -> String {
+        if let Some(written) = self.entries_written(of, value, depth) {
+            return written;
+        }
         match of {
             Collection::Set(members) => {
                 let Some(Repr::Elements(ty)) = Repr::of(&value.ty) else {
@@ -204,7 +215,11 @@ impl Writer<'_> {
             }
             Collection::Invalidate(None) => "temp0.invalidate()".to_owned(),
             Collection::Invalidate(Some(key)) => {
-                let Some(Keyed::Dict(ty, _)) = self.publishes_keyed() else {
+                let keyed = match self.publishes_keyed() {
+                    Some(Keyed::Dict(ty, _)) => Some(ty),
+                    _ => self.publishes_entries().map(|entries| entries.key),
+                };
+                let Some(ty) = keyed else {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
                 let key = self.fitted(key, Some(Repr::Scalar(ty)), depth);

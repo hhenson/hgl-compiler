@@ -21,6 +21,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+use hgl_analyser::hir::Cell;
 use hgl_analyser::{Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
@@ -35,7 +36,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, ReadKind, Selector, Stru
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::Keyed;
+use crate::collections::{Entries, Keyed};
 use crate::composites::{self, PATH, Shape, together};
 use crate::names::{self, ProgramNames};
 use crate::natives;
@@ -267,6 +268,20 @@ impl Writer<'_> {
                     let key = self.taken(key, at);
                     return Ok(format!("wiring.select({of}, {key})"));
                 }
+                // TYPE-9, TIME-1: a connection for each part of the entry, which ticks
+                // as that part does.
+                Selector::Followed {
+                    by: Follow::Key,
+                    key,
+                    ..
+                } if let Some(value) = Entries::held(self.lowered.program, parent) => {
+                    let of = self.taken(of, at);
+                    let key = self.taken(key, at);
+                    let entry = self.joined("entry", value, at);
+                    return Ok(format!(
+                        "{{ let entry = wiring.select_parts({of}, {key}); {entry} }}"
+                    ));
+                }
                 by => return self.part(parent, of, by, at),
             },
             Wired::Made { ty, parts, .. } if struct_of(ty).is_some() => {
@@ -482,6 +497,9 @@ impl Writer<'_> {
             Some(shape) => silent_wires(&shape),
             None if let Some(keyed) = Keyed::of(ty) => {
                 format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
+            }
+            None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
+                entries_replay(&entries, "")
             }
             None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
         }
@@ -751,6 +769,185 @@ impl Writer<'_> {
         })
     }
 
+    /// TST-5, TYPE-16. The cells of a trace of the dictionary `ty` whose entries have
+    /// parts, each with its time: a whole value, or a change that gives the parts of an
+    /// entry that it names.
+    pub(super) fn entry_cells(
+        &mut self,
+        cells: &[Cell],
+        ty: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Vec<(i64, String)> {
+        const EDIT: &str = "::hgl_engine::collections::EntriesEdit";
+        let Some(held) = Entries::held(self.lowered.program, ty) else {
+            unreachable!("the caller asked what its entries are");
+        };
+        let mut written = Vec::new();
+        for (place, cell) in (0..).zip(cells) {
+            let Some(published) = &cell.value else {
+                continue;
+            };
+            let Some(time) = self.cell_time(cell, place, start, usage) else {
+                continue;
+            };
+            let Some(entries) = simple::entries(ty, published) else {
+                self.decline(published.at, NO_LITERAL);
+                continue;
+            };
+            let whole = !cell.publication.is_delta();
+            let mut given = Vec::new();
+            for (key, value) in entries.changed {
+                let key = self.held_literal(key);
+                let leaves = value.and_then(|value| {
+                    let leaves = simple::leaves(self.lowered.program, held, value)?;
+                    Some((leaves, value.at))
+                });
+                let entry = leaves.and_then(|(leaves, at)| {
+                    let path = &mut Vec::new();
+                    if whole {
+                        self.plain(held, path, &leaves, at)
+                    } else {
+                        Some(self.moved(held, path, &leaves, at))
+                    }
+                });
+                match entry {
+                    Some(entry) => given.push(format!("({key}, {entry})")),
+                    None => self.decline(published.at, NO_LITERAL),
+                }
+            }
+            let given = format!("vec![{}]", given.join(", "));
+            let edit = if whole {
+                format!("{EDIT}::Whole({given})")
+            } else {
+                let removed = entries.removed.into_iter();
+                let removed: Vec<_> = removed.map(|key| self.held_literal(key)).collect();
+                format!(
+                    "{EDIT}::Delta(::hgl_engine::collections::DictDelta {{ updated: {given}, \
+                     removed: vec![{}] }})",
+                    removed.join(", ")
+                )
+            };
+            written.push((time, edit));
+        }
+        written
+    }
+
+    /// The replay of such a trace.
+    pub(super) fn entries_trace(
+        &mut self,
+        (cells, entries): (&[Cell], &Entries),
+        ty: &Type,
+        start: i64,
+    ) -> String {
+        let cells = self.entry_cells(cells, ty, start, TraceUse::Replay);
+        let cells = cells.iter().map(|(time, edit)| format!("({time}, {edit})"));
+        let cells: Vec<_> = cells.collect();
+        entries_replay(entries, &cells.join(", "))
+    }
+
+    /// The change of the composite `ty` that gives those `leaves`, where `path` leads to
+    /// it (TYPE-16c).
+    fn moved(
+        &mut self,
+        ty: &Type,
+        path: &mut Vec<String>,
+        leaves: &Leaves<'_>,
+        at: Location,
+    ) -> String {
+        let mut parts = Vec::new();
+        for (name, ty) in self.parts_of(ty) {
+            path.push(name);
+            let part = if scalar_type(&ty).is_none() {
+                self.moved(&ty, path, leaves, at)
+            } else if let Some((_, leaf)) = leaves.iter().find(|(of, _)| of == path) {
+                let leaf = self.leaf(leaf, at);
+                format!("{PATH}::Moved::Given({leaf})")
+            } else {
+                format!("{PATH}::Moved::Kept")
+            };
+            path.pop();
+            parts.push(part);
+        }
+        match ty {
+            Type::List { .. } => format!("{PATH}::Row([{}])", parts.join(", ")),
+            _ => together(parts.into_iter()),
+        }
+    }
+
+    /// The Rust type of what a test records of the dictionary `ty`, whose entries have
+    /// parts. The test has a type of its own for their names.
+    pub(super) fn entries_record(&mut self, entries: &Entries, ty: &Type) -> String {
+        let Some(value) = Entries::held(self.lowered.program, ty) else {
+            unreachable!("the caller asked what its entries are");
+        };
+        let name = format!("Entry{}", self.node_count);
+        self.node_count += 1;
+        let names = self.names_of(value);
+        let _ = writeln!(
+            self.described,
+            "        struct {name};
+        impl {PATH}::Described for {name} {{
+            const NAMES: &'static {PATH}::Names = &{names};
+        }}"
+        );
+        format!(
+            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
+            entries.key,
+            entries.shape.places()
+        )
+    }
+
+    /// The names in the text of a value of `ty`, for the engine.
+    fn names_of(&self, ty: &Type) -> String {
+        let (kind, parts) = match ty {
+            _ if scalar_type(ty).is_some() => ("Scalar", Vec::new()),
+            Type::Tuple(_) => {
+                let positions = self.parts_of(ty).into_iter();
+                (
+                    "Tuple",
+                    positions.map(|(_, ty)| (String::new(), ty)).collect(),
+                )
+            }
+            Type::List { element, .. } => ("List", vec![(String::new(), (**element).clone())]),
+            _ => ("Struct", self.parts_of(ty)),
+        };
+        let parts = parts.into_iter();
+        let parts: Vec<_> = parts
+            .map(|(name, ty)| format!("({name:?}, {})", self.names_of(&ty)))
+            .collect();
+        format!(
+            "{PATH}::Names {{ ty: {:?}, kind: {PATH}::Kind::{kind}, parts: &[{}] }}",
+            self.recorded_name(ty),
+            parts.join(", ")
+        )
+    }
+
+    /// A type as a record names it (`docs/architecture/runner.md`).
+    fn recorded_name(&self, ty: &Type) -> String {
+        match ty {
+            Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let unit = &self.lowered.program.modules[*module];
+                format!("{}::{}", unit.path, unit.declarations[*declaration].name)
+            }
+            Type::Tuple(positions) => {
+                let positions = positions.iter();
+                let positions: Vec<_> = positions.map(|ty| self.recorded_name(ty)).collect();
+                format!("tuple<{}>", positions.join(", "))
+            }
+            Type::List { element, .. } => {
+                let length = self.parts_of(ty).len();
+                format!("list<{}, {length}>", self.recorded_name(element))
+            }
+            ty => ty.to_string(),
+        }
+    }
+
     /// The parts of a composite, each with its step in a path of [`Leaves`].
     fn parts_of(&self, ty: &Type) -> Vec<(String, Type)> {
         match ty {
@@ -843,6 +1040,12 @@ impl Writer<'_> {
             }
         }
     }
+}
+
+/// The replay of the `cells` of a dictionary whose entries have parts (CEVAL-1).
+fn entries_replay(entries: &Entries, cells: &str) -> String {
+    let (key, parts) = (entries.key, entries.shape.places());
+    format!("wiring.replay_entries::<{key}, {parts}>(vec![{cells}])")
 }
 
 /// The place of `at`, as the text of the piece at hand names it.

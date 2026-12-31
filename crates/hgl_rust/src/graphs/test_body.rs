@@ -13,7 +13,7 @@ use hgl_lower::simple;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
-use crate::collections::Keyed;
+use crate::collections::{Entries, Keyed};
 use crate::composites::Shape;
 use crate::names;
 use crate::program::place;
@@ -42,8 +42,9 @@ impl Writer<'_> {
         for (number, &at) in (1..).zip(&plan.statements) {
             self.action(index, plan, at, number, 2);
         }
+        let start = self.piece.text.find('\n').unwrap() + 1;
+        self.piece.text.insert_str(start, &self.described);
         if !self.nodes.is_empty() {
-            let start = self.piece.text.find('\n').unwrap() + 1;
             self.piece
                 .text
                 .insert_str(start, &format!("        use super::*;\n{}", self.nodes));
@@ -181,9 +182,14 @@ impl Writer<'_> {
         } else {
             let expected = match expected {
                 Some((cells, negated, left)) => {
-                    let cells = match recorded.and_then(|ty| Some((ty, Keyed::of(ty)?))) {
-                        Some(of) => self.keyed_cells(cells, of, start, TraceUse::Expected),
-                        None => self.cells(cells, start, TraceUse::Expected),
+                    let cells = match recorded {
+                        Some(ty) if let Some(keyed) = Keyed::of(ty) => {
+                            self.keyed_cells(cells, (ty, keyed), start, TraceUse::Expected)
+                        }
+                        Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
+                            self.expected_entries(cells, ty, start)
+                        }
+                        _ => self.cells(cells, start, TraceUse::Expected),
                     };
                     format!(
                         "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
@@ -291,6 +297,13 @@ impl Writer<'_> {
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start, TraceUse::Replay);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
         }
+        if let Some(entries) = Entries::of(program, &replayed.ty) {
+            let Trace::Cells(cells) = &replayed.trace else {
+                self.decline(replayed.at, "a trace that is not written out");
+                return String::new();
+            };
+            return self.entries_trace((cells, &entries), &replayed.ty, start);
+        }
         let ty = self.scalar(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {
             Trace::Cells(cells) => self.cells(cells, start, TraceUse::Replay),
@@ -385,8 +398,18 @@ impl Writer<'_> {
         written.join(", ")
     }
 
+    /// TST-5. The cells that a result of the dictionary `ty` is held to, whose entries
+    /// have parts.
+    fn expected_entries(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let cells = self.entry_cells(cells, ty, start, TraceUse::Expected);
+        let cells = cells.iter().map(|(time, edit)| {
+            format!("({time}, ::hgl_engine::collections::EntriesCell::new({edit}))")
+        });
+        cells.collect::<Vec<_>>().join(", ")
+    }
+
     /// A member, a key or a value in a cell, fitted to its type (EXPR-5).
-    fn held_literal(&mut self, held: &Expr) -> String {
+    pub(super) fn held_literal(&mut self, held: &Expr) -> String {
         if let Some(value) = simple::fitted_literal(held) {
             return self.value(Some(value), held.at);
         }
@@ -425,6 +448,9 @@ impl Writer<'_> {
     fn recorded(&mut self, ty: &Type, at: Location) -> String {
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
+        }
+        if let Some(entries) = Entries::of(self.lowered.program, ty) {
+            return self.entries_record(&entries, ty);
         }
         let scalar = super::scalar_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));

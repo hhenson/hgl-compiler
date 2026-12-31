@@ -119,8 +119,171 @@ test t {
     );
 }
 
-/// What is left of the slice is named where it stands: a dictionary of structs, and a
-/// call that is lifted over one.
+/// TYPE-9, TIME-1, TIME-9, CTRL-12, COLL-1, COLL-2: an entry that is a struct lies in
+/// the dictionary with a view of each part. A loop reads each entry whole.
+#[test]
+fn a_node_reads_the_parts_of_an_entry() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn bid(book: dict<str, Quote>, id: str) -> f64 {
+    when valid(book[id].bid) && modified(book[id].bid) { return book[id].bid }
+}
+fn asked(book: dict<str, Quote>, id: str) -> bool {
+    when { return all_valid(book[id]) && valid(book[id]) && has(book, id) && len(book) > 1 }
+}
+fn total(book: dict<str, Quote>) -> f64 {
+    when {
+        var sum = 0.0
+        for id, quote in book { sum += quote.ask }
+        return sum
+    }
+}
+fn second(rows: dict<i64, list<f64, 2>>, i: i64) -> f64 {
+    when all_valid(rows[1]) { return rows[1][i] }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let quote = "::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<f64>, \
+                 ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<f64>, ()>>";
+    holds(
+        &text,
+        &[
+            &format!(
+                "book: Wire<::hgl_engine::Dict<::hgl_engine::types::Str, \
+                 ::hgl_engine::composite::InPlace<{quote}>>>"
+            ),
+            "::hgl_engine::composite::valid(&book.parts((id.value().cloned())",
+            "::hgl_engine::composite::modified(&book.parts(",
+            ").first.value().cloned())",
+            "::hgl_engine::composite::all_valid(&book.parts(",
+            "book.child((id.value().cloned())",
+            "temp3.has(&temp4)",
+            "?.size()).unwrap_or(i64::MAX)",
+            "for (id, quote) in ((book.wholes()).ok_or_else(",
+            "quote.rest.first.clone()",
+            "::hgl_engine::composite::position(&rows.parts(1_i64), ",
+        ],
+    );
+}
+
+/// TIME-7, TYPE-16, END-11: an entry is written whole, by a part, by a change and by
+/// the change that an input received. Each is a change of its parts.
+#[test]
+fn a_node_writes_the_parts_of_an_entry() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn whole(id: str, p: f64) -> dict<str, Quote> {
+    inject out
+    when { out[id] = Quote(bid: p, ask: p) }
+}
+fn part(id: str, p: f64) -> dict<str, Quote> {
+    inject out
+    when { out[id].ask = p }
+}
+fn row(id: str, i: i64, p: f64) -> dict<str, list<f64, 2>> {
+    inject out
+    when { out[id][i] = p }
+}
+fn changed(id: str, p: f64) -> dict<str, Quote> {
+    when {
+        if p < 0.0 { return delta<dict<str, Quote>>(removed: {id,}) }
+        return delta<dict<str, Quote>>(updated: {id: delta<Quote>(ask: p)})
+    }
+}
+fn latest(id: str, quote: Quote) -> dict<str, Quote> {
+    inject out
+    when valid(id) && valid(quote) { out[id] = quote }
+}
+fn passed(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+fn only(id: str, p: f64) -> dict<str, Quote> { when { return {id: Quote(bid: p, ask: p)} } }
+fn cleared(id: str) -> dict<str, Quote> {
+    inject out
+    when { invalidate(out[id]) }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "as ::hgl_engine::composite::EntryParts>::given({ let temp3: f64 = ",
+            "temp0.change_entry(temp2, temp3, crate::at(8))?;",
+            "temp4.rest.first = temp3;",
+            "temp0.change_entry(temp2, temp4, crate::at(12))?;",
+            "let temp5: usize = (::hgl_engine::composite::place_of(2, ",
+            "temp4.0[temp5] = temp3;",
+            "::hgl_engine::composite::Moved::<f64>::from(Some(",
+            "::hgl_engine::composite::Both { first: ::std::default::Default::default(), rest: ",
+            "::hgl_engine::collections::DictDelta { updated: ::std::vec::Vec::new(), \
+             removed: temp4 }",
+            "::moved(&quote);",
+            "if let Some(temp2) = book.changes() {",
+            "temp0.change(temp2, crate::at(28))?;",
+            "::hgl_engine::composite::InPlace::of({ let temp3: f64 = ",
+            "temp0.replace(temp2, crate::at(29))?;",
+            "temp0.invalidate_entry(",
+        ],
+    );
+}
+
+/// TIME-1, TIME-10, TST-5, TYPE-16: a graph follows each part of an entry by itself, and
+/// a cell gives whole entries or the parts that it names. A record has their names.
+#[test]
+fn a_graph_and_a_trace_have_the_parts_of_an_entry() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn ask(book: dict<str, Quote>) -> f64 => book[\"a\"].ask
+fn kept(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test t {
+    eval ask([{\"a\": Quote(bid: 1.0, ask: 2.0)}])
+    assert eval kept([{\"a\": Quote(ask: 2.0, bid: 1.0)}]) == [
+        delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(ask: 2.0)}, removed: {\"b\",}),
+    ]
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let key = "::hgl_engine::types::Str::from(\"a\")";
+    let both = "::hgl_engine::composite::Both";
+    holds(
+        &text,
+        &[
+            "{ let entry = wiring.select_parts(book, temp",
+            "(\"bid\", entry.first.into()), (\"ask\", entry.rest.first.into()), ]) }",
+            ".field::<f64>(\"ask\")",
+            "wiring.replay_entries::<::hgl_engine::types::Str, ",
+            &format!(
+                "::hgl_engine::collections::EntriesEdit::Whole(vec![({key}, \
+                 {both} {{ first: 1.0, rest: {both} {{ first: 2.0, rest: () }} }})])"
+            ),
+            "struct Entry0;",
+            "::hgl_engine::composite::Names { ty: \"m::Quote\", \
+             kind: ::hgl_engine::composite::Kind::Struct, parts: &[(\"bid\", ",
+            "test.evaluate::<::hgl_engine::collections::EntriesRecord<",
+            "::hgl_engine::collections::EntriesCell::new(",
+            &format!(
+                "updated: vec![({key}, {both} {{ first: ::hgl_engine::composite::Moved::Kept, \
+                 rest: {both} {{ first: ::hgl_engine::composite::Moved::Given(2.0), rest: () }} }})]"
+            ),
+        ],
+    );
+}
+
+/// What is left is named where it stands: a dictionary of lists that grow, an entry as
+/// the result of a node, and a call that is lifted over a set.
 #[test]
 fn every_other_form_of_a_collection_is_named() {
     let (_, said) = module(
@@ -129,8 +292,11 @@ struct Quote {
     bid: f64
     ask: f64
 }
-fn bid(book: dict<str, Quote>, id: str) -> f64 {
-    when valid(book[id].bid) { return book[id].bid }
+fn first(rows: dict<str, list<f64>>, id: str) -> f64 {
+    when valid(rows[id][0]) { return rows[id][0] }
+}
+fn entry(book: dict<str, Quote>, id: str) -> Quote {
+    when all_valid(book[id]) { return book[id] }
 }
 fn counted(ids: set<str>) -> i64 => len(ids)
 ",
@@ -138,8 +304,9 @@ fn counted(ids: set<str>) -> i64 => len(ids)
     assert_eq!(
         said,
         [
-            "6: the type `dict<str, Quote>` of the input `book`",
-            "9: the lifted call of `len`",
+            "6: the type `dict<str, list<f64>>` of the input `rows`",
+            "10: a part of an input as the result",
+            "12: the lifted call of `len`",
         ]
     );
 }

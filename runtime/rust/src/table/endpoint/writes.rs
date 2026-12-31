@@ -36,7 +36,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
 impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// Refuses, at `at`, a write that gives one of `keys` a value after the
     /// evaluation invalidated the whole or that entry. Nothing is written before.
-    fn admit<'k>(&mut self, keys: impl Iterator<Item = &'k K>, at: Place) -> Result<(), Fault> {
+    pub(super) fn admit<'k>(
+        &mut self,
+        keys: impl Iterator<Item = &'k K>,
+        at: Place,
+    ) -> Result<(), Fault> {
         let admitted = self.edit().table.admit(keys);
         admitted.map_err(|code| Fault::new(code, at))
     }

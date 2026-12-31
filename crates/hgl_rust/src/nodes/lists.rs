@@ -69,6 +69,7 @@ impl Writer<'_> {
                     format!("{}::all_valid(&{view})", composites::PATH)
                 } else if self.is_window(local)
                     || matches!(self.keyed(local), Some(Keyed::Dict(..)))
+                    || self.entries_of(local).is_some()
                 {
                     format!("{view}.all_valid()")
                 } else {

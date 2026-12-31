@@ -278,8 +278,9 @@ line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
-lines are those of the HGL source, and it writes cells of scalars, sets and
-dictionaries of scalars only. A test with a result of another type is `not run`.
+lines are those of the HGL source, and it writes cells of scalars, of sets and
+dictionaries of scalars and of dictionaries of structs, tuples and fixed lists only.
+A test with a result of another type is `not run`.
 
 ### A trace on the hgl-rust target
 
@@ -304,16 +305,20 @@ microseconds, and values:
   net change of what the source holds (TIME-7). So a set given the members that it
   has, or a change of nothing, is no tick once the source is valid. An entry that is
   given again is one.
+- That of a dictionary of structs, tuples or fixed lists is given to
+  `Wiring::replay_entries`. A change of an entry publishes the parts that it names, and
+  the others keep their value and their time (TYPE-16).
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`, a null or nonliteral cell, a delta of a scalar,
-  or a key that is nonliteral, before the start or past the year 9999.
+  another `eval`, a null or nonliteral cell, a delta of a scalar, one that takes a
+  struct's field away, or a key that is nonliteral, before the start or past the year
+  9999.
 
 The target accepts literal `start`, `end` and `length` bounds and reads literal
 datetime keys relative to that start. The test host compares the publications
-of a scalar, or of a set or a dictionary of scalars, with those written out (TST-4).
-Of a collection, a cell written whole is compared with what the result holds after
+of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
+tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
