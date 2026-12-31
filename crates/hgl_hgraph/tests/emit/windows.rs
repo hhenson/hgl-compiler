@@ -6,6 +6,26 @@ use std::sync::LazyLock;
 
 use super::*;
 
+/// OPS-17, FN-12: core converts the connection and the lifted reader
+/// receives a list once the default minimum of three is reached.
+#[test]
+fn core_converts_a_connection_to_a_window() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn first(prices: list<f64>) -> f64 => prices[0]\n",
+                "fn oldest(price: f64) -> f64 => first(convert<rolling_window<f64, 3>>(price))\n",
+                "test converted { assert eval oldest([1.0, 2.0, 3.0, 4.0]) == [_, _, 1.0, 2.0] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("converted"), None);
+}
+
 /// The windows' family (TYPE-11; core's END-9): a window of a tick count
 /// is hgraph's `TSW` and one of a duration its `TSWDuration`; a window's
 /// value, its delta and `removed_value` are read through the runtime

@@ -635,6 +635,9 @@ pub enum Read {
     /// ERR-3, ERR-12, ERR-14: a temporal input read by the name of a `let`
     /// that holds it. A null or tag test proves its fact of that name alone.
     Held,
+    /// EXPR-3, EXPR-18: the unassigned left operand of a compound
+    /// assignment whose first value still awaits graph placement.
+    UnassignedPlace,
 }
 
 impl Read {

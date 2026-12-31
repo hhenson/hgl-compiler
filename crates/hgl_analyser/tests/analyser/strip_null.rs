@@ -450,3 +450,29 @@ fn strip_null_call_supplies_a_value_argument() {
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-3d, TYPE-9, TYPE-16a, TYPE-16b: the inner delta publishes a
+/// list whole. Only then can the outer delta or atomic be formed.
+#[test]
+fn a_delta_of_a_stripped_atomic_keeps_its_outer_constructor() {
+    let candidate = r#"
+operator accepts_change<T>(change: T) -> bool
+impl const fn accepts_change<T>(change: T) -> bool
+    requires T == delta<delta<strip_null(atomic<list<i64>>?)>> => true
+"#;
+    let met = module(&format!(
+        r#"{candidate}
+const fn change(d: delta<list<i64>>) -> bool => accepts_change(d)
+fn held<T>(x: T) -> T
+    requires T == atomic<delta<strip_null(atomic<list<i64>>?)>> => x
+fn keep(x: atomic<list<i64>>) -> atomic<list<i64>> => held<atomic<list<i64>>>(x)
+"#
+    ));
+    assert_eq!(met.summary(), NONE, "{}", met.report);
+    let unmet = module(&format!(
+        "{candidate}const fn plain(xs: list<i64>) -> bool => accepts_change(xs)\n"
+    ));
+    assert_eq!(unmet.findings.len(), 1, "{}", unmet.report);
+    assert_eq!(unmet.findings[0].code, "operator/operator.no_candidate");
+    assert_eq!(unmet.findings[0].rule, "GEN-5");
+}

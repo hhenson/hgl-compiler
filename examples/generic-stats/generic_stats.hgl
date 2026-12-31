@@ -12,7 +12,10 @@ impl const fn add_(lhs: Money, rhs: Money) -> Money =>
     Money(currency: lhs.currency, minor: lhs.minor + rhs.minor)
 
 /** Order on amounts by their minor units. */
-impl const fn lt_(lhs: Money, rhs: Money) -> bool => lhs.minor < rhs.minor
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
+    if lhs.currency != rhs.currency { return .unordered }
+    return lhs.minor <=> rhs.minor
+}
 
 /** The larger of two values of any type that has `<`. */
 export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
@@ -73,7 +76,9 @@ test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
+    assert small + ({currency: "GBP", minor: 100}) == large
     assert small < large
+    assert small != Money(currency: "EUR", minor: 150)
     assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }

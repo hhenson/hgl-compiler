@@ -319,7 +319,8 @@ fn a_brace_operand_past_the_allowance_keeps_its_report() {
 /// place is read as that place alone, on either side. The deepest entry that
 /// the allowance admits in a typed `let` is then admitted in the operand: a
 /// reading that no candidate asked for would spend it (#3666). `<=>` is the
-/// symbol core declares no generic candidate for.
+/// symbol core declares no generic candidate for. A generic dictionary
+/// candidate cannot take set entries (EXPR-9) and costs no extra read.
 #[test]
 fn a_brace_operand_of_a_concrete_place_is_read_once() {
     let findings = |depth: usize, statement: &str| {
@@ -328,6 +329,7 @@ fn a_brace_operand_of_a_concrete_place_is_read_once() {
             "module m\noperator pick<T>(values: list<T>) -> T\n\
              impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
              impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+             impl const fn compare_<K, V>(lhs: set<i64>, rhs: dict<K, V>) -> CmpResult => .equivalent\n\
              impl const fn compare_(lhs: set<i64>, rhs: set<i64>) -> CmpResult => .equivalent\n\
              const fn spent(marks: set<i64>) -> i64 {{\n    {}\n    return 0\n}}\n",
             statement.replace("NESTED", &nested)

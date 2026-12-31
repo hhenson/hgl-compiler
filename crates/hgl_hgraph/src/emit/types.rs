@@ -19,12 +19,12 @@
 //! | A native type of a module's (NATIVE-6) | Its provider's own, `::hgl_native::demo_hgl::wires_hgl::n_::Wire_hgl` (`natives`) |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
-//! Test-local optional recordings are written by [`Emitter::storage_type`].
+//! Test-local trace choices are written by [`Emitter::storage_type`].
 //! Other temporal types have no ordinary value type here.
 
 use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::runs::{TestPlan, TraceOrigin};
+use hgl_lower::runs::{TestPlan, TraceKind, TraceOrigin};
 use hgl_lower::types::{fixed_list_size, is_optional_trace, visit_applied_structs};
 
 use super::Emitter;
@@ -271,29 +271,49 @@ pub(super) fn enum_member(
 }
 
 impl Emitter<'_> {
-    /// CTRL-10, TST-16: an optional recording needs the same template
-    /// arguments as the eval that produced it, before TYPE-16 took its delta.
+    /// CTRL-10, TST-4, TST-16: a trace choice keeps the C++ type of its
+    /// sources, including the result type before TYPE-16 took its delta.
     pub(super) fn storage_type(
         &mut self,
         ty: &Type,
         at: Location,
         origins: impl FnOnce(&TestPlan) -> Vec<TraceOrigin<'_>>,
     ) -> Option<String> {
-        if is_optional_trace(ty)
+        let optional = is_optional_trace(ty);
+        if (optional || matches!(ty, Type::Trace { .. }))
             && let Some(plan) = self.test.and_then(|test| self.runs.test(self.module, test))
             && let [source, others @ ..] = origins(plan).as_slice()
         {
-            let (_, types) = self.trace_types(source.ty, source.at)?;
-            // TYPE-11, TYPE-16: a window records its arrivals, while a
-            // list and its delta can have the same cells but distinct storage.
-            for other in others {
-                let (_, arguments) = self.trace_types(other.ty, other.at)?;
-                if source.kind != other.kind || types != arguments {
-                    return self.written_type(ty, at);
+            let mut storage = Vec::new();
+            for origin in std::iter::once(source).chain(others) {
+                let (_, types) = self.trace_types(origin.ty, origin.at)?;
+                let trace = names::testing(match origin.kind {
+                    TraceKind::Recording => "Recording",
+                    TraceKind::Dense => "Dense",
+                    TraceKind::Timed => "Timed",
+                });
+                let written = format!("{trace}<{types}>");
+                if !storage.contains(&written) {
+                    storage.push(written);
                 }
             }
-            let recording = names::testing("Recording");
-            return Some(format!("::std::optional<{recording}<{types}>>"));
+            let trace = if storage.len() == 1 {
+                storage.pop().unwrap()
+            } else if !optional
+                && source.kind == TraceKind::Recording
+                && others
+                    .iter()
+                    .all(|origin| origin.kind == TraceKind::Recording)
+            {
+                format!("{}<{}>", names::testing("TraceChoice"), storage.join(", "))
+            } else {
+                return self.written_type(ty, at);
+            };
+            return Some(if optional {
+                format!("::std::optional<{trace}>")
+            } else {
+                trace
+            });
         }
         self.written_type(ty, at)
     }
