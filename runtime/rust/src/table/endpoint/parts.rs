@@ -255,6 +255,50 @@ mod tests {
         assert_eq!(seen, None);
     }
 
+    /// END-5, TIME-7. A temporary ask leaves the bid and entry stamps alone.
+    /// An equal bid written before the cancellation still counts.
+    #[test]
+    fn a_temporary_part_leaves_no_change() {
+        let mut place = Stamped::never(Book::default());
+        cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
+        let cancel = |out: &mut Out<'_, Book>| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)?;
+            out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+        };
+        assert_eq!(cycle(&mut place, 2, cancel), None);
+        let view = In::new(&place, 2);
+        assert_eq!(view.last_modified(), Some(1));
+        assert_eq!(view.child(7).last_modified(), Some(1));
+        assert_eq!(view.parts(7).first.value(), Some(&1));
+        let seen = cycle(&mut place, 3, |out| {
+            out.change_entry(7, bid(1), AT)?;
+            cancel(out)
+        });
+        assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
+
+        // CTRL-13. The earlier walk's bid is no write of this walk.
+        let mut out = Evaluation::new(&mut place, 3);
+        cancel(&mut out).unwrap();
+        assert!(!out.changed());
+    }
+
+    /// CTRL-13, END-5. A later walk loses the ask seen by the preceding
+    /// walk. The cycle as a whole has no updated entry.
+    #[test]
+    fn a_loss_can_count_for_the_walk_alone() {
+        let mut place = Stamped::never(Book::default());
+        cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
+        cycle(&mut place, 2, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)
+        });
+        let seen = cycle(&mut place, 2, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)?;
+            assert!(out.changed());
+            Ok(())
+        });
+        assert_eq!(seen, Some((vec![], vec![])));
+    }
+
     /// CTRL-13: a second walk at one time reports against what was held before the
     /// cycle, and a part given in either walk is published.
     #[test]

@@ -102,7 +102,8 @@ supported forms and [Core](rules/core.md) for simulation bounds.
 The Rust target tests sharing of lifted scalar natives and the first call's
 failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar
 nodes exercise ordered handlers, passive inputs, validity and whole
-publication (TIME-3, TIME-4, TIME-7).
+publication (TIME-3, TIME-4, TIME-7). Generated dictionary tests check that
+a forwarded loss can cancel a temporary field without waking a reader (END-5, TIME-7).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary

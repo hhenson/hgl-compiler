@@ -8,7 +8,7 @@
 use super::{
     EntryId, Field, HELD, INVALIDATED, NEVER, Table, Time, VALID, WRITTEN, hash, record, set::Keys,
 };
-use crate::composite::{EntryParts, InPlace};
+use crate::composite::{Edits, EntryParts, InPlace};
 use crate::memory::Stamped;
 use crate::stored::registered;
 use crate::types::{Str, Value};
@@ -345,30 +345,57 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
         let now = self.table.open;
         let gives = P::gives(&change);
         let found = self.table.find(&key).filter(|&at| self.table.valid(at));
-        let (at, valid) = if let Some(at) = found {
+        let mut edits = Edits::default();
+        let at = if let Some(at) = found {
+            // CTRL-13. After a whole write every surviving field was given
+            // in this walk. Otherwise remember each leaf's first edit.
+            if self.table.again {
+                let visit = self.table.later.visits.get_mut(&at);
+                if let Some(visit) = visit {
+                    edits.before = std::mem::take(&mut visit.parts);
+                    edits.walk_written = edits.before.is_empty() && visit.marks & WRITTEN != 0;
+                }
+                if !edits.walk_written {
+                    edits.before.resize(P::LEAVES as usize, None);
+                }
+            }
             let Payload::Full(entry) = &mut self.table.slots[at].entry.0 else {
                 unreachable!("a valid entry has a value");
             };
-            let parts = &mut entry.inside_mut().0;
-            if !parts.change(change, now) {
+            if !entry.inside_mut().0.change(change, now, &mut edits) {
+                if let Some(visit) = self.table.later.visits.get_mut(&at) {
+                    visit.parts = edits.before;
+                }
                 return;
             }
-            (at, parts.holds())
+            at
         } else if gives {
             let (at, previous) = self.slot(key, true);
             let old = &self.table.slots[previous.unwrap_or(at)].entry;
             let mut parts = P::emptied(old.place().map(|old| &old.inside().0), now);
-            parts.change(change, now);
+            parts.change(change, now, &mut edits);
             self.table.slots[at].entry.put(InPlace(parts));
-            (at, true)
+            at
         } else {
             return;
         };
-        self.table.index.advance(&self.table.slots);
-        if valid {
-            self.table.edit(at, 0, HELD | VALID | WRITTEN);
-        } else {
-            self.table.edit(at, VALID | WRITTEN, HELD);
+        // END-5. Replace the previous mark even when the entry stays valid.
+        let mut state = HELD;
+        if edits.valid {
+            state |= VALID;
+            if edits.written {
+                state |= WRITTEN;
+            }
+        }
+        self.table.mark(at, VALID | WRITTEN, state);
+        if edits.valid && !edits.before.is_empty() {
+            // The cycle and this walk can disagree in either direction.
+            let later = &mut self.table.later;
+            let visit = later.visits.get_mut(&at).unwrap();
+            visit.parts = edits.before;
+            let old = visit.marks;
+            visit.marks = (old & !WRITTEN) | if edits.walk_written { WRITTEN } else { 0 };
+            later.net.replace(old, visit.marks);
         }
     }
 }

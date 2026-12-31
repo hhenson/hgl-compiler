@@ -32,7 +32,7 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
-pub use entries::{Described, EntryParts, Kind, Moved, Names};
+pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names};
 
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;

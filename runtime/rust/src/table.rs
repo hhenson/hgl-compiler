@@ -182,6 +182,8 @@ struct Visit {
     cycle: u32,
     walk: u32,
     marks: u32,
+    // CTRL-13. Initial validity of leaves edited by parts on this walk.
+    parts: Vec<Option<bool>>,
 }
 
 impl Default for Visit {
@@ -190,6 +192,7 @@ impl Default for Visit {
             cycle: NONE,
             walk: NONE,
             marks: 0,
+            parts: Vec::new(),
         }
     }
 }
@@ -218,6 +221,10 @@ impl Later {
         }
         let old = visit.marks;
         visit.marks = (old & !clear) | set;
+        // A whole write supersedes any earlier part edits.
+        if (clear | set) & WRITTEN != 0 {
+            visit.parts.clear();
+        }
         self.net.replace(old, visit.marks);
         adjust(&mut self.keyed, keyed(old), keyed(visit.marks));
     }
@@ -428,6 +435,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
                 let visit = self.later.visits.get_mut(at).unwrap();
                 visit.walk = NONE;
                 visit.marks = 0;
+                visit.parts.clear();
             }
             self.later.touched.clear();
         }

@@ -955,7 +955,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
+- The engine dictionary reports net changes on both planes across writes and walks. For structs, tuples and fixed lists, only surviving field writes and losses of held fields publish a still-valid entry (#4889). General nested collection deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
   the minimum. A simultaneous arrival and exit give one tick (#3798).
@@ -1047,6 +1047,8 @@ analyser: partial
 
 hgraph: partial
 
+- A default applies before the first arrival and stays unused after the last
+  expiry of a duration window (LIFT-12, `empty_after_expiry`, #4889).
 - Maps rolling windows to the SDK, writes their arrival publication and reads validity,
   deltas and removed values in supported contexts.
 - Uses the same reads for a window child of a dictionary, struct, tuple or
@@ -2789,5 +2791,5 @@ analyser: partial
 hgraph: partial
 
 - Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
-- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, whose result is the `result`.
+- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, preserving failures (GEN-2b, `inferred_result_keeps_failures`, #4889).
 - Left: `not_null` of a `result<i64?, error>` where an `i64` is expected (#2157).
