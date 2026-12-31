@@ -3,7 +3,9 @@
 //! read whole only where it is all valid. Part of lowering: a transpiler
 //! asks it what a type is before it writes the type's form.
 
-use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Member, NamedKind, Program, Type};
+use hgl_analyser::{
+    Argument, Constant, ConstantValue, Detail, Member, NamedKind, Program, Type, omission_removed,
+};
 
 mod deltas;
 mod structs;
@@ -139,9 +141,10 @@ pub fn empty_struct(program: &Program, ty: &Type) -> bool {
 /// The type of the property of a struct's delta for a field of type
 /// `field` (TYPE-16): "of type `delta<F>?`: null where the field did not
 /// change", one `?` where the delta is a nullable already, as the
-/// analyser types the property.
-pub fn property_type(field: &Type) -> Type {
-    match Type::delta(field.clone()) {
+/// analyser types the property. The `?` of an optional field that is no
+/// ordinary value type is no part of its delta (TYPE-14, TYPE-16a).
+pub fn property_type(program: &Program, field: &Type) -> Type {
+    match Type::delta(omission_removed(program, field).clone()) {
         nullable @ Type::Nullable(_) => nullable,
         delta => Type::Nullable(Box::new(delta)),
     }

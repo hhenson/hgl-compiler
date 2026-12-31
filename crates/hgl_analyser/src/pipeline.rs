@@ -18,9 +18,9 @@ use hgl_source::Span;
 
 use crate::ParsedFile;
 use crate::{
-    Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
-    services, signatures, store_keys, test_candidates, values, warnings,
+    Phase, Program, assemble, body, channel_sites, cycles, declare, declared, documentation,
+    error_codes, expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve,
+    selections, services, signatures, store_keys, test_candidates, values, warnings,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -287,6 +287,41 @@ fn resolve_store(
     (program, before_bodies)
 }
 
+/// TYPE-12, TYPE-14: whether the typing of a node's or a source's body
+/// reports the annotation that `input` stands in. A local there holds a
+/// value, and is checked with its whole type (`Typer::ordinary_local`).
+fn reported_by_its_local(program: &Program, input: &read::OrdinaryInput) -> bool {
+    let store = &program.body_tree;
+    let in_node = program.module_of(input.owner).is_some_and(|module| {
+        module
+            .declarations
+            .iter()
+            .zip(&module.phases)
+            .any(|(declaration, phase)| {
+                declaration.owner == Some(input.owner) && *phase == Some(Phase::Node)
+            })
+    });
+    if input.rule != "TYPE-14" || !in_node {
+        return false;
+    }
+    let body = store.owner(input.owner);
+    let mut inner = store.annotation_key(input.owner, input.used).term();
+    for parent in body.parents.ancestors(inner) {
+        if let body::terms::Term::Bind { binder } = body.term(parent.term) {
+            // The initializer's own types are no part of the annotation.
+            return binder
+                .annotation
+                .filter(|written| written.term == inner)
+                .and_then(|written| program.written_of(input.owner, written))
+                .is_some_and(|written| {
+                    !matches!(values::struct_with_a_window(program, &written.ty), Ok(None))
+                });
+        }
+        inner = parent.term;
+    }
+    false
+}
+
 /// Checks ordinary positions once inherited fields and declaration-level
 /// type queries have been resolved (TYPE-12).
 fn check_ordinary_inputs(
@@ -313,14 +348,19 @@ fn check_ordinary_inputs(
             match values::written_struct_with_a_window(program, ty) {
                 Ok(window) => window.is_some(),
                 Err(_) => {
-                    if reported.insert((input.at, "GEN-13")) {
+                    if !reported_by_its_local(program, &input)
+                        && reported.insert((input.at, "GEN-13"))
+                    {
                         diagnostics.emit(crate::key_types::storage_limit(input.at));
                     }
                     continue;
                 }
             }
         };
-        if invalid && reported.insert((input.at, input.rule)) {
+        if invalid
+            && !reported_by_its_local(program, &input)
+            && reported.insert((input.at, input.rule))
+        {
             if input.rule == "TYPE-14" {
                 let body = store.owner(input.owner);
                 for parent in body.parents.ancestors(key.term()) {

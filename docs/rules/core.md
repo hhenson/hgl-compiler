@@ -1616,8 +1616,8 @@ lowering: partial
 - A `set<K>` splits for a parameter that is a K, an `atomic<K>` or the `T?` of one (#4519).
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
-- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
-- Left: shapes whose ordinariness depends on a named declaration, such as `dict<str, Box<atomic<Quote>>>?` (#2064), and the forms the `hgraph` entry lists.
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape or the fields of a struct in it, as in `Box<atomic<Quote>>?`, establish that it is non-ordinary (TYPE-12, TYPE-14, #3294, #4107).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 

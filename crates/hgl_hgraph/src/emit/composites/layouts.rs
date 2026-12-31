@@ -273,7 +273,13 @@ fn has_delta_in(program: &Program, ty: &Type, within: Option<Declaring>) -> bool
         delta: true,
     };
     read.members.iter().all(|member| {
-        cpp_type_in_with(program, &property_type(&member.ty), Some(delta), &mut keeps).is_some()
+        cpp_type_in_with(
+            program,
+            &property_type(program, &member.ty),
+            Some(delta),
+            &mut keeps,
+        )
+        .is_some()
     })
 }
 
@@ -1250,7 +1256,7 @@ impl Emitter<'_> {
                     delta: true,
                     ..value
                 };
-                cpp_type_in(program, &property_type(&member.ty), Some(delta))
+                cpp_type_in(program, &property_type(program, &member.ty), Some(delta))
             };
             let Some(property) = property else {
                 self.refuse(

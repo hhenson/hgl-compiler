@@ -185,6 +185,118 @@ fn non_ordinary(program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> 
     Ok(struct_with_a_window(program, ty)?.is_some())
 }
 
+/// GEN-1a, TYPE-12: the rule that a window in a field of a generic
+/// argument breaks in an ordinary position of `signature`. `placed` gives a
+/// position with that argument in it. A connection given to a value function
+/// has been checked where it is given, so what is left is the type a call
+/// writes, as in `is_present<Recent>(null)`. A callback's own phase governs
+/// its types (FN-17). A `T?` inside a temporal signature is left to the
+/// callee: core's reductions pass a member on through one.
+pub(super) fn hidden_window_rejection(
+    program: &Program,
+    signature: &Signature,
+    value: bool,
+    placed: &impl Fn(&Type) -> Option<Type>,
+) -> Result<Option<&'static str>, TypeStorageLimit> {
+    let limited = Cell::new(false);
+    let hidden = |position: &Type| {
+        !matches!(position, Type::Function(_))
+            && placed(position).is_some_and(|ty| {
+                written_struct_with_a_window(program, &ty).map_or_else(
+                    |_| {
+                        limited.set(true);
+                        true
+                    },
+                    |window| window.is_some(),
+                )
+            })
+    };
+    let rule = if value {
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| &parameter.ty)
+            .chain(&signature.result)
+            .any(hidden)
+            .then_some("FN-1")
+    } else {
+        temporal_ordinary_position_rejection(signature, &hidden)
+            .filter(|rule| *rule != NESTED_NULLABLE)
+    };
+    if limited.get() {
+        return Err(TypeStorageLimit);
+    }
+    Ok(rule)
+}
+
+/// The rules of a `?` that is not on the whole type of a temporal input.
+const NESTED_NULLABLE: &str = "GEN-1a, TYPE-14";
+
+/// GEN-1a: a temporal signature still requires ordinary types in const
+/// inputs and in positions constrained by nested type constructors.
+pub(super) fn temporal_ordinary_position_rejection(
+    signature: &Signature,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    signature
+        .parameters
+        .iter()
+        .find_map(|parameter| {
+            if parameter.constant && unfit(&parameter.ty) {
+                Some("GEN-1a, FN-1")
+            } else {
+                nested_ordinary_position_rejection(
+                    &parameter.ty,
+                    !parameter.constant && parameter.pack.is_none(),
+                    unfit,
+                )
+            }
+        })
+        .or_else(|| {
+            signature
+                .result
+                .iter()
+                .find_map(|result| nested_ordinary_position_rejection(result, false, unfit))
+        })
+}
+
+/// GEN-1a: test the parts of a temporal signature type that require an
+/// ordinary value type. A nullable temporal input can mark omission.
+fn nested_ordinary_position_rejection(
+    position: &Type,
+    omissible: bool,
+    unfit: &impl Fn(&Type) -> bool,
+) -> Option<&'static str> {
+    let rule = Cell::new(None);
+    position.any_part(
+        &|part| {
+            let rejected = match part {
+                Type::Function(function) if function.value && function.types().any(unfit) => {
+                    Some("FN-1")
+                }
+                Type::Atomic(payload) | Type::Set(payload) if unfit(payload) => {
+                    Some("GEN-1a, TYPE-9")
+                }
+                Type::RollingWindow { value, .. } if unfit(value) => Some("GEN-1a, TYPE-11"),
+                Type::Result { value, error } if unfit(value) || unfit(error) => {
+                    Some("GEN-1a, TYPE-13")
+                }
+                Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
+                Type::Nullable(payload)
+                    if (!omissible || !std::ptr::eq(position, part)) && unfit(payload) =>
+                {
+                    Some(NESTED_NULLABLE)
+                }
+                _ => None,
+            };
+            rule.set(rejected);
+            rejected.is_some()
+        },
+        &|_| false,
+    );
+    rule.get()
+}
+
 /// GEN-1a.3: pass over an alternative that becomes no result type. The
 /// whole result may be temporal. Only positions that require ordinary
 /// values exclude connections (TYPE-9, TYPE-11 to TYPE-14).
@@ -592,7 +704,7 @@ impl super::Typer<'_> {
 /// `ty` is taken as the value held first, so a window given as a struct's
 /// argument is its list: `Box<rolling_window<i64, 2>>` is a
 /// `Box<list<i64>>`, and is one.
-pub(super) fn struct_with_a_window(
+pub(crate) fn struct_with_a_window(
     program: &Program,
     ty: &Type,
 ) -> Result<Option<Type>, TypeStorageLimit> {
