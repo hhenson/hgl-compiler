@@ -106,6 +106,15 @@ const fn regrouped_integers<T>(a: T, b: T) -> T requires T == i64 =>
 const fn regrouped_direct<T>(a: T, b: T) -> T requires i64 == T =>
     regrouped<T>(combined<T>, a, b)
 
+# GEN-2, GEN-7c, FN-17. The operator supplies the result type.
+operator describe<U>(x: U) -> str
+impl const fn describe(x: i64) -> str => "integer"
+const fn mapped<A, R>(x: A, f: const fn(A) -> R) -> R => f(x)
+const fn describe_integer<T>(x: T) -> str requires T == i64 {
+    let y = mapped(x, describe<T>)
+    return y
+}
+
 # FN-8, FN-17. The pack holds a function, and gives it on.
 const fn one_more(x: i64) -> i64 => x + 1
 const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
@@ -252,11 +261,18 @@ impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
     requires N == 2 => "integer pair"
 impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
+# GEN-5j. The type requested of a call gives the size in a result type.
+operator filled<T, R>(value: T) -> R
+impl const fn filled<const N: i64>(value: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
+impl const fn filled(value: f64) -> list<f64, 3> => [value, value, value]
+const fn three_filled() -> list<f64, 3> => filled(1)
+
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
     assert range_kind(make_bounds(1, 2)) == "real"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
+    assert three_filled() == [1.0, 1.0, 1.0]
 }
 
 test operators_and_packs {
@@ -343,6 +359,10 @@ test value_code {
     assert mask == 255 && million == 1000000
     assert poem == "one\ntwo"
     assert "\u{e9}" == "é"
+    # TYPE-18, TYPE-25.6. Only the descriptor is used.
+    let bounds_type = type({ var b: set<Bounds<i64, i64> with key {.high, .low}>
+        b })
+    assert convert<str>(bounds_type) == "set<Bounds<i64, i64> with key {.low, .high}>"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
     # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing

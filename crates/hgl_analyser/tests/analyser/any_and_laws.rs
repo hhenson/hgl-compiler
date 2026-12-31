@@ -3191,6 +3191,27 @@ test concrete_law_in_type_constant {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-2, GEN-7c, FN-17: only the selected operator tells mapped its result.
+#[test]
+fn singleton_operands_keep_the_inferred_callback_result() {
+    for (declaration, callback) in [
+        ("operator describe(x: i64) -> str", "describe"),
+        ("operator describe<U>(x: U) -> str", "describe<T>"),
+    ] {
+        let checked = common::module(&format!(
+            r#"{declaration}
+impl const fn describe(x: i64) -> str => "integer"
+const fn mapped<A, R>(x: A, f: const fn(A) -> R) -> R => f(x)
+const fn label<T>(x: T) -> str requires T == i64 {{
+    let y = mapped(x, {callback})
+    return y
+}}
+"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{callback}: {}", checked.report);
+    }
+}
+
 /// GEN-7c, GEN-18, FN-17.
 #[test]
 fn singleton_operands_supply_direct_and_packed_laws() {

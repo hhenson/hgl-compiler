@@ -2816,13 +2816,9 @@ fn a_generic_child_that_is_named_or_checked_when_it_runs_is_accepted() {
 fn dependent_payload_reads_stop_at_the_temporal_child() {
     let checked = common::module(
         r#"export struct Share { id: i64 }
-export struct Quote { bid: i64 }
-export struct Holder<U> { inner: U }
 export struct Book {
     share: atomic<Share>
     recent: rolling_window<i64, 3>
-    quote: Quote
-    quotes: list<Quote, 1>
 }
 export fn unguarded_atomic<T>(book: T) -> i64 requires T == Book {
     when valid([]) { return book.share.id }
@@ -2835,8 +2831,8 @@ export fn ref_window<T>(ref book: T) -> i64 requires T == Book {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:12:29 phase/payload.unguarded TIME-1",
-            "m.hgl:15:31 phase/ref.read FN-16"
+            "m.hgl:8:29 phase/payload.unguarded TIME-1",
+            "m.hgl:11:31 phase/ref.read FN-16"
         ],
         "{}",
         checked.report
@@ -2847,12 +2843,8 @@ export fn ref_window<T>(ref book: T) -> i64 requires T == Book {
 #[test]
 fn dependent_selectors_name_the_guarded_child() {
     let checked = common::module(
-        r#"export struct Share { id: i64 }
-export struct Quote { bid: i64 }
-export struct Holder<U> { inner: U }
+        r#"export struct Quote { bid: i64 }
 export struct Book {
-    share: atomic<Share>
-    recent: rolling_window<i64, 3>
     quote: Quote
     quotes: list<Quote, 1>
 }

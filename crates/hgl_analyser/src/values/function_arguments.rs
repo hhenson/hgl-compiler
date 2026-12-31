@@ -274,12 +274,28 @@ impl<'a> Typer<'a> {
         let target = projected.as_deref().unwrap_or(template);
         let read = self
             .operator_target(node, name, operator, (target, inputs))
-            .map(|(callee, actual)| {
+            .map(|(callee, mut actual)| {
                 if projected.is_some() && matches_template(self.env.program, target, &actual) {
-                    (callee, template.clone())
-                } else {
-                    (callee, actual)
+                    // GEN-2, GEN-7c, FN-17: restore only the caller's projected
+                    // types. The selected operator can be the sole source of
+                    // an inferred input or result, including within a tuple.
+                    let selected = actual
+                        .parameters
+                        .iter_mut()
+                        .filter(|p| p.declared().is_none_or(|input| !input.configuration))
+                        .map(FunctionParameter::ty_mut)
+                        .chain(&mut actual.result);
+                    for ((declared, projected), ty) in
+                        template.types().zip(target.types()).zip(selected)
+                    {
+                        if declared != projected {
+                            // Move the selected type out to fill any remaining holes.
+                            let inferred = std::mem::replace(ty, declared.clone());
+                            super::lifting::fill_type(ty, inferred);
+                        }
+                    }
                 }
+                (callee, actual)
             });
         let own = self.env.generic_locations();
         if template.named_pack.is_some() || !template.types().any(|ty| mentions(ty, &own)) {
@@ -501,7 +517,7 @@ impl<'a> Typer<'a> {
             );
             // GEN-7c, FN-17: a fixed operand can supply a written type
             // argument even when a different result parameter stays open.
-            if !reflected && template.types().all(whole) {
+            if !reflected {
                 let written_types: Vec<_> = bindings
                     .explicit
                     .fixed

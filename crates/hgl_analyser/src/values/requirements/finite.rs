@@ -15,6 +15,7 @@ use crate::program::Binding;
 use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
+use crate::values::equal_types::{EqualTypes, Slots, combinations};
 use crate::values::fit::whole;
 use crate::values::inference::mentions;
 use crate::values::operands::DeclarationOperands;
@@ -814,33 +815,6 @@ impl FiniteDomain {
     }
 }
 
-/// Every combination of the members of `memberships`, one member for
-/// each generic parameter, each as an instance would give the
-/// parameters: for `T in {i64, f64}` and `U in {str}`, `(i64, str)` and
-/// `(f64, str)`. None where there is no membership.
-pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> Vec<Vec<(K, V)>> {
-    if memberships.is_empty() {
-        return Vec::new();
-    }
-    let mut all: Vec<Vec<(K, V)>> = vec![Vec::new()];
-    for (at, members) in memberships {
-        let mut next = Vec::new();
-        for combination in &all {
-            for member in members {
-                let mut more = combination.clone();
-                more.push((at.clone(), member.clone()));
-                next.push(more);
-                // Past the bound on instances there are too many to try.
-                if next.len() > crate::INSTANCES {
-                    return next;
-                }
-            }
-        }
-        all = next;
-    }
-    all
-}
-
 /// Every instance identity a finite membership of constants, or an equality
 /// with one, admits.
 ///
@@ -958,44 +932,42 @@ pub(in crate::values) struct FiniteDomains {
 impl FiniteDomains {
     /// GEN-7d.1, GEN-10h.1: keep exact type relationships for parameters
     /// and selected fields even when there are no finite choices to enumerate.
-    pub(super) fn symbolic_types(&self, slots: &[(Location, &str)]) -> Vec<(Location, Argument)> {
-        let mut representatives = vec![None; self.groups.len()];
-        let mut shapes = vec![None; slots.len()];
-        for (slot, &(at, _)) in slots.iter().enumerate() {
-            if let Some(group) = self.group(&FiniteSlot::Parameter(at)) {
-                let first = *representatives[group].get_or_insert(slot);
-                let (representative, name) = slots[first];
-                if at != representative {
-                    shapes[slot] = Some(Argument::Type(Type::Parameter {
-                        name: name.to_owned(),
-                        at: representative,
-                    }));
-                }
+    /// `None` where nothing satisfies all of them (GEN-3b.5).
+    /// `equal` has the values that the `requires` equates.
+    pub(super) fn equal_types(
+        &self,
+        mut equal: Vec<(Argument, Argument)>,
+        slots: &Slots<'_>,
+    ) -> Option<EqualTypes> {
+        let parameter = |at: Location| {
+            let (_, own) = slots.parameters.iter().find(|(slot, _)| *slot == at)?;
+            Some(own.clone())
+        };
+        for group in &self.groups {
+            let mut own = group.slots.iter().filter_map(|slot| match slot {
+                FiniteSlot::Parameter(at) => parameter(*at),
+                FiniteSlot::Member(..) => None,
+            });
+            if let Some(first) = own.next() {
+                equal.extend(own.map(|other| (first.clone(), other)));
             }
         }
         for (at, alternatives) in &self.dependent {
-            let [TypeAlternative::Written(ty, _)] = alternatives.as_slice() else {
-                continue;
-            };
-            let Some(slot) = slots.iter().position(|(location, _)| location == at) else {
-                continue;
-            };
-            let slot = self
-                .group(&FiniteSlot::Parameter(*at))
-                .and_then(|group| representatives[group])
-                .unwrap_or(slot);
-            shapes[slot].get_or_insert_with(|| Argument::Type(ty.clone()));
+            if let [TypeAlternative::Written(ty, _)] = alternatives.as_slice()
+                && whole(ty)
+                && let Some(subject) = parameter(*at)
+            {
+                // `P == list<T> && P == list<i64>`: the one type listed for P
+                // is equal to what is written for it as well.
+                if let Some([only @ Argument::Type(_)]) = self.parameter_choices(*at) {
+                    equal.push((subject.clone(), only.clone()));
+                }
+                equal.push((subject, Argument::Type(ty.clone())));
+            }
         }
-        let locations: Vec<_> = slots.iter().map(|&(at, _)| at).collect();
-        super::equated::resolve_nested_shapes(&locations, &mut shapes);
-        locations
-            .into_iter()
-            .zip(shapes)
-            .filter_map(|(at, shape)| match shape {
-                Some(Argument::Type(ty)) if whole(&ty) => Some((at, Argument::Type(ty))),
-                _ => None,
-            })
-            .collect()
+        let known = EqualTypes::of(equal, slots)?;
+        let listed = |at| self.parameter_choices(at).map(<[_]>::to_vec);
+        known.admit(listed, slots).then_some(known)
     }
 
     fn group(&self, slot: &FiniteSlot) -> Option<usize> {
