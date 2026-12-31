@@ -50,6 +50,24 @@ pub enum Selector {
         /// The key's own source location.
         at: Location,
     },
+    /// TYPE-9, GEN-21b.2: an entry of the dictionary an atomic holds, or a
+    /// part of one. The entry has no endpoint to follow, so each publication
+    /// of the dictionary or the key reads it again, and a key that is not
+    /// there fails the read.
+    Entry {
+        /// The connection supplying the key, including an FN-3 constant.
+        key: Result<Operand, Unwritten>,
+        /// GEN-21a.2: the type of that connection. A key that is an ordinary
+        /// value is given whole, as an atomic.
+        key_ty: Box<Type>,
+        /// The key's own source location.
+        at: Location,
+        /// The fields and tuple positions read of the entry's value,
+        /// outermost first. Empty where the entry itself is read.
+        path: Vec<usize>,
+        /// Type of the entry or of the part read.
+        ty: Type,
+    },
 }
 
 /// What a followed child tracks (EXPR-7, GEN-21).
@@ -235,6 +253,41 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
     }
 }
 
+/// EXPR-7, TYPE-9: `value` as an entry of the dictionary an atomic holds, or
+/// as a plain part of that entry: the dictionary, the key and the path from
+/// the entry. An entry is an ordinary value, so one read of the dictionary
+/// gives the part, and the entry needs no connection of its own. A part that
+/// is an atomic or a nullable is a connection, and its own parts are read of it.
+fn atomic_entry(value: &Expr) -> Option<(&Expr, &Expr, Vec<usize>)> {
+    let mut part = value;
+    let mut path = Vec::new();
+    while let Some((base, index)) = member(part) {
+        if !matches!(
+            base.ty,
+            Type::Tuple(_)
+                | Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+        ) {
+            return None;
+        }
+        path.push(index);
+        part = base;
+    }
+    let ExprKind::Index { base, index } = &part.kind else {
+        return None;
+    };
+    let Type::Atomic(payload) = base.ty.omission_removed() else {
+        return None;
+    };
+    if !base.is_connection() || !matches!(**payload, Type::Dict { .. }) {
+        return None;
+    }
+    path.reverse();
+    Some((base, index, path))
+}
+
 /// EXPR-3, GEN-21e: the parent of a place that an assignment can rebind, and
 /// for an element of a fixed list its ordinary index.
 fn level(value: &Expr, compound: bool) -> Option<(&Expr, Level<'_>)> {
@@ -335,7 +388,26 @@ impl Builder<'_, '_> {
     /// that the index can capture from it.
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
-        let (base, of, by) = if let Some((base, index)) = member(value) {
+        let (base, of, by) = if let Some((base, index, path)) = atomic_entry(value) {
+            let of = self.port(base);
+            if order.include(base) && of.is_ok() {
+                bind_expression(&mut self.bound, base);
+            }
+            order.include(index);
+            let key_ty = if self.is_connection_expr(index) {
+                index.ty.clone()
+            } else {
+                Type::atomic(index.ty.clone())
+            };
+            let by = Selector::Entry {
+                key: self.connection(index, &key_ty),
+                key_ty: Box::new(key_ty),
+                at: index.at,
+                path,
+                ty: value.ty.clone(),
+            };
+            (base, of, by)
+        } else if let Some((base, index)) = member(value) {
             let of = self.member_parent(base);
             // The binary call lowers the place first. Only its own reads
             // save parents, even if the RHS mentions the same variable.

@@ -8,6 +8,7 @@
 // `yield`, and drives it under the timing SOURCE-2 and SOURCE-3 give.
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
@@ -54,10 +55,9 @@ struct native_constant_impl : std::false_type {};
 /// (hgraph#2000) and that is made of leaves, of bundled structs hgraph packs
 /// whole (`store_as_bundle`, hgraph#1834), of such tuples and fixed lists and
 /// of nullables of those (nullables.h): a constant of it is configured as
-/// itself, and hgraph's interning reads the sign of every `f64` in it
-/// (NUM-2). An empty one stays opaque, as does one with a nullable of a
-/// bundled struct, which is an atomic. Values containing errors use identity
-/// comparison to preserve their provenance (ERR-4).
+/// itself. Empty values and nullables of bundled structs stay opaque.
+/// FN-3 sharing compares both forms by identity, including signed zeros
+/// and error provenance (NUM-2, ERR-4).
 template <class T>
 inline constexpr bool native_constant = native_constant_impl<T>::value && !constant_holds_error<T>;
 
@@ -83,8 +83,8 @@ struct Constant {
     static constexpr bool schedule_on_start = true;
 
     static constexpr bool atomic = std::is_same_v<Schema, hgraph::TS<T>>;
-    // Identity comparison needs to know every held type. A constant that
-    // can also hide a value in any or an abstract struct stays unique.
+    // Use the SDK identity wrapper for statically known error payloads.
+    // Shared lookup also inspects values boxed in any or abstract structs.
     static constexpr bool identified_storage =
         detail::constant_holds_error<T> &&
         !detail::trait_reach<true>(&detail::trait_node_holder<detail::unknown_identity_tag, T>::value);
@@ -103,35 +103,14 @@ struct Constant {
 
 /// FN-3: "An ordinary value of type T is accepted where composition expects
 /// a connection of T, and is wired as a constant, one publication when the
-/// graph starts." hgraph distinguishes native Float zero signs when it
-/// interns nodes, directly and inside native tuples and fixed lists, their
-/// bundled parts included (NUM-2, `detail::native_constant`). Constants with
-/// errors are interned by identity when every held type is known (ERR-4).
-/// Other constants keep separate nodes to preserve the value they publish.
+/// graph starts."
 template <class T, class Schema = hgraph::TS<T>>
 hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     using Node = Constant<T, Schema>;
-    if constexpr (Node::identified_storage) {
-        return hgraph::wire<Node>(wiring, typename Node::Storage{value});
-    } else if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
-        return hgraph::wire<Node>(wiring, value);
+    if constexpr (Node::direct) {
+        return shared_node<Node>(wiring, value);
     } else {
-        using Signature = hgraph::StaticNodeSignature<Node>;
-        hgraph::Value scalars{
-            hgraph::value_type_for_wiring(Signature::scalar_schema(), wiring.realization_options())};
-        {
-            auto fields = scalars.as_bundle().begin_mutation();
-            if constexpr (Node::direct) {
-                fields["value"].set(value);
-            } else {
-                fields["value"].set(typename Node::Storage{value});
-            }
-        }
-        hgraph::NodeBuilder builder;
-        builder.implementation<Node>();
-        hgraph::Port<Schema> made{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
-                                                                  std::span<const hgraph::WiringPortRef>{},
-                                                                  std::move(scalars))};
+        auto made = shared_node<Node>(wiring, typename Node::Storage{value});
         // TIME-9a.1: empty literals and zero-iteration lists have no prior
         // producers. A moving write can supply the only concrete struct.
         if constexpr (detail::holds_abstract<Schema> && (detail::is_list<T>::value || detail::is_dict<T>::value)) {

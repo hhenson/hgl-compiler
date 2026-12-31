@@ -86,6 +86,25 @@ fn the_calls_of_a_round_share_its_layouts() {
     assert!(code.contains("::hglrt::whole_input<"), "{code}");
 }
 
+/// GEN-39g.1, 7 (#4514): a part of an entry of an atomic dictionary is given
+/// on in the child of a map, at the key that the map gives.
+#[test]
+fn a_basket_calls_again_on_each_entry() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/selection/demo.dispatch_basket.hgl");
+    let emitted = emit_with(
+        &[("demo.dispatch_basket.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("basket"), None);
+    let code = emitted.module_cpp("demo-dispatch_basket");
+    for path in ["0", "1"] {
+        let part = format!("::std::index_sequence<{path}>>(wiring_, ");
+        assert!(code.contains(&part), "{code}");
+    }
+}
+
 /// GEN-39g: what a layout cannot take or give yet is reported at the call, and
 /// a call of the same dispatch on no round is written (#4513).
 #[test]
@@ -287,6 +306,8 @@ test with_one {
         2
     );
     assert!(code.contains("::hglrt::compile_branch<"));
+    // FN-3: dispatch arms need the sources as well as the boundary shapes.
+    assert!(!code.contains("shaped_.shapes"), "{code}");
 }
 
 /// GEN-6, GEN-39b: the switch adapts a plain success.
