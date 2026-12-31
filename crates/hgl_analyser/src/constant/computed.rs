@@ -25,7 +25,7 @@ use super::{
     parts, value, worked_out, written_type,
 };
 use crate::body::terms::{
-    Arm, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
+    Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
@@ -907,43 +907,59 @@ type Omitted<'a> = (Location, Type, At<'a>);
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    let Some(calls) = &scope.constants.followed else {
-        return Err(Fault::NotConstant);
-    };
     let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
+    let result = function
+        .type_of(function.body.root(Slot::Result), scope)
+        .ok_or(Fault::NotConstant)?;
+    let given = function.given(inputs)?;
+    invoke(&function, &result, scope, |slot, parameter| {
+        let ty = function
+            .type_of(parameter.annotation, scope)
+            .ok_or(Fault::NotConstant)?;
+        let read = given[slot]
+            .map(|used| held(at.to(used), Some(&ty), scope))
+            .transpose()?;
+        Ok((ty, read))
+    })
+}
+
+/// Bind the explicit and omitted parameters and charge the same budget
+/// whether the call receives written expressions or preselected operands.
+fn invoke(
+    function: &Function<'_>,
+    result: &Type,
+    scope: &Scope<'_>,
+    mut argument: impl FnMut(usize, &Binder) -> Result<(Type, Option<Typed>), Fault>,
+) -> Result<Typed, Fault> {
+    let calls = scope
+        .constants
+        .followed
+        .as_ref()
+        .ok_or(Fault::NotConstant)?;
     Calls::spend(&calls.steps, 1, STEPS)?;
     let body = function.body;
-    let result = (function.type_of(body.root(Slot::Result), scope)).ok_or(Fault::NotConstant)?;
     let root = At {
         owner: function.owner,
         body,
         used: body.root(Slot::Body).ok_or(Fault::NotConstant)?,
     };
-
     // EXPR-2, LEX-12: even unused arguments and lets evaluate every
     // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
-    for (slot, (parameter, given)) in body
-        .declaration
-        .parameters
-        .iter()
-        .zip(function.given(inputs)?)
-        .enumerate()
-    {
+    for (slot, parameter) in body.declaration.parameters.iter().enumerate() {
         if parameter.policy != Policy::Parameter
             || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
         {
             return Err(Fault::NotConstant);
         }
         let name = parameter.parameter_name().ok_or(Fault::NotConstant)?;
-        let ty = (function.type_of(parameter.annotation, scope)).ok_or(Fault::NotConstant)?;
         let declared = Location::new(function.file, name.span);
+        let (ty, given) = argument(slot, parameter)?;
         match given {
-            Some(used) => {
-                let read = held(at.to(used), Some(&ty), scope)?;
+            Some(read) => {
                 if read.failed || read.needs_offset {
-                    return Ok(passed_on(&read, &result));
+                    return Ok(passed_on(&read, result));
                 }
                 locals.push((declared, read));
             }
@@ -969,7 +985,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         + CALL;
     let outer = calls.nodes.get();
     Calls::spend(&calls.nodes, nodes, NODES)?;
-    let read = evaluated(root, function.file, (locals, left_out), &result, scope);
+    let read = evaluated(root, function.file, (locals, left_out), result, scope);
     calls.nodes.set(outer);
     read
 }
@@ -1009,48 +1025,27 @@ pub(crate) fn selected_comparison(
         return Err(Fault::NotConstant);
     };
     let result = signature.result.as_ref().ok_or(Fault::NotConstant)?;
-    let root = At {
-        owner: function.owner,
-        body: function.body,
-        used: function.body.root(Slot::Body).ok_or(Fault::NotConstant)?,
-    };
-    let mut locals = Vec::new();
-    let mut omitted = Vec::new();
-    let mut operands = operands.into_iter();
-    for (slot, (binder, parameter)) in function
+    // FN-20: the typed evaluator checks expectations. The early reader
+    // cannot run this body before those expectations are available.
+    if function
         .body
-        .declaration
-        .parameters
+        .roots
         .iter()
-        .zip(&signature.parameters)
-        .enumerate()
+        .any(|(slot, _)| matches!(slot, Slot::Expect(_)))
     {
-        let name = binder.parameter_name().ok_or(Fault::NotConstant)?;
-        let at = Location::new(function.file, name.span);
-        if !parameter.configuration && !parameter.has_default {
-            let value = operands.next().ok_or(Fault::NotConstant)?;
-            locals.push((at, Typed::of(value.clone(), Some(ty.clone()))));
-        } else if let Some(default) = function.default_at(slot) {
-            omitted.push((at, parameter.ty.clone(), default));
-        } else if matches!(parameter.ty, Type::Nullable(_)) {
-            locals.push((
-                at,
-                Typed::of(ConstantValue::Null, Some(parameter.ty.clone())),
-            ));
-        } else {
-            return Err(Fault::NotConstant);
-        }
+        return Err(Fault::NotConstant);
     }
-    let nodes = omitted
-        .iter()
-        .map(|(_, _, default)| *default)
-        .chain([root])
-        .map(|at| at.body.origin(at.used.at).written_node_count as usize)
-        .sum::<usize>()
-        + CALL;
-    let calls = constants.followed.as_ref().ok_or(Fault::NotConstant)?;
-    Calls::spend(&calls.nodes, nodes, NODES)?;
-    let read = evaluated(root, function.file, (locals, omitted), result, &scope)?;
+    let mut operands = operands.into_iter();
+    let read = invoke(&function, result, &scope, |slot, _| {
+        let parameter = signature.parameters.get(slot).ok_or(Fault::NotConstant)?;
+        let value = if !parameter.configuration && !parameter.has_default {
+            let value = operands.next().ok_or(Fault::NotConstant)?;
+            Some(Typed::of(value.clone(), Some(ty.clone())))
+        } else {
+            None
+        };
+        Ok((parameter.ty.clone(), value))
+    })?;
     if read.failed {
         return Err(Fault::Failed);
     }

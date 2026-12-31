@@ -321,15 +321,7 @@ impl<'a> Reader<'a> {
         };
         if let Some((operator, comparison)) = comparison_answer(self.program, expression) {
             let member = self.comparison_outcome(&comparison, depth, generics)?;
-            let value = match operator {
-                BinaryOperator::Equal => member == "equivalent",
-                BinaryOperator::NotEqual => member != "equivalent",
-                BinaryOperator::Less => member == "less",
-                BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
-                BinaryOperator::Greater => member == "greater",
-                BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
-                _ => return Err(Unread),
-            };
+            let value = super::comparison_truth(operator, member).ok_or(Unread)?;
             return Ok(Expr {
                 kind: ExprKind::Literal(Value::Bool(value)),
                 ..expression.clone()

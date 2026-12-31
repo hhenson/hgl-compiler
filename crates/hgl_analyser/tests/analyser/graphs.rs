@@ -1580,7 +1580,7 @@ fn ordinary(const row: Row) -> str {
 fn mesh_writes_and_unassigned_connection_reads_are_rejected() {
     let checked = module(
         r#"mesh quotes(sym: str) -> result<i64, error> => ok(1)
-const fn write() -> i64 {
+const fn write_mesh() -> i64 {
     quotes = 2
     quotes += 3
     return 0

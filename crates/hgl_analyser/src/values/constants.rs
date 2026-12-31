@@ -352,6 +352,31 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-13: normalize a named struct once its generic slot and field
+    /// layout are available, even if the declaration reader lacked them.
+    pub(super) fn normalize_struct_argument(
+        &self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> ConstantValue {
+        if !matches!(value, ConstantValue::Named { .. })
+            || !matches!(
+                expected,
+                Some(Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                })
+            )
+        {
+            return value;
+        }
+        self.value_scope(node, |_, scope| {
+            let found = crate::constant::given_type(scope.program, &value);
+            crate::constant::struct_argument(Typed::of(value, found), expected, scope).value
+        })
+    }
+
     /// Like [`Self::source_constant`], following value calls when needed for
     /// a named generic argument (GEN-8c).
     pub(super) fn computed_constant(

@@ -1891,6 +1891,19 @@ pub(crate) fn comparison_call(
     })
 }
 
+/// OPS-12: use a comparison outcome in a Boolean comparison.
+pub(crate) fn comparison_truth(operator: BinaryOperator, member: &str) -> Option<bool> {
+    Some(match operator {
+        BinaryOperator::Equal => member == "equivalent",
+        BinaryOperator::NotEqual => member != "equivalent",
+        BinaryOperator::Less => member == "less",
+        BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
+        BinaryOperator::Greater => member == "greater",
+        BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
+        _ => return None,
+    })
+}
+
 /// The member produced by evaluating Core's comparison outcome.
 fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) -> Option<&'a str> {
     let ExprKind::EnumMember {

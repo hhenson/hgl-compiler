@@ -29,6 +29,15 @@ const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
     return pending
 }
 
+# GEN-3, GEN-5. Start a batch whose sample must be Money.
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
+}
+
 /** What a running summary has seen so far. */
 export struct Summary<T> {
     count: i64

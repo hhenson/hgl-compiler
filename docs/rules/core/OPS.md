@@ -220,6 +220,12 @@ hgraph: done
 
 ## OPS-10
 
+analyser: partial
+
+- Folds date and duration addition and subtraction from civil midnight, with
+  out-of-range results reported as required-constant failures (ERR-9).
+  Tests: `constant_values`. Other instant displacements still await folding.
+
 hgraph: done
 
 - Uses the duration and instant natives with microsecond rounding and checked ranges for
@@ -251,7 +257,7 @@ analyser: partial
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
-- Left: mixed-type and configured constant comparisons, full comparison-default conformance, and native outcome-reader execution (#1050).
+- Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
 

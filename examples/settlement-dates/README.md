@@ -36,6 +36,12 @@ impl const fn business_day(calendar: MarketCalendar, day: date) -> bool =>
 `@2026-12-23` is a date and `2B` is a tenor of two business days.
 The `calendar` option tells `+` which days to count. For the December 23
 trade, December 24 and December 29 are the next two open days.
+Adding a duration to a date starts at civil midnight, so the first
+settlement cutoff is 16:00 local time.
+
+```hgl
+const first_settlement_cutoff: civil_datetime = @2026-12-29 + 16h
+```
 
 ```hgl
 export const fn settles(traded: date, calendar: MarketCalendar, lag: tenor = 2B) -> date =>

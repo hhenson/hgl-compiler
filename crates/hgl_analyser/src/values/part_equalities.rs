@@ -193,6 +193,11 @@ fn evaluate_comparison(
     }
     let answer = typer.equality_answer(asking, ty);
     let compare = if equality {
+        if matches!(&answer, Answer::Candidate { module, declaration, .. }
+            if structural_equality(program) == Some((*module, *declaration)))
+        {
+            return Some(Comparison::Structural);
+        }
         let Answer::Candidate { requirements, .. } = &answer else {
             return None;
         };
@@ -246,29 +251,21 @@ fn evaluate_comparison(
             }
         }
     };
-    let value = match operator {
-        BinaryOperator::Equal => outcome == "equivalent",
-        BinaryOperator::NotEqual => outcome != "equivalent",
-        BinaryOperator::Less => outcome == "less",
-        BinaryOperator::LessEqual => matches!(outcome.as_str(), "less" | "equivalent"),
-        BinaryOperator::Greater => outcome == "greater",
-        BinaryOperator::GreaterEqual => matches!(outcome.as_str(), "greater" | "equivalent"),
-        BinaryOperator::Compare => {
-            let Type::Named {
-                module,
-                declaration,
-                ..
-            } = call.ty
-            else {
-                return None;
-            };
-            let member = crate::constant::enum_values(program, (module, declaration))?
+    if operator == BinaryOperator::Compare {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = call.ty
+        else {
+            return None;
+        };
+        let member = crate::constant::enum_values(program, (module, declaration))?
                 .into_iter()
                 .find(|value| matches!(value, crate::ConstantValue::Member(member) if member.name == outcome))?;
-            return Some(Comparison::Value(member));
-        }
-        _ => return None,
-    };
+        return Some(Comparison::Value(member));
+    }
+    let value = crate::known_constants::comparison_truth(operator, &outcome)?;
     Some(Comparison::Value(crate::ConstantValue::Bool(value)))
 }
 
@@ -327,7 +324,7 @@ impl Program {
         test_candidates: Option<crate::TestCandidateScope>,
         at: Location,
     ) -> Vec<crate::hir::Expr> {
-        part_calls(self, ty, test_candidates, at).calls
+        part_calls(self, ty, test_candidates, at).equality_calls
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's
@@ -1154,7 +1151,7 @@ fn candidate_call(
 #[derive(Default)]
 pub(super) struct PartCalls {
     /// All calls needed by the instance pass.
-    pub(super) calls: Vec<Expr>,
+    equality_calls: Vec<Expr>,
     /// Whether any call uses a candidate the program declares.
     pub(super) declared: bool,
     /// Abstract parts whose held fields may need such a candidate.
@@ -1187,14 +1184,14 @@ pub(super) fn part_calls(
                     seen.push(part.clone());
                     if let Some(call) = part_call(program, &answer, &part, scope, at) {
                         found.declared = true;
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Plain if !seen.contains(&part) => {
                     seen.push(part.clone());
                     if let Some(call) = program.parent_equality_call(&part, scope, at) {
                         found.parents.push(part);
-                        found.calls.push(call);
+                        found.equality_calls.push(call);
                     }
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),

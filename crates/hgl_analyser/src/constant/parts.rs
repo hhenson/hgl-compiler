@@ -504,8 +504,8 @@ pub(super) fn read_out(
     let boxed = |value: &ConstantValue| Box::new(part(value));
     // EXPR-9: two that are the same once they are read fail too, and are told
     // before a set of strings would hold them as one.
-    let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[Location]| {
-        if kind.repeated(&parts).is_some() {
+    let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[super::EntryOrigin]| {
+        if kind.repeated(&parts, written).is_some() {
             return super::computed::failing();
         }
         kind.collection(parts, written.to_vec(), None)
@@ -622,6 +622,11 @@ fn compare(
     } else {
         select?(program, &ty, view.view(), operator, operands)
     };
+    let field_selection = if candidates.has_user_comparison(program, BinaryOperator::Equal) {
+        select.map(|select| (select, view.view()))
+    } else {
+        None
+    };
     drop(view);
     match selected {
         Comparison::Value(value) => Some(value),
@@ -629,10 +634,19 @@ fn compare(
         Comparison::Deferred => None,
         Comparison::Structural => {
             let mut steps = super::computed::STEPS;
-            let equal = equal_fields((program, constants), &ty, (left, right), DEPTH, &mut steps)?;
-            Some(ConstantValue::Bool(
-                equal == (operator == BinaryOperator::Equal),
-            ))
+            let result = equal_fields(
+                (program, constants, field_selection),
+                &ty,
+                [left, right],
+                DEPTH,
+                &mut steps,
+            )?;
+            match result {
+                ConstantValue::Bool(equal) => Some(ConstantValue::Bool(
+                    equal == (operator == BinaryOperator::Equal),
+                )),
+                failure => Some(failure),
+            }
         }
     }
 }
@@ -640,56 +654,20 @@ fn compare(
 /// UNIT-13, GEN-13: a named struct whose fields can all be read has
 /// the same generic value as the equivalent constructor.
 pub(crate) fn struct_argument(read: Typed, expected: Option<&Type>, scope: &Scope) -> Typed {
-    let known = || {
-        let ConstantValue::Named {
-            offset_left_out: false,
-            ..
-        } = &read.value
-        else {
-            return None;
-        };
-        let ty = read.ty.as_ref()?;
-        let Type::Named {
-            module,
-            declaration,
-            kind: NamedKind::Struct,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        // Preserve the declared type at any widening or boxing boundary.
-        if expected != Some(ty) {
-            return None;
-        }
-        let Detail::Struct(structure) = scope.program.modules[*module].details.get(*declaration)?
-        else {
-            return None;
-        };
-        if !structure.parents.is_empty() {
-            return None;
-        }
-        let mut fields = Vec::with_capacity(structure.members.len());
-        let mut room = super::computed::STEPS;
-        for member in &structure.members {
-            let field =
-                ConstantValue::field_of(&read.value, &member.name, ProjectionType::default());
-            let field = read_from_its_name(&field, scope.program, scope.constants)?;
-            if field.failed
-                || field.needs_offset
-                || !super::worked_out(&field.value)
-                || super::needs_evaluation(&field.value)
-            {
-                return None;
+    // Preserve the name and declared type at widening and boxing boundaries.
+    if read.ty.as_ref() != expected
+        || !matches!(
+            read.value,
+            ConstantValue::Named {
+                offset_left_out: false,
+                ..
             }
-            for _ in super::computed::copied_parts(&field.value) {
-                room = room.checked_sub(1)?;
-            }
-            fields.push((member.name.clone(), field.value));
-        }
-        Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
-    };
-    match known() {
+        )
+    {
+        return read;
+    }
+    let mut room = super::computed::STEPS;
+    match expected.and_then(|ty| read_struct(&read.value, ty, scope, DEPTH, &mut room)) {
         Some(value) => Typed {
             value,
             alias: None,
@@ -699,16 +677,85 @@ pub(crate) fn struct_argument(read: Typed, expected: Option<&Type>, scope: &Scop
     }
 }
 
-/// GEN-7l, NUM-5: project through nested structs before reading the
-/// leaves. Bound both nesting and total work for repeated substructures.
-fn equal_fields(
-    known: (&Program, &Constants),
+/// Read nested and inherited fields in their constructor slot order.
+/// The shared budget prevents duplicating large trees of named values.
+fn read_struct(
+    value: &ConstantValue,
     ty: &Type,
-    pair: (&ConstantValue, &ConstantValue),
+    scope: &Scope,
+    depth: usize,
+    room: &mut usize,
+) -> Option<ConstantValue> {
+    let depth = depth.checked_sub(1)?;
+    *room = room.checked_sub(1)?;
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        arguments,
+        ..
+    } = ty
+    else {
+        let read = if super::needs_evaluation(value) {
+            let read = read_from_its_name(value, scope.program, scope.constants)?;
+            if read.failed || read.needs_offset {
+                return None;
+            }
+            read.value
+        } else {
+            value.clone()
+        };
+        if !super::worked_out(&read) || super::needs_evaluation(&read) {
+            return None;
+        }
+        for part in super::computed::copied_parts(&read) {
+            let size = match part {
+                ConstantValue::Str(text) => 1 + text.len(),
+                _ => 1,
+            };
+            *room = room.checked_sub(size)?;
+        }
+        return Some(read);
+    };
+    let of = (*module, *declaration);
+    let Detail::Struct(structure) = scope.program.modules[*module].details.get(*declaration)?
+    else {
+        return None;
+    };
+    let declared = &scope.program.modules[*module].declarations[*declaration];
+    if super::body_of(scope.program, declared.owner?)?
+        .declaration
+        .abstract_struct
+    {
+        return None;
+    }
+    let fields = structure
+        .members
+        .iter()
+        .map(|member| {
+            let field = ConstantValue::field_of(value, &member.name, ProjectionType::default());
+            let ty = member_type(scope.program, of, arguments, &member.name)?;
+            Some((
+                member.name.clone(),
+                read_struct(&field, &ty, scope, depth, room)?,
+            ))
+        })
+        .collect::<Option<_>>()?;
+    Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
+}
+
+/// Candidate selection inherited from the comparison's caller.
+type FieldSelection = (super::CompareConstants, Option<crate::TestCandidateScope>);
+
+/// GEN-7l, NUM-5: project through nested structs before reading the leaves.
+fn equal_fields(
+    known: (&Program, &Constants, Option<FieldSelection>),
+    ty: &Type,
+    pair: [&ConstantValue; 2],
     depth: usize,
     steps: &mut usize,
-) -> Option<bool> {
-    let (program, constants) = known;
+) -> Option<ConstantValue> {
+    let (program, constants, selection) = known;
     let Type::Named {
         module,
         declaration,
@@ -724,7 +771,7 @@ fn equal_fields(
             let part = read_from_its_name(field, program, constants)?;
             (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
         };
-        return read(pair.0)?.equals(&read(pair.1)?);
+        return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
     };
     let depth = depth.checked_sub(1)?;
     let of = (*module, *declaration);
@@ -734,11 +781,25 @@ fn equal_fields(
     let mut equal = true;
     for member in &structure.members {
         *steps = steps.checked_sub(1)?;
-        let field = |value| ConstantValue::field_of(value, &member.name, ProjectionType::default());
+        let fields = pair
+            .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
         let ty = member_type(program, of, arguments, &member.name)?;
-        equal &= equal_fields(known, &ty, (&field(pair.0), &field(pair.1)), depth, steps)?;
+        let operands = [&fields[0], &fields[1]];
+        let selected = selection.map_or(Comparison::Structural, |(select, view)| {
+            select(program, &ty, view, BinaryOperator::Equal, operands)
+        });
+        let result = match selected {
+            Comparison::Value(value) => value,
+            Comparison::Failed => return Some(super::computed::failing()),
+            Comparison::Deferred => return None,
+            Comparison::Structural => equal_fields(known, &ty, operands, depth, steps)?,
+        };
+        match result {
+            ConstantValue::Bool(value) => equal &= value,
+            failure => return Some(failure),
+        }
     }
-    Some(equal)
+    Some(ConstantValue::Bool(equal))
 }
 
 /// What the read `value` of a part of a constant held by its name comes to.
@@ -1538,40 +1599,70 @@ pub(super) fn inline_struct<'s>(
     let unit = &scope.program.modules[*module];
     let declared = &unit.declarations[*declaration];
     let body = super::body_of(scope.program, declared.owner?)?;
-    if body.declaration.abstract_struct
-        || body
-            .roots
-            .iter()
-            .any(|(slot, _)| matches!(slot, Slot::Base(_)))
-    {
+    if body.declaration.abstract_struct {
         return None;
     }
+    let of = (*module, *declaration);
     let file = unit.files[declared.file].file;
-    let bindings: Vec<_> = generic_forms(body)
-        .into_iter()
-        .zip(arguments)
-        .map(|((_, name, _), arg)| (Location::new(file, name.span), arg))
-        .collect();
+    let field_types = if body
+        .roots
+        .iter()
+        .any(|(slot, _)| matches!(slot, Slot::Base(_)))
+    {
+        let structure = match unit.details.get(*declaration) {
+            Some(Detail::Struct(structure))
+                if !structure.parents.is_empty() && !structure.members.is_empty() =>
+            {
+                structure
+            }
+            _ if scope.constants.defer_type_queries => {
+                // GEN-8c: the typing pass has the inherited member slots.
+                return Some(Ok(Typed::of(
+                    ConstantValue::DeferredTypeQuery(at.location(scope.file)),
+                    Some(ty.clone()),
+                )));
+            }
+            _ => return None,
+        };
+        structure
+            .members
+            .iter()
+            .map(|member| {
+                Some((
+                    member.name.as_str(),
+                    member_type(scope.program, of, arguments, &member.name)?,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?
+    } else {
+        let bindings: Vec<_> = generic_forms(body)
+            .into_iter()
+            .zip(arguments)
+            .map(|((_, name, _), arg)| (Location::new(file, name.span), arg))
+            .collect();
+        body.declaration
+            .members
+            .iter()
+            .filter(|member| member.policy == Policy::Field)
+            .map(|member| {
+                let name = &*member.name.as_ref()?.text;
+                let annotation = crate::constant_terms::written_type(body, member.annotation)?;
+                let written = written_type(
+                    (declared.owner?, body, annotation),
+                    scope.program,
+                    file,
+                    scope.constants,
+                )?;
+                Some((name, substitute_within(&written, &bindings)))
+            })
+            .collect::<Option<Vec<_>>>()?
+    };
     let mut fields = Vec::new();
     let mut failed = false;
     let mut needs_offset = false;
-    for member in body
-        .declaration
-        .members
-        .iter()
-        .filter(|member| member.policy == Policy::Field)
-    {
-        let name = &*member.name.as_ref()?.text;
+    for (name, place) in field_types {
         let index = inputs.iter().position(|(key, _)| *key == name)?;
         let (_, used) = inputs.swap_remove(index);
-        let annotation = crate::constant_terms::written_type(body, member.annotation)?;
-        let written = written_type(
-            (declared.owner?, body, annotation),
-            scope.program,
-            file,
-            scope.constants,
-        )?;
-        let place = substitute_within(&written, &bindings);
         let place = substitute_within(&place, scope.arguments);
         let read = super::placed_value(at.to(used), Some(&place), scope).and_then(|read| {
             // ERR-9: fitting the field consumes its evaluation status.
@@ -2137,7 +2228,12 @@ impl ConstantValue {
                     None => Selected::Outside,
                 }
             }
-            (ConstantValue::Dict(_, _), key) => {
+            (ConstantValue::Dict(..), key) => {
+                // EXPR-9, GEN-7l: a later local key can still replace a
+                // known entry. Keep the whole read until its inputs settle.
+                if self.pending_local_entries() {
+                    return Selected::Untold;
+                }
                 let mut told = true;
                 for (name, value) in self.entries() {
                     match name.equals(key) {

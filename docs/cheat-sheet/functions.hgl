@@ -453,6 +453,20 @@ const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
     return checked_sum(add_counts, ...args)
 }
 
+# GEN-3c, GEN-13c. Only the type test distinguishes the two zeros.
+struct ZeroTag<const k: f64> { v: i64 }
+const fn positive_zero<const k: f64>() -> f64
+    requires k == -0.0 && k == 0.0 && !(ZeroTag<k> == ZeroTag<-0.0>) => k
+
+test a_filtered_zero {
+    assert positive_zero() == 0.0
+}
+
+# GEN-1, GEN-6d. The first entry fixes R for both entries.
+operator same_pair<R>(x: i64) -> tuple<R, R>
+# expect-error(operator, "impl.result")
+impl const fn same_pair(x: i64) -> tuple<i64, str> => (x, "a")
+
 # FN-19a, CTRL-16. Only the selected key supplies an argument.
 const fn is_price(key: str) -> bool => key == "price"
 const fn price_or_zero(price: i64 = 0) -> i64 => price
