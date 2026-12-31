@@ -1,7 +1,7 @@
 //! Operators between two operands, in expressions and in constraints.
 
 use hgl_parser::SyntaxKind::{self, *};
-use hgl_parser::{SyntaxElement, SyntaxNode};
+use hgl_parser::{SyntaxElement, SyntaxNode, binary_tier};
 
 use super::Layout;
 use crate::document::Document;
@@ -13,17 +13,6 @@ struct Link {
     operand: SyntaxElement,
 }
 
-/// How tight an operator binds. The operators of one chain have one level.
-fn level(operator: SyntaxKind) -> u8 {
-    match operator {
-        PipePipe => 1,
-        AmpAmp => 2,
-        EqEq | BangEq | Lt | LtEq | Gt | GtEq | Spaceship => 3,
-        Plus | Minus => 4,
-        _ => 5,
-    }
-}
-
 /// `left`, and the operator and right operand, of a node that has both.
 fn split(node: &SyntaxNode) -> (SyntaxElement, Link) {
     let mut parts = parts(node);
@@ -33,20 +22,33 @@ fn split(node: &SyntaxNode) -> (SyntaxElement, Link) {
     (left, Link { operator, operand })
 }
 
+impl Link {
+    fn kind(&self) -> SyntaxKind {
+        self.operator[0].kind()
+    }
+}
+
+/// True for `==`, `<` and the like. One compares two operands, and a chain
+/// has none.
+fn compares(operator: SyntaxKind) -> bool {
+    let tier = binary_tier(operator);
+    [EqEq, Lt].into_iter().any(|one| binary_tier(one) == tier)
+}
+
 impl Layout {
     /// A chain of operators of one level: `a + b - c`. Where it does not
     /// fit, each operand has a line, which its operator starts.
     pub(super) fn chain(&mut self, node: &SyntaxNode) -> Document {
         let (mut left, link) = split(node);
-        let loosest = level(link.operator[0].kind());
+        let operator = link.kind();
         let mut links = vec![link];
-        // `a + b + c` is `(a + b) + c` in the tree. A comparison has two
-        // operands.
-        while loosest != level(EqEq)
+        // `a + b + c` is `(a + b) + c` in the tree. The operators of a chain
+        // bind equally tight.
+        while !compares(operator)
             && let Some(inner) = left.as_node().filter(|left| left.kind() == node.kind())
         {
             let (further, link) = split(inner);
-            if level(link.operator[0].kind()) != loosest {
+            if binary_tier(link.kind()) != binary_tier(operator) {
                 break;
             }
             links.push(link);

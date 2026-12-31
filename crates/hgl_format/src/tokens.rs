@@ -142,11 +142,13 @@ pub(crate) fn named_line(all: &[Written], index: usize) -> Range<usize> {
     if all.get(from).is_none_or(|one| one.breaks.len() != 1) {
         return from..from;
     }
-    // Only comments may stand before the documentation comment on its line.
     let ends = |at: usize| {
         let several = all[at].token.text().contains(['\n', '\r']);
         several || all.get(at + 1).is_none_or(|next| !next.breaks.is_empty())
     };
+    // Only comments may stand before the documentation comment on its line.
+    // It has a declaration: one that documents nothing is a syntax error
+    // (SDOC-1), and no such file is laid out.
     let mut at = from;
     while all[at].is_comment() && all[at].kind() != DocComment && !ends(at) {
         at += 1;

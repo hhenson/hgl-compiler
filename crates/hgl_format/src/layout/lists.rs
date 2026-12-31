@@ -312,7 +312,9 @@ impl Layout {
         let from = self.source.first(&items[index].parts[0]);
         let to = self.source.last(last);
         let commented = self.source.has_comment(open, from) || self.source.has_comment(to, close);
-        (items.len() > 1 && !commented && self.ends_in_block(last)).then_some(index)
+        // A blank line of the author between two items stays.
+        let blank = items.iter().skip(1).any(|item| self.follows_blank(item));
+        (items.len() > 1 && !commented && !blank && self.ends_in_block(last)).then_some(index)
     }
 }
 

@@ -4,13 +4,14 @@
 //! beside it. The examples of the page are cut from these files, which this
 //! checks too: so the page shows what the formatter does.
 
+mod support;
+
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hgl_diagnostics::{Diagnostics, render};
-use hgl_format::{Options, Outcome, format};
-use hgl_parser::Limits;
-use hgl_source::SourceMap;
+use support::formatted_once;
+use walkdir::WalkDir;
 
 /// The headings of the page that have a pair, and its directory. "Tables" has
 /// none until the formatter aligns them (#4658).
@@ -34,29 +35,27 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// `text` formatted at the usual width.
-fn formatted(name: &str, text: &str) -> String {
-    let mut sources = SourceMap::new();
-    let file = sources.add(name, text).unwrap();
-    let mut diagnostics = Diagnostics::new();
-    let options = Options::default();
-    match format(&sources, file, options, Limits::DEFAULT, &mut diagnostics) {
-        Ok(Outcome::Unchanged) => text.to_string(),
-        Ok(Outcome::Changed(result)) => result,
-        other => panic!(
-            "{name}: {other:?}\n{}",
-            render::to_string(&sources, &diagnostics)
-        ),
-    }
-}
-
 #[test]
 fn each_file_gets_the_layout_beside_it() {
+    // `check-changed-fixtures` leaves the files here to this test, so it
+    // must read each of them.
+    let root = crate_directory().join("tests/layout");
+    let files: BTreeSet<PathBuf> = WalkDir::new(&root)
+        .into_iter()
+        .map(|entry| entry.unwrap_or_else(|error| panic!("{error}")))
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(|entry| entry.path().strip_prefix(&root).unwrap().to_path_buf())
+        .collect();
+    let read_here = SECTIONS.iter().flat_map(|(_, section)| {
+        ["before.hgl", "after.hgl"].map(|name| Path::new(section).join(name))
+    });
+    assert_eq!(files, read_here.collect(), "a file that no test reads");
+
     for (_, section) in SECTIONS {
-        let directory = crate_directory().join("tests/layout").join(section);
+        let directory = root.join(section);
         let [before, after] = ["before.hgl", "after.hgl"].map(|name| read(&directory.join(name)));
-        assert_eq!(formatted(section, &before), after, "{section}");
-        assert_eq!(formatted(section, &after), after, "{section} again");
+        assert_eq!(formatted_once(section, &before), after, "{section}");
+        assert_eq!(formatted_once(section, &after), after, "{section} again");
     }
 }
 

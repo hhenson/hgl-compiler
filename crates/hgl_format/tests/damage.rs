@@ -68,6 +68,22 @@ fn a_token_lost_added_or_changed_is_found() {
 }
 
 #[test]
+fn only_a_text_block_may_be_written_otherwise() {
+    // LEX-25: the value of each pair is the same.
+    let source = "module m\n\nconst A: str = ";
+    let compared = |old: &str, new: &str| {
+        let [old, new] = [old, new].map(|text| tree(&format!("{source}{text}\n")));
+        compare(&old, &new)
+    };
+    let damaged = Err(Damage::Token { place: 8 });
+    assert_eq!(compared("\"a\"", "\"\\u{61}\""), damaged);
+    assert_eq!(compared("\"a\"", "\"\"\"\n    a\\\n    \"\"\""), damaged);
+    let block = "\"\"\"\n    a\n    \"\"\"";
+    assert_eq!(compared(block, &block.replace("    ", "  ")), Ok(()));
+    assert_eq!(compared(block, &block.replace('a', "\\u{61}")), damaged);
+}
+
+#[test]
 fn a_comment_lost_added_changed_or_moved_is_found() {
     for (from, to) in [
         ("  # beside", ""),
@@ -186,15 +202,18 @@ fn the_same_tokens_in_another_tree_are_found() {
 #[test]
 fn a_file_with_a_syntax_error_is_refused_and_reported() {
     // The parser reports the first, the lexer the second, and the check of
-    // literals the third. In the last two a blank line cuts a clause off its
+    // literals the third. In the next two a blank line cuts a clause off its
     // declaration (LEX-5), so there is none for the formatter to remove
-    // (SDOC-5).
+    // (SDOC-5). In the last two a documentation comment documents nothing
+    // (SDOC-1), so an annotation above it names no declaration (TST-12).
     for text in [
         "module m\nconst fn f( => 1\n",
         "module m\nconst A: str = \"open\n",
         "module m\nconst A: date = @2026-02-30\n",
         "module m\nconst fn f<T>(a: T) -> T\n\n    requires T in {i64, f64}\n    => a\n",
         "module m\nconst fn f(a: i64) -> i64\n\n    expect a > 0 raises \"m.low\"\n    => a\n",
+        "module m\ntest t {\n    # expect-error(name, \"a.b\")\n    /** A. */\n\n    let a = 1\n}\n",
+        "module m\n# expect-error(name, \"a.b\")\n/** A. */ /** B. */\nconst A: i64 = 1\n",
     ] {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();

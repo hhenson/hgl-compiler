@@ -14,6 +14,7 @@ use hgl_parser::SyntaxKind::DocComment;
 use hgl_parser::{SyntaxElement, SyntaxNode, SyntaxToken};
 
 use crate::document::first_line;
+use crate::printer::push_break;
 use crate::tokens::{Written, indentation, named_line, start, without_continuations, written};
 
 /// A comment that goes with the token after it.
@@ -55,7 +56,13 @@ impl Source {
             None => String::new(),
             // Whether a line follows an annotation, and whether that is the
             // last of the file, says what the annotation names (TST-12).
-            Some(last) if last.is_annotation() => trailing.into_iter().take(2).collect(),
+            Some(last) if last.is_annotation() => {
+                let mut ending = String::new();
+                for form in trailing.iter().take(2) {
+                    push_break(&mut ending, form);
+                }
+                ending
+            }
             Some(_) => trailing.into_iter().next().unwrap_or(form.to_string()),
         };
         let named = named_tokens(&all).into_iter();

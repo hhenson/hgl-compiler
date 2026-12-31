@@ -35,7 +35,7 @@ impl Layout {
     /// Statements, members or declarations, each after a line break.
     pub(super) fn items(&mut self, items: &[SyntaxElement]) -> Vec<Document> {
         let mut all: Vec<Document> = Vec::new();
-        let mut above: Option<(SyntaxKind, bool)> = None;
+        let mut above: Option<Neighbour> = None;
         for item in items {
             if item.kind() == Semicolon {
                 // Of `inject out;` in the contract of a native function.
@@ -44,9 +44,12 @@ impl Layout {
             }
             let first = self.source.first(item);
             let document = self.item(item);
-            let this = (item.kind(), self.is_short(first, &document));
-            let in_file = item.parent().is_some_and(|node| node.kind() == SourceFile);
-            let blank = above.map_or(Blank::Kept, |above| blank_between(above, this, in_file));
+            let this = Neighbour {
+                kind: item.kind(),
+                is_short: self.is_short(first, &document),
+                in_application: is_of_application(item),
+            };
+            let blank = above.map_or(Blank::Kept, |above| blank_between(above, this));
             all.push(self.start_of_item(first, blank));
             all.push(document);
             above = Some(this);
@@ -279,20 +282,51 @@ fn joined(all: impl Iterator<Item = Document>, between: &Document) -> Document {
     Document::all(out)
 }
 
-/// The rule for the blank lines between two items (SDOC-5). Of each the kind
-/// is given, and whether it is short.
-fn blank_between(above: (SyntaxKind, bool), below: (SyntaxKind, bool), in_file: bool) -> Blank {
-    let kinds = [above.0, below.0];
+/// What the blank lines between two items depend on.
+#[derive(Clone, Copy)]
+struct Neighbour {
+    kind: SyntaxKind,
+    is_short: bool,
+    in_application: bool,
+}
+
+/// True for a statement that an application may have (UNIT-14): `bind`,
+/// `run`, `inject` or a call. A line break ends each. The parser reads any
+/// other statement too, for the analyser to refuse, and there a blank line
+/// may be what ends it: a lone `bind` above a name (LEX-5).
+fn is_of_application(item: &SyntaxElement) -> bool {
+    let Some(node) = item.as_node() else {
+        return false;
+    };
+    // A test's `bind` lines are no application's.
+    let in_file = node.parent().is_some_and(|node| node.kind() == SourceFile);
+    let is_call = |inner: &SyntaxNode| {
+        let call = inner.first_child().filter(|_| inner.kind() == ExprStmt);
+        call.filter(|call| call.kind() == CallExpr)
+            .and_then(|call| call.first_child())
+            .is_some_and(|named| named.kind() == NameExpr)
+    };
+    in_file
+        && match node.kind() {
+            BindStmt | RunStmt => true,
+            StoreStmt => node
+                .first_child()
+                .is_some_and(|inner| inner.kind() == InjectDecl || is_call(&inner)),
+            _ => false,
+        }
+}
+
+/// The rule for the blank lines between two items (SDOC-5).
+fn blank_between(above: Neighbour, below: Neighbour) -> Blank {
+    let kinds = [above.kind, below.kind];
     if kinds.into_iter().all(is_definition) {
-        return if above.1 && below.1 {
+        return if above.is_short && below.is_short {
             Blank::Kept
         } else {
             Blank::Added
         };
     }
-    // A test's `bind` lines are no application's.
-    let is_statement = |kind: &SyntaxKind| matches!(kind, BindStmt | RunStmt | StoreStmt);
-    if kinds == [UseDecl; 2] || in_file && kinds.iter().all(is_statement) {
+    if kinds == [UseDecl; 2] || above.in_application && below.in_application {
         return Blank::Removed;
     }
     Blank::Kept

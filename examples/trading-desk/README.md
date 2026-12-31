@@ -854,6 +854,26 @@ where the mid at 1s is 18749, and 18738 live, where it is 18751.
 Any knob works live too: `--arg quote_every=100ms`, or
 `--config length=5m`.
 
+### Narrower lines
+
+To read the desk beside its blotter, put the sources in lines of at most
+100 columns. `hgl format` names each file that it changes, and the
+program stays the same:
+
+```console
+$ hgl format --width 100 .
+./backtest.hgl
+./desk.hgl
+./live.hgl
+```
+
+`--check` writes nothing, and says whether that is done:
+
+```console
+$ hgl format --check --width 100 .
+0 files would change, 3 have the layout
+```
+
 ### Left out
 
 - The window's size as an argument: a window is sized where the program

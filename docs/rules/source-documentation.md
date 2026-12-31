@@ -67,6 +67,8 @@ docs: done
 formatter: partial
 
 - [The design](../design/formatter.md) is followed: lines are broken to the width and joined, lists, signatures, blocks and chains of operators have their forms, each clause has a line of its own, and a comma is added after the last item of a list that is broken
+- No comma is added to a list of names and literals that fills its lines, to bare items that share one line below the bracket, to an only item that shares the brackets, where the grammar has none (the arguments of a constraint call), or where it would decide the reading (GEN-14)
+- A blank line between two statements of an application goes only where both are statements that an application may have. Elsewhere it may be what ends the first (LEX-5)
 - Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none, as the design says; hgl_spec#704 brings that case into SDOC-5
 - A comment that ends a block or a list is indented with what the block or list holds, and not with the closing bracket after it
 - A statement with an `# expect-error` above or in it keeps its lines, so that the annotation names the same tokens. A blank line below one stays, and a file that ends in one gets no line break added (TST-12)
@@ -76,7 +78,6 @@ formatter: partial
 - Left: tables of `eval` are not aligned, and columns aligned by hand are not kept (#4658)
 - Left: `[format]` in `hgl.toml` is not read, and `hgl format` needs a path (#4659)
 - Left: the generic arguments of a type are not broken
-- Left: a file where only a blank line keeps two application statements apart, as a lone `bind` above a name, is refused as a fault of the formatter
 
 ## SDOC-6
 

@@ -12,8 +12,6 @@ mod declarations;
 mod lists;
 mod operators;
 mod shapes;
-#[cfg(test)]
-mod tests;
 
 use std::ops::Range;
 
@@ -86,6 +84,7 @@ impl Layout {
             SwitchStmt => self.switch(&parts),
             SwitchCase | SwitchDefault => self.case(&parts),
             IfExpr => self.if_else(node),
+            ArrowBody => self.arrow_body(&parts),
             BinaryExpr | ConstraintBinary => self.chain(node),
             ListComprehension | PackComprehension => self.comprehension(&parts),
             // `{:}` is an empty dictionary.

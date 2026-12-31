@@ -1,27 +1,15 @@
 //! What the pairs of files in `tests/layout/` do not show: the rules for
 //! single tokens, line breaks and comments in odd places.
 
-use hgl_diagnostics::{Diagnostics, render};
-use hgl_parser::Limits;
-use hgl_source::SourceMap;
+mod support;
 
-use crate::{Options, Outcome, format};
+use support::formatted_once;
 
 /// `text` formatted, which must stay as it is when formatted again.
 fn formatted(text: &str) -> String {
-    let once = |text: &str| {
-        let mut sources = SourceMap::new();
-        let file = sources.add("test.hgl", text).unwrap();
-        let mut diagnostics = Diagnostics::new();
-        let limits = Limits::default();
-        match format(&sources, file, Options::default(), limits, &mut diagnostics) {
-            Ok(Outcome::Unchanged) => text.to_string(),
-            Ok(Outcome::Changed(result)) => result,
-            other => panic!("{other:?}\n{}", render::to_string(&sources, &diagnostics)),
-        }
-    };
-    let result = once(text);
-    assert_eq!(once(&result), result, "a second run");
+    let result = formatted_once("test.hgl", text);
+    let again = formatted_once("test.hgl", &result);
+    assert_eq!(again, result, "a second run");
     result
 }
 
@@ -236,5 +224,61 @@ fn a_text_block_moves_with_its_line() {
     assert_eq!(
         formatted(&source),
         source.replace("            return", "    return")
+    );
+}
+
+#[test]
+fn a_blank_line_that_ends_a_statement_of_an_application_stays() {
+    // LEX-5: without it, `bind` takes the name below it.
+    let source = "application a.b\n\nbind\n\nname\n\nput(c::x, 1)\n\nbind c::d\n";
+    assert_eq!(
+        formatted(source),
+        "application a.b\n\nbind\n\nname\n\nput(c::x, 1)\nbind c::d\n"
+    );
+}
+
+#[test]
+fn two_breaks_below_an_annotation_at_the_end_stay_two() {
+    // LEX-15: the space keeps the carriage return and the line feed apart.
+    let source = "module m\n# expect-error(name, \"a.b\")\r \n";
+    assert_eq!(formatted(source), source);
+}
+
+#[test]
+fn an_annotation_above_a_comment_of_two_lines_names_no_declaration() {
+    // TST-12: the line it names holds the start of the comment and no more.
+    // The documentation comment begins on another line.
+    let source = "module m\n\n# expect-error(name, \"a.b\")\n/* a\n b */ /** B. */\n\
+        const fn f( a: i64 ) -> i64 => a\n";
+    assert_eq!(formatted(source), source.replace("( a: i64 )", "(a: i64)"));
+}
+
+#[test]
+fn the_value_of_an_anonymous_function_breaks_as_a_body_does() {
+    let long =
+        "first_of_the_operands_of_the_sum_of_values + second_of_the_operands_of_the_sum_of_values";
+    let source = format!(
+        "module m\n\nconst fn f() -> i64 {{\n    \
+         let the_name_of_the_function = fn(x) => {long}\n    \
+         let below = fn(x) =>\n        x\n    return g(fn(x) =>\n        x, 1)\n}}\n"
+    );
+    assert_eq!(
+        formatted(&source),
+        format!(
+            "module m\n\nconst fn f() -> i64 {{\n    \
+             let the_name_of_the_function = fn(x) =>\n        {long}\n    \
+             let below = fn(x) =>\n        x\n    \
+             return g(\n        fn(x) =>\n            x,\n        1,\n    )\n}}\n"
+        )
+    );
+}
+
+#[test]
+fn a_blank_line_beside_a_function_with_a_block_stays() {
+    let source = "module m\n\nconst fn f() -> i64 {\n    return g(\n        a,\n\n        \
+        fn(x) {\n            let b = x\n            return b\n        },\n        c\n    )\n}\n";
+    assert_eq!(
+        formatted(source),
+        source.replace("        c\n", "        c,\n")
     );
 }

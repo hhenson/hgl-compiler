@@ -86,8 +86,15 @@ impl Layout {
     /// True for an argument that is a function or a block, or ends in one.
     pub(super) fn ends_in_block(&self, item: &SyntaxElement) -> bool {
         item.as_node().is_some_and(|node| match node.kind() {
-            Block | FnExpr | PackComprehension => true,
-            Arg | PackSpreadArg => last_part(node).is_some_and(|last| self.ends_in_block(&last)),
+            Block | PackComprehension => true,
+            // The value of `fn(x) => …` may stand on a line of its own.
+            ArrowBody => last_part(node).is_some_and(|value| {
+                let first = self.source.first(&value);
+                !self.source.tokens[first].written.starts_line()
+            }),
+            Arg | FnExpr | PackSpreadArg => {
+                last_part(node).is_some_and(|last| self.ends_in_block(&last))
+            }
             _ => false,
         })
     }

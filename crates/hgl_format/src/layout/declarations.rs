@@ -42,7 +42,9 @@ impl Layout {
                     });
                     all.push(self.element(part));
                 }
-                ArrowBody => all.push(self.arrow_body(part, has_clause)),
+                ArrowBody if has_clause => {
+                    all.push(self.body_below_clause(part));
+                }
                 ConfigParamList
                     if parts
                         .get(index)
@@ -52,6 +54,7 @@ impl Layout {
                     index += 1;
                 }
                 _ => {
+                    // `=>` and its value among them.
                     if !starts_line {
                         all.push(self.gap(self.source.first(part)));
                     }
@@ -83,21 +86,24 @@ impl Layout {
         ])
     }
 
-    /// `=>` and the value. A line break that the author wrote after `=>`
-    /// stays, except below a clause.
-    fn arrow_body(&mut self, body: &SyntaxElement, has_clause: bool) -> Document {
-        let parts = parts(body.as_node().expect("a body is a node"));
-        let [arrow, value] = &parts[..] else {
-            return self.element(body);
+    /// `=>` and the value on a line of their own.
+    fn body_below_clause(&mut self, body: &SyntaxElement) -> Document {
+        let body = parts(body.as_node().expect("a body is a node"));
+        let line = [Document::line_break(false), self.sequence(&body)];
+        Document::all(line).indented()
+    }
+
+    /// `=>` and the value, of a declaration or an anonymous function. A value
+    /// that the author wrote below `=>` stays there where it fits on that
+    /// line. Else it may stand behind `=>`, with its last brackets opened.
+    pub(super) fn arrow_body(&mut self, parts: &[SyntaxElement]) -> Document {
+        let [arrow, value] = parts else {
+            return self.sequence(parts);
         };
         let first = self.source.first(value);
         let below = self.source.tokens[first].written.starts_line();
         let ends_in_brackets = self.ends_in_brackets(value);
         let (arrow, value) = (self.element(arrow), self.element(value));
-        if has_clause {
-            let line = [Document::line_break(false), arrow, Document::space(), value];
-            return Document::all(line).indented();
-        }
         let on_next_line =
             |value: Document| Document::all([Document::line_break(false), value]).indented();
         let beside = |value: Document| Document::all([Document::space(), value]);
@@ -112,7 +118,7 @@ impl Layout {
             forms.push(beside(value.clone()));
         }
         forms.push(on_next_line(value));
-        Document::all([Document::space(), arrow, Document::choice(forms)])
+        Document::all([arrow, Document::choice(forms)])
     }
 
     /// A word and names with commas between them, as `inject out, clock`.

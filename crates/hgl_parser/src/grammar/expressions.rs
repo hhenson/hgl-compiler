@@ -30,7 +30,7 @@ const COMPARISON: u8 = 4;
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
 /// multiplicative. EXPR-11 puts `<=>` with the comparisons, and EXPR-34
 /// puts `is` and `as` there too. Both take a type on the right.
-pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
+pub fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,

@@ -409,6 +409,16 @@ impl Line {
     }
 }
 
+/// Ends the last line of `out` with the line break `form`. LEX-15: a carriage
+/// return and the line feed directly after it are one break. A space keeps
+/// them two.
+pub(crate) fn push_break(out: &mut String, form: &str) {
+    if out.ends_with('\r') && form.starts_with('\n') {
+        out.push(' ');
+    }
+    out.push_str(form);
+}
+
 /// The lines as text. The comments at the ends of consecutive lines of one
 /// indentation stand under one another.
 fn text_of(lines: &[Line]) -> String {
@@ -427,12 +437,7 @@ fn text_of(lines: &[Line]) -> String {
                 out.extend(std::iter::repeat_n(' ', spaces));
                 out.push_str(comment);
             }
-            // LEX-15: a carriage return and the line feed directly after it
-            // are one break. The space keeps them two.
-            if out.ends_with('\r') && line.end.starts_with('\n') {
-                out.push(' ');
-            }
-            out.push_str(&line.end);
+            push_break(&mut out, &line.end);
         }
     }
     out

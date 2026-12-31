@@ -158,7 +158,7 @@ const fn at<T>(values: list<T>, i: i64) -> T
 
 The chosen form shows where the condition ends and the value begins. It costs 156 changed lines. After `expect`, all 24 have it already.
 
-With no clause, `{` and `=>` end the signature's line. The body follows on the same line, or on the next, indented by four. **A line break the author wrote after `=>` is kept.** Joining every body that fits would change 1,606 more lines and give many lines near the full width.
+With no clause, `{` and `=>` end the signature's line. The body follows on the same line, or on the next, indented by four. **A line break the author wrote after `=>` is kept** where the body fits on the line below it. One that does not fit, and ends in brackets, opens them behind `=>`, as `row_of` above does. The body of an anonymous function follows the same rule. Joining every body that fits would change 1,606 more lines and give many lines near the full width.
 
 ### Blocks
 

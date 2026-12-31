@@ -183,13 +183,18 @@ fn added_commas(source: &Facts, result: &Facts) -> Result<Vec<usize>, Damage> {
     }
 }
 
-/// A text block may be indented otherwise, with the same value (LEX-25).
+/// A text block may be indented otherwise, with the same value (LEX-25). Any
+/// other token keeps its spelling.
 fn is_same_token(old: &SyntaxToken, new: &SyntaxToken) -> bool {
-    let is_same_text = || {
+    let is_moved_block = || {
         let values = [old, new].map(|one| decode_string(one.text()));
-        old.kind() == Str && values[0].is_ok() && values[0] == values[1]
+        old.kind() == Str
+            && old.text().starts_with("\"\"\"")
+            && is_moved(old.text(), new.text())
+            && values[0].is_ok()
+            && values[0] == values[1]
     };
-    old.kind() == new.kind() && (old.text() == new.text() || is_same_text())
+    old.kind() == new.kind() && (old.text() == new.text() || is_moved_block())
 }
 
 /// True where `new` is `old` with its further lines moved to another
