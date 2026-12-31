@@ -72,7 +72,7 @@ runtime library does, which another engine implements again. A rule with an
 nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
 refusals. What a check has already rejected is no such form: lowering reports
-it as `RULED_OUT`, a fault of the compiler, with the rule. A `partial` entry says what is left, or points to the other stage's
+it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`

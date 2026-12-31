@@ -1178,3 +1178,25 @@ fn a_failed_default_returns_from_construction() {
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
 }
+
+/// MAP-1: a form that lowering does not write is reported with the issue that
+/// tracks it, as the hgraph target reports it (#4758).
+#[test]
+fn a_refusal_of_lowering_names_its_issue() {
+    let source = "module m
+fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
+fn same(x: i64) -> i64 => x
+fn g(xs: dict<str, i64>) -> dict<str, i64> => map(applied, xs, same)
+";
+    let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice();
+        let refused = reports.iter().find(|report| report.notes == [issue]);
+        assert!(
+            refused.is_some_and(|report| report.message.contains("a keyed map passing a function")),
+            "{reports:?}"
+        );
+    });
+}

@@ -474,7 +474,7 @@ impl Builder<'_, '_> {
         } else {
             let error = target
                 .err()
-                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::WIRE_NATIVE));
+                .unwrap_or_else(|| Unwritten::ruled_out(call.at, "MAP-1"));
             child.steps = vec![Step::Wire(super::Wire {
                 at: call.at,
                 what: Wired::Alias { of: Err(error) },

@@ -1602,7 +1602,7 @@ runner: planned
 lowering: partial
 
 - Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
-- Left: a keyed map passing a function argument to its child is reported (`MAP_FUNCTION`, #370).
+- Left: a keyed map passing a function argument to its child is reported (`MAP_FUNCTION`, #370), and so is a map of a fixed list (`MAP_FIXED_FUNCTION`).
 
 hgraph: partial
 

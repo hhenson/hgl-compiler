@@ -1,7 +1,7 @@
 //! ERR-7: lower the ordinary and temporal inputs outside a capture,
 //! then lower its call in a separate graph with its own temporary names.
 
-use super::calls::{Order, Placed};
+use super::calls::{Order, Placed, core_collection};
 use super::dispatch::Public;
 use super::mapping::{asks, names_path};
 use super::{
@@ -146,7 +146,13 @@ impl Builder<'_, '_> {
                     .find_call(site.program, callee, arguments)
                     .ok_or_else(|| Unwritten {
                         instance: Some(Box::new((callee.clone(), arguments.clone()))),
-                        ..Unwritten::new(value.at, &reasons::CAPTURE_INSTANCE)
+                        ..Unwritten::new(
+                            value.at,
+                            match core_collection(site.program, callee) {
+                                Some(_) => &reasons::CAPTURE_FORM,
+                                None => &reasons::CAPTURE_INSTANCE,
+                            },
+                        )
                     })?,
             )
         } else {
@@ -162,7 +168,16 @@ impl Builder<'_, '_> {
             .and_then(|(slot, known)| Some((slot, Type::Atomic(Box::new(known?)))));
         let lifted = call.is_lifted();
         if !lifted && !temporal {
-            return Err(Unwritten::new(value.at, &reasons::CAPTURE_CALL));
+            let service = origin.is_some_and(|(module, declaration)| {
+                let kind = site.program.modules[module].declarations[declaration].kind;
+                kind.interface().is_some()
+            });
+            let reason = if service {
+                &reasons::CAPTURE_SERVICE
+            } else {
+                &reasons::CAPTURE_CALL
+            };
+            return Err(Unwritten::new(value.at, reason));
         }
         let mut order = Order::default();
         // ERR-8, EXPR-2: restart runs once, before any written argument.

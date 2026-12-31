@@ -550,14 +550,14 @@ impl<'a> Emitter<'a> {
 
     /// Reports the adaptor instance that the target's limits declined.
     fn unmade_adaptor(&mut self, applied: Option<&Bind>, at: Location) {
-        let otherwise = "an adaptor with these generic arguments";
+        let otherwise = &reasons::ADAPTOR_INSTANCE;
         match applied.map(|bind| &bind.call.kind) {
             Some(ExprKind::Call {
                 callee, arguments, ..
             }) => {
                 self.missing_instance(at, callee, arguments, otherwise);
             }
-            _ => self.unsupported(at, otherwise),
+            _ => self.refuse(at, otherwise),
         }
     }
 

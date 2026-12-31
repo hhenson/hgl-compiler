@@ -2222,7 +2222,7 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
     // instance once.
     assert_eq!(
         stderr
-            .matches("does not write a call of an instance that is not written yet")
+            .matches("does not write a map of a fixed-size list passing a function argument to its child yet")
             .count(),
         1,
         "{stderr}"

@@ -19,8 +19,8 @@ use crate::body::{GraphBody, Lowering};
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::Instance;
 use crate::packs::Slot;
-use crate::reasons;
-use crate::selection::bind_expression;
+use crate::reasons::{self, Reason};
+use crate::selection::{Site, bind_expression};
 use crate::services::ChannelInput;
 use crate::types::unwidened;
 use crate::work::{Work, note};
@@ -174,7 +174,14 @@ impl Builder<'_, '_> {
                                     || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
                             }))
                 {
-                    return Ok(self.refused(expr, Unwritten::new(at, &reasons::WIRE_NATIVE)));
+                    let refusal = match core_collection(program, callee) {
+                        Some(name) => Unwritten {
+                            parameter: Some(name.to_string()),
+                            ..Unwritten::new(at, &reasons::COLLECTION_CALL)
+                        },
+                        None => Unwritten::new(at, &reasons::WIRE_NATIVE),
+                    };
+                    return Ok(self.refused(expr, refusal));
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
@@ -182,7 +189,7 @@ impl Builder<'_, '_> {
                             .find_call(program, callee, arguments)
                             .ok_or_else(|| Unwritten {
                                 instance: Some(Box::new((callee.clone(), arguments.clone()))),
-                                ..Unwritten::new(at, &reasons::WIRE_INSTANCE)
+                                ..Unwritten::new(at, self.unmade(callee, arguments))
                             })?,
                     )
                 } else {
@@ -194,6 +201,24 @@ impl Builder<'_, '_> {
         };
         let placed = instance.map_or(Placed::Declared, Placed::Instance);
         self.call_with(expr, held, callee, parameters, arguments, placed)
+    }
+
+    /// Why the call of `callee` with `arguments` has no instance: core's `map`
+    /// of a fixed list passes a function on (MAP-1), or a limit declined it.
+    fn unmade(&self, callee: &Callee, arguments: &[Argument]) -> &'static Reason {
+        let Site {
+            program, instances, ..
+        } = self.site;
+        let limited = || {
+            instances
+                .callable_limit(program, callee, arguments)
+                .is_some()
+        };
+        if core_collection(program, callee) == Some("map") && !limited() {
+            &reasons::MAP_FIXED_FUNCTION
+        } else {
+            &reasons::WIRE_INSTANCE
+        }
     }
 
     /// Lowers `call`, a channel call received in `form` (SVC-16), as the
@@ -618,6 +643,13 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// The name of core's `map` or `reduce`, where `callee` is a candidate of one.
+pub(super) fn core_collection<'p>(program: &'p Program, callee: &Callee) -> Option<&'p str> {
+    let (module, declaration) = callee.declaration()?;
+    let name = &*program.modules[module].declarations[declaration].name;
+    (Some(module) == program.core() && matches!(name, "map" | "reduce")).then_some(name)
 }
 
 /// The place of each held default among `defaults`, by the declared parameter

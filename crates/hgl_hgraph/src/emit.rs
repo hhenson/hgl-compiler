@@ -469,7 +469,7 @@ impl Emitter<'_> {
 
     /// Reports a catalogued refusal and omits the broken piece.
     fn refuse<'a>(&mut self, at: Location, refusal: impl Into<reasons::Refusal<'a>>) {
-        self.report_unsupported(at, refusal.into());
+        self.record(refusal.into().report(at));
     }
 
     /// Reports an uncatalogued refusal and gives a stand-in for the expression.
@@ -488,9 +488,13 @@ impl Emitter<'_> {
         "0".to_string()
     }
 
-    /// Records the diagnostic for the current piece and deduplicates reports.
+    /// [`Emitter::unsupported`] of what is put together at the site.
     fn report_unsupported(&mut self, at: Location, what: impl std::fmt::Display) {
-        let diagnostic = unsupported(at, what);
+        self.record(unsupported(at, what));
+    }
+
+    /// Records the diagnostic for the current piece and deduplicates reports.
+    fn record(&mut self, diagnostic: Diagnostic) {
         if self.piece.reach.broken.is_none() {
             self.piece.reach.broken = Some(diagnostic.clone());
         }

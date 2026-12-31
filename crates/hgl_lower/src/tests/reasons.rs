@@ -3,40 +3,56 @@
 
 use std::collections::BTreeSet;
 
-use hgl_analyser::{ParsedFile, analyse};
-use hgl_diagnostics::Diagnostics;
-use hgl_lexer::lex;
-use hgl_parser::{Entry, Limits, parse};
-use hgl_source::SourceMap;
+use hgl_diagnostics::{Diagnostics, Location};
+use hgl_source::{SourceMap, Span};
 
-use super::{LIMITS, PASSES, program};
+use super::{LIMITS, PASSES, program, program_without_core};
+use crate::codes::local::COMPILER_FAULT;
 use crate::print;
-use crate::reasons::{EACH, RUNS, SELECTION, WIRE};
+use crate::reasons::{EACH, MAP_FUNCTION, RULED_OUT, RUNS, SELECTION, WIRE, WIRE_CHILD};
 
 /// A reason and a program of module `m` that is refused with it.
-const PROGRAMS: [(&str, &str); 19] = [
+const PROGRAMS: &[(&str, &str)] = &[
+    // FN-6, NATIVE-7.
     (
         "LIFT_INSTANCE",
         "native const fn applied(f: const fn(i64) -> i64, x: i64) -> i64
 const fn same(x: i64) -> i64 => x
 fn g(x: i64) -> i64 => applied(same, x)",
     ),
+    // ERR-7, MAP-1.
     (
         "CAPTURE_FORM",
         "fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
 fn same(x: i64) -> i64 => x
 fn g(xs: dict<str, i64>) -> dict<str, i64> => capture(map, applied, xs, same).value",
     ),
+    // ERR-7, RED-5.
     (
-        "CAPTURE_CALL",
-        "subscribe price(symbol: str) -> f64
-fn g(symbol: str) -> f64 => capture(price, symbol).value",
-    ),
-    (
-        "CAPTURE_INSTANCE",
+        "CAPTURE_FORM",
         "fn sum(a: i64, b: i64) -> i64 => a + b
 fn g(xs: list<i64>) -> i64 => capture(reduce, sum, xs, 0).value",
     ),
+    // ERR-7, NATIVE-7.
+    (
+        "CAPTURE_CALL",
+        "native fn doubled(x: i64) -> i64
+fn g(x: i64) -> i64 => capture(doubled, x).value",
+    ),
+    // ERR-7, SVC-2.
+    (
+        "CAPTURE_SERVICE",
+        "subscribe price(symbol: str) -> f64
+fn g(symbol: str) -> f64 => capture(price, symbol).value",
+    ),
+    // ERR-7, NATIVE-7.
+    (
+        "CAPTURE_INSTANCE",
+        "native const fn applied(f: const fn(i64) -> i64, x: i64) -> i64
+const fn same(x: i64) -> i64 => x
+fn g(x: i64) -> i64 => capture(applied, same, x).value",
+    ),
+    // EXPR-15, GEN-21c.
     (
         "WIRE_PLACE",
         "fn g(xs: atomic<list<i64>>, x: i64) -> atomic<list<i64>> {
@@ -45,21 +61,25 @@ fn g(xs: list<i64>) -> i64 => capture(reduce, sum, xs, 0).value",
     return next
 }",
     ),
+    // EXPR-7, TYPE-9.
     (
         "WIRE_CHILD",
         "fn g(xs: atomic<list<i64>>, i: i64) -> i64 => xs[i]",
     ),
+    // MAP-1.
     (
         "MAP_FUNCTION",
         "fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
 fn same(x: i64) -> i64 => x
 fn g(xs: dict<str, i64>) -> dict<str, i64> => map(applied, xs, same)",
     ),
+    // MAP-5.
     (
         "MAP_KEYS",
         "fn same(x: i64) -> i64 => x
 fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(same, xs)",
     ),
+    // FN-3, TYPE-16.
     (
         "WIRE_CONNECTION",
         "fn g(x: i64) -> i64 {
@@ -68,10 +88,12 @@ fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(s
 }",
     ),
     ("WIRE_WIDEN", "fn g(x: i64?) -> list<any, 1> => [x]"),
+    // CTRL-5.
     (
         "CHOICE_RETURN",
         "fn g(x: i64, const c: bool) -> i64 => (if c { return x } else { x }) + 1",
     ),
+    // CTRL-5, CTRL-10.
     (
         "BLOCK_RETURN",
         "fn g(c: bool, x: i64) -> i64 => ({
@@ -79,6 +101,7 @@ fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(s
     x
 }) + 1",
     ),
+    // CTRL-5, EXPR-17.
     (
         "COMPREHENSION_RETURN",
         "fn g(c: bool, xs: list<i64, 2>) -> list<i64, 2> => [for x in xs: {
@@ -86,6 +109,7 @@ fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(s
     x
 }]",
     ),
+    // EXPR-6, CTRL-14.
     (
         "GUARDED_ASSIGNMENT",
         "fn g(c: i64, x: i64?) -> bool {
@@ -96,11 +120,35 @@ fn g(xs: dict<str, i64>, keys: set<str>?) -> dict<str, i64> => map{keys: keys}(s
     })
 }",
     ),
+    // NATIVE-7.
     (
         "WIRE_NATIVE",
         "native fn doubled(x: i64) -> i64
 fn g(x: i64) -> i64 => doubled(x)",
     ),
+    // RED-4.
+    (
+        "COLLECTION_CALL",
+        "const fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)",
+    ),
+    // FN-6, ERR-7.
+    (
+        "UNREAD_CALL",
+        "fn same(x: i64) -> i64 => x
+fn g(x: i64) -> i64 {
+    let held = capture(same, x)
+    return (fn(a: i64) => a + held.value)(x)
+}",
+    ),
+    // MAP-1.
+    (
+        "MAP_FIXED_FUNCTION",
+        "fn applied(x: i64, f: fn(i64) -> i64) -> i64 => f(x)
+fn same(x: i64) -> i64 => x
+fn g(xs: list<i64, 3>) -> list<i64, 3> => map(applied, xs, same)",
+    ),
+    // GEN-2, FN-17.
     (
         "WIRE_INSTANCE",
         "fn grown(f: fn(i64) -> i64, x: i64, const step: i64) -> i64 =>
@@ -108,11 +156,13 @@ fn g(x: i64) -> i64 => doubled(x)",
 fn same(x: i64) -> i64 => x
 fn g(x: i64) -> i64 => grown(same, x, 2)",
     ),
+    // TYPE-10.
     (
         "WIRE_FIXED_LIST",
         "fn first(xs: list<i64>) -> i64 => xs[0]
 fn g(xs: list<i64, 2>) -> i64 => first(xs)",
     ),
+    // FN-3. ERR-10 asks for a warning, `statement.no_effect`, and no refusal.
     (
         "CONNECTION_HERE",
         "fn g(x: i64) -> i64 {
@@ -120,6 +170,7 @@ fn g(xs: list<i64, 2>) -> i64 => first(xs)",
     return x
 }",
     ),
+    // EXPR-3, GEN-21c.
     (
         "PLACE_ASSIGNMENT",
         "struct Pair { a: i64 }
@@ -166,16 +217,8 @@ fn an_eval_with_no_core_is_refused() {
 fn same(x: i64) -> i64 => x
 test t { let seen = eval same([1]) }
 ";
-    let mut sources = SourceMap::new();
-    let mut diagnostics = Diagnostics::new();
-    let file = sources.add("m.hgl", source).expect("one file");
-    let tokens = lex(&sources, file, &mut diagnostics);
-    let (entry, limits) = (Entry::SourceFile, Limits::default());
-    let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
-    let parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
-    let program = analyse(&[parsed], &mut diagnostics);
-    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let program = program_without_core(&[("m.hgl", source)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let printed = print::lowered(&lowered);
     assert!(printed.contains("unwritten(EVAL_CORE "), "{printed}");
 }
@@ -192,4 +235,45 @@ fn every_reason_names_its_issue_or_says_why_not() {
             reason.name
         );
     }
+}
+
+/// A place for a report to stand at.
+fn somewhere() -> Location {
+    let mut sources = SourceMap::new();
+    let file = sources.add("m.hgl", "module m\n").expect("one file");
+    Location::new(file, Span::new(0, 6))
+}
+
+/// A user finds the issue of a form that has one in its report, and one that
+/// has none names no issue.
+#[test]
+fn a_report_gives_the_issue_that_tracks_its_form() {
+    let at = somewhere();
+    let form = MAP_FUNCTION.form(None);
+    let report = MAP_FUNCTION.report("some", "target.unsupported", at, form);
+    assert_eq!(
+        report.message,
+        "the some target does not write a keyed map passing a function argument to its child yet"
+    );
+    let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+    assert_eq!(report.notes, [issue]);
+    let form = WIRE_CHILD.form(None);
+    let report = WIRE_CHILD.report("some", "target.unsupported", at, form);
+    assert_eq!(report.notes, Vec::<String>::new());
+}
+
+/// What a check was to reject is a fault of the compiler: its report has a code
+/// of its own, and does not say that a target will write the form.
+#[test]
+fn a_form_ruled_out_is_reported_as_a_fault() {
+    let at = somewhere();
+    let form = RULED_OUT.form(Some("FN-7"));
+    let report = RULED_OUT.report("some", "target.unsupported", at, form);
+    assert_eq!(report.code.as_str(), COMPILER_FAULT);
+    assert_eq!(
+        report.message,
+        "compiler fault: lowering met a form that FN-7 rules out, \
+         which a check should have reported"
+    );
+    assert!(report.unsupported_form.is_none());
 }

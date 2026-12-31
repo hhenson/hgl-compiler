@@ -1,5 +1,13 @@
 //! Named refusals for graph lowering and target emission. A target
-//! reports the reason and location as a local unsupported diagnostic.
+//! reports the reason and location as a local unsupported diagnostic, with the
+//! issue that tracks the form ([`Reason::report`]).
+
+use hgl_diagnostics::{Category, Code, Diagnostic, Location};
+
+use crate::codes::local::COMPILER_FAULT;
+
+/// Where this compiler's issues are.
+const ISSUES: &str = "https://github.com/hhenson/hgl-compiler/issues";
 
 /// A form the compiler cannot write, with its rule and task where known.
 #[derive(Debug, PartialEq, Eq)]
@@ -15,6 +23,42 @@ pub struct Reason {
     /// Why `issue` is `None`. Lowering's own reasons have the one or the
     /// other (`every_reason_names_its_issue_or_says_why_not`).
     pub untracked: Option<&'static str>,
+}
+
+impl Reason {
+    /// The text of the refusal, with `detail` where the text has a place for it.
+    pub fn form(&self, detail: Option<&str>) -> String {
+        self.text.replacen("{}", detail.unwrap_or("unknown"), 1)
+    }
+
+    /// The report of this refusal at `at` by `target`, whose own code for a
+    /// form it does not write is `unsupported`. `form` is the text with its
+    /// details in place. A note gives the issue to follow, where there is one.
+    /// [`RULED_OUT`] is no form to come, and is reported as a fault.
+    pub fn report(
+        &self,
+        target: &str,
+        unsupported: &'static str,
+        at: Location,
+        form: String,
+    ) -> Diagnostic {
+        let local =
+            |code, message| Diagnostic::error(Category::Build, Code::Local(code), at, message);
+        if self.name == RULED_OUT.name {
+            return local(
+                COMPILER_FAULT,
+                format!("compiler fault: lowering met {form}"),
+            )
+            .with_note(format!("please report it, with the program, at {ISSUES}"));
+        }
+        let message = format!("the {target} target does not write {form} yet");
+        let mut diagnostic = local(unsupported, message);
+        diagnostic.unsupported_form = Some(form.into());
+        match self.issue {
+            Some(issue) => diagnostic.with_note(format!("tracked by {ISSUES}/{issue}")),
+            None => diagnostic,
+        }
+    }
 }
 
 /// UNIT-12: A binding of a case of a `switch` over a connection, read after it.
@@ -108,9 +152,17 @@ pub const WIRE_INSTANCE: Reason = Reason {
     text: "a call of an instance that is not written",
     rule: Some("GEN-2"),
     issue: None,
-    untracked: Some(
-        "several forms: a call past the limits on specialization, and core's `map` of a fixed list given a function to pass on",
-    ),
+    untracked: Some("a bound of the compiler: a call past its limits on specialization (FN-17)"),
+};
+
+/// MAP-1: core's `map` of a fixed list, whose HGL body has no instance for a
+/// function that it passes on.
+pub const MAP_FIXED_FUNCTION: Reason = Reason {
+    name: "MAP_FIXED_FUNCTION",
+    text: "a map of a fixed-size list passing a function argument to its child",
+    rule: Some("MAP-1"),
+    issue: None,
+    untracked: Some("no issue known: #370 is of core's native candidates, and this one is HGL"),
 };
 
 /// TYPE-10: a fixed-size list's connection given to an unsized temporal input.
@@ -131,16 +183,25 @@ pub const LIFT_INSTANCE: Reason = Reason {
     untracked: Some("no issue known: a native that takes a function has no instance (NATIVE-7)"),
 };
 
-/// ERR-7: a call with no wiring for a capture.
+/// ERR-7: a capture of a service's call (SVC-2).
+pub const CAPTURE_SERVICE: Reason = Reason {
+    name: "CAPTURE_SERVICE",
+    text: "a `capture` of a call of a service",
+    rule: Some("ERR-7"),
+    issue: None,
+    untracked: Some("no issue known"),
+};
+
+/// ERR-7, NATIVE-7: a capture of a native that has no wiring.
 pub const CAPTURE_CALL: Reason = Reason {
     name: "CAPTURE_CALL",
     text: "a `capture` of a call of this",
     rule: Some("ERR-7"),
-    issue: None,
-    untracked: Some("no issue known: a captured service, or a native with no provider (NATIVE-7)"),
+    issue: Some(519),
+    untracked: None,
 };
 
-/// ERR-7: a `capture` of this.
+/// ERR-7: a `capture` of core's `map` or `reduce` of a form with no wiring.
 pub const CAPTURE_FORM: Reason = Reason {
     name: "CAPTURE_FORM",
     text: "a `capture` of this",
@@ -206,15 +267,33 @@ pub const MAP_KEYS: Reason = Reason {
     untracked: None,
 };
 
-/// NATIVE-7: this call of connections.
+/// MAP-1, RED-4: core's `map` or `reduce` in a form with no wiring.
+pub const COLLECTION_CALL: Reason = Reason {
+    name: "COLLECTION_CALL",
+    text: "this form of core's `{}`",
+    rule: Some("NATIVE-7"),
+    issue: Some(370),
+    untracked: None,
+};
+
+/// FN-6, ERR-7: a call of a function written in place that the analyser accepts
+/// and keeps no body of (`Callee::Unread`). One that reads a capture is such a
+/// call, as a capture's name has no type of its own.
+pub const UNREAD_CALL: Reason = Reason {
+    name: "UNREAD_CALL",
+    text: "a call of this function written in place",
+    rule: Some("FN-6"),
+    issue: None,
+    untracked: Some("no issue known: its body reads a `capture` of the graph around it"),
+};
+
+/// NATIVE-7: this call of connections, of a native with no provider.
 pub const WIRE_NATIVE: Reason = Reason {
     name: "WIRE_NATIVE",
     text: "this call of connections",
     rule: Some("NATIVE-7"),
-    issue: None,
-    untracked: Some(
-        "several forms: core's `reduce` and `map` are #370, a native's provider is #519",
-    ),
+    issue: Some(519),
+    untracked: None,
 };
 
 /// FN-3: this connection.
@@ -293,7 +372,7 @@ pub const PLACE_ASSIGNMENT: Reason = Reason {
 /// `wire::Unwritten::ruled_out`.
 pub const RULED_OUT: Reason = Reason {
     name: "RULED_OUT",
-    text: "a form that {} rules out, which a check should have reported (a compiler fault)",
+    text: "a form that {} rules out, which a check should have reported",
     rule: None,
     issue: None,
     untracked: Some("no form of the language: a checked program does not reach it"),
@@ -316,6 +395,7 @@ pub const WIRE: &[&Reason] = &[
     &LIFT_INSTANCE,
     &CAPTURE_FORM,
     &CAPTURE_CALL,
+    &CAPTURE_SERVICE,
     &CAPTURE_INSTANCE,
     &WIRE_PLACE,
     &WIRE_CHILD,
@@ -329,7 +409,10 @@ pub const WIRE: &[&Reason] = &[
     &COMPREHENSION_RETURN,
     &GUARDED_ASSIGNMENT,
     &WIRE_NATIVE,
+    &COLLECTION_CALL,
+    &UNREAD_CALL,
     &WIRE_INSTANCE,
+    &MAP_FIXED_FUNCTION,
     &WIRE_FIXED_LIST,
     &CONNECTION_HERE,
     &PLACE_ASSIGNMENT,

@@ -974,7 +974,13 @@ impl<'a, 'p> Builder<'a, 'p> {
                     ExprKind::Block { .. } => {
                         return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "CTRL-10")));
                     }
-                    ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
+                    ExprKind::Call {
+                        callee: Callee::Unread | Callee::UnreadWithConnection,
+                        ..
+                    } => &reasons::UNREAD_CALL,
+                    ExprKind::Call { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "FN-6")));
+                    }
                     ExprKind::Widen(_) => &reasons::WIRE_WIDEN,
                     _ => &reasons::WIRE_CONNECTION,
                 };

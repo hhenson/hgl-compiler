@@ -271,7 +271,7 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     for (reason, place) in [
         (view, "m.hgl:4:48"),
         (view, "m.hgl:4:51"),
-        ("this call of connections", "m.hgl:6:55"),
+        ("this form of core's `map`", "m.hgl:6:55"),
         // CTRL-5: a returning argument stands as a statement, so only the
         // views of the continuing branch are refused.
         (view, "m.hgl:9:19"),
@@ -528,7 +528,8 @@ fn refused_callbacks_keep_parent_diagnostics() {
 }
 
 /// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
-/// declaration's temporal type to check. Diagnostics follow source order.
+/// declaration's temporal type to check. Diagnostics follow source order, and
+/// each map's names the issue that tracks it (#4758).
 #[test]
 fn refused_maps_keep_the_declaration_diagnostic() {
     for (file, declaration, initializer, reason) in [
@@ -559,6 +560,8 @@ fn refused_maps_keep_the_declaration_diagnostic() {
                 message.contains(&format!("{file}:{place}")) && message.contains(reason),
                 "{errors}"
             );
+            let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+            assert_eq!(message.contains(issue), place == initializer, "{errors}");
         }
         assert!(messages.next().is_none(), "{errors}");
     }

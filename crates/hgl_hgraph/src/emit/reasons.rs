@@ -2,7 +2,10 @@
 
 use std::fmt::{self, Display};
 
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::reasons::Reason;
+
+use crate::codes;
 
 // Declare each reason and put it in the test inventory in the same place.
 macro_rules! catalogue {
@@ -34,6 +37,7 @@ catalogue! {
     NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
+    ADAPTOR_INSTANCE = "an adaptor with these generic arguments", Some("GEN-2"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     DISPATCH_ROUND_TYPE = "a `{}` across a dispatch on a round", Some("GEN-39"), Some(4586);
     DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
@@ -146,6 +150,14 @@ catalogue! {
 pub(super) struct Refusal<'a> {
     reason: &'a Reason,
     details: &'a [&'a dyn Display],
+}
+
+impl Refusal<'_> {
+    /// The report of this refusal at `at`.
+    pub(super) fn report(&self, at: Location) -> Diagnostic {
+        self.reason
+            .report("hgraph", codes::UNSUPPORTED, at, self.to_string())
+    }
 }
 
 impl<'a> From<&'a Reason> for Refusal<'a> {
