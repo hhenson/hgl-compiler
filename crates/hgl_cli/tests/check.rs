@@ -982,6 +982,174 @@ fn deny_debug_print_rejects_in_every_command() {
     }
 }
 
+/// #459: what each `denied.missing_docs` of `report` marks in `source`.
+fn undocumented<'a>(report: &serde_json::Value, source: &'a str) -> Vec<&'a str> {
+    let lines: Vec<&str> = source.lines().collect();
+    let entries = report["diagnostics"].as_array().unwrap();
+    entries
+        .iter()
+        .filter(|entry| entry["code"] == "denied.missing_docs")
+        .map(|entry| {
+            assert_eq!(entry["severity"], "error");
+            assert_eq!(entry["catalogued"], false);
+            assert_eq!(entry["rule"], serde_json::Value::Null);
+            let part =
+                |end: &str, name: &str| entry["primary"][end][name].as_u64().unwrap() as usize;
+            assert_eq!(part("start", "line"), part("end", "line"));
+            // The sources here are ASCII: a character is a byte.
+            &lines[part("start", "line")][part("start", "character")..part("end", "character")]
+        })
+        .collect()
+}
+
+/// #459, SDOC-1, SDOC-10: `--deny missing-docs` is off unless it is given.
+/// On, each kind of exported declaration without a comment, and each such
+/// field, enum member and native property, is an error at its name.
+#[test]
+fn deny_missing_docs_reports_each_kind() {
+    let root = scratch("deny-docs-kinds");
+    let source = r#"module demo.bare
+export const fn doubled(x: i64) -> i64 => x + x
+export fn wired(x: i64) -> i64 => x
+export operator joined<T>(a: T, b: T) -> T
+export struct Lot {
+    size: i64
+    price: f64
+}
+export enum Side { buy, sell }
+export const LIMIT: i64 = 3
+export native type Handle { level: i64 }
+export native const fn opened(level: i64) -> Handle
+export feed ticks() -> i64
+export adaptor steady serves ticks { ticks = 3 }
+export abstract struct Item { strike: f64 }
+export dispatch worth(what: atomic<Item>, spot: f64) -> f64 { return spot }
+export mesh known(n: i64) -> result<i64, error> { return ok(n) }
+"#;
+    let file = write(&root, "bare.hgl", source);
+    let (status, report) = json_check(&[&file]);
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+    // A check asked for twice reports once.
+    for times in [1, 2] {
+        let mut arguments = vec![file.as_str()];
+        arguments.extend(["--deny", "missing-docs"].repeat(times));
+        let (status, report) = json_check(&arguments);
+        assert_eq!(status, Some(1), "{report}");
+        let wanted = [
+            "doubled", "wired", "joined", "Lot", "size", "price", "Side", "buy", "sell", "LIMIT",
+            "Handle", "level", "opened", "ticks", "steady", "Item", "strike", "worth", "known",
+        ];
+        assert_eq!(undocumented(&report, source), wanted, "{report}");
+        let entries = report["diagnostics"].as_array().unwrap();
+        assert_eq!(entries.len(), wanted.len(), "{report}");
+        for (entry, what) in [(0, "value function `doubled`"), (4, "field `Lot.size`")] {
+            let message = entries[entry]["message"].as_str().unwrap();
+            assert!(
+                message.contains(what) && message.contains("--deny missing-docs"),
+                "{message}"
+            );
+        }
+    }
+}
+
+/// #459, SDOC-4: nothing is reported of what has its comment, of a private
+/// declaration, a candidate, a test, or a new default for an inherited field
+/// (TYPE-4). An ordinary comment documents nothing (SDOC-1), and a comment on
+/// the declaration is none on its member.
+#[test]
+fn deny_missing_docs_leaves_what_needs_no_comment() {
+    let root = scratch("deny-docs-clean");
+    let source = r#"module demo.documented
+/** Twice `x`. */
+export const fn doubled(x: i64) -> i64 => x + x
+/** Joins two values. */
+export operator joined<T>(a: T, b: T) -> T
+impl const fn joined(a: i64, b: i64) -> i64 => a + b
+/** What each lot has. */
+export abstract struct Sized {
+    /** How many. */
+    size: i64 = 1
+}
+/** Two of them. */
+export struct Pair: Sized { size = 2 }
+/** A side. */
+export enum Side {
+    /** To buy. */
+    buy,
+    /** To sell. */
+    sell
+}
+const fn hidden(x: i64) -> i64 => x
+struct Inner { size: i64 }
+enum Mode { on, off }
+const LIMIT: i64 = 3
+test holds {
+    const fn helper(x: i64) -> i64 => x
+    assert helper(1) == 1
+}
+"#;
+    let file = write(&root, "documented.hgl", source);
+    let (status, report) = json_check(&[&file, "--deny", "missing-docs"]);
+    assert_eq!(status, Some(0), "{report}");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+    let source = r#"module demo.partly
+# Only an ordinary comment.
+export const LIMIT: i64 = 3
+/** A side. */
+export enum Side {
+    /** To buy. */
+    buy,
+    sell
+}
+"#;
+    let file = write(&root, "partly.hgl", source);
+    let (status, report) = json_check(&[&file, "--deny", "missing-docs"]);
+    assert_eq!(status, Some(1), "{report}");
+    assert_eq!(undocumented(&report, source), ["LIMIT", "sell"], "{report}");
+}
+
+/// #459: both checks may be asked for, and each finds its own. Every command
+/// that takes the option rejects by this check too.
+#[test]
+fn deny_missing_docs_joins_debug_print_in_every_command() {
+    let root = scratch("deny-docs-both");
+    let source = PRINTS.replace("fn report", "export fn report");
+    let file = write(&root, "source/log.hgl", &source);
+    let both = ["--deny", "debug-print", "--deny", "missing-docs"];
+    let (status, report) = json_check(&[&[file.as_str()], &both[..]].concat());
+    assert_eq!(status, Some(1), "{report}");
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 3);
+    assert_eq!(denied_at(&report), [(3, 8), (4, 8)]);
+    assert_eq!(undocumented(&report, &source), ["report"], "{report}");
+
+    write(
+        &root,
+        "source/app.hgl",
+        "application demo.app\nfn entry() -> i64 => 1\neval entry()\n",
+    );
+    let sources = argument(&root.join("source"));
+    let out = root.join("out");
+    let written = argument(&out);
+    for command in [
+        vec!["emit", &sources, "--out", &written],
+        vec!["test", &sources],
+        vec!["build", &sources, "--out", &written],
+        vec!["run", &sources, "--keep", &written],
+    ] {
+        let output = hgl(&[command.as_slice(), &["--deny", "missing-docs"]].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
+        let reported = stderr
+            .matches("error[constraint/denied.missing_docs]")
+            .count();
+        assert_eq!(reported, 1, "{command:?}: {stderr}");
+        assert!(!out.join("modules").exists(), "{command:?}");
+    }
+}
+
 /// #435: a name no check has is an error of the command line, which lists
 /// the names there are. No source is read.
 #[test]
@@ -993,7 +1161,8 @@ fn deny_lists_its_names_for_an_unknown_one() {
         assert!(output.stdout.is_empty());
         assert!(
             stderr.contains("invalid value 'print' for '--deny <NAME>'")
-                && stderr.contains("debug-print"),
+                && stderr.contains("debug-print")
+                && stderr.contains("missing-docs"),
             "{stderr}"
         );
     }

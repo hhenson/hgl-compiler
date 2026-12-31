@@ -436,11 +436,15 @@ and lists the names there are:
 | Name | What it rejects |
 | --- | --- |
 | `debug-print` | Each call of core's `debug_print`: `denied.debug_print`, at the call |
+| `missing-docs` | Each exported declaration (SDOC-10), and each field, enum member and native property of one, with no documentation comment (SDOC-1): `denied.missing_docs`, at its name |
+
+`missing-docs` is there so that nothing a module offers to others is without a
+word on what it is for.
 
 - The checks are the compiler's and no rule of the language. Without the option
-  nothing changes. `denied.debug_print` is a local code, so no `# expect-error`
-  names it.
-- Every call is reported, and the command rejects the program as for any error:
+  nothing changes. Their codes are local, so no `# expect-error` names one.
+- `--deny debug-print --deny missing-docs` asks for both.
+- Every place is reported, and the command rejects the program as for any error:
   status 1, with nothing written, built or run. `check --json`, or
   `check --format json`, lists each.
 - A call is found by what its name is bound to (UNIT-10): through an alias of
@@ -448,6 +452,10 @@ and lists the names there are:
   function whether or not it is used. A parameter named `debug_print` that holds a function of the
   program's own is another one. No module or test may declare the name
   (UNIT-12, TST-2).
+- `missing-docs` asks for no comment on a private declaration, a test, a
+  candidate (`impl`) or a native implementation part: the comment of the operator
+  or of the native declaration is the interface's (SDOC-4). Nor does it on a new
+  default for an inherited field, which the struct that declares it documents.
 - All sources of the program are asked, those of its libraries too, but not
   the core the compiler supplies. A rejection case is no part of the program
   (TST-13), and is not asked.

@@ -361,6 +361,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
 | `` /** Uses `double_lots`. */ `` | In HTML documentation, the code span links to both the value and temporal functions named `double_lots`. | [SDOC-8][sdoc], [FN-4][fn] |
+| `/** The lots of one block trade. */` before `export const BLOCK_LOTS: i64 = 100` | Documents an export. `hgl check --deny missing-docs` [rejects each export without a comment](architecture/cli.md#checks-a-project-can-switch-on), and each field and enum member of one. | [SDOC-1][sdoc], [SDOC-10][sdoc] |
 
 ## In a node
 
