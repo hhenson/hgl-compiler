@@ -1131,6 +1131,9 @@ impl<'a> Typer<'a> {
                 None => self.pack_entry(pack, named, index),
             };
             let at = node.at();
+            if matches!(kind, ExprKind::DeferredPackRead) && self.connected_pack(root).is_some() {
+                self.pack_connections.insert(at);
+            }
             let input = self.is_temporal_input(pack);
             let child = self.reads_children()
                 && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
@@ -1337,13 +1340,7 @@ impl<'a> Typer<'a> {
             );
             return unread;
         };
-        (
-            ExprKind::PackEntry {
-                pack,
-                key: entry.key.clone(),
-            },
-            entry.ty.clone(),
-        )
+        (entry.read(pack), entry.ty.clone())
     }
 
     /// FN-19d, condition 1: the entry of `slice`, written `named`, at a
@@ -1375,11 +1372,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(index.at(), &MemberFault::Missing { pack, key });
             return (ExprKind::Unread, Type::Unknown);
         };
-        let kind = ExprKind::PackEntry {
-            pack: slice.origin,
-            key: entry.key.clone(),
-        };
-        (kind, entry.ty.clone())
+        (entry.read(slice.origin), entry.ty.clone())
     }
 
     /// An entry of a slice of `pack` that only an instance selects. In a hook

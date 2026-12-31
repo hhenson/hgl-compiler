@@ -5,25 +5,33 @@ use super::*;
 use crate::body::Term;
 use crate::body::terms::{Head, Operand, Predicate, Primitive, TermId};
 use crate::constant::{ConstantSubstitution, Constants, NoDefault, Repeated};
+use crate::declared::symbolic_argument;
 use crate::substitution::Specialization;
+use crate::types::{CallArguments, NamedKind};
 use crate::values::inference::generic_value_place;
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
 use crate::values::requirements::{PredicateReads, contains_location, tests_its_body};
 
+/// GEN-8: the generic arguments written at an application, as the reading of
+/// the default has them: an instance's are in place (GEN-7).
+pub(in crate::values) type WrittenArguments<'t> =
+    dyn Fn(&SourceUse) -> Option<&'t CallArguments> + 't;
+
 /// GEN-5, EXPR-5: follow only the part of the requested result that
 /// reaches this operation. A sibling's place may already be fixed.
 fn takes_default_result(
-    program: &Program,
+    (program, written): (&Program, &WrittenArguments<'_>),
     default: &SourceUse,
     expected: &Type,
     operation: &SourceUse,
 ) -> bool {
-    if !names_parameter(expected) || !contains_location(default.at(), operation.at()) {
+    if !contains_location(default.at(), operation.at()) {
         return false;
     }
+    let reading = (program, written);
     branch_has_tail(default, |tail| {
         if tail.used.term == operation.used.term {
-            return true;
+            return names_parameter(expected);
         }
         if tail.view().aggregate().is_some() {
             return tail.view().entries().enumerate().any(|(index, entry)| {
@@ -39,32 +47,39 @@ fn takes_default_result(
                     }
                     _ => expected,
                 };
-                takes_default_result(program, &entry.retain(), place, operation)
+                takes_default_result(reading, &entry.retain(), place, operation)
             });
         }
-        call_passes_result(program, tail, expected, operation)
+        call_passes_result(reading, tail, expected, operation)
     })
 }
 
 /// GEN-2: a function infers from its result before reading arguments.
-/// For `pass<U>(v: U) -> U`, the requested U also selects a call in v.
+/// For `pass<U>(v: U) -> U`, the requested U also selects a call in v, and
+/// so does the T of `pass<T>(..)`, whatever result is requested (GEN-8). A
+/// constructor's fields have the types its struct is applied to (GEN-2e).
 fn call_passes_result(
-    program: &Program,
+    (program, written): (&Program, &WrittenArguments<'_>),
     call: &SourceUse,
     expected: &Type,
     operation: &SourceUse,
 ) -> bool {
-    let Some(callee) = call.callee() else {
-        return false;
-    };
+    // A `Boxed<T>(v: ..)` has its callee's name at the construction itself.
+    let list = call.construction();
     let Some(Binding::Declarations {
         module,
         declarations,
-    }) = program.binding_of(callee.owner, callee.used)
+    }) = call
+        .callee()
+        .and_then(|callee| program.binding_of(callee.owner, callee.used))
+        .or_else(|| {
+            let callee = crate::body::walk::written_callee(call.body(), call.used)?;
+            program.binding_of(call.owner, callee)
+        })
     else {
         return false;
     };
-    let argument = call
+    let argument = list
         .view()
         .arguments()
         .enumerate()
@@ -76,50 +91,89 @@ fn call_passes_result(
             (key, value.retain())
         });
     let Some((key, argument)) = argument.or_else(|| {
-        call.configuration()
+        list.configuration()
             .find(|(_, value)| contains_location(value.at(), operation.at()))
             .map(|(label, value)| (Key::Configuration(label.text.as_ref().to_string()), value))
     }) else {
         return false;
     };
-    let written = call
-        .view()
-        .inputs()
-        .iter()
-        .filter(|input| input.role == crate::body::terms::Role::Generic)
-        .count();
+    let given = written(call).map_or(&[][..], |call| &call.arguments);
     declarations.iter().any(|&index| {
-        let Detail::Callable(signature) = &program.modules[*module].details[index] else {
-            return false;
+        let applied;
+        let (generics, slots, result, place) = match &program.modules[*module].details[index] {
+            Detail::Callable(signature) => {
+                let (Some(result), Some(slot)) =
+                    (&signature.result, key.input_parameter(signature))
+                else {
+                    return false;
+                };
+                (
+                    &signature.generics,
+                    signature.written_generics(),
+                    result,
+                    &signature.parameters[slot].ty,
+                )
+            }
+            Detail::Struct(read) => {
+                // A constructor takes its fields by name alone.
+                let Key::Name(name) = &key else {
+                    return false;
+                };
+                let member = read.members.iter().find(|member| member.name == *name);
+                let Some(place) = member.map(|member| &member.ty) else {
+                    return false;
+                };
+                applied = Type::Named {
+                    name: program.modules[*module].declarations[index].name.clone(),
+                    module: *module,
+                    declaration: index,
+                    arguments: read.generics.iter().map(symbolic_argument).collect(),
+                    widths: None,
+                    kind: NamedKind::Struct,
+                };
+                let slots = (0..read.generics.len()).collect();
+                (&read.generics, slots, &applied, place)
+            }
+            _ => return false,
         };
-        let (Some(result), Some(slot)) = (&signature.result, key.input_parameter(signature)) else {
-            return false;
-        };
-        let generics = &signature.generics;
         let mut found = vec![None; generics.len()];
-        // A written argument already owns its slot. Only dependencies
-        // introduced by the requested result are relevant here.
-        for slot in signature.written_generics().into_iter().take(written) {
-            found[slot] = Some(Argument::Type(Type::Unknown));
+        // A written argument already owns its slot, whatever the requested
+        // result says. The types of a pack are not told apart here.
+        for (slot, (_, argument)) in slots.into_iter().zip(given) {
+            found[slot] = Some(match generics[slot].kind {
+                GenericKind::Pack { .. } => Argument::Type(Type::Unknown),
+                _ => argument.clone(),
+            });
         }
         infer_from_place(result, expected, false, generics, &mut found);
         // An open requested type can hide the shape of the result.
         // Matching list<U> against T cannot bind U yet. Keep U symbolic
         // in the input, but erase unbound generics absent from the result.
+        let open = names_parameter(expected);
         let unknown = Argument::Type(Type::Unknown);
         let map: Vec<_> = generics
             .iter()
             .zip(&found)
             .filter_map(|(generic, binding)| {
-                if binding.is_none() && mentions(result, &[generic.at]) {
+                if open && binding.is_none() && mentions(result, &[generic.at]) {
                     return None;
                 }
                 Some((generic.at, binding.as_ref().unwrap_or(&unknown)))
             })
             .collect();
-        let place = substitute_within(&signature.parameters[slot].ty, &map);
-        takes_default_result(program, &argument, &place, operation)
+        let place = substitute_within(place, &map);
+        takes_default_result((program, written), &argument, &place, operation)
     })
+}
+
+/// The generic arguments written at `call`, as its declaration has them.
+pub(in crate::values) fn declared_arguments<'p>(
+    program: &'p Program,
+    call: &SourceUse,
+) -> Option<&'p CallArguments> {
+    let key = program.body_tree.annotation_key(call.owner, call.used);
+    let mut calls = program.module_of(call.owner)?.applications();
+    calls.find(|(at, _)| *at == key).map(|(_, call)| call)
 }
 
 /// GEN-8, OPS-2: judge each failure with the operand and result types
@@ -130,6 +184,7 @@ pub(in crate::values) fn settled_operator_error(
     default: &SourceUse,
     expected: &Type,
     report: &Diagnostic,
+    written: &WrittenArguments<'_>,
 ) -> bool {
     if !matches!(
         report.code,
@@ -145,7 +200,7 @@ pub(in crate::values) fn settled_operator_error(
         .filter(|node| contains_location(node.at(), report.primary) && node.may_select_operator())
         .min_by_key(|node| node.span().len());
     let operand = operation.as_ref().unwrap_or(default);
-    if takes_default_result(program, default, expected, operand) {
+    if takes_default_result((program, written), default, expected, operand) {
         return false;
     }
     !reads_open_value(program, generics, operand)
@@ -164,6 +219,20 @@ pub(in crate::values) fn reads_open_value(
             };
             generic.at == at && (!whole(ty) || names_parameter(ty))
         })
+    })
+}
+
+/// GEN-8: whether a default writes a type that the call decides, as the `T`
+/// of `pass<T>(make())`, which can select an operator in it.
+pub(in crate::values) fn reads_type(
+    program: &Program,
+    generics: &[GenericParameter],
+    default: &SourceUse,
+) -> bool {
+    default.generic_reads(program).any(|at| {
+        generics
+            .iter()
+            .any(|generic| generic.at == at && !matches!(generic.kind, GenericKind::Value(_)))
     })
 }
 
@@ -651,6 +720,8 @@ impl Typer<'_> {
     ) -> Option<Diagnostic> {
         self.read_source(default, Some(expected));
         let program = self.env.program;
+        let here = |call: &SourceUse| self.env.call_of(call.owner, call.used);
+        let declared = |call: &SourceUse| declared_arguments(program, call);
         self.results
             .diagnostics
             .as_slice()
@@ -662,8 +733,9 @@ impl Typer<'_> {
                     default,
                     expected,
                     report,
+                    &here,
                 ) && !declaration.is_some_and(|(generics, ty)| {
-                    settled_operator_error(program, generics, default, ty, report)
+                    settled_operator_error(program, generics, default, ty, report, &declared)
                 })
             })
             .cloned()

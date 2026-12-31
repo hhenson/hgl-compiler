@@ -295,7 +295,9 @@ hgl-rust: partial
   dictionary entries, including vacant keys. A fresh empty dictionary
   ticks even when the retained dictionary was empty.
 - Tested by hand in `runtime/rust/tests/graph/capture.rs` and
-  `runtime/rust/src/capture/tests.rs`. Window expiry, reference and nested
+  `runtime/rust/src/capture/tests.rs`. A generated `map` in a capture made by hand
+  gives the error of its member and starts fresh members at the next input (MAP-7,
+  #4736). Test: `generated::maps`. Window expiry, reference and nested
   collection results, service inputs and Rust emission remain open.
 
 ## ERR-9

@@ -247,7 +247,7 @@ fn types_are_read_wherever_they_are_written() {
         "        let boxed: Box<i64> = Box<i64>(value: 1)\n",
         "        var total: i64\n",
         "        let change = delta<set<i64>>(added: {,})\n",
-        "        let adder = fn(x: i64) -> i64 => x + 1\n",
+        "        let added = (fn(x: i64) -> i64 => x + 1)(1)\n",
         "        return 0\n",
         "    }\n",
         "}\n",
@@ -806,6 +806,7 @@ fn signal_is_the_whole_type_of_an_input() {
             "m.hgl:6:87 type/signal.position TYPE-12",
             "m.hgl:9:15 type/signal.position TYPE-12",
             "m.hgl:9:24 name/name.unknown UNIT-10",
+            "m.hgl:10:16 type/function.value FN-17",
             "m.hgl:10:22 type/signal.position TYPE-12",
         ]
     );
