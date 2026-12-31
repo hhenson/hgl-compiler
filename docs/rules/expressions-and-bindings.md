@@ -51,7 +51,9 @@ hgl-rust: partial
   and skip both operands in an untaken arm.
 - Lifted native calls visit operands in written order for the first refusal
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
-- Left: HGL function calls and passing places.
+- Graph calls keep a mutable local's connection when a later argument
+  rebinds it (#5028). Tested by the generated Rust composite argument regression.
+- Left: general HGL value function calls and passing places.
 
 ## EXPR-3
 
