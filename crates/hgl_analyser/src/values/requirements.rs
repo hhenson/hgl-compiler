@@ -4,13 +4,13 @@
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
 mod applied;
-mod branch_types;
+pub(super) mod branch_types;
 mod categories;
 mod constants;
 mod deferred;
 mod equated;
 mod excluded;
-mod fields;
+pub(super) mod fields;
 mod finite;
 mod forwarded;
 mod identity;
@@ -24,8 +24,8 @@ use crate::values::operands::SourceOperands;
 use crate::values::tables::BranchTables;
 use easy_ext::ext;
 pub(crate) use identity::types_may_meet;
-mod instances;
-mod line_reports;
+pub(super) mod instances;
+pub(super) mod line_reports;
 mod listed_keys;
 mod listed_results;
 mod of_callee;
@@ -54,8 +54,9 @@ use constants::{compared, one_of, unworked};
 pub(super) use listed_results::{intersect_results, projected_results};
 use of_callee::{ToldOfCallee, conjuncts_of_spreads};
 pub(crate) use omitted::default_arguments_settled;
-use omitted::default_passes_arguments;
-pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
+pub(super) use omitted::{
+    concrete_default_calls, default_passes_arguments, dependent_default_call_sites,
+};
 pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
@@ -83,11 +84,9 @@ use instances::{
     limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
 };
 pub(in crate::values) use instances::{
-    IndependentSourceBodies, Made, MakingPath, PACK_GROWTH, PackShape, check_bind_instances,
-    check_constant_calls, contains_location, cycle, cycle_flip, cycle_reported,
-    emit_instance_report, independent_source_bodies, instances_hold, made_forwarded_callee,
-    passes_value_on, past_pack_growth_limit, past_the_limit, rejected_instance,
-    report_instance_result_uses, unmet_within,
+    Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
+    emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
+    past_the_limit, rejected_instance, report_instance_result_uses, unmet_within,
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
@@ -115,11 +114,11 @@ use hgl_source::FileId;
 
 use super::Typer;
 use super::call_terms::Wanted;
-use super::candidates::{AtInstance, Given, unreadable};
+use super::candidates::{Given, unreadable};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
-use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
+use super::forwarded_packs::visit_anonymous_bodies;
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
 pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};
@@ -626,7 +625,7 @@ impl<'a> Typer<'a> {
             // GEN-7c, GEN-16: so is a struct's named operator requirement
             // that no one candidate answers for every type. One not told
             // for a candidate's own `requires`, or past the bound, is told
-            // for each instance ([`instances_hold`]).
+            // for each instance ([`super::instance_walk::instances_hold`]).
             None if prove() => {
                 return self.check_stated_requirements(
                     at,
@@ -639,7 +638,7 @@ impl<'a> Typer<'a> {
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, and the call is not taken to hold. A struct
             // applied with the declaration's own parameters, `Only<T>?`
-            // in `Outer<T>`, is told for each instance ([`instances_hold`]).
+            // in `Outer<T>`, is told for each instance ([`super::instance_walk::instances_hold`]).
             None if self.solver.past_requiring() > past_requiring
                 && !passes_on(generics, &own)
                 && !reflects(generics, &own) =>
@@ -1964,7 +1963,7 @@ impl<'a> Typer<'a> {
     /// Reports a `requires` that does not hold, or is not told for a
     /// constant this compiler does not work out, for an instance a call
     /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`instances_hold`]). `path` gives the calls
+    /// body of what `at` calls ([`super::instance_walk::instances_hold`]). `path` gives the calls
     /// from that body's instance out to `at`, which the report names from
     /// the outside in (GEN-7p). True where the application is rejected: it
     /// makes no instance, and what its fields apply is not judged (ERR-9).
@@ -3955,7 +3954,7 @@ fn typed_alike(left: &Type, right: &Type, of: &Condition) -> Option<bool> {
 /// The generic parameters of a function or a struct that states a
 /// `requires`, and the condition it states. `None` for one that states
 /// none.
-fn required(
+pub(super) fn required(
     program: &Program,
     (module, declaration): (usize, usize),
 ) -> Option<(&[GenericParameter], SourceUse)> {

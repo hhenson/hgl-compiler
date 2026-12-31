@@ -65,6 +65,30 @@ fn the_cheat_sheets_rejection_cases_pass() {
     assert!(output.status.success(), "{}", text(&output.stderr));
 }
 
+/// LIB-10, LIB-12, LIB-16: the cheat sheet's own manifest and lock, with a
+/// library in a directory beside the sources.
+#[test]
+fn the_cheat_sheets_manifest_and_library_are_accepted() {
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .current_dir(cheat_sheet().sources)
+            .args(arguments)
+            .output()
+            .expect("the hgl binary runs");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    run(&["check"]);
+    let listed = run(&["libraries"]);
+    for part in [
+        "curves",
+        "named by   hgl.toml [dependencies]",
+        "state      path",
+    ] {
+        assert!(listed.contains(part), "{listed}");
+    }
+}
+
 #[test]
 fn cited_rules_are_defined_and_linked() {
     assert_none(every_document(links));
