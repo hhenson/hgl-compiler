@@ -1275,3 +1275,33 @@ const fn failure(r: result<i64, error>) -> error {
 "#,
     )]);
 }
+
+/// CTRL-16, GEN-7j: constant projections in a field guard select
+/// only the branch taken with the instance's arguments.
+#[test]
+fn projected_field_guards_select_in_the_instance() {
+    let source = r#"enum Side { buy, sell }
+struct FieldQuote { bid: i64 }
+const fn qualified_enum<const Key: str, const Mode: Side>(q: FieldQuote) -> i64 {
+    for name in q {
+        if name == Key && Mode == Side.buy { return 7 } else { return "wrong" }
+    }
+    return 0
+}
+const fn indexed_key<const Keys: list<str, 1>>(q: FieldQuote) -> i64 {
+    for name in q {
+        if name == Keys[0] { return 7 } else { return "wrong" }
+    }
+    return 0
+}
+test projected_guards {
+    let q = FieldQuote(bid: 1)
+    assert qualified_enum<"bid", Side.buy>(q) == 7
+    assert indexed_key<["bid"]>(q) == 7
+}
+"#;
+    let checked = module(source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let rejected = module(&source.replace("Side.buy>(q)", "Side.sell>(q)"));
+    assert!(rejected.rejected, "{}", rejected.report);
+}

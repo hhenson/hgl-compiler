@@ -44,6 +44,9 @@ static void record_failure(bool propagated, Place place) noexcept {
 }
 
 void discard_handled_failure(std::uint64_t before) noexcept {
+    // Each raise since `before` ended in the operation, one of its cleanup
+    // among them, and none of them cut an evaluation short.
+    contained += raised - before;
     if (auto* run = detail::CaptureRun::active; run && run->pending && run->pending->sequence > before) {
         run->pending.reset();
     }
