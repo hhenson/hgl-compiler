@@ -12,9 +12,10 @@ use hgl_analyser::{Declaration, ModuleFile, Program, Test, written};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
-use crate::{LinkContext, links, probe};
+use crate::links::{self, Site};
+use crate::{LinkContext, probe};
 
-pub(crate) use comment::{CommentDocumentation, Fence, Markdown, Section};
+pub(crate) use comment::{CommentDocumentation, Markdown, Section};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
 
 /// Whether a view builds the SDOC-4 signature with its reference sites,
@@ -76,7 +77,7 @@ impl ItemDocumentation {
         item: &written::Item,
         slice: impl Fn(Span) -> &'a str + Copy,
         signatures: Signatures,
-        resolve: impl Fn(&str) -> Option<Location>,
+        resolve: impl Fn(&str, Span) -> Option<Location>,
     ) -> Self {
         Self {
             signature: match signatures {
@@ -119,6 +120,16 @@ pub(crate) fn declaration(
             .expect("declaration span")
     };
     let text = |span| line_endings(slice(span).trim());
+    // UNIT-10: the parts of the signature where a name can be a parameter.
+    let clauses: Vec<Span> = view
+        .generics
+        .iter()
+        .chain(&view.configuration)
+        .chain(&view.parameters)
+        .filter_map(|parameter| parameter.default)
+        .chain(view.requires)
+        .chain(view.expects.iter().copied())
+        .collect();
     let parameters = view
         .generics
         .into_iter()
@@ -134,8 +145,20 @@ pub(crate) fn declaration(
             )
         })
         .collect();
-    let resolve =
-        |at| move |name: &str| links::signature(program, LinkContext { module, at }, name);
+    let clauses = &clauses;
+    let resolve = |at| {
+        move |name: &str, span: Span| {
+            let in_clause = clauses
+                .iter()
+                .any(|clause| clause.start <= span.start && span.end <= clause.end);
+            let site = if in_clause {
+                Site::Clause
+            } else {
+                Site::Header
+            };
+            links::signature(program, LinkContext { module, at }, name, site)
+        }
+    };
     let members = view
         .members
         .into_iter()
@@ -169,7 +192,7 @@ pub(crate) fn test(
         &signatures.view(program, test).item,
         |span| test.written_slice(program, span).expect("test span"),
         signatures,
-        |name| {
+        |name, _| {
             links::signature(
                 program,
                 LinkContext {
@@ -177,6 +200,7 @@ pub(crate) fn test(
                     at: test.at,
                 },
                 name,
+                Site::Header,
             )
         },
     )

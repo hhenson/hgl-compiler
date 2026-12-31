@@ -284,7 +284,8 @@ impl Parser<'_> {
             let errors = parser.errors;
             parser.name();
             // LEX-27: the `<` touches the name.
-            if parser.at(Lt) && (!parser.adjacent_at(0) || !parser.generic_args_unchecked().closed)
+            if parser.at(Lt)
+                && (!parser.adjacent_at(0) || !parser.generic_args_unchecked(false).closed)
             {
                 return Verdict::No;
             }

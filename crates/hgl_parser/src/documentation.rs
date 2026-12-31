@@ -288,15 +288,7 @@ fn read_examples(
     ordinal: &mut usize,
     examples: &mut Vec<Example>,
 ) {
-    let mut offset = 0;
-    let starts: Vec<_> = lines
-        .iter()
-        .map(|line| {
-            let start = offset;
-            offset += line.text.len() + 1;
-            start
-        })
-        .collect();
+    let starts: Vec<_> = joined_starts(lines).collect();
     let text = joined(lines, |line| line.text);
     let mut markdown = Parser::new_ext(&text, Options::ENABLE_TABLES).into_offset_iter();
     while let Some((event, fence)) = markdown.next() {
@@ -422,12 +414,13 @@ impl<'a> Section<'a> {
 
     /// The Markdown outside parameter entries. The HTML renderer shows
     /// entries in a table while retaining the section's surrounding prose.
-    pub fn prose(&self) -> String {
+    pub fn prose(&self) -> Prose {
         let entries = self
             .entry_lines()
             .map(|(line, entry)| line..line + 1 + entry.continuation_length());
         let mut entries = entries.peekable();
-        self.lines
+        let lines: Vec<_> = self
+            .lines
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
@@ -435,12 +428,16 @@ impl<'a> Section<'a> {
                     entries.next();
                 }
                 (!entries.peek().is_some_and(|entry| entry.contains(&index)))
-                    .then_some(without_margin(line.text))
+                    .then_some(line.without_margin())
             })
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim_matches('\n')
-            .to_owned()
+            .collect();
+        let lines = trim_blank(&lines);
+        Prose {
+            text: joined(lines, |line| line.text),
+            starts: joined_starts(lines)
+                .zip(lines.iter().map(|line| line.start))
+                .collect(),
+        }
     }
 
     fn entry_lines(&self) -> impl Iterator<Item = (usize, Entry<'_>)> {
@@ -507,6 +504,24 @@ fn requirement_separator(content: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// The Markdown of a section outside its entries (SDOC-3). Lines of it can
+/// stand apart in the file, with entries between them.
+pub struct Prose {
+    /// The lines, joined.
+    pub text: String,
+    /// Where each line starts, in `text` and in the source file.
+    starts: Vec<(usize, u32)>,
+}
+
+impl Prose {
+    /// The byte in the source file where the line that holds a byte of
+    /// `text` starts.
+    pub fn line_start(&self, offset: usize) -> u32 {
+        let after = self.starts.partition_point(|&(start, _)| start <= offset);
+        after.checked_sub(1).map_or(0, |line| self.starts[line].1)
+    }
 }
 
 /// An HGL code fence in a documentation comment (SDOC-7, SDOC-9).
@@ -732,4 +747,14 @@ fn trim_blank<'a, 'text>(lines: &'a [Line<'text>]) -> &'a [Line<'text>] {
 
 fn joined<'text>(lines: &[Line<'text>], text: impl Fn(&Line<'text>) -> &'text str) -> String {
     lines.iter().map(text).collect::<Vec<_>>().join("\n")
+}
+
+/// Where each line starts in the text that [`joined`] makes of the lines'
+/// own text, with one byte for the line feed between two.
+fn joined_starts(lines: &[Line<'_>]) -> impl Iterator<Item = usize> {
+    lines.iter().scan(0, |next, line| {
+        let start = *next;
+        *next += line.text.len() + 1;
+        Some(start)
+    })
 }

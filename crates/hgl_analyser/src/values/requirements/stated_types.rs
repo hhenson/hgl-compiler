@@ -5,8 +5,8 @@
 use super::*;
 
 impl Typer<'_> {
-    /// GEN-7c: read direct type bounds on forwarded values. They
-    /// stay independent of the ordinary type and reflected member trials.
+    /// GEN-7c: read direct type bounds on forwarded values. Try them
+    /// alongside each ordinary type and reflected member trial.
     pub(super) fn stated_type_trials(
         &self,
         generics: &[Argument],
@@ -69,7 +69,9 @@ impl Typer<'_> {
             bounds.push((*at, types));
         }
         let trials = combinations(&bounds);
-        if trials.is_empty() || trials.len() > crate::INSTANCES {
+        // Keep the extra combination that signals overflow. The caller
+        // checks the shared trial budget before using any of these choices.
+        if trials.is_empty() {
             return None;
         }
         Some(
