@@ -310,8 +310,7 @@ fn reversed(xs: list<i64>) -> i64 => getitem_<list<i64>>(key: {key}, container: 
 
 /// EXPR-7, TYPE-9 (#1404): a position of an atomic tuple and an ordinary index
 /// into an atomic list, whose list has no children to follow, are each a child
-/// of the one endpoint. A live index into such a list and an entry of an
-/// atomic dictionary are not lowered.
+/// of the one endpoint. A live index into such a list is not lowered.
 #[test]
 fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
     let program = program(&[(
@@ -324,7 +323,6 @@ fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
             "fn first(xs: atomic<list<i64, 2>>) -> i64 => xs[0]\n",
             "fn last(xs: atomic<list<i64>>) -> i64 => xs[-1]\n",
             "fn live(xs: atomic<list<i64>>, i: i64) -> i64 => xs[i]\n",
-            "fn entry(book: atomic<dict<str, i64>>) -> i64 => book[\"a\"]\n",
         ),
     )]);
     let run = steps(&program, "price");
@@ -346,11 +344,56 @@ fn a_position_of_an_atomic_is_a_child_of_its_one_endpoint() {
             what: Wired::Child { parent: hgl_analyser::Type::Atomic(_), by, .. }, ..
         })] if matches!(**by, Selector::At { .. })
     ));
-    for name in ["live", "entry"] {
-        let at = At::new(&program, name, 0);
-        let lowered = crate::tests::value(&at.site(false, true), returned(at.body));
-        assert!(lowered.is_err(), "{name}");
+    let at = At::new(&program, "live", 0);
+    let lowered = crate::tests::value(&at.site(false, true), returned(at.body));
+    assert!(lowered.is_err());
+}
+
+/// EXPR-7, TYPE-9, GEN-21b.2 (#4514): an entry of an atomic dictionary and a
+/// plain part of one are each one read of the whole. The read ends at a part
+/// that is an atomic, whose own field is read of its connection.
+#[test]
+fn an_entry_of_an_atomic_dictionary_is_read_with_its_path() {
+    let program = program(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Tag { id: str }\n",
+            "struct Inner { sizes: tuple<i64, str> }\n",
+            "struct Leg { qty: f64\n inner: Inner\n of: atomic<Tag> }\n",
+            "fn entry(book: atomic<dict<str, i64>>) -> i64 => book[\"a\"]\n",
+            "fn live(book: atomic<dict<str, i64>>, key: str) -> i64 => book[key]\n",
+            "fn qty(legs: atomic<dict<str, Leg>>, key: str) -> f64 => legs[key].qty\n",
+            "fn deep(legs: atomic<dict<str, Leg>>, key: str) -> str => legs[key].inner.sizes[1]\n",
+            "fn tag(legs: atomic<dict<str, Leg>>, key: str) -> str => legs[key].of.id\n",
+        ),
+    )]);
+    let path = |step: &Step| match child(step).1 {
+        Selector::Entry {
+            key: Ok(_), path, ..
+        } => path.clone(),
+        other => panic!("expected an entry: {other:?}"),
+    };
+    // FN-3: a constant key is a connection that a step of its own makes.
+    let run = steps(&program, "entry");
+    assert_eq!(run.len(), 2);
+    assert!(path(&run[1]).is_empty());
+    for (name, expected) in [
+        ("live", &[] as &[usize]),
+        ("qty", &[0]),
+        ("deep", &[1, 0, 1]),
+    ] {
+        let run = steps(&program, name);
+        assert_eq!(run.len(), 1, "{name}");
+        assert_eq!(path(&run[0]), expected, "{name}");
     }
+    let run = steps(&program, "tag");
+    assert_eq!(run.len(), 2);
+    assert_eq!(path(&run[0]), [2]);
+    assert!(matches!(
+        child(&run[1]).1,
+        Selector::Member { index: 0, .. }
+    ));
 }
 
 /// EXPR-2, CTRL-14: a later list entry can capture the connection bound

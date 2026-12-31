@@ -1,5 +1,8 @@
 module demo.adapting_literals
 
+# Candidates that differ in how a literal inside a tuple, a constructor or a
+# call has to adapt.
+
 struct Box<T> {
     value: T
 }

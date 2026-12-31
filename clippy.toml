@@ -1,6 +1,7 @@
 # Clippy configuration for the workspace.
 #
-# The threshold sits at clippy's count for the longest function today
-# (`instances_hold`, hgl-compiler#1658), so no function grows past it. It falls
-# when that function is split; clippy cannot fail a threshold that is too high.
-too-many-lines-threshold = 894
+# The threshold sits at clippy's count for the longest function today, the test
+# `switch_preserves_reference_inputs_without_breaking_widen_or_projections`, so
+# no function grows past it. It falls when that function is split; clippy cannot
+# fail a threshold that is too high.
+too-many-lines-threshold = 695

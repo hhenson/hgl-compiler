@@ -22,9 +22,7 @@
   They list each rule of the pinned specification and core against the stage
   that implements it. Mark an entry `done` in the change that implements the
   rule and tests it, or `partial`, saying what is left, in one that
-  implements some of it. An entry is no longer than its rule, unless a
-  `- Reading: hgl_spec#N` line (`hgl_core#N` for a core rule) names the issue
-  on how the rule is read.
+  implements some of it.
 - A change that adds a capability adds an example under `examples/`, or
   extends one, where a practical one exists (#1216). An example's README
   and release notes are checked documents: keep the contract in

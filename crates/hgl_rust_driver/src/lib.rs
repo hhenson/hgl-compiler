@@ -31,7 +31,8 @@ use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::report::{
-    count, print_empty_test_selection, print_problems, print_report, report as print_diagnostics,
+    Warnings, count, print_empty_test_selection, print_problems, print_report,
+    report as print_diagnostics,
 };
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
@@ -156,6 +157,7 @@ fn declined(command: &str) -> ExitCode {
 }
 
 /// What the target writes for `program`.
+#[cfg(test)]
 fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
     hgl_rust::transpile(&lower(program, diagnostics), diagnostics)
 }
@@ -189,17 +191,31 @@ fn test(
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
-    hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving).show()?;
+    // ERR-10, MESH-10: lowering has warnings too, also of a selection that
+    // no target runs.
+    let warn = |analysed: &Diagnostics| {
+        let (limits, passes) = (CALLABLE_LIMITS, RETURNING_PASSES);
+        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+    };
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,
         &mut prepared.report,
         selection,
         arguments.results_json.as_deref(),
+        warn,
     ) {
         return Ok(write_record(record, &[], shown));
     }
-    // What is not written blocks tests, and is reported with each of them.
-    let output = transpiled(&program, &mut Diagnostics::new());
+    // The lowered program is dropped before Cargo starts.
+    let (output, warnings) = {
+        let mut diagnostics = prepared.report.surviving.clone();
+        let lowered = lower(&program, &mut diagnostics);
+        let warnings = Warnings::lowered(&sources, &diagnostics);
+        // What is not written blocks tests, and is reported with each of them.
+        let output = hgl_rust::transpile(&lowered, &mut diagnostics);
+        (output, warnings)
+    };
+    warnings.show()?;
     Ok(run_tests(
         &output,
         &prepared.report,

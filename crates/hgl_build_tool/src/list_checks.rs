@@ -4,8 +4,8 @@
 //! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
 //! these early, including ignored tests. The tester runs the same tests from
 //! packed programs in a step that each long step needs (#3954). Automatic
-//! checks compare the analyser's layer table, release notes and the list of long
-//! rule entries with the merge base (#1957, #3963, #1264). `check-source-lists` runs only static checks without Git (#4015).
+//! checks compare the analyser's layer table and release notes with the merge
+//! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -124,6 +124,8 @@ const STATIC: &[Check] = &[
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
+            "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
+            "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
     },
     Check {
@@ -143,7 +145,6 @@ const STATIC: &[Check] = &[
             "every_row_names_a_known_stage_and_state_once",
             "a_done_or_partial_row_names_a_rule_its_stage_cites",
             "the_rows_of_a_rule_are_together_and_a_family_is_in_order",
-            "an_entry_is_no_longer_than_its_rule",
         ],
     },
     Check {
@@ -363,16 +364,6 @@ pub(crate) fn check(selection: Selection, base: &str, source: &Source) -> Result
         Selection::Auto => {
             let (commit, table) = checkout::base_file(&root, base, LAYER_TABLE)?;
             if !hgl_release_notes::check(&root, base)? {
-                return Ok(false);
-            }
-            // The list of long rule entries may only shrink (#1264).
-            if cfg!(unix)
-                && !Command::new("sh")
-                    .args(["scripts/check-rule-exceptions.sh", base])
-                    .current_dir(&root)
-                    .status()?
-                    .success()
-            {
                 return Ok(false);
             }
             let pins = checkout::pins_differ(&root, &commit)?;

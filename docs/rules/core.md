@@ -248,7 +248,6 @@ hgraph: done
 hgraph: partial
 
 - Supplies `hglrt::sqrt_f64` (`runtime/hgraph/include/hglrt/scalar.h`, tested in `scalar_tests.cpp`) for core's native `sqrt(value: f64) -> f64`.
-- Left: end-to-end execution once core declares `sqrt` (hgl_core#745).
 
 ## OPS-1
 
@@ -1602,7 +1601,7 @@ lowering: partial
 hgraph: partial
 
 - Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries, and a positional map over one split growing list, each of a function with a result or with none (#3149).
-- Left: several split growing lists (#370).
+- Left: several split growing lists (#370). A map that splits a set, `map(price, wanted)`, has not been run on this target (#4519).
 
 ## MAP-2
 
@@ -2192,6 +2191,12 @@ hgraph: planned
 hgraph: planned
 
 - Lifts the candidates of COLL-8 and COLL-9 (hgl_core#751).
+
+## COLL-11
+
+hgraph: planned
+
+- Keep the first value of a key in a set and a dictionary, and compare a key by its declared parts (#3966).
 
 ## LIFT-1
 

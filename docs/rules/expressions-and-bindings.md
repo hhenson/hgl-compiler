@@ -157,14 +157,14 @@ lowering: partial
 - Hook values keep `Not`, `And` and `Or` with their conditional operands (#3556).
 - A composed null test that guards a later read of the same nullable connection uses temporal selection. The selected arm supplies the remaining operands or the connective's short-circuit value, including in chains grouped with the same connective (ERR-12, CTRL-2, CTRL-13, #4317).
 - The guard applies to immutable connections. An unconfigured `!` reverses the test. Lowering finds reads throughout an operand, including in projections, constructed values and block statements, and follows a projection's base through block tails and conditional arms. When a separate operand assigns a local, directly or through a `var` parameter, only the operands needing a guard are selected (ERR-12, CTRL-14, FN-15, #4427).
-- A block's `let` can name the tested connection. Passing a `var` by value to an anonymous function keeps the whole continuation in the selected branch, including calls that use other inputs (EXPR-3, FN-14, FN-15, #4482).
+- A block's `let` can name the tested connection, directly or through a block or a conditional. Its reads are guarded when every connection it can come from is tested. Otherwise the `let` adds no guard (EXPR-3, CTRL-10, #4569). Passing a `var` by value to an anonymous function keeps the whole continuation in the selected branch, including calls that use other inputs (EXPR-3, FN-14, FN-15, #4482).
 - Left: an operand that both assigns and needs selection is refused (`GUARDED_ASSIGNMENT`). Null-test facts are not combined across mixed connectives.
 
 hgraph: partial
 
 - Value code and hooks use short-circuit Boolean expressions in operand order, including
   guarding a payload read.
-- A guarded Boolean chain runs the nullable read in its selected child graph. Tested in `demo.nullable_payloads` (ERR-12, CTRL-2, #4317).
+- A guarded Boolean chain runs the nullable read in its selected child graph. Tested in `demo.nullable_payloads` and `demo.guarded_lets` (ERR-12, CTRL-2, #4317, #4569).
 - Other Boolean calls over connections wire every connected operand as an input (FN-6, FN-11).
 - Left: the assignment and mixed-connective cases listed under lowering.
 
@@ -208,8 +208,11 @@ lowering: partial
 - A position of an atomic tuple and an ordinary index into an atomic list are a
   child of the one endpoint, including an input or field that may be omitted
   (TYPE-9, TYPE-14, #1404, #3120).
-- Left: another child of a connection is reported (`WIRE_CHILD`): an atomic list at
-  a connection-valued index, and an entry of an atomic dictionary, among them.
+- An entry of an atomic dictionary, at a constant or a connection-valued key, is one
+  read of the whole, together with the plain fields and positions read of the entry:
+  `legs[key].qty` needs no connection of the entry (TYPE-9, GEN-21b, #4514).
+- Left: another child of a connection is reported (`WIRE_CHILD`), an atomic list at
+  a connection-valued index among them.
 
 hgraph: partial
 
@@ -224,6 +227,14 @@ hgraph: partial
   that publishes it at each whole publication (`hglrt::atomic_field`,
   `hglrt::atomic_element`; #1404). An index outside the list fails with
   `value.index_out_of_range`.
+- Writes an entry of an atomic dictionary, or a part of one, as a node that reads it as
+  the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
+  fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
+  `let`, where its struct has no temporal form: one with no parent and a field of type
+  `atomic<S?>` (#4542); an entry with a plain abstract struct in it (TIME-9a); a key
+  with one inside it, as in a tuple, where a key that is one is read whole
+  (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
+  out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.
 - Ordinary list reads and fixed-list child selections count a negative index
   from the end. An ordinary list read or a live fixed-list index outside its
   bounds fails with `value.index_out_of_range`.

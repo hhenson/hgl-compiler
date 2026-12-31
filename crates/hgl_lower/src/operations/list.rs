@@ -65,8 +65,12 @@ pub const OPERATIONS: &[Operation] = &[
     // <core>/native/mapping.hgl
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
+    Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
+    Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join"], Some("list<R>")),
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join"], Some("list<R>")),
+    Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
+    Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join"], None),
@@ -90,6 +94,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "mul_", &["i64", "i64"], Some("i64")),
     Operation::new(Candidate, "mul_", &["f64", "f64"], Some("f64")),
     Operation::new(Candidate, "mul_", &["i64", "f64"], Some("f64")),
+    Operation::new(Candidate, "sqrt", &["f64"], Some("f64")),
     Operation::new(Candidate, "div_", &["i64", "i64"], Some("f64")),
     Operation::new(Candidate, "div_", &["i64", "i64"], Some("result<f64, error>")),
     Operation::new(Candidate, "div_", &["f64", "f64"], Some("f64")),
@@ -214,7 +219,6 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "same_month", &["date", "date"], Some("bool")),
     Operation::new(Function, "rolling_number", &["Rolling"], Some("i64")),
 
-    // CAP-2 (#2359) and NUM-14 (hgl_core#745).
+    // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
-    Operation::new(Candidate, "sqrt", &["f64"], Some("f64")).ahead(),
 ];

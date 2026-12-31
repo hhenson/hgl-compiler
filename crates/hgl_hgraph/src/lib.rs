@@ -547,29 +547,26 @@ fn transpile_with(
     let mut unwritten_in_core = Diagnostics::new();
     let natives = emit::provider::Natives::of(program, providers);
     let equality = emit::equality::Boxes::new(lowered);
+    // FN-3, UNIT-1: number specializations in emission order across all
+    // modules. File IDs and byte offsets stay out of the generated units.
+    let mut lift_numbers = std::collections::HashMap::new();
     let mut written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
-            if Some(index) == core {
-                emit::module(
-                    lowered,
-                    index,
-                    provides,
-                    &natives,
-                    &equality,
-                    positions,
-                    &mut unwritten_in_core,
-                )
+            let module_diagnostics = if Some(index) == core {
+                &mut unwritten_in_core
             } else {
-                emit::module(
-                    lowered,
-                    index,
-                    provides,
-                    &natives,
-                    &equality,
-                    positions,
-                    diagnostics,
-                )
-            }
+                &mut *diagnostics
+            };
+            emit::module(
+                lowered,
+                index,
+                provides,
+                &natives,
+                &equality,
+                positions,
+                &mut lift_numbers,
+                module_diagnostics,
+            )
         })
         .collect();
     emit::add_window_overloads(&mut written);

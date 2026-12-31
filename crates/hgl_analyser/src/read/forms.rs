@@ -760,11 +760,11 @@ impl Reader<'_> {
         }
         let count = Type::Scalar(Scalar::I64);
         let read = self.typed_list_size(used);
-        if self.size_calls(used, &read) {
-            self.report_size_call(
-                used,
+        if let Some(form) = self.refused_in_size(used, &read) {
+            self.report_refused_size(
+                form,
                 codes::LIST_SIZE,
-                "a list's size is a compile-time count, and this has a call in it",
+                "a list's size is a compile-time count",
                 "TYPE-10",
             );
             self.note_values_in(used);
@@ -836,33 +836,51 @@ impl Reader<'_> {
             && (self.constants).reads_left_out(self.program, (self.owner, used))
     }
 
-    /// UNIT-13: true where the size `used`, read as `read`, has a call
-    /// written in it. One whose reading was reported, as for a callee that
-    /// nothing binds, says nothing more (ERR-9).
-    fn size_calls(&self, used: Use, read: &Result<Typed, Fault>) -> bool {
-        !matches!(read, Err(Fault::Reported)) && super::writes_call(self.body(), used)
+    /// UNIT-13: what the size `used`, read as `read`, has written in it that
+    /// a size does not admit. One whose reading was reported, as for a
+    /// callee that nothing binds, says nothing more (ERR-9).
+    fn refused_in_size(&self, used: Use, read: &Result<Typed, Fault>) -> Option<RefusedForm> {
+        if matches!(read, Err(Fault::Reported)) {
+            return None;
+        }
+        if super::writes_call(self.body(), used) {
+            return Some(RefusedForm::Call(used));
+        }
+        super::written_if(self.body(), used).map(RefusedForm::If)
     }
 
-    /// Reports the size `used`, which has a call written in it (UNIT-13).
-    fn report_size_call(
+    /// Reports a size that has `form` written in it (UNIT-13): a call at the
+    /// size, and an `if` where it stands. `problem` says what a size is.
+    fn report_refused_size(
         &mut self,
-        used: Use,
+        form: RefusedForm,
         code: &'static str,
         problem: &str,
         rule: &'static str,
     ) {
+        let (used, what, note) = match form {
+            RefusedForm::Call(used) => (
+                used,
+                "this has a call in it",
+                "a constant may hold what a call gives, and the size may name it: \
+                 `const SIZE: i64 = ...` (UNIT-13)",
+            ),
+            RefusedForm::If(used) => (
+                used,
+                "this is an `if`",
+                "a constant may hold what an `if` gives, and the size may name it: \
+                 `const SIZE: i64 = ...` (UNIT-13)",
+            ),
+        };
         self.diagnostics.emit(
             error(
                 Category::Type,
                 code,
                 self.location(used),
-                problem.to_string(),
+                format!("{problem}, and {what}"),
                 rule,
             )
-            .with_note(
-                "a constant may hold what a call gives, and the size may name it: \
-                 `const SIZE: i64 = ...` (UNIT-13)",
-            ),
+            .with_note(note),
         );
     }
 
@@ -986,11 +1004,13 @@ impl Reader<'_> {
         // A size is a tick count or a duration: either is read as it is.
         let maximum_read = self.typed_constant(maximum_node, None);
         let minimum_read = minimum_node.map(|node| self.typed_constant(node, None));
-        // One whose evaluation fails, or with a call in it, is reported
-        // below, and says nothing more (ERR-9).
+        // One whose evaluation fails, or with a call or an `if` in it, is
+        // reported below, and says nothing more (ERR-9).
         let mut size = |node: Use, read: &Result<Typed, Fault>| {
             let mut size = self.held(node, read.clone(), None, None);
-            if read.as_ref().is_ok_and(Typed::evaluation_failed) || self.size_calls(node, read) {
+            if read.as_ref().is_ok_and(Typed::evaluation_failed)
+                || self.refused_in_size(node, read).is_some()
+            {
                 size.value = ConstantValue::Unknown;
             }
             size
@@ -1120,15 +1140,14 @@ impl Reader<'_> {
 
     /// The kind of one size of a window; `None`, with a report, when it
     /// is neither a tick count nor a duration, or its evaluation fails.
-    /// One with a call written in it (UNIT-13) is reported too, and its
+    /// One with a call or an `if` written in it (UNIT-13) is reported too, and its
     /// kind is unknown: the other size is still held to its own bounds.
     fn size_kind(&mut self, node: Use, read: &Result<Typed, Fault>) -> Option<SizeKind> {
-        if self.size_calls(node, read) {
-            self.report_size_call(
-                node,
+        if let Some(form) = self.refused_in_size(node, read) {
+            self.report_refused_size(
+                form,
                 codes::ROLLING_WINDOW_SIZE_KIND,
-                "a window's size is a compile-time tick count or duration, and this has a \
-                 call in it",
+                "a window's size is a compile-time tick count or duration",
                 "TYPE-11",
             );
             return Some(SizeKind::Unknown);
@@ -1200,6 +1219,15 @@ impl Reader<'_> {
         });
         Type::delta(payload)
     }
+}
+
+/// What a size has written in it that UNIT-13 does not admit there.
+#[derive(Debug, Clone, Copy)]
+enum RefusedForm {
+    /// The size, with a call or a construction in it.
+    Call(Use),
+    /// The `if`.
+    If(Use),
 }
 
 /// The two kinds a window's size may be (TYPE-11), and not known yet.

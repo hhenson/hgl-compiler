@@ -18,6 +18,7 @@ fn size(key: str, first: Round, second: Round) -> i64 {
 "#,
     );
     assert!(unit.contains("::hglrt::structure_held_back_port("));
+    assert!(unit.contains("::hglrt::check_structure_read("));
     assert!(unit.contains("::hgraph::In<\"held_back_0\", ::hgraph::TS<::hgraph::Int>,"));
     let given = include_str!("../../../../runtime/hgraph/include/hglrt/given.h");
     in_order(

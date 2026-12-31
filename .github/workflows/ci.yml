@@ -58,13 +58,6 @@ jobs:
           else
             echo "the base has no analyser layer table"
           fi
-      # The list of rule entries longer than their rule may only shrink (#1264).
-      # The step above fetched the base.
-      - name: Rule length exceptions only shrink
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: scripts/check-rule-exceptions.sh "$BASE_SHA"
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   scripts:

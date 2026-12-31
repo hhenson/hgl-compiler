@@ -24,6 +24,4 @@ const fn decades(value: f64) -> f64 => log{base: 10}(value)
 
 # Core's rules for these are agreed, and its source does not declare them.
 # expect-error(name, "name.unknown")
-const fn root(value: f64) -> f64 => sqrt(value)
-# expect-error(name, "name.unknown")
 const fn last_day(day: date) -> date => end_of_month(day)

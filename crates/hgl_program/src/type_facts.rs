@@ -14,7 +14,7 @@ use hgl_diagnostics::Location;
 
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type,
+    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -207,12 +207,21 @@ impl ConstantValue {
                 (at == other).then_some(true)
             }
             (
-                V::PackKeyMembership { pack, key },
+                V::PackKeyMembership {
+                    pack,
+                    key,
+                    sequence,
+                },
                 V::PackKeyMembership {
                     pack: other_pack,
                     key: other_key,
+                    sequence: other_sequence,
                 },
-            ) if pack == other_pack => alike(key.compared(other_key, floats)),
+            ) if sequence == other_sequence && (sequence.is_some() || pack == other_pack) => {
+                // With what an application gives it, which pack is asked says
+                // nothing more.
+                alike(key.compared(other_key, floats))
+            }
             (
                 V::Named {
                     module,
@@ -271,10 +280,15 @@ impl ConstantValue {
                 },
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
             (left, right) if left.symbolic_form() || right.symbolic_form() => None,
+            // TYPE-14: a pending lift from `T?` is absent where its value
+            // comes to null, which only an instance knows (GEN-7).
+            (V::Boxed(_, _, true), V::Null) | (V::Null, V::Boxed(_, _, true)) => None,
             // TYPE-8: only like payload types compare their values (UNIT-13).
-            (V::Boxed(a, left, _), V::Boxed(b, right, _)) => {
+            (V::Boxed(a, left, left_lifted), V::Boxed(b, right, right_lifted)) => {
                 if a != b && a.identity()? != b.identity()? {
-                    Some(false)
+                    // TYPE-14: two pending lifts are equal where both are
+                    // absent, whatever their payload types.
+                    (!(*left_lifted && *right_lifted)).then_some(false)
                 } else {
                     left.compared(right, floats)
                 }
@@ -809,8 +823,16 @@ impl ConstantValue {
             ConstantValue::Boxed(ty, value, _) => {
                 mentions_where(ty, named) || value.names_where(named)
             }
-            ConstantValue::PackKeyMembership { pack, key } => {
-                named(*pack) || key.names_where(named)
+            ConstantValue::PackKeyMembership {
+                pack,
+                key,
+                sequence,
+            } => {
+                let asked = match sequence {
+                    Some(positions) => positions.names_where(named),
+                    None => named(*pack),
+                };
+                asked || key.names_where(named)
             }
             ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
@@ -920,23 +942,37 @@ pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 // FMT-5: display names are not identity keys. In particular an enum
 // member has its declared type's name, just as a named type does; the
 // module identity remains in ConstantValue::key for equality.
-fn value_spelling(value: &ConstantValue) -> Option<String> {
+//
+// With `alias` the text is source for a file with those module aliases
+// (UNIT-2): an enum's name is qualified as a named type's is, and a type is
+// written as an expression of `Type`.
+fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<String> {
+    let one = |value: &'a ConstantValue| value_spelling(value, alias);
     Some(match value {
-        ConstantValue::Boxed(_, value, _) => value_spelling(value)?,
+        ConstantValue::Boxed(_, value, _) => one(value)?,
+        // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
+        // An unassigned local is one of any type. LEX-5: the line break ends
+        // its declaration.
+        ConstantValue::Type(ty) if alias.is_some() => format!(
+            "type({{ var type_argument: {}\ntype_argument }})",
+            ty.with_aliases(alias)
+        ),
         ConstantValue::Type(ty) => ty.canonical_spelling(),
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
         ConstantValue::Member(member) => match &member.of {
-            Some(EnumOf { written, .. }) => format!(
-                "{}.{}",
-                written.rsplit("::").next().unwrap_or(written),
-                member.name
-            ),
+            Some(EnumOf { written, declared }) => {
+                let name = written.rsplit("::").next().unwrap_or(written);
+                match alias.and_then(|alias| alias(declared.0, name)) {
+                    Some(prefix) => format!("{prefix}::{name}.{}", member.name),
+                    None => format!("{name}.{}", member.name),
+                }
+            }
             None => format!(".{}", member.name),
         },
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             let text = values
                 .iter()
-                .map(value_spelling)
+                .map(one)
                 .collect::<Option<Vec<_>>>()?
                 .join(", ");
             if matches!(value, ConstantValue::List(_)) {
@@ -946,14 +982,13 @@ fn value_spelling(value: &ConstantValue) -> Option<String> {
             }
         }
         ConstantValue::Set(values, _) => {
-            let members = values.iter().map(value_spelling);
+            let members = values.iter().map(one);
             // `{,}` is the empty set, and `{1,}` a set of one (EXPR-9).
             let text = members.collect::<Option<Vec<_>>>()?.join(", ");
             format!("{{{text}{}}}", if values.len() < 2 { "," } else { "" })
         }
         ConstantValue::Dict(_, _) => {
-            let entry =
-                |(key, of)| Some(format!("{}: {}", value_spelling(key)?, value_spelling(of)?));
+            let entry = |(key, of)| Some(format!("{}: {}", one(key)?, one(of)?));
             match value.entries().map(entry).collect::<Option<Vec<_>>>()? {
                 entries if entries.is_empty() => "{:}".to_string(),
                 entries => format!("{{{}}}", entries.join(", ")),
@@ -968,7 +1003,7 @@ impl ConstantValue {
     /// `duration` in its largest units, a `str` as a literal. `None` for
     /// one not valued, as [`ConstantValue::key`].
     pub fn canonical_spelling(&self) -> Option<String> {
-        value_spelling(self)
+        value_spelling(self, None)
     }
 }
 
@@ -1008,7 +1043,13 @@ fn duration_spelling(microseconds: i64) -> String {
 /// path, so a diagnostic writes the same constant text a `Type`'s
 /// conversion does.
 pub(crate) fn constant_spelling(constant: &Constant) -> String {
-    value_spelling(&constant.value).unwrap_or_else(|| constant.text.clone())
+    constant_spelling_with(constant, None)
+}
+
+/// [`constant_spelling`], as source for a file with the module aliases
+/// `alias` where it is given (UNIT-2).
+pub(crate) fn constant_spelling_with<'a>(constant: &'a Constant, alias: TypeAlias<'a>) -> String {
+    value_spelling(&constant.value, alias).unwrap_or_else(|| constant.text.clone())
 }
 
 impl Type {
@@ -1199,6 +1240,42 @@ impl Type {
 mod tests {
     use super::*;
 
+    /// GEN-10d, GEN-17c: a pack has the same positions in whichever order an
+    /// application passes packs on, and others where one is passed on again.
+    #[test]
+    fn positions_are_the_same_in_either_order_of_the_packs() {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", "module m").expect("a short file");
+        let place = |start: u32| {
+            let span = hgl_source::Span::new(start, start + 1);
+            Location::new(file, span)
+        };
+        let spread = |start: u32| Type::Expansion {
+            pack: place(start),
+            pattern: Box::new(Type::Unknown),
+        };
+        let test = |packs: &[u32]| {
+            let types: Vec<Type> = packs.iter().copied().map(spread).collect();
+            let positions = crate::types::PackPositions::of(&types);
+            ConstantValue::in_positions(place(0), ConstantValue::Int(0), positions)
+        };
+        assert_eq!(test(&[1, 2]).same(&test(&[2, 1])), Some(true));
+        assert_eq!(test(&[1, 2, 1]).same(&test(&[1, 1, 2])), Some(true));
+        assert_eq!(test(&[1, 2]).same(&test(&[1, 1, 2])), None);
+        assert_eq!(test(&[1, 1, 2]).same(&test(&[1, 2, 2])), None);
+
+        // GEN-10: twice 2^62 types, less the one that another parameter takes,
+        // are 2^63 - 1: more than an `i64` holds on the way.
+        let types: Vec<Type> = [1, 1].map(spread).into();
+        let width = |_| Some(crate::types::PackPositions::known(1 << 62));
+        let left = crate::types::PackPositions::of(&types)
+            .less(1)
+            .placed(&width);
+        let has = |key: i64| left.has(&ConstantValue::Int(key));
+        assert_eq!(has(i64::MAX - 1), Some(true));
+        assert_eq!(has(i64::MAX), Some(false));
+    }
+
     /// NUM-5, UNIT-13: the two zeros are one number and two constants, so a
     /// set of both equals neither a longer set nor, as a constant, a set of
     /// one of them. The answer is the same from either side.
@@ -1219,6 +1296,46 @@ mod tests {
             for (left, right) in [(&zeros, &other), (&other, &zeros)] {
                 assert_eq!(left.equals(right), Some(equal), "{left:?} == {right:?}");
                 assert_eq!(left.same(right), Some(same), "{left:?} is {right:?}");
+            }
+        }
+    }
+
+    /// TYPE-8, TYPE-14, UNIT-13: a lift that waits for its parameter may be
+    /// absent, so it is not told apart from `null`, nor from another such
+    /// lift of any type. A present box is no `null`, and is apart from every
+    /// box of another type, a pending lift among them.
+    #[test]
+    fn a_pending_lift_may_be_absent() {
+        let file = hgl_source::SourceMap::new().add("m.hgl", "").unwrap();
+        let parameter = |name: &str, start| ConstantValue::Parameter {
+            name: name.to_string(),
+            at: Location::new(file, hgl_source::Span::new(start, start + 1)),
+        };
+        let boxed = |scalar, value, lifted| {
+            ConstantValue::Boxed(Box::new(Type::Scalar(scalar)), Box::new(value), lifted)
+        };
+        let null = ConstantValue::Null;
+        let open = boxed(Scalar::I64, parameter("N", 0), true);
+        let other = boxed(Scalar::I64, parameter("M", 1), true);
+        let text = boxed(Scalar::Str, parameter("S", 2), true);
+        let present = boxed(Scalar::I64, parameter("P", 3), false);
+        let seven = boxed(Scalar::I64, ConstantValue::Int(7), false);
+        let word = boxed(Scalar::Str, ConstantValue::Str("a".to_string()), false);
+        for (one, two, expected) in [
+            (&open, &null, None),
+            (&open, &open, Some(true)),
+            (&open, &other, None),
+            (&open, &text, None),
+            (&open, &seven, None),
+            (&open, &word, Some(false)),
+            (&present, &null, Some(false)),
+            (&present, &text, Some(false)),
+            (&seven, &null, Some(false)),
+            (&seven, &word, Some(false)),
+        ] {
+            for (left, right) in [(one, two), (two, one)] {
+                assert_eq!(left.equals(right), expected, "{left:?} == {right:?}");
+                assert_eq!(left.same(right), expected, "{left:?} is {right:?}");
             }
         }
     }

@@ -68,6 +68,11 @@ lowering: partial
 
 hgraph: partial
 
+- Within a wiring lifetime, equal declared nodes, sources, sinks, lifts and constants
+  share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
+  capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
+  switches, aliasing, signed zero, replay and hook counts.
+- Left: combining different result forms of one producer (#2156).
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
   (TIME-7), whether written as a literal or made by a loop.
@@ -109,8 +114,6 @@ hgl-rust: partial
   has no plan record (hgl_spec#643).
 - Left: other node kinds, non-scalar configuration and ordinary values wired
   as constant connections.
-
-The pinned `examples.invoice` uses Core's `null_sink`, pending in hgl_core#840.
 
 ## FN-4
 

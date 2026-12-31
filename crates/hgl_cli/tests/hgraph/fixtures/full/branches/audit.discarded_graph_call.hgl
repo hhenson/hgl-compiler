@@ -26,8 +26,6 @@ fn read_charge(tick: i64) -> i64 {
     when modified(tick) { return get<i64>(global_state, "amount") }
 }
 
-fn null_sink(value: i64) { when modified(value) { } }
-
 fn invoice(x: i64, tick: i64) -> i64 {
     inject global_state
     put(global_state, "amount", 0)

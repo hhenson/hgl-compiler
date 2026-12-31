@@ -57,14 +57,15 @@ fn add<T: PartialEq>(sites: &mut Vec<T>, site: T) {
 }
 
 impl Graph {
-    /// The index a first visit would receive.
+    /// The index that a new node would receive.
     pub(super) fn next(&self) -> NodeIndex {
         NodeIndex::new(self.edges.node_count())
     }
 
     /// Keep every incoming edge even when the target was already expanded.
-    pub(super) fn connect(&mut self, call: &mut Call, node: NodeIndex, fresh: bool) {
-        if fresh {
+    /// Several visits can share a node, so only a new index adds one.
+    pub(super) fn connect(&mut self, call: &mut Call, node: NodeIndex) {
+        if node == self.next() {
             self.edges.add_node(None);
         }
         let site = call.site.take();

@@ -30,7 +30,7 @@ fn check_rejections(root: &std::path::Path) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    check_results(root, &json, Suite::Rejections);
+    check_results(root, &json, Suite::Rejections, None);
 }
 
 /// A program of rejection cases that pass, with one test to run.
@@ -135,6 +135,43 @@ fn a_test_that_cannot_be_run_is_not_a_success() {
             file = file
         )
     );
+}
+
+/// ERR-10: `hgl test` shows the warning of a dropped graph call, which
+/// lowering finds, once: with no target, and with one that has no test to run.
+#[test]
+fn a_dropped_call_is_warned_of_by_a_test_run() {
+    let root = scratch("dropped_call");
+    write(
+        &root,
+        "dropped.hgl",
+        concat!(
+            "module m\n",
+            "fn unused(x: i64) -> i64 {\n",
+            "    when { return x + 1 }\n",
+            "}\n",
+            "fn entry(x: i64) -> i64 {\n",
+            "    unused(x)\n",
+            "    return x\n",
+            "}\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => \"text\"\n",
+        ),
+    );
+    let sources = argument(&root);
+    for target in [&[][..], &["--target", "hgl-rust"]] {
+        let mut arguments = vec!["test", &sources];
+        arguments.extend(target);
+        let output = hgl(&arguments);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{target:?}: {stderr}");
+        assert_eq!(
+            stderr.matches("warning[statement.no_effect]").count(),
+            1,
+            "{target:?}: {stderr}"
+        );
+        assert!(stderr.contains("dropped.hgl:6:5"), "{target:?}: {stderr}");
+    }
 }
 
 /// GEN-7 and TST-13: the making call owns its instance rejection.

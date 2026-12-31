@@ -214,6 +214,7 @@ class GivenBranches {
     template <class G, class... A>
     std::shared_ptr<Open> compose(bool takes_key, const A&... scalars) {
         using parameters = typename hgraph::StaticGraphSignature<G>::param_types;
+        Calls scope(Calls::inputs(shaped_.sources, takes_key));
         Open made{std::make_unique<hgraph::Wiring>(wiring_.child_wiring()), {}, {}, {}, takes_key,
                   std::string{hgraph::static_node_detail::diagnostic_name<G>()}};
         // No spare room: ASan reports it as overflow once hgraph, not instrumented, appends there.
