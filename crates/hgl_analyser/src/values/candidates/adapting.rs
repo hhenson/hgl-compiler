@@ -11,7 +11,7 @@
 use super::exact::widening_order;
 use super::{GivenOperands, Place, Specific, constructor_field_places, typed_by_place};
 use crate::body::terms::{Role, Term};
-use crate::declared::{agree, mentions};
+use crate::declared::{agree, mentions, same_type};
 use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
 use crate::program::Program;
 use crate::program_tables::Given;
@@ -636,26 +636,13 @@ pub(super) fn literal_call_places(
 impl GenericParts<'_, '_> {
     /// GEN-2b: infer the function's generic arguments from the expected result.
     fn result_bindings(&self, ty: &Type) -> Option<Vec<Option<Argument>>> {
-        let own: Vec<_> = self.generics.iter().map(|own| own.at).collect();
-        let (result, place) = result_place(self.result?, not_null(Some(ty))?, &own);
-        let mut found = vec![None; self.generics.len()];
-        infer(result, &place, self.generics, &mut found);
-        Some(found)
+        result_bindings(self.result?, ty, self.generics)
     }
 
     /// Apply the inferred bindings in the order the arguments were written.
     fn written_places(&self, found: &[Option<Argument>]) -> Vec<Option<Type>> {
         let (generics, arguments, places) = (self.generics, self.arguments, &self.places);
-        let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
-        for (generic, found) in generics.iter().zip(found) {
-            match found {
-                Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
-                    packs.push((generic.at, types.clone()));
-                }
-                Some(found) if !is_pack(generic) => map.push((generic.at, found)),
-                _ => open.push(generic.at),
-            }
-        }
+        let Bound { map, packs, open } = Bound::new(generics, found);
         (arguments.iter().enumerate())
             .map(|(index, argument)| {
                 let slot = argument.parameter?;
@@ -678,39 +665,68 @@ impl GenericParts<'_, '_> {
     }
 }
 
-/// What a function declared to give `result`, with the generic parameters
-/// `own`, gives at `place`, which is no `T?`, and the type it has there.
-/// TYPE-16: a delta, or whatever its place asks for, is what `place` is, and
-/// anything else the value that a delta there takes.
+/// Generic arguments that were inferred, as a substitution takes them.
+struct Bound<'f> {
+    map: Vec<(Location, &'f Argument)>,
+    /// The types of each pack.
+    packs: Vec<(Location, Vec<Type>)>,
+    /// The parameters that nothing gave an argument.
+    open: Vec<Location>,
+}
+
+impl<'f> Bound<'f> {
+    fn new(generics: &[GenericParameter], found: &'f [Option<Argument>]) -> Self {
+        let (mut map, mut packs, mut open) = (Vec::new(), Vec::new(), Vec::new());
+        for (generic, found) in generics.iter().zip(found) {
+            match found {
+                Some(Argument::Type(Type::Tuple(types))) if is_pack(generic) => {
+                    packs.push((generic.at, types.clone()));
+                }
+                Some(found) if !is_pack(generic) => map.push((generic.at, found)),
+                _ => open.push(generic.at),
+            }
+        }
+        Self { map, packs, open }
+    }
+}
+
+/// GEN-2b: the generic arguments that the place `ty` gives a function declared
+/// to give `result`. TYPE-16: a delta, or whatever its place asks for, is what
+/// `ty` is, and anything else the value that a delta there takes.
 ///
 /// ERR-15: a result is given whole where the place is one, or is a delta that
 /// takes this one. Otherwise its value is read there.
-fn result_place<'r>(result: &'r Type, place: &Type, own: &[Location]) -> (&'r Type, Type) {
-    let bare = |ty: &'r Type| not_null(Some(ty)).unwrap_or(ty);
-    let is_delta = |ty: &Type| matches!(not_null(Some(ty)), Some(Type::Delta(_)));
-    let taken = written_place(place);
-    let mut given = bare(result);
-    if let Type::Result { value, error } = given {
-        let whole = match &taken {
-            Type::Result {
-                value: payload,
-                error: failure,
-            } => {
-                matches!(place, Type::Result { .. })
-                    || (mentions(error, own) || agree(error, failure))
-                        && (!is_delta(value) || is_delta(payload))
-            }
-            _ => false,
-        };
-        if whole {
-            return (given, taken);
-        }
-        given = bare(value);
+fn result_bindings(
+    result: &Type,
+    ty: &Type,
+    generics: &[GenericParameter],
+) -> Option<Vec<Option<Argument>>> {
+    let own = not_null(Some(ty))?;
+    let taken = written_place(own);
+    // What `given` binds at `place`, and whether it can then be of that type.
+    let at = |given: &Type, place: &Type| {
+        let mut found = vec![None; generics.len()];
+        infer(given, place, generics, &mut found);
+        let bound = Bound::new(generics, &found);
+        let given = with_written_packs(given, &bound.map, &bound.packs);
+        let fits = same_type(&given, place) != Some(false);
+        (found, fits)
+    };
+    let value = |given: &Type| match given {
+        Type::Delta(_) | Type::Parameter { .. } => at(given, own),
+        _ => at(given, &taken),
+    };
+    let result = not_null(Some(result))?;
+    let Type::Result { value: success, .. } = result else {
+        return Some(value(result).0);
+    };
+    let read = value(not_null(Some(success))?);
+    if !matches!(taken, Type::Result { .. }) {
+        return Some(read.0);
     }
-    match given {
-        Type::Delta(_) | Type::Parameter { .. } => (given, place.clone()),
-        _ => (given, taken),
-    }
+    let whole = at(result, &taken);
+    let reads = !matches!(own, Type::Result { .. }) && !whole.1 && read.1;
+    Some(if reads { read.0 } else { whole.0 })
 }
 
 /// Whether `value`, read with nothing expected of it, takes generic
@@ -972,7 +988,7 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     use super::*;
-    use crate::types::{ConstantValue, NamedKind};
+    use crate::types::{ConstantValue, GenericKind, NamedKind};
 
     /// FN-4, GEN-5h: only a part that differs keeps an argument from being read
     /// again while a role is probed, whether a type or a constant is awaited.
@@ -1044,62 +1060,69 @@ mod tests {
     #[test]
     fn a_result_at_a_delta_is_whole_or_read_for_its_value() {
         let file = SourceMap::new()
-            .add("m.hgl", "T")
+            .add("m.hgl", "A B")
             .expect("a short source is taken");
-        let at = Location::new(file, Span::new(0, 1));
-        let own = || Type::Parameter {
-            name: "T".to_string(),
-            at,
+        let at = |start| Location::new(file, Span::new(start, start + 1));
+        let generics = [("A", 0), ("B", 2)].map(|(name, start)| GenericParameter {
+            name: name.to_string(),
+            at: at(start),
+            kind: GenericKind::Type,
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        });
+        let [a, b] = [0, 1].map(|index: usize| Type::Parameter {
+            name: generics[index].name.clone(),
+            at: generics[index].at,
+        });
+        let (float, integer) = (Type::Scalar(Scalar::F64), Type::Scalar(Scalar::I64));
+        let (error, text) = (Type::Error, Type::Scalar(Scalar::Str));
+        let open = Type::Tuple(vec![a.clone(), b]);
+        let pair = Type::Tuple(vec![float.clone(), integer.clone()]);
+        let result = |value: &Type, error: &Type| Type::Result {
+            value: Box::new(value.clone()),
+            error: Box::new(error.clone()),
         };
-        let text = || Type::Scalar(Scalar::Str);
-        let pair = || Type::Tuple(vec![Type::Scalar(Scalar::F64), text()]);
-        let result = |value, error| Type::Result {
-            value: Box::new(value),
-            error: Box::new(error),
-        };
-        let delta = |of| Type::Delta(Box::new(Type::Nullable(Box::new(of))));
-        let place = |error| delta(result(pair(), error));
-        for (given, place, read, taken) in [
+        let delta = |of: &Type| Type::Delta(Box::new(of.clone()));
+        let change = |of: &Type| delta(&Type::Nullable(Box::new(of.clone())));
+        // The delta of a result, whose value is a delta too.
+        let nested = |tuple: &Type| change(&result(&delta(tuple), &error));
+        let place = change(&result(&pair, &error));
+        let both = [Some(&float), Some(&integer)];
+        for (given, place, expected) in [
             // The whole result is what the delta takes.
+            (result(&a, &error), &place, [Some(&pair), None]),
+            (result(&open, &error), &place, both),
             (
-                result(own(), Type::Error),
-                place(Type::Error),
-                result(own(), Type::Error),
-                result(pair(), Type::Error),
+                result(&delta(&open), &error),
+                &change(&result(&delta(&pair), &error)),
+                both,
             ),
             // Another error leaves only the value, which is the delta.
+            (result(&a, &text), &place, [Some(&place), None]),
+            // The value is the delta itself, though the errors are the same.
             (
-                result(own(), Type::Error),
-                place(text()),
-                own(),
-                place(text()),
+                result(&change(&result(&open, &error)), &error),
+                &place,
+                both,
             ),
-            // The value is the delta itself, whatever the errors are.
-            (
-                result(delta(result(own(), Type::Error)), Type::Error),
-                place(Type::Error),
-                delta(result(own(), Type::Error)),
-                place(Type::Error),
-            ),
+            (result(&nested(&open), &error), &nested(&pair), both),
             // A delta of no result takes only the value.
             (
-                result(own(), Type::Error),
-                delta(pair()),
-                own(),
-                delta(pair()),
+                result(&a, &error),
+                &change(&pair),
+                [Some(&change(&pair)), None],
             ),
             (
-                result(own(), Type::Error),
-                result(pair(), Type::Error),
-                result(own(), Type::Error),
-                result(pair(), Type::Error),
+                result(&a, &error),
+                &result(&pair, &error),
+                [Some(&pair), None],
             ),
         ] {
-            assert_eq!(
-                result_place(&given, &place, &[at]),
-                (&read, taken),
-                "{given} at {place}"
-            );
+            let found = result_bindings(&given, place, &generics);
+            let expected = expected.map(|ty| ty.cloned().map(Argument::Type));
+            assert_eq!(found, Some(expected.to_vec()), "{given} at {place}");
         }
     }
 }
