@@ -421,18 +421,6 @@ namespace n_::entry_x_hgl
 // entry_x(book: dict<str, tuple<i64, str>>) -> tuple<i64, str> (graph), module demo.nested, line 192
 struct impl_
 {
-    // The entry of a dictionary its key selects, on line 192: a
-    // designation of it (EXPR-7, TIME-10).
-    struct selected_00_
-    {
-        static constexpr auto name = "demo.nested:entry";
-        static void start(::hgraph::State<::hglrt::EntryWatch> state_) { state_.set(::hglrt::EntryWatch{}); }
-        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::hglrt::EntryWatch> state_, ::hgraph::Out<::hgraph::REF<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> out_)
-        {
-            ::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);
-        }
-    };
-
     static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> book_hgl, ::std::source_location call_site_ = ::std::source_location::current())
     {
         const ::hglrt::ComposedGraph composed_{"demo.nested::entry_x", call_site_};
@@ -442,9 +430,9 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>> book_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        const auto port_01_ = ::hgl::demo_hgl::nested_hgl::m_::w_::relay_book_hgl(wiring_, book_hgl);
-        const auto port_02_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"x"});
-        return ::hgraph::wire<selected_00_>(wiring_, port_01_, port_02_).as<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>();
+        const auto port_00_ = ::hgl::demo_hgl::nested_hgl::m_::w_::relay_book_hgl(wiring_, book_hgl);
+        const auto port_01_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"x"});
+        return ::hglrt::shared_node<::hglrt::SelectedEntry<::hgraph::TSD<::hgraph::Str, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>, ::hgraph::TS<::hgraph::Str>, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>>(wiring_, port_00_, port_01_).as<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>();
     }
 };
 }  // namespace n_::entry_x_hgl
