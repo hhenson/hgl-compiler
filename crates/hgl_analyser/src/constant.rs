@@ -93,7 +93,7 @@ mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, fails_in_part};
+pub(crate) use computed::{computed, computed_default, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -3355,6 +3355,17 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
+    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
+    // default from supplying a value to an equality before operator checks.
+    if skipped
+        && scope
+            .constants
+            .followed
+            .as_ref()
+            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+    {
+        return Ok(left);
+    }
     let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, operand_hint(operator, expected), scope) {
         // EXPR-6, GEN-2d: the call's type can be known without running it.

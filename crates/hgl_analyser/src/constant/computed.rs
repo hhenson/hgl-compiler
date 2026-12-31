@@ -54,6 +54,8 @@ const COPIED: usize = 1 << 16;
 /// What following calls for one expression has used.
 #[derive(Default)]
 pub(super) struct Calls {
+    /// GEN-13: the default whose operators the typer checks separately.
+    pub(super) default_owner: Option<OwnerId>,
     steps: Cell<usize>,
     nodes: Cell<usize>,
     copied: Cell<usize>,
@@ -117,7 +119,26 @@ pub(crate) fn computed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    Ok(follow_calls(used, expected, scope)?
+    compute(used, expected, scope, None)
+}
+
+/// GEN-2d, EXPR-6: compute only the value of a generic default or its guard.
+/// The typer checks operators in skipped operands on the original source.
+pub(crate) fn computed_default(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    compute(used, expected, scope, Some(used.0))
+}
+
+fn compute(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    default_owner: Option<OwnerId>,
+) -> Result<Typed, Fault> {
+    Ok(follow_calls(used, expected, scope, default_owner)?
         .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
 }
 
@@ -128,6 +149,7 @@ fn follow_calls(
     used: (OwnerId, Use),
     expected: Option<&Type>,
     scope: &Scope,
+    default_owner: Option<OwnerId>,
 ) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
@@ -137,7 +159,10 @@ fn follow_calls(
     // reading holds it as, so this reading keeps its own.
     let constants = Constants {
         defer_type_queries: scope.constants.defer_type_queries,
-        followed: Some(Calls::default()),
+        followed: Some(Calls {
+            default_owner,
+            ..Calls::default()
+        }),
         settled: scope.constants.settled.clone(),
         ..Constants::default()
     };
@@ -174,7 +199,7 @@ pub(super) fn of_constant(
     let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
         return Ok(hold(None));
     };
-    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope) else {
+    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None) else {
         return Ok(hold(None));
     };
     if read.failed {

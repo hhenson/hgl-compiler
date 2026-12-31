@@ -69,16 +69,21 @@ impl Writer<'_> {
             ports.shape
         );
         let args = ports.arguments.join(", ");
-        if natives::boolean_equality(self.lowered.program, id.0, id.1, call.callee.generics()) {
+        if natives::boolean_equality(
+            self.names.core == Some(id.0),
+            &self.lowered.program.modules[id.0].declarations[id.1],
+            call.callee.generics(),
+        ) {
             let body =
                 nodes::boolean_equality(self.lowered, self.names, self.module, function, &args);
             let result_text = self.piece.expression(body);
             return self.adapt(ports, name, &key, at, result, &result_text);
         }
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
         let path = self.names.path(self.module, id, instance);
         self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
     }
@@ -114,7 +119,7 @@ impl Writer<'_> {
         // FN-3. Two calls are one node only where the same port fills each place.
         // The order of the places says so. That of the arguments does not, as a
         // name may stand anywhere among them (FMT-2).
-        let plan = value.format.as_ref()?;
+        let plan = value.format()?;
         let filled: Vec<_> = plan
             .parts
             .iter()
@@ -122,7 +127,7 @@ impl Writer<'_> {
                 FormatPart::Field { argument, .. } => {
                     Some(slots[plan.arguments[*argument].written].to_string())
                 }
-                FormatPart::Text(_) | FormatPart::Clock(_) => None,
+                FormatPart::Text(_) | FormatPart::Clock { .. } => None,
             })
             .collect();
         // FN-3. `format` takes a value of any type, so its name does not say what
