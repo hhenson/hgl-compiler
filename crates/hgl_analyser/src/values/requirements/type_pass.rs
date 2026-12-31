@@ -287,9 +287,18 @@ fn keys_hold(
             ..*of
         };
         let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
-        let optional = !pack.keys_from_arguments
-            && source.is_some_and(empty)
-            && !visiting(keys, pack_at, position);
+        // GEN-10a, GEN-17a: a length trial expands the type view but
+        // keeps a single symbolic key for the whole named source. Every
+        // type pass witnesses that key, including passes after the first.
+        let witnessed = visiting(keys, pack_at, position)
+            || pack.types.len() == 1
+                && pack.key_source.is_some()
+                && keys.iter().any(|key| {
+                    key.entry
+                        .as_ref()
+                        .is_some_and(|entry| Some(entry.pack) == pack_at && entry.key.is_none())
+                });
+        let optional = !pack.keys_from_arguments && source.is_some_and(empty) && !witnessed;
         let checked = after_unresolved(Some(scope), held.is_none() || optional, || {
             holds_with_packs(&body, &here, Some(scope), &nested)
         });

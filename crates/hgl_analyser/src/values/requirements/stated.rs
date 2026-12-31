@@ -1617,6 +1617,11 @@ impl<'a> Questions<'a> {
         };
         let answer = match asked {
             Question::Inherits => self.told(&ty, &other),
+            // GEN-3b.5, GEN-7c: one equality of a reflected member
+            // cannot settle a call before the other bounds on its key
+            // have been intersected by stated_member_choices. This also
+            // keeps an unrelated member out of an ordinary trial.
+            Question::Equal if matches!(ty, Type::PackMember { .. }) => None,
             Question::Equal => self.stated(&ty, &other, asked),
             Question::Contains => is_or_inherits(self.program, &other, &ty)
                 .or_else(|| self.stated(&ty, &other, asked)),

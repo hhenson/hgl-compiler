@@ -308,6 +308,7 @@ parser: done
 analyser: partial
 
 - EXPR-9, GEN-2: a sibling can supply the type of an empty collection nested in a tuple, dictionary entry or list. A list that settles its own empty entries can supply the type of a sibling. A nested conditional needs context when neither arm supplies a type (CTRL-10, #4148).
+- A local or ordinary parameter read in braces can coincide with a constant when generic arguments settle. A set keeps one member and a dictionary keeps the last value in source order. Earlier values still evaluate, including ones that fail (EXPR-2, EXPR-9, ERR-9, GEN-7l, UNIT-13). Before substitution, matching set members in any order or matching dictionary writes in source order establish identity (GEN-7a, UNIT-13).
 - A block tail or conditional arm with braces rules out scalar operands before choosing a field schema (CTRL-10, TYPE-5, #5085).
 - Duplicate checks compare plain keys and members computed by direct value calls on constants (UNIT-13, GEN-8c, #4867). A named struct comparison can decide a conditional key in an instance (GEN-7l, #5085).
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).

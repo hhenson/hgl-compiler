@@ -461,12 +461,15 @@ fn full_sdk_requires_the_serial_integration_list() {
                     .any(|required| required.as_str() == Some(name.as_str()))
             );
         }
-        let parallel = steps.named(&parallel_name);
+        let serial = steps.named(&serial_name);
+        // The planner only accepts dependencies declared before their consumer.
+        let mut precedes_serial = steps.0.iter().take_while(|step| *step != serial);
+        assert!(precedes_serial.any(|step| step["name"].as_str() == Some(parallel_name.as_str())));
         assert!(
-            parallel["needs"]
+            serial["needs"]
                 .as_array()
                 .unwrap()
-                .contains(&toml::Value::from(format!("step:{serial_name}")))
+                .contains(&toml::Value::from(format!("step:{parallel_name}")))
         );
     }
 }

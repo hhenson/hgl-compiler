@@ -343,7 +343,7 @@ job_budget_mib = 15360
 memcap_gb = 20 # #2975
 time = "210m"
 parser = "cargo"
-needs = ["step:check-lists", "step:sdk-integration-full", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-integration"
@@ -373,7 +373,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "step:sdk-full", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # Keep SDK and Core sanitizers on nightly and release (#3783). On 27 Dec 2026
 # the Linux SDK sanitizer took 22.7 min at the median and reserved 15 GB.
@@ -487,7 +487,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
 parser = "cargo"
-needs = ["step:check-lists", "step:macos-sdk-integration-full", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-integration"
@@ -517,7 +517,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "step:macos-sdk-full", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-sanitize-full"
