@@ -1562,17 +1562,26 @@ fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
     Some(ConstantValue::Bool(equal))
 }
 
-/// COLL-1: true for one of core's own candidates of its `len`.
+/// COLL-1, CORE-11: core's public candidates and private native length functions.
 fn is_core_length(program: &Program, callee: &Callee) -> bool {
-    let Callee::Candidate {
-        operator, module, ..
-    } = callee
-    else {
+    let Some((module, declaration)) = callee.declaration() else {
         return false;
     };
-    program.core() == Some(*module)
-        && operator.0 == *module
-        && program.modules[operator.0].declarations[operator.1].name == "len"
+    if program.core() != Some(module) {
+        return false;
+    }
+    if let Callee::Candidate { operator, .. } = callee {
+        return operator.0 == module
+            && program.modules[module].declarations[operator.1].name == "len";
+    }
+    let declared = &program.modules[module].declarations[declaration];
+    !declared.exported
+        && !declared.test_only
+        && declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
+        && matches!(
+            declared.name.as_str(),
+            "_list_len" | "_set_len" | "_dict_len"
+        )
 }
 
 /// A user's named candidate can run value code. Fold only the checked

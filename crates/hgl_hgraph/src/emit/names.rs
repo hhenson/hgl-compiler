@@ -305,6 +305,10 @@ fn named(
         return match name {
             // IDX-4, ERR-6: preserve the whole result, including a successful null.
             "_dict_get" if private => ("get_dict_result".into(), &[]),
+            // COLL-1, CORE-11: use the same size providers without candidate selection.
+            "_list_len" if private => ("len_list_T_".into(), &[]),
+            "_set_len" if private => ("len_set_T_".into(), &[]),
+            "_dict_len" if private => ("len_dict_K__V_".into(), &[]),
             "_set_insert" if private => ("insert_set_member".into(), &[]), // COLL-8, COLL-11
             "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]),    // SET-1
             "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
@@ -728,6 +732,10 @@ mod tests {
                 assert!(
                     (row.name, row.parameters) == (other.name, other.parameters)
                         || same("_dict_get", "get")
+                        || (row.parameters == other.parameters
+                            && (same("_list_len", "len")
+                                || same("_set_len", "len")
+                                || same("_dict_len", "len")))
                         || same("_dict_keys", "keys")
                         || same("_store_put", "put")
                         || same("rolling_number", "convert"),

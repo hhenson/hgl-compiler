@@ -351,7 +351,11 @@ pub(crate) fn resolve(
 pub(crate) fn is_length(id: OperationId) -> bool {
     let row = id.get();
     let collections: [&[&str]; 3] = [&["list<T>"], &["set<T>"], &["dict<K, V>"]];
-    row.name == "len" && collections.contains(&row.parameters)
+    match row.name {
+        "len" => collections.contains(&row.parameters),
+        "_list_len" | "_set_len" | "_dict_len" => true,
+        _ => false,
+    }
 }
 
 /// COLL-2, COLL-3. Whether `id` is the `has` of a set or a dictionary, which has no

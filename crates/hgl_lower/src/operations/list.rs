@@ -219,6 +219,11 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "same_month", &["date", "date"], Some("bool")),
     Operation::new(Function, "rolling_number", &["Rolling"], Some("i64")),
 
+    // COLL-1, CORE-11 (#5147).
+    Operation::new(Function, "_list_len", &["list<T>"], Some("i64")).of(&["T"]).with_var(&[]).ahead(),
+    Operation::new(Function, "_set_len", &["set<T>"], Some("i64")).of(&["T"]).with_var(&[]).ahead(),
+    Operation::new(Function, "_dict_len", &["dict<K, V>"], Some("i64")).of(&["K", "V"]).with_var(&[]).ahead(),
+
     // COLL-8, COLL-11 (#4950).
     Operation::new(Function, "_set_insert", &["set<T>", "T"], None).of(&["T"]).with_var(&[0]).ahead(),
 
