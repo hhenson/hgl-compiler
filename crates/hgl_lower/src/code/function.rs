@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use super::{
     Bind, Block, Calls, Constant, Lower, Pending, Propagation, Reads, Returns, Statement,
-    StatementKind, Value, Values,
+    StatementKind, Value,
 };
 use crate::copies::Copies;
 use crate::instances::Instances;
@@ -23,7 +23,9 @@ use crate::operations::Operations;
 use hgl_analyser::hir::{
     Body, Callee, Expectations, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
 };
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, Program, Role as Declared, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, LocalKind, Program, Role as Declared, Signature, Type,
+};
 use hgl_diagnostics::Location;
 
 /// One concrete value function (GEN-2).
@@ -153,9 +155,26 @@ impl Functions {
                 let at = constant.value.at;
                 let body = constant.clone().into_body();
                 let copies = Copies::of(program, &body);
-                let values =
-                    Values::settled(program, &body, instances, operations, &copies, &pending);
-                let given = StatementKind::Give(Some(values.value(&constant.value)));
+                // CTRL-10. The statements of a block in it are those of a value function.
+                let signature = Signature {
+                    generics: Vec::new(),
+                    parameters: Vec::new(),
+                    result: Some(ty.clone()),
+                    reference: false,
+                };
+                let plans = crate::optimise::Optimisations::of(&body);
+                let lower = Lower {
+                    program,
+                    signature: &signature,
+                    body: &body,
+                    returns: Returns::Gives,
+                    copies: &copies,
+                    optimisations: Some(&plans),
+                    selected_empty: false,
+                    reads: &[],
+                    calls: Calls::of(instances, operations, &copies, &pending),
+                };
+                let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
                 constants.push(Function {
                     of: FunctionId {
                         declaration: (module, index),

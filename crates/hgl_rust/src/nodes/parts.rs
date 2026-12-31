@@ -373,26 +373,44 @@ impl Writer<'_> {
                 return self.missing(value.at, what);
             }
         };
+        let forms: Vec<_> = parts
+            .iter()
+            .map(|shape| match shape {
+                Shape::Leaf(ty) => (Repr::Scalar(ty), shape.value()),
+                _ => (Repr::Composite, shape.value()),
+            })
+            .collect();
+        let row = matches!(value.ty, Type::List { .. });
+        let assemble = |parts: Vec<String>| {
+            if row {
+                format!("{PATH}::Row([{}])", parts.join(", "))
+            } else {
+                together(parts.into_iter())
+            }
+        };
+        self.assembled(make, &forms, assemble, depth)
+    }
+
+    /// EXPR-2. The parts of `make`, each evaluated once in the order written and bound by
+    /// its place, and then put together by `assemble` in the order of the type. `forms` has
+    /// what is expected of each place and its Rust type.
+    pub(super) fn assembled(
+        &mut self,
+        make: &Make,
+        forms: &[(Repr, String)],
+        assemble: impl FnOnce(Vec<String>) -> String,
+        depth: usize,
+    ) -> String {
         let mut text = String::from("{ ");
         for (place, part) in &make.parts {
-            let Some(shape) = parts.get(*place) else {
+            let Some((repr, ty)) = forms.get(*place) else {
                 return self.missing(part.at, "this part of a value");
             };
-            let repr = match shape {
-                Shape::Leaf(ty) => Repr::Scalar(ty),
-                _ => Repr::Composite,
-            };
-            let from = self.fitted(part, Some(&repr), depth);
-            let _ = write!(text, "let temp{}: {} = {from}; ", place + 3, shape.value());
+            let from = self.fitted(part, Some(repr), depth);
+            let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
         }
-        let parts = (0..parts.len()).map(|place| format!("temp{}", place + 3));
-        let made = match value.ty {
-            Type::List { .. } => {
-                format!("{PATH}::Row([{}])", parts.collect::<Vec<_>>().join(", "))
-            }
-            _ => together(parts),
-        };
-        text + &made + " }"
+        let parts = (0..forms.len()).map(|place| format!("temp{}", place + 3));
+        text + &assemble(parts.collect()) + " }"
     }
 
     /// TIME-7. What the output is written with, for the value `written` that is

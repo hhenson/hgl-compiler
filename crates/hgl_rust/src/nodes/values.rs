@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
-use hgl_analyser::{Detail, Scalar, Type};
+use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
     Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
@@ -23,7 +23,9 @@ use super::{Writer, indent, scalar_type};
 impl Writer<'_> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
-    /// a fixed list, which is a `Vec` in other value code.
+    /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
+    /// form of the engine's, a list of them say, has none: a local and its element would be of
+    /// two Rust types.
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
         if self.node.is_none()
@@ -35,9 +37,14 @@ impl Writer<'_> {
             Some(shape) => Some(shape.value()),
             None => self.entries(ty).map(|entries| entries.value()),
         };
-        engines
-            .is_none_or(|engines| engines == repr.text())
-            .then_some(repr)
+        let formed = match engines {
+            Some(engines) => engines == repr.text(),
+            None => {
+                let parts = self.lowered.program.equality_parts(ty);
+                parts.iter().all(|part| self.repr(part).is_some())
+            }
+        };
+        formed.then_some(repr)
     }
 
     /// What is expected of the value of a local of the type `ty`, and the Rust type of
@@ -596,6 +603,33 @@ impl Writer<'_> {
         }
     }
 
+    /// What is said of a call of a function of `module`, where the crate of this one cannot
+    /// use that crate. An instance of a generic function stands in the crate of its own
+    /// module and can call a candidate of a module that imports it (GEN-2, GEN-16), whose
+    /// crate uses this one. Cargo takes no such cycle.
+    pub(super) fn calls_back(&self, module: usize) -> Option<&'static str> {
+        let program = self.lowered.program;
+        if module == self.module || program.core() == Some(module) {
+            return None;
+        }
+        if program.core() == Some(self.module) {
+            return Some("a core specialization that calls back into the program");
+        }
+        let mut seen = vec![false; program.modules.len()];
+        let mut waiting = vec![self.module];
+        while let Some(next) = waiting.pop() {
+            if next == module {
+                return None;
+            }
+            if !std::mem::replace(&mut seen[next], true) {
+                let files = program.modules[next].files.iter();
+                let imports = files.flat_map(|file| &file.imports);
+                waiting.extend(imports.filter_map(|import| import.module));
+            }
+        }
+        Some("a specialization that calls back into a module that it does not import")
+    }
+
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
     fn invoke(&mut self, call: &Call, id: (usize, usize), depth: usize) -> String {
         use hgl_lower::code::Instance;
@@ -614,11 +648,8 @@ impl Writer<'_> {
                 format_args!("the call of `{name}` without a lowered function"),
             );
         };
-        if Some(self.module) == self.lowered.program.core() && id.0 != self.module {
-            return self.missing(
-                call.site,
-                "a core specialization that calls back into the program",
-            );
+        if let Some(back) = self.calls_back(id.0) {
+            return self.missing(call.site, back);
         }
         // A `Vec` that the function gives, where this node has the engine's row.
         if let Some(ty) = &function.result

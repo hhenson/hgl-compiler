@@ -47,16 +47,12 @@ impl Writer<'_> {
                 format!("::std::vec::Vec::<{ty}>::from([{}])", entries.join(", "))
             }
             Some(Repr::Parts(parts)) => {
-                let mut text = String::from("{ ");
-                for (place, part) in &make.parts {
-                    let Some(repr) = parts.get(*place) else {
-                        return self.missing(part.at, "this part of a value");
-                    };
-                    let from = self.fitted(part, Some(repr), depth);
-                    let _ = write!(text, "let temp{}: {} = {from}; ", place + 3, repr.text());
-                }
-                let parts = (0..parts.len()).map(|place| format!("temp{}", place + 3));
-                text + &together(parts) + " }"
+                let forms: Vec<_> = parts
+                    .iter()
+                    .map(|part| (part.clone(), part.text()))
+                    .collect();
+                let assemble = |parts: Vec<String>| together(parts.into_iter());
+                self.assembled(make, &forms, assemble, depth)
             }
             _ => {
                 let what = format!("a value of the type `{}` outside a result", value.ty);
@@ -257,8 +253,8 @@ impl Writer<'_> {
         let Some(function) = lowered.functions.get(id, suffix) else {
             return self.missing(at, format!("the `{name}` of a part"));
         };
-        if Some(self.module) == lowered.program.core() && id.0 != self.module {
-            return self.missing(at, "a core specialization that calls back into the program");
+        if let Some(back) = self.calls_back(id.0) {
+            return self.missing(at, back);
         }
         // It takes the two parts as they are, and no option (OPS-2).
         let part = self.repr(&of.ty);

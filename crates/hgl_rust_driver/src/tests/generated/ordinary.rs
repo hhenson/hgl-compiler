@@ -52,7 +52,10 @@ fn climbed(x: i64) -> i64 {
     when {
         let rungs = Rungs(size: x, steps: [x, x + 1])
         let first = t::Rate(name: \"a\", factor: 2.0)
-        return rungs.steps[1] + rungs.size + len(first.name)
+        let all: list<Rungs> = [rungs, rungs]
+        var sum = rungs.steps[1] + rungs.size + len(first.name)
+        for held in all { sum += held.steps[0] }
+        return sum
     }
 }
 fn shifted(x: i64) -> i64 => offset(x)
@@ -69,7 +72,7 @@ test values {
 }
 test wired { assert eval shifted([1, 2]) == [3, 4] }
 test changes { assert eval repeats([{1: 1, 2: 2}, {1: 1, 2: 3}]) == [true, false] }
-test rows_of_a_node { assert eval climbed([1]) == [4] }
+test rows_of_a_node { assert eval climbed([1]) == [6] }
 ";
     let directory = scratch();
     let made = record(directory.path(), &[("types.hgl", types), ("m.hgl", source)]);
@@ -77,9 +80,9 @@ test rows_of_a_node { assert eval climbed([1]) == [4] }
         made,
         "target hgl-rust\n\
          test m::values\npassed\n\
-         test m::wired\neval 39\ncell 0 3\ncell 1 4\nended\npassed\n\
-         test m::changes\neval 40\ncell 0 true\ncell 1 false\nended\npassed\n\
-         test m::rows_of_a_node\neval 41\ncell 0 4\nended\npassed\n"
+         test m::wired\neval 42\ncell 0 3\ncell 1 4\nended\npassed\n\
+         test m::changes\neval 43\ncell 0 true\ncell 1 false\nended\npassed\n\
+         test m::rows_of_a_node\neval 44\ncell 0 6\nended\npassed\n"
     );
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
