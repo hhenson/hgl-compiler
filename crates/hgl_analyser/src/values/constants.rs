@@ -253,6 +253,24 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-8, EXPR-9: a bare key in dictionary braces can look like
+    /// a struct field. Keep the kind of a dependent slot while its
+    /// key and value types are still open.
+    pub(super) fn dependent_dictionary(
+        &self,
+        node: &SourceUse,
+        pattern: &Type,
+    ) -> Option<Result<Typed, Fault>> {
+        if !matches!(crate::constant::non_null(pattern), Type::Dict { .. }) {
+            return None;
+        }
+        let braces = node.ungrouped();
+        braces
+            .view()
+            .keyed()
+            .then(|| self.value_scope(braces.view(), crate::constant::computed_dictionary))
+    }
+
     /// [`Self::typed_value`], with the value functions the constant calls
     /// evaluated (UNIT-13): what a call gives a generic value parameter may
     /// be written so (GEN-8c).
