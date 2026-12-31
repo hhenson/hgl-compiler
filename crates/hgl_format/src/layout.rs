@@ -1,9 +1,9 @@
 //! Says in what forms each construct may stand.
 //!
 //! [`lay_out`] goes through the tree once and makes the document of each
-//! node from those of its parts. `lists`, `declarations`, `blocks` and
-//! `operators` hold the rules for the kinds of node they are named after;
-//! `shapes` holds the questions that several of them ask about a node. Here
+//! node from those of its parts. `lists`, `declarations`, `blocks`,
+//! `operators` and `tables` hold the rules for the constructs they are named
+//! after. `shapes` holds the questions several of them ask about a node. Here
 //! are the token with its comments, the run of parts with nothing special,
 //! and what stays as written.
 
@@ -12,6 +12,7 @@ mod declarations;
 mod lists;
 mod operators;
 mod shapes;
+mod tables;
 
 use std::ops::Range;
 
