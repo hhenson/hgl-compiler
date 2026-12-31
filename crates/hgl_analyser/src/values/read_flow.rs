@@ -150,8 +150,8 @@ pub(super) struct Flow {
 }
 
 /// One combination of what a `requires` leaves for the parameters it bounds,
-/// each where it is declared.
-pub(super) type Trial = Vec<(Location, Argument)>;
+/// each where it is declared. Rc shares choices within a group (GEN-7d, GEN-10).
+pub(super) type Trial = Vec<(Location, Rc<Argument>)>;
 
 /// A conversion map borrows each argument from its group so independent
 /// choices can reuse even a large constant across the product (GEN-7d).
@@ -414,7 +414,7 @@ impl Flow {
                 for more in group {
                     let mut map = Vec::with_capacity(trial.len() + more.len());
                     map.extend_from_slice(trial);
-                    map.extend(more.iter().map(|(at, given)| (*at, given)));
+                    map.extend(more.iter().map(|(at, given)| (*at, given.as_ref())));
                     combined.push(map);
                 }
             }
@@ -424,8 +424,17 @@ impl Flow {
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn equal_types(&self) -> Option<&EqualTypes> {
-        (!self.nothing_left).then_some(&self.equal_types)
+    pub(super) fn equal_types(&self) -> Option<Rc<EqualTypes>> {
+        (!self.nothing_left).then(|| Rc::clone(&self.equal_types))
+    }
+
+    /// GEN-7d: only parameters with finite choices need a trial.
+    pub(super) fn trial_parameters(&self) -> impl Iterator<Item = Location> + '_ {
+        self.stated_trials
+            .iter()
+            .filter_map(|group| group.first())
+            .flatten()
+            .map(|(at, _)| *at)
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
@@ -438,7 +447,7 @@ impl Flow {
     pub(super) fn types_left(&self, at: Location) -> Vec<Type> {
         let mut types: Vec<Type> = Vec::new();
         for (of, given) in self.stated_trials.iter().flatten().flatten() {
-            if let Argument::Type(ty) = given
+            if let Argument::Type(ty) = given.as_ref()
                 && *of == at
                 && !types.contains(ty)
             {
@@ -456,7 +465,7 @@ impl Flow {
             .iter()
             .flatten()
             .flatten()
-            .filter_map(|(of, given)| match given {
+            .filter_map(|(of, given)| match given.as_ref() {
                 Argument::Type(ty) if *of == at => Some(ty),
                 _ => None,
             });
@@ -1165,28 +1174,28 @@ mod tests {
     use crate::types::Scalar;
     use hgl_source::{SourceMap, Span};
 
-    // GEN-7d: both choices reuse the singleton group's original argument.
+    /// GEN-7d, GEN-10: combining independent trials shares the singleton
+    /// argument across every selection of the other group (#5007).
     #[test]
-    fn independent_trials_borrow_the_same_argument() {
-        let mut sources = SourceMap::new();
-        let file = sources.add("m.hgl", "TU").unwrap();
-        let t = Location::new(file, Span::new(0, 1));
-        let u = Location::new(file, Span::new(1, 2));
+    fn independent_trials_share_the_same_argument() {
+        let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+        let p = Location::new(file, Span::new(0, 1));
+        let t = Location::new(file, Span::new(1, 2));
+        let tag = Rc::new(Argument::Type(crate::values::equal_types::text_tag(
+            350_000,
+        )));
         let mut flow = Flow::default();
-        flow.state_trials(Some(vec![
-            vec![vec![(t, Argument::Type(Type::Scalar(Scalar::I64)))]],
-            vec![
-                vec![(u, Argument::Type(Type::Scalar(Scalar::I64)))],
-                vec![(u, Argument::Type(Type::Scalar(Scalar::F64)))],
-            ],
-        ]));
-
-        let trials = flow.stated_trials(&[t, u]).unwrap();
+        let choices = [Scalar::I64, Scalar::Str]
+            .into_iter()
+            .map(|kind| vec![(t, Rc::new(Argument::Type(Type::Scalar(kind))))])
+            .collect();
+        flow.state_trials(Some(vec![vec![vec![(p, Rc::clone(&tag))]], choices]));
+        let trials = flow.stated_trials(&[p, t]).unwrap();
         assert_eq!(trials.len(), 2);
         for (trial, choice) in trials.iter().zip(&flow.stated_trials[1]) {
             assert_eq!(trial.len(), 2);
-            assert!(std::ptr::eq(trial[0].1, &flow.stated_trials[0][0][0].1));
-            assert!(std::ptr::eq(trial[1].1, &choice[0].1));
+            assert!(std::ptr::eq(trial[0].1, tag.as_ref()));
+            assert!(std::ptr::eq(trial[1].1, choice[0].1.as_ref()));
         }
     }
 

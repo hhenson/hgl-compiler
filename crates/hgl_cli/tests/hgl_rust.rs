@@ -330,3 +330,27 @@ fn no_help_names_the_target() {
         }
     }
 }
+
+/// UNIT-11, DBG-2: a dependency on unsupported core code blocks the whole emit.
+#[test]
+fn a_core_dependency_cannot_silently_drop_an_export() {
+    let demo = Demo::new("core_blocked");
+    let source = write(
+        &demo.directory,
+        "watch.hgl",
+        r#"module demo.watch
+export fn keep(x: i64) -> i64 => x
+export fn watch(x: i64) -> i64 {
+    debug_print("seen {}", x)
+    return x
+}
+"#,
+    );
+    let out = demo.directory.join("out");
+    let output = demo.emit(&source, &out);
+    let said = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(said.contains("debug_print"), "{said}");
+    assert!(!out.exists());
+}

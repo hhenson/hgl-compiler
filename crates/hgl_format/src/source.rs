@@ -13,8 +13,7 @@ use std::ops::Range;
 use hgl_parser::SyntaxKind::DocComment;
 use hgl_parser::{SyntaxElement, SyntaxNode, SyntaxToken};
 
-use crate::document::first_line;
-use crate::printer::push_break;
+use crate::document::{first_line, push_break};
 use crate::tokens::{Written, indentation, named_line, start, without_continuations, written};
 
 /// A comment that goes with the token after it.
