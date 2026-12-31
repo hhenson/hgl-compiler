@@ -1711,7 +1711,8 @@ pub struct DeferredOperator {
     pub expected: Option<Type>,
     /// The explicit arguments written after the operator name (GEN-8).
     pub generics: Option<CallArguments>,
-    /// Which arguments take their type from a candidate, in written order.
+    /// Which arguments take their type, or a part of it, from a candidate, in
+    /// written order.
     pub contextual: Vec<bool>,
     /// Whether this call shares the enclosing `capture`'s argument list.
     pub captured: bool,

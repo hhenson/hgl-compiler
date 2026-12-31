@@ -9,7 +9,7 @@
 //! (GEN-5d), as a tuple written out is (GEN-5h, GEN-5l).
 
 use super::exact::widening_order;
-use super::{GivenOperands, Place, Specific, constructor_field_places};
+use super::{GivenOperands, Place, Specific, constructor_field_places, typed_by_place};
 use crate::body::terms::{Role, Term};
 use crate::declared::{agree, mentions};
 use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
@@ -21,8 +21,8 @@ use crate::types::{
 };
 use crate::values::fit::{arithmetic, negated, not_null, open, whole};
 use crate::values::inference::given_slots;
-use crate::values::operands::{SourceOperands, has_ordered_block};
-use crate::values::shared_packs::{is_pack, with_written_packs};
+use crate::values::operands::SourceOperands;
+use crate::values::shared_packs::{is_pack, waiting_beside_place, with_written_packs};
 use crate::values::unification::{bare_parameter, infer};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -30,10 +30,34 @@ use std::cell::OnceCell;
 
 impl Typer<'_> {
     /// The type of `value`, the reading of `node` with nothing expected of
-    /// it, where another place could give it another one. An ordered block
-    /// is read once, for what it declares and assigns (CTRL-10).
+    /// it, where another place could give it another one. A block with
+    /// statements is read once, for what it declares and assigns; one that
+    /// holds a value alone passes its place on, as an arm of an `if` does
+    /// (CTRL-10).
     pub(in crate::values) fn alone(&self, node: &SourceUse, value: &Expr) -> Option<Type> {
-        (adapts(self.env.program, value) && !has_ordered_block(node)).then(|| value.ty.clone())
+        (adapts(self.env.program, value) && !node.stateful_block()).then(|| value.ty.clone())
+    }
+
+    /// GEN-2e, GEN-7: [`Self::alone`] of an argument that a graph instance
+    /// settled after its first reading. `None` where its place alone gives it
+    /// a type, so that it is read again there.
+    pub(in crate::values) fn settled_alone(
+        &self,
+        node: &SourceUse,
+        settled: &Expr,
+    ) -> Option<Type> {
+        if typed_by_place(node) {
+            return None;
+        }
+        self.alone(node, settled).filter(|ty| !open(ty))
+    }
+
+    /// GEN-7: whether a constructor or a call that takes its type from its
+    /// place still has a part that the graph instance can settle. A `.member`,
+    /// a `null` or an operator's call with an open result in it is none: that
+    /// waits for the candidate.
+    pub(in crate::values) fn still_settles(&self, value: &Expr) -> bool {
+        adapts(self.env.program, value) && waiting_beside_place(self, value)
     }
 
     /// Whether `given` is read again to be the `ty` of its `place`: it takes
