@@ -181,12 +181,14 @@ test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
     assert small + large == Money(currency: "GBP", minor: 400)
+    assert small + ({currency: "GBP", minor: 100}) == large
     assert small < large
     assert (small<large, large.minor>(small.minor)) == (true, true)
     assert larger(small, large) == large
 }
 ```
 
+The `Money` candidate gives the brace literal its fields ([TYPE-5][types]).
 The last pair of comparisons checks the ordering in both directions.
 Since `small` is a local value, `<` compares and the comma separates the
 two results ([GEN-14][generics]).

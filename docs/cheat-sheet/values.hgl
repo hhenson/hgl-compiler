@@ -8,6 +8,10 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+# TYPE-5, EXPR-9, EXPR-19. Only the Order candidate takes field entries.
+impl const fn add_(lhs: Order, rhs: Order) -> Order => Order(lots: lhs.lots + rhs.lots)
+impl const fn add_(lhs: Order, rhs: list<i64>) -> list<i64> => [lhs.lots] + rhs
+
 # LEX-5, LEX-9
 struct Flags {
     x: i64 = 1
@@ -51,6 +55,8 @@ test a_struct {
     assert order.lots == 3
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
+    assert (order + ({lots: 2})).lots == 5
+    assert add_(order, {lots: 2}).lots == 5
 }
 
 const GREETING: bytes = convert<bytes>("hello")
