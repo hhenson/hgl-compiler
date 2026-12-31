@@ -435,6 +435,15 @@ fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lo
 
 abstract struct Venue { code: str }
 struct Exchange : Venue {}
+
+# TYPE-8, OPS-14: a list of abstract values is boxed whole.
+const fn boxed_venues(xs: list<Venue>) -> any => xs
+test boxed_exchanges {
+    let venues: list<Venue> = [Exchange(code: "X")]
+    let others: list<Venue> = [Exchange(code: "Y")]
+    assert boxed_venues(venues) != boxed_venues(others)
+}
+
 struct Routed {
     lots: i64
     via: atomic<Venue?> = null
