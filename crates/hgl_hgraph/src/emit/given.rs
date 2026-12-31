@@ -9,6 +9,7 @@
 //! | `shape is Round`, `shape` plain (EXPR-34.8) | `::hglrt::graph_is<R>(shape, where)`, a `bool` as the graph is built |
 //! | `let round = shape as Round` (EXPR-34.9) | `const auto round = ::hglrt::graph_cast<R>(shape, where);`, the connection itself or none |
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
+//! | `round` or `shape as Round` anywhere else, a connection of `Round?` | `::hglrt::cast_port<F>(wiring_, round, where)`, a node of the whole value or the constant null |
 //! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held, where)` and `::hglrt::struct_cast<Round, Round?, F>(wiring_, held, where)`, which asks each value |
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
 //! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
@@ -331,6 +332,20 @@ impl Emitter<'_> {
         true
     }
 
+    /// EXPR-34.9: `cast`, a cast to the struct `ty` that the graph has made, as a
+    /// connection of `S?` for a reader that is no null test.
+    pub(super) fn cast_port(&mut self, cast: &str, ty: &Type, at: Location) -> String {
+        let nullable = Type::nullable(ty.clone());
+        let Some(form) = self.temporal_schema(&nullable, at) else {
+            return "0".to_string();
+        };
+        let at = self.source_location(at);
+        format!(
+            "::{}::cast_port<{form}>({WIRING}, {cast}, {at})",
+            runtime::NAMESPACE
+        )
+    }
+
     /// The connection a step of a struct gives (EXPR-34).
     pub(super) fn struct_step(
         &mut self,
@@ -375,9 +390,10 @@ impl Emitter<'_> {
                     "::{lib}::struct_cast<{target}, {given}, {schema}>({WIRING}, {port}, {site})"
                 )
             }
-            // A connection of `Round?` that is a `Round`'s own is made for a
-            // `let` that tests it alone (`cast_declared`).
-            StructOp::Cast => self.missing_reason(at, &reasons::CAST_CONNECTION),
+            StructOp::Cast => {
+                let cast = self.struct_question_of(scope, printer, "graph_cast", of, ty, at);
+                self.cast_port(&cast, ty, at)
+            }
             StructOp::Test | StructOp::Presence(_) => {
                 unreachable!("a question gives a `bool` and no connection")
             }
