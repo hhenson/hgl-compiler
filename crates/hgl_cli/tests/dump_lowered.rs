@@ -125,33 +125,31 @@ test compares_it {
     }
 }
 
-/// GEN-7: a program the analyser accepts and lowering rejects, for an
-/// instance only the target's pass finds faulty, prints nothing. Here a
-/// generic body's `==` is core's structural one for a `Pair`, which calls the
-/// program's `==` of its field (OPS-2).
+/// GEN-7, GEN-16, OPS-2: the required comparison calls the equality
+/// of the field. The analyser rejects its instance at the call of same.
 #[test]
-fn a_program_lowering_rejects_prints_nothing() {
-    let root = scratch("lowered-instance-rejected");
+fn a_required_structural_comparison_rejects_before_lowering() {
+    let root = scratch("required-instance-rejected");
     let entry = "\
 const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b
 const fn compares_it(pair: Pair) -> bool => same(pair, pair)
 ";
     write(&root, "m.hgl", &format!("{HELD}{PAIR}{entry}"));
-    // The analyser accepts it, as `hgl check` and the typed dump do.
-    let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
-    assert_eq!(text(&typed.stderr), "");
-    assert_eq!(typed.status.code(), Some(0));
-    // Lowering makes `eq_<Money>`, whose body rejects (GEN-7, OPS-2).
-    let dumped = hgl(&["dump-lowered", &argument(&root)]);
-    let errors = text(&dumped.stderr);
-    assert!(
-        errors.contains("operator/operator.no_candidate"),
-        "{errors}"
-    );
-    assert!(
-        errors.contains("the instance's body rejects here"),
-        "{errors}"
-    );
-    assert_eq!(text(&dumped.stdout), "");
-    assert_ne!(dumped.status.code(), Some(0));
+    for command in ["check", "dump-typed-bodies", "dump-lowered"] {
+        let output = hgl(&[command, &argument(&root)]);
+        let errors = text(&output.stderr);
+        assert!(
+            errors.contains("operator/operator.no_candidate"),
+            "{errors}"
+        );
+        assert!(errors.contains("m.hgl:14:45"), "{errors}");
+        assert!(
+            errors.contains("the instance's body rejects here"),
+            "{errors}"
+        );
+        assert_ne!(output.status.code(), Some(0));
+        if command == "dump-lowered" {
+            assert_eq!(text(&output.stdout), "");
+        }
+    }
 }

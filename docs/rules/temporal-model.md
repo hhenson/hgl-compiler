@@ -622,7 +622,8 @@ analyser: partial
   has the type each instance gives it, and a conflict only an instance has is
   told at the call outside every generic body that led to it (GEN-7p). The
   conditions of `expect` lines are read as the body is (FN-20). The check
-  includes anonymous functions, including those in an application's
+  includes direct anonymous calls with the enclosing instance's payload
+  types (FN-7, #4729) and anonymous functions in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
 - A key read from a `str?` is as known as its value (ERR-12), and a constant
   that `map` hands to a named callback fixes that callback's `const` parameter

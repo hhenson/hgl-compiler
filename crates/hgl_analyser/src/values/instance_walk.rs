@@ -38,7 +38,7 @@ use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, required,
     resolved_default_argument,
 };
-use super::{Typer, lifting};
+use super::{PartEqualities, Typer, lifting};
 use crate::body::{
     Term, TermKey,
     terms::{Head, IterationKind},
@@ -1579,6 +1579,22 @@ impl InstanceWalk<'_> {
             if crate::services::parameter_kind(program, callee).is_some() {
                 program.normalize_service_arguments(callee, &mut generics, &mut type_packs);
             }
+            let test_candidates = call.test_candidates.or(made.test_candidates);
+            // GEN-16, OPS-2, GEN-7: only the answer tells us that this
+            // required call compares parts. Its part calls are concrete
+            // already, just like those of a comparison read in the instance.
+            if call.required.is_some()
+                && !call.rejected
+                && program.structural_equality() == Some(callee)
+                && let [Argument::Type(compared)] = generics.as_slice()
+                && !crate::type_facts::mentions_any(compared)
+            {
+                let mut parts = Vec::new();
+                for part in program.part_calls(compared, test_candidates, call.at) {
+                    made_at(program, &part, &mut parts);
+                }
+                calls.extend(parts.into_iter().map(Resolved::reread));
+            }
             calls.push(Resolved {
                 rejected: call.rejected,
                 callee,
@@ -1588,7 +1604,7 @@ impl InstanceWalk<'_> {
                 forwarded,
                 laws: call.laws.clone(),
                 answers,
-                test_candidates: call.test_candidates.or(made.test_candidates),
+                test_candidates,
                 at: call.at,
                 via: None,
             });
