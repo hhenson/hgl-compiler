@@ -456,6 +456,32 @@ const fn probe() -> i64 => real_dict<i64>({"a": 7})"#,
     );
 }
 
+/// GEN-2, GEN-8: a prefix fixes T and leaves N to the list literal.
+#[test]
+fn a_written_element_leaves_the_public_size_to_the_argument() {
+    let declarations = "operator sized<T, const N: i64>(xs: list<T, N>) -> i64
+impl const fn sized(xs: list<f64, 2>) -> i64 => 1";
+    let checked = accepted(&format!(
+        "{declarations}
+const fn plain() -> i64 => sized<f64>([1.0, 2.0])
+const fn stated() -> i64 => sized<f64, 2>([1.0, 2.0])"
+    ));
+    for caller in ["plain", "stated"] {
+        assert_eq!(selected(&checked, caller), ["sized(list<f64, 2>)"]);
+    }
+    let checked = module(&format!(
+        "{declarations}
+const fn longer() -> i64 => sized<f64>([1.0, 2.0, 3.0])"
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
 #[test]
 fn a_written_element_still_allows_a_fixed_extent() {

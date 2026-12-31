@@ -53,7 +53,12 @@ test money_uses_its_own_operator_candidates {
     assert larger(small, large) == large
 }
 
+# GEN-2, GEN-8: two prices select the pair candidate.
+operator price_change<T, const N: i64>(prices: list<T, N>) -> T
+impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
+
 test summary_runs_for_numbers {
+    assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
         _,

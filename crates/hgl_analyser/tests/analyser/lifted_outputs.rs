@@ -176,6 +176,38 @@ fn reflected(x: f64) -> f64 => total(sized(lead, x))"
     );
 }
 
+/// GEN-2, GEN-8, FN-17: the candidate completes the lambda's M before
+/// the result takes N = M, with or without a lifted place (GEN-5c).
+#[test]
+fn a_lambda_settles_the_window_size_before_lifting() {
+    for caller in [
+        "fn direct(x: f64) -> f64 => total(skewed(fn(xs) => xs[0], x))",
+        "fn local(x: f64) -> f64 {
+    let window = skewed(fn(xs) => xs[0], x)
+    return total(window)
+}",
+    ] {
+        let given = |size: i64| {
+            module(&format!(
+                "operator skewed<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn skewed(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, {size}> {{ when {{}} }}
+{caller}"
+            ))
+        };
+        let asked = given(3);
+        assert!(asked.summary().is_empty(), "{caller}\n{}", asked.report);
+        let other = given(5);
+        let judged = other.judged();
+        assert_eq!(judged.len(), 1, "{caller}\n{}", other.report);
+        assert!(
+            judged[0].contains("operator/operator.no_candidate"),
+            "{caller}\n{}",
+            other.report
+        );
+    }
+}
+
 /// GEN-11a, condition 2: a place whose type the `requires` lists binds O,
 /// though the call writes a listed type that lifting passes as it.
 #[test]

@@ -1143,8 +1143,22 @@ impl<'a> Typer<'a> {
             if !argument.by_place {
                 continue;
             }
-            let pattern =
+            let mut pattern =
                 self.collection_context(substitute_within(&parameter.ty, &public_bindings));
+            // GEN-2, GEN-8, TYPE-10: writing T in list<T, N> fixes the
+            // entries. Only a size still owned by the operator is inferred.
+            if fixed
+                && let Type::List {
+                    size: Some(size), ..
+                } = &mut pattern
+                && let ConstantValue::Parameter { at, .. } =
+                    super::unification::binding_pattern(&size.value)
+                && !places.contains(at)
+                && public.generics.iter().any(|generic| generic.at == *at)
+                && let Some(count) = written_list_count(argument.source())
+            {
+                *size = count;
+            }
             if !known_collection(&pattern, public, fixed) {
                 continue;
             }
@@ -1983,7 +1997,10 @@ impl<'a> Typer<'a> {
                         defaulted.push(index);
                         Some(Argument::Constant(default))
                     })
-                    .unwrap_or(Argument::Type(Type::Unknown))
+                    // GEN-2, GEN-8, FN-17: an open value in a callback
+                    // template must not bind itself and settle a default
+                    // before a candidate supplies the callback's size.
+                    .unwrap_or_else(|| super::inference::unknown_argument(&generic.kind).clone())
             })
             .collect();
         let generic_places: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -3716,6 +3733,15 @@ fn written_bindings<'a>(
         .zip(said)
         .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
         .collect()
+}
+
+/// TYPE-10: only a bracket literal supplies its length by its spelling.
+fn written_list_count(source: &SourceUse) -> Option<Constant> {
+    let node = source.view().ungrouped();
+    if node.aggregate() != Some(crate::body::terms::Aggregate::Sequence) {
+        return None;
+    }
+    super::fit::entry_count(node.entries().count())
 }
 
 /// GEN-7e, GEN-8: a written type can still name the enclosing declaration.

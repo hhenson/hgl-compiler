@@ -23,6 +23,7 @@ parser: done
 
 analyser: partial
 
+- A list literal supplies the size of an operator input `list<T, N>` when the call writes only `T` (GEN-8, TYPE-10). Tests in `written_selection` compare the prefix with the full call and reject a different length.
 - A bare struct name in a requirement, including the subject of `field_types`, needs defaults for all required arguments (GEN-2a, GEN-10e).
 - A struct type with the wrong argument count or a constructor whose requirement fails supplies no type to later checks (GEN-2a, GEN-3, ERR-9). Tests: `generic_arguments`.
 - A default can index a list with arithmetic on another generic parameter. An out-of-range read rejects the call taking that default (GEN-2d, ERR-9).
@@ -358,6 +359,7 @@ parser: done
 
 analyser: partial
 
+- When a candidate gives a lambda its list size `M`, a result size defaulted to `M` constrains that candidate before lifting and in an untyped let (GEN-2, GEN-5c, FN-17). Tests in `lifted_outputs` cover lambdas and named callbacks.
 - The selection report of a reference that does not fit its receiver has the result the reference writes (FN-17, #1854).
 - A written `any` fills a fixed slot or positional pack entry for function and operator admission (GEN-8a.3, GEN-8b). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).

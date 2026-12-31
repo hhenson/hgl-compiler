@@ -2493,7 +2493,9 @@ pub(super) fn keeps_function_read(
         return false;
     };
     matches!(value.kind, ExprKind::StaticCallable(_))
-        && whole(&value.ty)
+        // GEN-2, FN-17: an omitted size agrees with any size but
+        // still needs the candidate's reading before applying defaults.
+        && !super::unification::incomplete(&value.ty)
         && template.value == actual.value
         && template.parameters.iter().all(|input| whole(input.ty()))
         && template.result.as_ref().is_none_or(whole)
