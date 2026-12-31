@@ -34,7 +34,8 @@
 //!   a process of its own, and ends that (TST-17).
 //!
 //! Scalar records use nested text, including quotes on strings. That of a set or a
-//! dictionary has its change and what it holds.
+//! dictionary has its change and what it holds. An entry can be a struct, a tuple or a
+//! list of a fixed length, whose names the generated test supplies.
 
 #![forbid(unsafe_code)]
 
@@ -119,7 +120,10 @@ macro_rules! own_cell {
 own_cell!((), hgl_value_rules::compare::CmpResult);
 
 use hgl_engine::Key;
-use hgl_engine::collections::{DictEdit, DictRecord, Held, SetEdit, SetRecord};
+use hgl_engine::collections::{
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, SetEdit, SetRecord,
+};
+use hgl_engine::composite::{Described, EntryParts};
 use hgl_engine::types::Str;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
@@ -165,9 +169,10 @@ impl Recorded for hgl_value_rules::compare::CmpResult {
 }
 
 /// TST-5. The result is a collection, its record the change with what it holds, and a
-/// cell the same edit that a trace gives. How the two are compared is the engine's.
+/// cell the same edit that a trace gives. How the two are compared is the engine's. The
+/// last argument is the method of the wiring that records it.
 macro_rules! recorded_collection {
-    ([$($of:tt)*] $collection:ty, $record:ty, $edit:ty) => {
+    ([$($of:tt)*] $record:ty, $edit:ty, $($observe:tt)+) => {
         impl<$($of)*> Recorded for $record {
             type Cell = $edit;
 
@@ -176,7 +181,7 @@ macro_rules! recorded_collection {
             }
 
             fn observe(wiring: &mut Wiring, held: Held) {
-                wiring.record_changes::<$collection>(held);
+                wiring.$($observe)+(held);
             }
         }
 
@@ -192,15 +197,21 @@ macro_rules! recorded_collection {
             }
 
             fn holds(&self) -> bool {
-                matches!(self, Self::Whole(_))
+                self.is_whole()
             }
         }
     };
 }
-recorded_collection!([K: Key] hgl_engine::Set<K>, SetRecord<K>, SetEdit<K>);
+recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_engine::Set<K>>);
 recorded_collection!(
     [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
-    hgl_engine::Dict<K, V>, DictRecord<K, V>, DictEdit<K, V>
+    DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
+);
+
+// Of a dictionary whose entries have parts, `D` has the names of these.
+recorded_collection!(
+    [K: Key, P: EntryParts, D: Described]
+    EntriesRecord<K, P, D>, EntriesCell<K, P, D>, record_entries::<K, P, D>
 );
 
 impl Recorded for () {

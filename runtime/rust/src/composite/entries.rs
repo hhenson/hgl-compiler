@@ -1,0 +1,530 @@
+//! A composite as the entry of a dictionary (TYPE-9): the parts of it that change
+//! apart, and the names that they have in a text.
+//!
+//! The entry lies in the dictionary's table as an [`InPlace`], whose leaves have
+//! stamps of their own. A write gives a [change](EntryParts::Change), which has a
+//! [`Moved`] in the place of each leaf:
+//!
+//! ```text
+//! out[k] = Quote(bid: 1.0, ask: 3.0)    Both { first: Given(1.0), rest: Both { first: Given(3.0), .. } }
+//! out[k].bid = 2.0                      Both { first: Given(2.0), rest: Both { first: Kept, .. } }
+//! ```
+//!
+//! A leaf is stamped as it is written, and the entry as the evaluation ends. So
+//! whoever reads a leaf asks first whether the entry has a value.
+
+use std::any::Any;
+
+use super::{Both, InPlace, Placed, Row};
+use crate::collections::{changed, dict_literal, set_literal};
+use crate::memory::{Stamped, Stored};
+use crate::table::endpoint::{Dict, Key};
+use crate::types::Value;
+use crate::views::{In, NEVER, Stamp, Time};
+use crate::wiring::{Wire, Wiring};
+
+/// What a change does to one leaf of an entry (TYPE-16).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Moved<T> {
+    /// Nothing.
+    #[default]
+    Kept,
+    /// It was published with this value.
+    Given(T),
+    /// It lost its value (TYPE-16i).
+    Lost,
+}
+
+impl<T> From<Option<T>> for Moved<T> {
+    /// A property of a struct's change, which is null where the field has none
+    /// (TYPE-16c).
+    fn from(given: Option<T>) -> Self {
+        given.map_or(Moved::Kept, Moved::Given)
+    }
+}
+
+/// The names in the text of a composite (`docs/architecture/runner.md`), which its
+/// Rust type does not have.
+#[derive(Debug)]
+pub struct Names {
+    /// The type as a record names it: `demo.book::Quote`, `tuple<i64, bool>`.
+    pub ty: &'static str,
+    /// What it is.
+    pub kind: Kind,
+    /// Each part, with its name where that is a field. A list has its element, once.
+    pub parts: &'static [(&'static str, Names)],
+}
+
+/// How the text of a composite is put together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// It has no part.
+    Scalar,
+    /// `Quote(bid: 1.0, ask: 3.0)`
+    Struct,
+    /// `(1.0, true)`
+    Tuple,
+    /// `[1.0, 2.0]`
+    List,
+}
+
+/// A type that stands for the [`Names`] of one HGL type. Generated code has one for
+/// each dictionary of composites that a test records.
+pub trait Described: 'static {
+    /// The names of an entry.
+    const NAMES: &'static Names;
+}
+
+/// What the parts of a dictionary's entry are to the engine, beside what those of
+/// any composite are. A comparison and a trace need more of the plain value.
+pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
+    /// What happened to each of them.
+    type Change: Clone + Default + PartialEq + Send + Sync + 'static;
+
+    /// The change that publishes each part of `value`.
+    fn given(value: Self::Value) -> Self::Change;
+    /// What a reader of the parts finds in this cycle: which were published, and
+    /// which lost the value that they had before it.
+    fn moved(views: &Self::Views<'_>) -> Self::Change;
+    /// The whole, or `None` where a part has no value (TIME-1).
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value>;
+
+    /// Parts with no value, after those of `previous`: each that had one loses it at
+    /// `now` (TIME-7, CTRL-13).
+    #[doc(hidden)]
+    fn emptied(previous: Option<&Self>, now: Time) -> Self;
+    /// Applies a change at `now`. Gives whether it did anything: a part with no value
+    /// has none to lose (TYPE-16h).
+    #[doc(hidden)]
+    fn change(&mut self, change: Self::Change, now: Time) -> bool;
+    /// Whether any part has a value (TIME-9).
+    #[doc(hidden)]
+    fn holds(&self) -> bool;
+    /// Whether a change gives any part a value (TIME-7).
+    #[doc(hidden)]
+    fn gives(change: &Self::Change) -> bool;
+    /// The views of `parts` that a reader has who sees the entry as `entry`. Without
+    /// parts each is that of what is not there.
+    #[doc(hidden)]
+    fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c>;
+    /// The leaf that has `nth` before it, a `Stamped` value. It counts `nth` down.
+    #[doc(hidden)]
+    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any>;
+    /// Adds a node for each leaf, in order, that follows it in the entry of a key.
+    /// `W` is the whole entry, and `nth` the number of the first leaf in it.
+    #[doc(hidden)]
+    fn select<K: Key, W: EntryParts>(
+        wiring: &mut Wiring,
+        on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
+        nth: &mut u32,
+    );
+
+    /// The text of a value.
+    #[doc(hidden)]
+    fn text(value: &Self::Value, names: &Names) -> String;
+    /// The text of a change of it, where that gives any part a value.
+    #[doc(hidden)]
+    fn change_text(change: &Self::Change, names: &Names) -> Moved<String>;
+    /// The texts of the members of a struct or a tuple, this one's and those after it.
+    #[doc(hidden)]
+    fn member_texts(_: &Self::Value, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
+    /// The same of a change.
+    #[doc(hidden)]
+    fn member_changes(_: &Self::Change, _: &[(&'static str, Names)], _: &mut Vec<Moved<String>>) {}
+}
+
+impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
+    type Change = Moved<T>;
+
+    fn given(value: T) -> Moved<T> {
+        Moved::Given(value)
+    }
+
+    fn moved(view: &In<'_, T>) -> Moved<T> {
+        match view.value() {
+            Some(value) if view.modified() => Moved::Given(value.clone()),
+            None if view.held_before() => Moved::Lost,
+            _ => Moved::Kept,
+        }
+    }
+
+    fn read(view: &In<'_, T>) -> Option<T> {
+        view.value().cloned()
+    }
+
+    fn emptied(previous: Option<&Self>, now: Time) -> Self {
+        let before = previous.map_or_else(Stamp::default, |part| *part.history());
+        let after = if before.time() > NEVER {
+            before.changed(-now)
+        } else {
+            before
+        };
+        Stamped::with(after, T::default())
+    }
+
+    fn change(&mut self, change: Moved<T>, now: Time) -> bool {
+        let time = match change {
+            Moved::Given(value) => {
+                *self.inside_mut() = value;
+                now
+            }
+            Moved::Lost if self.stamp() > NEVER => -now,
+            Moved::Lost | Moved::Kept => return false,
+        };
+        *self.history_mut() = self.history().changed(time);
+        true
+    }
+
+    fn holds(&self) -> bool {
+        self.stamp() > NEVER
+    }
+
+    fn gives(change: &Moved<T>) -> bool {
+        matches!(change, Moved::Given(_))
+    }
+
+    fn views<'c, V>(part: Option<&'c Self>, entry: In<'c, V>) -> In<'c, T> {
+        part.map_or_else(In::absent, |part| entry.part(part))
+    }
+
+    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
+        if *nth == 0 {
+            return Some(self);
+        }
+        *nth -= 1;
+        None
+    }
+
+    fn select<K: Key, W: EntryParts>(
+        wiring: &mut Wiring,
+        on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
+        nth: &mut u32,
+    ) {
+        wiring.entry_leaf::<K, W, T>(on, *nth);
+        *nth += 1;
+    }
+
+    fn text(value: &T, _: &Names) -> String {
+        let mut out = String::new();
+        value.write_text(&mut out, true);
+        out
+    }
+
+    fn change_text(change: &Moved<T>, names: &Names) -> Moved<String> {
+        match change {
+            Moved::Kept => Moved::Kept,
+            Moved::Given(value) => Moved::Given(<Self as EntryParts>::text(value, names)),
+            Moved::Lost => Moved::Lost,
+        }
+    }
+}
+
+/// The end of the parts.
+impl EntryParts for () {
+    type Change = ();
+
+    fn given((): ()) -> Self::Change {}
+
+    fn moved((): &()) -> Self::Change {}
+
+    fn read((): &()) -> Option<()> {
+        Some(())
+    }
+
+    fn emptied(_: Option<&Self>, _: Time) -> Self {}
+
+    fn change(&mut self, (): (), _: Time) -> bool {
+        false
+    }
+
+    fn holds(&self) -> bool {
+        false
+    }
+
+    fn gives((): &()) -> bool {
+        false
+    }
+
+    fn views<'c, V>(_: Option<&'c Self>, _: In<'c, V>) -> Self::Views<'c> {}
+
+    fn leaf(&self, _: &mut u32) -> Option<&dyn Any> {
+        None
+    }
+
+    fn select<K: Key, W: EntryParts>(
+        _: &mut Wiring,
+        _: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
+        _: &mut u32,
+    ) {
+    }
+
+    fn text((): &(), _: &Names) -> String {
+        String::new()
+    }
+
+    fn change_text((): &(), _: &Names) -> Moved<String> {
+        Moved::Kept
+    }
+}
+
+impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
+    type Change = Both<A::Change, B::Change>;
+
+    fn given(value: Self::Value) -> Self::Change {
+        Both {
+            first: A::given(value.first),
+            rest: B::given(value.rest),
+        }
+    }
+
+    fn moved(views: &Self::Views<'_>) -> Self::Change {
+        Both {
+            first: A::moved(&views.first),
+            rest: B::moved(&views.rest),
+        }
+    }
+
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
+        Some(Both {
+            first: A::read(&views.first)?,
+            rest: B::read(&views.rest)?,
+        })
+    }
+
+    fn emptied(previous: Option<&Self>, now: Time) -> Self {
+        Both {
+            first: A::emptied(previous.map(|both| &both.first), now),
+            rest: B::emptied(previous.map(|both| &both.rest), now),
+        }
+    }
+
+    fn change(&mut self, change: Self::Change, now: Time) -> bool {
+        // Each is applied, whatever the other did.
+        let first = self.first.change(change.first, now);
+        let rest = self.rest.change(change.rest, now);
+        first || rest
+    }
+
+    fn holds(&self) -> bool {
+        self.first.holds() || self.rest.holds()
+    }
+
+    fn gives(change: &Self::Change) -> bool {
+        A::gives(&change.first) || B::gives(&change.rest)
+    }
+
+    fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c> {
+        Both {
+            first: A::views(parts.map(|both| &both.first), entry),
+            rest: B::views(parts.map(|both| &both.rest), entry),
+        }
+    }
+
+    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
+        match self.first.leaf(nth) {
+            Some(leaf) => Some(leaf),
+            None => self.rest.leaf(nth),
+        }
+    }
+
+    fn select<K: Key, W: EntryParts>(
+        wiring: &mut Wiring,
+        on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
+        nth: &mut u32,
+    ) {
+        A::select(wiring, on, nth);
+        B::select(wiring, on, nth);
+    }
+
+    fn text(value: &Self::Value, names: &Names) -> String {
+        let mut texts = Vec::with_capacity(names.parts.len());
+        Self::member_texts(value, names.parts, &mut texts);
+        if names.kind != Kind::Struct {
+            return tuple_text(&texts);
+        }
+        let fields = names.parts.iter().zip(texts);
+        let fields: Vec<_> = fields
+            .map(|((name, _), text)| format!("{name}: {text}"))
+            .collect();
+        format!("{}({})", names.ty, fields.join(", "))
+    }
+
+    fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
+        let mut texts = Vec::with_capacity(names.parts.len());
+        Self::member_changes(change, names.parts, &mut texts);
+        if let Some(whole) = moved_whole(&texts) {
+            return whole;
+        }
+        let mut properties = Vec::new();
+        if names.kind == Kind::Struct {
+            let mut removed = Vec::new();
+            for ((name, _), text) in names.parts.iter().zip(&texts) {
+                match text {
+                    Moved::Given(text) => properties.push(format!("{name}: {text}")),
+                    Moved::Lost => removed.push(format!("{name:?}")),
+                    Moved::Kept => {}
+                }
+            }
+            if !removed.is_empty() {
+                // A set is in the order of its texts.
+                removed.sort_unstable();
+                properties.push(format!("removed: {}", set_literal(&removed)));
+            }
+        } else {
+            let updated: Vec<_> = texts
+                .iter()
+                .map(|text| match text {
+                    Moved::Given(text) => text.clone(),
+                    Moved::Kept | Moved::Lost => "null".to_owned(),
+                })
+                .collect();
+            properties.push(format!("updated: {}", tuple_text(&updated)));
+            if texts.contains(&Moved::Lost) {
+                properties.push(format!("removed: {}", lost_positions(&texts)));
+            }
+        }
+        Moved::Given(format!("delta<{}>({})", names.ty, properties.join(", ")))
+    }
+
+    fn member_texts(value: &Self::Value, names: &[(&'static str, Names)], texts: &mut Vec<String>) {
+        if let Some(((_, first), rest)) = names.split_first() {
+            texts.push(A::text(&value.first, first));
+            B::member_texts(&value.rest, rest, texts);
+        }
+    }
+
+    fn member_changes(
+        change: &Self::Change,
+        names: &[(&'static str, Names)],
+        texts: &mut Vec<Moved<String>>,
+    ) {
+        if let Some(((_, first), rest)) = names.split_first() {
+            texts.push(A::change_text(&change.first, first));
+            B::member_changes(&change.rest, rest, texts);
+        }
+    }
+}
+
+impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
+    type Change = Row<P::Change, N>;
+
+    fn given(value: Self::Value) -> Self::Change {
+        Row(value.0.map(P::given))
+    }
+
+    fn moved(views: &Self::Views<'_>) -> Self::Change {
+        Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+    }
+
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
+        let mut read = Vec::with_capacity(N);
+        for view in views {
+            read.push(P::read(view)?);
+        }
+        read.try_into().ok().map(Row)
+    }
+
+    fn emptied(previous: Option<&Self>, now: Time) -> Self {
+        Row(std::array::from_fn(|nth| {
+            P::emptied(previous.map(|row| &row.0[nth]), now)
+        }))
+    }
+
+    fn change(&mut self, change: Self::Change, now: Time) -> bool {
+        let mut changed = false;
+        for (part, change) in self.0.iter_mut().zip(change.0) {
+            changed |= part.change(change, now);
+        }
+        changed
+    }
+
+    fn holds(&self) -> bool {
+        self.0.iter().any(P::holds)
+    }
+
+    fn gives(change: &Self::Change) -> bool {
+        change.0.iter().any(P::gives)
+    }
+
+    fn views<'c, V>(parts: Option<&'c Self>, entry: In<'c, V>) -> Self::Views<'c> {
+        std::array::from_fn(|nth| P::views(parts.map(|row| &row.0[nth]), entry))
+    }
+
+    fn leaf(&self, nth: &mut u32) -> Option<&dyn Any> {
+        self.0.iter().find_map(|part| part.leaf(nth))
+    }
+
+    fn select<K: Key, W: EntryParts>(
+        wiring: &mut Wiring,
+        on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
+        nth: &mut u32,
+    ) {
+        for _ in 0..N {
+            P::select(wiring, on, nth);
+        }
+    }
+
+    fn text(value: &Self::Value, names: &Names) -> String {
+        let parts = value.0.iter();
+        let texts: Vec<_> = parts.map(|part| P::text(part, element(names))).collect();
+        format!("[{}]", texts.join(", "))
+    }
+
+    fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
+        let parts = change.0.iter();
+        let texts: Vec<_> = parts
+            .map(|part| P::change_text(part, element(names)))
+            .collect();
+        if let Some(whole) = moved_whole(&texts) {
+            return whole;
+        }
+        let updated = texts.iter().enumerate();
+        let updated: Vec<_> = updated
+            .filter_map(|(nth, text)| match text {
+                Moved::Given(text) => Some(format!("{nth}: {text}")),
+                Moved::Kept | Moved::Lost => None,
+            })
+            .collect();
+        // One of them is given, or the list is no update.
+        let removed = texts.contains(&Moved::Lost);
+        let removed = removed.then(|| lost_positions(&texts));
+        let properties = changed([
+            ("updated", Some(dict_literal(&updated))),
+            ("removed", removed),
+        ]);
+        Moved::Given(format!("delta<{}>({properties})", names.ty))
+    }
+}
+
+/// The names of the element of a list.
+fn element(names: &Names) -> &Names {
+    let (_, element) = names.parts.first().expect("a list names its element");
+    element
+}
+
+/// What a change of these parts is to the whole that has them, where it gives none of
+/// them a value. No write takes the value of one part alone yet, so a whole that lost
+/// some and was given none has lost its own.
+fn moved_whole(parts: &[Moved<String>]) -> Option<Moved<String>> {
+    if parts.iter().any(|part| matches!(part, Moved::Given(_))) {
+        None
+    } else if parts.contains(&Moved::Lost) {
+        Some(Moved::Lost)
+    } else {
+        Some(Moved::Kept)
+    }
+}
+
+/// `(1, "a")`, and `(1,)` for one alone (EXPR-8).
+fn tuple_text(texts: &[String]) -> String {
+    let comma = if texts.len() == 1 { "," } else { "" };
+    format!("({}{comma})", texts.join(", "))
+}
+
+/// The set of the positions that lost their value, in the order of their numbers.
+fn lost_positions(texts: &[Moved<String>]) -> String {
+    let texts = texts.iter().enumerate();
+    let lost = texts.filter(|(_, text)| **text == Moved::Lost);
+    let lost: Vec<_> = lost.map(|(nth, _)| nth.to_string()).collect();
+    set_literal(&lost)
+}

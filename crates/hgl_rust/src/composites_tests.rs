@@ -223,8 +223,8 @@ fn mixed(p: tuple<Quote, i64>) -> i64 { when all_valid(p) { return p[1] } }
     );
 }
 
-/// TYPE-5, TYPE-10: a fixed list has one form in a result and another in a local,
-/// and nothing takes one for the other.
+/// TYPE-5, TYPE-10: a fixed list has one form in a result and another in a local, and
+/// the second is made the first where it is published.
 #[test]
 fn a_fixed_list_in_a_local_is_an_ordinary_list() {
     let (text, said) = module(
@@ -236,6 +236,12 @@ fn last(x: f64) -> f64 {
     }
 }
 fn made(x: f64) -> list<f64, 2> { when { return [x, x] } }
+fn kept(x: f64) -> list<f64, 2> {
+    when {
+        let xs: list<f64, 2> = [x, x]
+        return xs
+    }
+}
 fn held(xs: atomic<list<f64, 2>>) -> f64 { when { return xs[0] } }
 ",
     );
@@ -245,6 +251,7 @@ fn held(xs: atomic<list<f64, 2>>) -> f64 { when { return xs[0] } }
         &[
             "let xs: ::std::vec::Vec<f64> = ::std::vec::Vec::<f64>::from([",
             "::hgl_engine::composite::Row([temp3, temp4]) }",
+            "InPlace::of(::hgl_engine::composite::row::<f64, 2>(&xs))",
             "xs.value().map(|temp3| temp3.0.to_vec())",
         ],
     );
@@ -259,12 +266,6 @@ struct Quote {
     bid: f64
     ask: f64
 }
-fn kept(x: f64) -> list<f64, 2> {
-    when {
-        let xs: list<f64, 2> = [x, x]
-        return xs
-    }
-}
 fn again(p: f64) -> Quote {
     inject out
     when {
@@ -278,9 +279,8 @@ fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
     assert_eq!(
         said,
         [
-            "9: the local `xs` as a result with parts",
-            "16: a read of the whole of the result",
-            "19: `Pass::Entries` in a call of `len`",
+            "10: a read of the whole of the result",
+            "13: `Pass::Entries` in a call of `len`",
         ]
     );
 }
