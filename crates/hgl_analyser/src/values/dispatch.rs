@@ -17,6 +17,7 @@ use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };
 use crate::instance_set::{InstanceKey, Request, called_or_referenced, walk_nested_calls};
+use crate::layout_queries::struct_applications;
 use crate::pack_types::PackTypes;
 use crate::program_tables::{Demand, ReadInputs};
 use crate::services::signature_of;
@@ -1014,32 +1015,13 @@ impl<'a> Cover<'a> {
     // GEN-39d.1: a closed application can introduce further applications
     // through its fields and parents, even without a constructor call.
     fn record(&mut self, ty: &Type) {
-        let collect = |ty: &Type| {
-            let found = std::cell::RefCell::new(Vec::new());
-            ty.any_part(
-                &|part| {
-                    if matches!(
-                        part,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    ) {
-                        found.borrow_mut().push(part.clone());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            found.into_inner()
-        };
         if self.type_limit.is_some() {
             return;
         }
         // GEN-13d: even shallow fields can change a value argument on
         // every step. Bound the distinct applications from this one use.
         let mut expanded = HashMap::new();
-        let mut pending = collect(ty);
+        let mut pending = struct_applications(ty);
         while let Some(ty) = pending.pop() {
             let Type::Named {
                 module,
@@ -1086,7 +1068,7 @@ impl<'a> Cover<'a> {
                         .flatten(),
                 )
             {
-                pending.extend(collect(&field));
+                pending.extend(struct_applications(&field));
             }
             if !read.parents.is_empty() && abstract_struct(self.program, &ty) == Some(false) {
                 self.structs.push(ty);

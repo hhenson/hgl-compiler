@@ -163,7 +163,7 @@ fn an_ordinary_switch_binds_in_the_block_around_it() {
     let [labelled, default] = chosen.arms.as_slice() else {
         panic!("two arms")
     };
-    assert!(matches!(labelled.key, Key::Label(_)));
+    assert!(matches!(labelled.key, Key::Label(..)));
     assert!(matches!(default.key, Key::Default));
     assert!(matches!(
         labelled.body[1].steps.as_slice(),
@@ -195,7 +195,7 @@ fn a_default_binding_outlives_the_switch_when_only_captured() {
     let [labelled, default] = chosen.arms.as_slice() else {
         panic!("two arms")
     };
-    assert!(matches!(labelled.key, Key::Label(_)));
+    assert!(matches!(labelled.key, Key::Label(..)));
     assert!(matches!(default.key, Key::Default));
     let [binding] = default.body.as_slice() else {
         panic!("one statement in the default")

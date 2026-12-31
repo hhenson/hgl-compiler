@@ -261,6 +261,17 @@ impl Instances {
         self.made.instanced_call(program, callee)
     }
 
+    /// OPS-14: what the program declares for the types that core's `compare_`
+    /// of two values typed as the abstract struct `parent` reaches, with the
+    /// candidates of `scope` in view ([`Monomorphised::part_orders`]).
+    pub fn part_orders(
+        &self,
+        parent: &Type,
+        scope: Option<hgl_analyser::TestCandidateScope>,
+    ) -> &[hgl_analyser::PartOrder] {
+        self.made.part_orders(parent, scope)
+    }
+
     /// The bodies that a target writes of `declaration` of `module`: its own,
     /// or those of its instances where it is written by instance (GEN-2).
     /// None for a declaration with no body.
