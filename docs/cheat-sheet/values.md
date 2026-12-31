@@ -65,6 +65,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `sides: atomic<tuple<i64, i64>>?`, `sides[0]`, `sides[-1]` | The input may be omitted. A position of the tuple or of an `atomic<list<T>>` ticks with every whole publication. Negative positions count from the end | [TYPE-9][types], [TYPE-14][types], [EXPR-7][expr] |
 | `lots: atomic<dict<str, Order>>`, `lots[name].lots` | An entry of an atomic dictionary, or a field of one, in a graph. The key may be a connection. It ticks with every whole publication and with the key. A key that is not there raises `value.missing_key` | [TYPE-9][types], [EXPR-7][expr], [GEN-21][gen] |
 | `let order = lots[name]`, `order.lots` | The entry kept as a connection of its own, which follows the key. Its struct may have a field `atomic<S?>` or `atomic<S>?` | [TYPE-9][types], [EXPR-7][expr] |
+| `Boxed<list<i64, unbounded>>`, `Boxed<list<i64>>` | Both give the same type. A list grows by default when you omit its size | [TYPE-10][types] |
 | `struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }` | `entry.part[1].value` is a whole order | [TYPE-9][types] |
 | `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |

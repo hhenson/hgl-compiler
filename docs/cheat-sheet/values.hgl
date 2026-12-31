@@ -437,8 +437,11 @@ test a_chain_connection {
     assert eval copy_chains([{"a": first}]) == [{"a": first}]
 }
 
-# TYPE-9: a tuple field holds a whole order in a generic struct.
+# TYPE-10: both spellings give the same growing list inside Boxed.
 struct Boxed<T> { value: T }
+const fn growing_sizes(xs: Boxed<list<i64, unbounded>>) -> Boxed<list<i64>> => xs
+
+# TYPE-9: a tuple field holds a whole order in a generic struct.
 struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }
 fn entered(order: atomic<Order>) -> Entry {
     when { return Entry(part: (1, Boxed<Order>(value: order))) }
