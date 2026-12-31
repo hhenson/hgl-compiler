@@ -23,7 +23,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
-use crate::graphs::{Piece, Writer, refusal, uncarried, unsupported};
+use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
 use crate::names::{Names, ProgramNames};
 use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
@@ -514,7 +514,7 @@ fn declared(
     });
     match lowered.graphs.body(id) {
         Some(Ok(graph)) => Writer::new(lowered, names, module).graph(declaration, instance, graph),
-        Some(Err(unwritten)) => Piece::left_out(unwritten.at, refusal(unwritten.reason, None)),
+        Some(Err(unwritten)) => Piece::broken(refused(unwritten.at, unwritten.reason, None)),
         None if instance.is_some() => named("graph instance"),
         None => {
             // FN-8, FN-17, FN-19: a pack or a callable can require a separate

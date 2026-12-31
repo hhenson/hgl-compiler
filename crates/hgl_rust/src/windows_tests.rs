@@ -57,9 +57,10 @@ fn size(w: rolling_window<i64, 2>) -> i64 { when { return len(w) } }
     }
 }
 
-/// What is not written of a window is named where it stands.
+/// TYPE-11, TIME-7, FN-11, FN-12, END-3, TST-16. Only the unsupported
+/// comparison enum is refused among these windows.
 #[test]
-fn every_other_form_of_a_window_is_named() {
+fn windows_are_written_except_for_unsupported_elements() {
     let (_, said) = written(&[(
         "m.hgl",
         "module m
@@ -87,16 +88,67 @@ test gives { eval pair([1]) }
     assert_eq!(
         said,
         [
-            "2: the type `rolling_window<list<i64>, 2>` of the result",
-            "4: the lifted call of `len`",
-            "6: the type `list<i64>`",
-            "7: a `Typed` expression",
-            "12: a read of the node's own window",
             "16: the type `rolling_window<CmpResult, 2>` of the result",
             "17: the type `rolling_window<CmpResult, 2s, 0s>` of the result",
             "18: the type `rolling_window<CmpResult, 2>` of the input `w`",
-            "19: the type `rolling_window<i64, 2>`",
-            "20: the record of a result of type `rolling_window<i64, 2>`",
         ]
     );
+}
+
+/// END-3, END-9, ERR-3, ERR-14, MAP-2. A member can sample the outer window.
+/// The absent change stays a result across a call.
+#[test]
+fn checked_changes_reach_the_value_function() {
+    let source = include_str!("../../../runtime/rust/tests/baseline/windows.hgl");
+    let (text, said) = module(source);
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "w.delta_value(",
+        "w.removed_value(",
+        ".is_ok()",
+        "wiring.outer(",
+        "::std::result::Result<i64, ::hgl_engine::Fault>",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// FN-12. A fixed list inside a tuple uses a row in the window and a
+/// vector in ordinary code. Counting in place needs no conversion.
+#[test]
+fn a_lifted_list_needs_compatible_elements() {
+    let (_, said) = module(
+        "module m
+const fn count_rows(xs: list<tuple<i64, list<i64, 2>>>) -> i64 => len(xs)
+fn direct(w: rolling_window<tuple<i64, list<i64, 2>>, 2>) -> i64 => len(w)
+fn lifted(w: rolling_window<tuple<i64, list<i64, 2>>, 2>) -> i64 => count_rows(w)
+",
+    );
+    assert_eq!(said, ["4: the window element of `count_rows`"]);
+}
+
+/// TYPE-11. Each arrival is one whole snapshot, including a null.
+#[test]
+fn ordinary_arrivals() {
+    let (text, said) = module(
+        "module m
+struct Quote { price: i64 }
+fn maybe(x: i64) -> rolling_window<i64?, 2> { when { return if x > 0 { x } else { null } } }
+fn sets(x: i64) -> rolling_window<set<i64>, 2> { when { return {x, x} } }
+fn lists(x: i64) -> rolling_window<list<i64>, 2> { when { return [x] } }
+fn dicts(x: i64) -> rolling_window<dict<i64, i64>, 2> { when { return {x: x} } }
+fn pairs(x: i64) -> rolling_window<tuple<i64, i64>, 2> { when { return (x, x) } }
+fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price: x) } }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "Option<i64>",
+        "Vec<i64>",
+        "Vec<(i64, i64)>",
+        "Both<i64,",
+        "update_window(Some(temp2)",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }

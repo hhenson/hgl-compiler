@@ -271,3 +271,23 @@ fn checked_positions_track_the_window() {
     assert_eq!(held.get(0), Some(&2));
     assert_eq!(held.get(63), Some(&65));
 }
+
+/// TYPE-11, TIME-7, END-5. Output reads follow each rewrite. The input
+/// sees only the last one, including an ordinary collection or a null.
+#[test]
+fn output_reads_follow_rewrites() {
+    let mut place = Stamped::never(CountWindow::<Option<Vec<i64>>, 2, 1>::default());
+    let mut out = Out::new(&mut place, 1);
+    let at = crate::Place {
+        file: "out.hgl",
+        line: 1,
+    };
+    assert!(!out.all_valid());
+    assert!(out.checked_window(at).is_err());
+    out.arrive(Some(vec![1, 2]));
+    assert!(out.values().unwrap().cloned().eq([Some(vec![1, 2])]));
+    out.arrive(None);
+    assert!(out.values().unwrap().cloned().eq([None]));
+    assert_eq!(out.checked_window(at).unwrap().get(0), Some(&None));
+    assert_eq!(In::new(&place, 1).arrival(), Some(&None));
+}

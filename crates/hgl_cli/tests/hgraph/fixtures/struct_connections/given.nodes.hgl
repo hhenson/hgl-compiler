@@ -98,6 +98,11 @@ fn loop_back(book: dict<str, Shape>) -> Shape {
 fn holds(book: dict<str, Shape>, key: str) -> bool { when { return has(book, key) } }
 
 
+# COLL-2, TIME-9a.3: probe the same structure repeatedly.
+fn hits(book: dict<str, Shape>, probes: list<str>) -> list<bool> {
+    when { return [for k in probes: has(book, k)] }
+}
+
 fn tupled(pair: tuple<Shape, i64>) -> str { when valid(pair[0].name) { return pair[0].name } }
 
 
@@ -108,6 +113,7 @@ test more {
     let book: dict<str, Shape> = {"x": round}
     assert eval loop_back(book: [book]) == [delta<Shape>(name: "r")]
     assert eval holds(book: [book], key: ["x", "z"]) == [true, false]
+    assert eval hits(book: [book], probes: [["x", "z", "x"]]) == [[true, false, true]]
     assert eval tupled(pair: [(round, 1)]) == ["r"]
 }
 

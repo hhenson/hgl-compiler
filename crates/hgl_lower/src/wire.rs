@@ -19,6 +19,7 @@ mod written;
 
 pub use capture::{Capture, CaptureInput, CaptureSource};
 pub use children::{Follow, Member, Parts, Position, Replacement, SavedParents, Selector};
+pub(crate) use comprehension::extent as comprehension_extent;
 pub(crate) use dispatch::programs;
 pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
@@ -408,7 +409,7 @@ pub struct Unwritten {
     pub at: Location,
     /// The catalogued form.
     pub reason: &'static Reason,
-    /// The missing parameter (UNIT-8) or a guarded operator (OPS-5).
+    /// What the reason's text names: a rule, a type or a guarded operator (OPS-5).
     pub parameter: Option<String>,
     /// A specialization whose limit the target can report (FN-17).
     pub instance: Option<Box<(Callee, Vec<Argument>)>>,
@@ -421,6 +422,17 @@ impl Unwritten {
             reason,
             parameter: None,
             instance: None,
+        }
+    }
+
+    /// A form that a check of `rule` rejects before lowering, so that no
+    /// checked program has it ([`reasons::RULED_OUT`]). It is a refusal and no
+    /// panic: lowering also reads the body of an instance that is rejected as
+    /// it is made (GEN-7), and that rejection is still to be shown.
+    pub(crate) fn ruled_out(at: Location, rule: &str) -> Self {
+        Self {
+            parameter: Some(rule.to_string()),
+            ..Self::new(at, &reasons::RULED_OUT)
         }
     }
 }
@@ -556,7 +568,7 @@ pub(crate) fn statement(
         } if !in_value => {
             let result = site
                 .result
-                .ok_or_else(|| Unwritten::new(*at, &reasons::WIRE_RETURN))?;
+                .ok_or_else(|| Unwritten::ruled_out(*at, "FN-7"))?;
             (
                 *at,
                 builder.connection(value, result)?,
@@ -592,7 +604,7 @@ pub(crate) fn statement(
         Stmt::Inject { local, at, .. }
             if site.locals[*local].kind != LocalKind::Inject(Injectable::GlobalState) =>
         {
-            return Err(Unwritten::new(*at, &reasons::WIRE_INJECT));
+            return Err(Unwritten::ruled_out(*at, "FN-9"));
         }
         _ => return Ok(None),
     };
@@ -932,7 +944,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             | ExprKind::Sequence(_)
             | ExprKind::Pairs(_) => self
                 .made(expr)
-                .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
+                .ok_or_else(|| Unwritten::ruled_out(expr.at, "EXPR-9")),
             ExprKind::Capture {
                 call,
                 named,
@@ -945,7 +957,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                         Operand::Local { local: id }
                     }
                     ExprKind::Capture { .. } => self.port(capture)?,
-                    _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
+                    _ => return Err(Unwritten::ruled_out(capture.at, "ERR-7")),
                 };
                 Ok(self.push(
                     expr.at,
@@ -988,8 +1000,16 @@ impl<'a, 'p> Builder<'a, 'p> {
                         value: Some(tail),
                         ..
                     } => return Ok(self.block(expr, statements, tail)),
-                    ExprKind::Block { .. } => &reasons::WIRE_BLOCK,
-                    ExprKind::Call { .. } => &reasons::WIRE_NATIVE,
+                    ExprKind::Block { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "CTRL-10")));
+                    }
+                    ExprKind::Call {
+                        callee: Callee::Unread | Callee::UnreadWithConnection,
+                        ..
+                    } => &reasons::UNREAD_CALL,
+                    ExprKind::Call { .. } => {
+                        return Ok(self.refused(expr, Unwritten::ruled_out(expr.at, "FN-6")));
+                    }
                     ExprKind::Widen(_) => &reasons::WIRE_WIDEN,
                     _ => &reasons::WIRE_CONNECTION,
                 };

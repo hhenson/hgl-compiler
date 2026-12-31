@@ -1,6 +1,8 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
 use crate::nodes;
+use crate::windows::Window;
+use hgl_analyser::Type;
 use hgl_lower::code::FormatPart;
 use hgl_lower::wire::Lifted;
 use std::fmt::Write as _;
@@ -22,6 +24,24 @@ struct Ports {
 }
 
 impl Writer<'_> {
+    /// COLL-1, FN-11. Count in place only after the minimum is reached.
+    pub(super) fn window_length(&mut self, lifted: &Lifted) -> Option<String> {
+        let [Some(admit)] = lifted.admits.as_slice() else {
+            return None;
+        };
+        let window = Window::of(self.lowered.program, &admit.input)?;
+        let ports = self.ports(lifted, "len", &[&admit.input])?;
+        let key = format!("len:{}", window.text());
+        Some(self.adapt(
+            ports,
+            "len",
+            &key,
+            lifted.at,
+            Some("i64"),
+            "i64::try_from(p0.count()).unwrap_or(i64::MAX)",
+        ))
+    }
+
     pub(super) fn value_call(&mut self, lifted: &Lifted, id: (usize, usize), name: &str) -> String {
         let call = &lifted.call;
         let at = lifted.at;
@@ -42,12 +62,6 @@ impl Writer<'_> {
             return String::new();
         };
         let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
-        let path = self.names.path(self.module, id, instance);
         let key = format!(
             "{}:{}:{}",
             id.0,
@@ -55,6 +69,22 @@ impl Writer<'_> {
             ports.shape
         );
         let args = ports.arguments.join(", ");
+        if natives::boolean_equality(
+            self.names.core == Some(id.0),
+            &self.lowered.program.modules[id.0].declarations[id.1],
+            call.callee.generics(),
+        ) {
+            let body =
+                nodes::boolean_equality(self.lowered, self.names, self.module, function, &args);
+            let result_text = self.piece.expression(body);
+            return self.adapt(ports, name, &key, at, result, &result_text);
+        }
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
+        let path = self.names.path(self.module, id, instance);
         self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
     }
 
@@ -195,11 +225,45 @@ impl Writer<'_> {
                     return None;
                 }
             };
-            let ty = self.scalar(types[slot], at);
+
             let admission = input
                 .written
                 .and_then(|i| lifted.admits.get(i))
                 .and_then(Option::as_ref);
+            // FN-11, FN-12. The view is absent until the minimum. An
+            // ordinary list parameter owns its snapshot for the call.
+            if let Some(admit) = admission
+                && let Some(window) = Window::of(self.lowered.program, &admit.input)
+            {
+                let port = format!("p{slot}");
+                if admit.fallback.is_some() || !input.reads.is_empty() {
+                    self.decline(at, format!("the reader of `{name}`"));
+                    return None;
+                }
+                ports
+                    .guards
+                    .push(format!("let Some({port}) = {port}.values()"));
+                if let Type::List { element, .. } = types[slot] {
+                    // FN-12. Cloning cannot turn a fixed row in a window
+                    // element into the Vec a value function takes.
+                    if nodes::ordinary_type(self.lowered.program, element).as_ref()
+                        != Some(&window.element)
+                    {
+                        self.decline(at, format!("the window element of `{name}`"));
+                        return None;
+                    }
+                    let _ = writeln!(
+                        ports.bindings,
+                        "let {port} = {port}.cloned().collect::<::std::vec::Vec<_>>();"
+                    );
+                } else if types[slot] != &admit.input {
+                    self.decline(at, format!("the window argument of `{name}`"));
+                    return None;
+                }
+                ordered.push((slot, input, from, "()", Some(window.text())));
+                continue;
+            }
+            let ty = self.scalar(types[slot], at);
             let wire = if let Some(admit) = admission {
                 let wire_ty = self.scalar(&admit.input, at);
                 if admit.holds_back
@@ -228,7 +292,7 @@ impl Writer<'_> {
                 } else {
                     ports.guards.push(format!("let Some({port}) = {value}"));
                 }
-                Some(wire_ty)
+                Some(wire_ty.to_owned())
             } else {
                 None
             };

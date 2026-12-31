@@ -351,3 +351,17 @@ const fn all_limits() -> list<i64> => LIMITS
         ],
     );
 }
+
+/// OPS-12, GEN-5. An ordinary call reads the selected comparison's outcome
+/// even when both operands have a native Boolean representation.
+#[test]
+fn boolean_equality_reads_the_programs_comparison_outcome() {
+    let (text, said) = module(
+        "module m
+impl const fn compare_(lhs: bool, rhs: bool) -> CmpResult => .equivalent
+const fn same(a: bool, b: bool) -> bool => a == b
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(&text, &["crate::compare_(", "CmpResult::number("]);
+}

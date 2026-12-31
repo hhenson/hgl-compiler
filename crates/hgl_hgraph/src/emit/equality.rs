@@ -228,7 +228,7 @@ pub(crate) struct Boxes<'a> {
     instances: &'a hgl_lower::instances::Instances,
     lookup: hgl_analyser::EqualityLookup<'a>,
     shared: Option<TestCandidateScope>,
-    /// TYPE-3: declarations with descendants.
+    /// TYPE-3: abstract declarations, including those without known descendants.
     pub(super) parents: std::collections::HashSet<Owner>,
     applications: std::cell::OnceCell<Applications>,
 }

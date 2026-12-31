@@ -1258,3 +1258,24 @@ test t { eval again([{1,}]) }
     );
     assert!(out.tests[0].blocked.is_some());
 }
+
+/// RED-4: a form that lowering does not write is reported with the issue that
+/// tracks it, as the hgraph target reports it (#4758).
+#[test]
+fn a_refusal_of_lowering_names_its_issue() {
+    let source = "module m
+const fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+";
+    let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice();
+        let refused = reports.iter().find(|report| report.notes == [issue]);
+        assert!(
+            refused.is_some_and(|report| report.message.contains("this form of core's `reduce`")),
+            "{reports:?}"
+        );
+    });
+}
