@@ -185,7 +185,7 @@ pub(super) fn operator_packs(
             continue;
         };
         let value = &given[callback].value;
-        let mut reflected = reflect(template, value);
+        let mut reflected = reflect(template, &value.ty);
         if let Some(metadata) = matching
             && let Some(dependent) = dependent
         {
@@ -292,7 +292,7 @@ pub(super) fn operator_packs(
                     },
                 });
             }
-            let mut pack = reflected_argument(index, template, value, reflected);
+            let mut pack = reflected_argument(index, template, &value.ty, reflected);
             // GEN-17: a callback that forwards a pack of its own gives the
             // pack only the types before it; the rest is that pack.
             if let Type::Function(actual) = &value.ty {
@@ -511,7 +511,7 @@ impl<'a> Typer<'a> {
             if let Some(mark) = mark {
                 self.take_back(mark, false);
             }
-            let mut reflected = reflect(&template, &callback);
+            let mut reflected = reflect(&template, &callback.ty);
             if let Some((slot, _)) = for_this {
                 match bind(program, &template, &callback, &arguments, &excluded) {
                     Ok(bound) => {
@@ -600,7 +600,7 @@ impl<'a> Typer<'a> {
             {
                 let generic = &signature.generics[slot];
                 let bounds = reflected_bounds(reflects, generic);
-                let mut reflected = reflected_argument(slot, &template, &callback, reflected);
+                let mut reflected = reflected_argument(slot, &template, &callback.ty, reflected);
                 if let Type::Function(actual) = &callback.ty {
                     reflected.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
                 }
@@ -1311,8 +1311,8 @@ pub(super) fn reads_names(ty: &Type, pack: Location) -> bool {
 
 /// Reflect the ordinary suffix of an unapplied callback (GEN-17). Its
 /// own packs contribute types when a dependent call supplies arguments.
-pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey, Type)> {
-    let Type::Function(actual) = &callback.ty else {
+pub(super) fn reflect(template: &FunctionType, callback: &Type) -> Vec<(PackKey, Type)> {
+    let Type::Function(actual) = callback else {
         return Vec::new();
     };
     actual
@@ -1339,11 +1339,11 @@ pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey,
 pub(super) fn reflected_argument(
     parameter: usize,
     template: &FunctionType,
-    callback: &Expr,
+    callback: &Type,
     entries: Vec<(PackKey, Type)>,
 ) -> TypePackArgument {
     let mut pack = TypePackArgument::keyed(parameter, entries);
-    if let Type::Function(actual) = &callback.ty {
+    if let Type::Function(actual) = callback {
         let fixed = template.parameters.len();
         let prefix = actual
             .ordinary_parameters()

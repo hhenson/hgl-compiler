@@ -88,6 +88,10 @@ fn an_error_in_an_unclosed_token_is_matched_where_the_token_begins() {
         "the declaration's line"
     );
     assert_eq!(common::matched_line(documented, 4, 1), 4);
+    // SDOC-1, TST-12/13: only the second comment attaches.
+    let same_line = "module m\n# annotation\n/** A */ /* gap */ /** B */\nconst X: i64 = 1\n";
+    assert_eq!(common::matched_line(same_line, 3, 1), 3);
+    assert_eq!(common::matched_line(same_line, 3, 20), 4);
 }
 
 /// Lowers each whole file, read as a source file only: the faults of
