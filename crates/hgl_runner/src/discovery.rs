@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, analyse_errors};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -438,10 +438,12 @@ impl Discovery {
             .partition(|&&owner| self.candidates[owner].whole_file);
         // ERR-9: both analysis paths need the owner's front-end errors
         // before checking, so they can suppress follow-on diagnostics.
+        // A case is judged by its errors, so neither path looks for ties
+        // between candidates, which only warn (GEN-6h).
         let mut outcomes = Vec::new();
         for owner in whole_files {
             let mut reported = self.front_end_of[owner].clone();
-            analyse(&self.without(files, Some(owner)), &mut reported);
+            analyse_errors(&self.without(files, Some(owner)), &mut reported);
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
             outcomes.push((owner, outcome, expected));
         }
@@ -457,7 +459,7 @@ impl Discovery {
                 };
                 let candidate = &self.candidates[owner];
                 let mut reported = self.front_end_of[owner].clone();
-                checks.check(Location::new(candidate.file, candidate.span), &mut reported);
+                checks.check_errors(Location::new(candidate.file, candidate.span), &mut reported);
                 let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
                 done.push((owner, outcome, expected));
             }
@@ -602,6 +604,9 @@ fn stack(files: &[ParsedFile]) -> usize {
     };
     hgl_analyser::stack_size(limits).max(limits.stack_size())
 }
+
+#[cfg(test)]
+mod error_tests;
 
 #[cfg(test)]
 mod tests {
