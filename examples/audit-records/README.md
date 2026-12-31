@@ -48,6 +48,11 @@ test an_audit_row_is_led_by_its_first_name {
 }
 ```
 
+`audit_columns` forwards the row to `row_heading`, which joins its column
+names. Each pass over `types(Ts)` guarantees a key in `arg_keys(Ts)` even
+before the caller supplies the names. An empty row needs no key and gives
+an empty heading ([GEN-10a][generics], [GEN-17a][generics]).
+
 For boxed values whose types differ at runtime, `any` keeps each value's
 exact type and compares equal only when both the type and value match
 ([TYPE-8][types]). `any?` adds `null` without conflating it with a boxed
