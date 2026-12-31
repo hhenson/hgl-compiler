@@ -390,7 +390,9 @@ struct schema_value<hgraph::UnNamedTSB<F...>> {
 /// endpoint whether or not it is valid"): hgraph's view of that child, of
 /// the field's schema, which the natives of endpoints.h take as they take
 /// any endpoint. A writer takes a part of its output here before it writes to
-/// it, so this is where a scalar part with no value is noted as such (END-3).
+/// it, so this is where a part with no value is noted as such (END-3,
+/// CTRL-13.2). A struct, a tuple and a fixed list answer by their own parts, and
+/// a growing list is noted by its writer.
 template <std::size_t I, class E>
 auto child(const E& view) {
     using S = schema_of<E>;
@@ -404,9 +406,16 @@ auto child(const E& view) {
         return Child<V>{view.view().template field<name>()};
     } else {
         auto part = view.template field<name>();
-        if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
-            if (!part.valid()) {
-                detail::remember_vacant(part);
+        using Part = typename detail::field_of<I, S>::schema;
+        if constexpr (!detail::bundle<Part> && !detail::list_schema<Part>::value) {
+            if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
+                detail::remember_first_value(part);
+            } else if constexpr (requires { part.base(); }) {
+                // The typed output of a set, a dictionary or a window holds hgraph's view.
+                using Held = std::remove_cvref_t<decltype(part.base())>;
+                if constexpr (std::is_base_of<hgraph::TSOutputView, Held>::value) {
+                    detail::remember_first_value(part.base());
+                }
             }
         }
         return part;
@@ -1491,49 +1500,6 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
     } else {
         detail::register_leaf<Child>();
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
-    }
-}
-
-/// The node of `nullable_whole_of`: publishes the whole struct or tuple at each
-/// tick of a part of it, and loses its value as the last part does (END-4).
-/// The nullable is one endpoint, which keeps no part's validity: a value of
-/// which only some parts are valid is neither a T nor a null (TIME-9), and
-/// fails here.
-template <class S, class Nullable>
-struct NullableWhole {
-    static constexpr auto name = "hgl.nullable_whole";
-
-    static void eval(hgraph::In<"value", S, hgraph::InputValidity::Unchecked> input,
-                     hgraph::Scalar<"site", Caller> site, hgraph::Out<Nullable> out) {
-        if (!fn_valid(input)) {
-            if (fn_valid(out)) {
-                fn_invalidate(out);
-            }
-            return;
-        }
-        const auto where = site.value().where;
-        auto held = whole<S>::read(input);
-        if (!held.has_value()) {
-            fail_uncoded("a struct or a tuple with only some parts valid, given where its nullable is expected, "
-                         "is not written yet",
-                         where);
-        }
-        publisher<Nullable>::whole(out, schema_value_t<Nullable>{*std::move(held)}, where);
-    }
-};
-
-/// TYPE-14: `source`, a connection of a struct or a tuple T, as one of `T?`,
-/// whose form `Nullable` is `TS<Optional<T>>`. hgraph's own widening is of a
-/// `TS` alone, which a T held whole already is.
-template <class Nullable, class S>
-hgraph::Port<Nullable> nullable_whole_of(hgraph::Wiring& wiring, const hgraph::Port<S>& source,
-                                         std::source_location where = std::source_location::current()) {
-    if constexpr (std::is_same_v<S, Nullable>) {
-        return source;
-    } else if constexpr (detail::bundle<S>) {
-        return hgraph::wire<NullableWhole<S, Nullable>>(wiring, source, Caller{where});
-    } else {
-        return source.template as<Nullable>();
     }
 }
 

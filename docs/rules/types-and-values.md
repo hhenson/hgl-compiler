@@ -780,11 +780,6 @@ hgraph: partial
   library publishes a delta that gives every position as the whole value, one
   that gives none as no tick, and fails on one that gives some (TYPE-16,
   #1777).
-- A connection of a struct or a tuple is widened to a `T?` connection that this target
-  writes: a node publishes the whole value at each tick of a part, and loses its value
-  as the last part does (`hglrt::nullable_whole_of`, #1564). Tests:
-  `demo.map_nullable_wholes.hgl`, `whole_forms::a_tuple_or_a_struct_is_widened_by_a_node`,
-  `structs_nullable_tests.cpp`.
 - A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
   is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
   validity, so an optional field with no value could not be told from a null one. The library fails
@@ -794,16 +789,18 @@ hgraph: partial
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
-  including behind an atomic field) are declined. A tuple input with an atomic struct position can be
+  including behind an atomic field), and a
+  connection of a struct given where its `S?` is expected (hgraph widens only a
+  `TS` source) are declined, as is a connection of a tuple given where its
+  `T?` is expected (#1605). A value function's `T?` takes either as it is
+  (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, a delta published to a nonempty nullable tuple or to a value that
   holds one, or written as a trace cell, even one that leaves the nonempty
   nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
-  positions, optional or not, are declined. A connection of a struct or a tuple
-  widened to its `T?` fails the run while only some of its parts are valid, and a
-  reader's delta of it has every part: the one endpoint keeps neither (#1605). A
-  fixed list has no `T?` connection to widen to (#2351). See TYPE-3 for generic applications that would nest nullability.
+  positions, optional or not, are declined. Lifting T to `T?` is for a scalar
+  and an enum. See TYPE-3 for generic applications that would nest nullability.
 
 hgl-rust: partial
 

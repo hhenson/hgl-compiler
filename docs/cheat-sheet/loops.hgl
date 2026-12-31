@@ -109,6 +109,11 @@ const fn plus_pair(lot: i64, pair: tuple<i64, i64>?) -> i64 =>
     if pair == null { lot } else { lot + pair[0] + pair[1] }
 fn plus_pairs(lots: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(plus_pair, lots, pair)
 
+# UNIT-8, FN-3: an atomic input left out is a constant of its default.
+fn default_bid(quote: atomic<Quote>? = Quote(bid: 5)) -> i64 { when valid(quote) { return quote.bid } }
+fn left_out_bid() -> i64 => default_bid()
+test a_default_quote { assert eval left_out_bid() == [5] }
+
 # CTRL-16, GEN-7j: a field name and a type test can select together.
 const fn selected_field<T>(row: Quote, value: T) -> i64 {
     for name in row {

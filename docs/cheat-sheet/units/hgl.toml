@@ -1,0 +1,5 @@
+# A library that only `curves` names (LIB-12).
+source = ["hgl"]
+
+[library]
+name = "units"

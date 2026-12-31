@@ -27,6 +27,7 @@ catalogue! {
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
+    STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
     NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
     NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;

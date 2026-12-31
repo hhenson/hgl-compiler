@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple, whose parts are endpoints of their own, is given by a node that holds it whole, `::hglrt::nullable_whole_of<TS<Optional<T>>>(wiring_, x)` |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
 //! where it is read (`control`), and so is a block that gives a connection.
@@ -546,26 +546,23 @@ impl Emitter<'_> {
         Some(text)
     }
 
-    /// TYPE-14: `port`, a connection of `inner`, as one of its nullable,
-    /// whose form is `schema`. hgraph widens a scalar's port (`Port::as` of a
-    /// `TS` alone). A struct or a tuple has an endpoint for each part, and its
-    /// nullable is one endpoint, which a node of the library publishes.
-    pub(super) fn nullable_port(inner: &Type, schema: &str, port: &str) -> String {
-        let has_parts = matches!(
+    /// TYPE-14: hgraph widens a scalar port, not a struct's or a tuple's
+    /// bundle (`Port::as` of a `TS` alone).
+    pub(super) fn struct_widening(&mut self, inner: &Type, expected: &Type, at: Location) -> bool {
+        let is_struct = matches!(
             inner,
             Type::Named {
                 kind: NamedKind::Struct,
                 ..
             } | Type::Tuple(_)
         );
-        if has_parts {
-            format!(
-                "::{}::nullable_whole_of<{schema}>({WIRING}, {port})",
-                runtime::NAMESPACE
-            )
-        } else {
-            format!("({port}).as<{schema}>()")
+        if is_struct {
+            self.refuse(
+                at,
+                reasons::with(&reasons::STRUCT_WIDENING, &[inner, expected]),
+            );
         }
+        is_struct
     }
 
     /// The C++ of `run`, a run lowering gives (`hgl_lower::wire`), over
@@ -1195,10 +1192,15 @@ impl<'a> Printer<'a> {
                 Ok(from) => return self.operand_with_demand(emitter, scope, from, demand),
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
-            Wired::Constant { value, ty, .. } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+                ..
+            } => {
                 let written = self.operand(emitter, scope, value)?;
                 Some(match value {
-                    Operand::Default { value, .. } => {
+                    Operand::Default { value, .. } if *silent_null => {
                         emitter.default_constant(ty, &value.value.ty, &written, at)
                     }
                     _ => emitter.temporal_constant(ty, &written, at),
@@ -1213,6 +1215,11 @@ impl<'a> Printer<'a> {
             }
             Wired::Struct { .. } => Some(emitter.struct_step(scope, self, wire)),
             Wired::View { of, ty, .. } => {
+                if let Type::Nullable(inner) = ty.omission_removed()
+                    && emitter.struct_widening(inner, ty, at)
+                {
+                    return None;
+                }
                 // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
                 let port = match of {
                     Ok(from) => {
@@ -1229,8 +1236,6 @@ impl<'a> Printer<'a> {
                         "::{}::atomic_parent<{schema}>({WIRING}, {port})",
                         runtime::NAMESPACE
                     ))
-                } else if let Type::Nullable(inner) = ty.omission_removed() {
-                    Some(Emitter::nullable_port(inner, &schema, &port))
                 } else {
                     Some(format!("({port}).as<{schema}>()"))
                 }

@@ -1633,8 +1633,8 @@ hgraph: partial
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
-- A fixed-size map gives a whole tuple or struct, or an entry of a list of them, to a parameter of `T?` (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`.
-- Left: a whole fixed list given to a parameter of `list<T, N>?` (#2351), a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
+- A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
+- Left: the same for a node or a graph, whose `T?` keeps each part's validity and delta (#1605, #2351), a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
 
@@ -1892,7 +1892,7 @@ hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update. Of a dictionary that can be given for another it is a set of its own, so a change to one with the same keys is silent too (TIME-7, TIME-10, #2060). A reader that is given another set is sampled.
 - The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
-- A fixed read through a moving write follows key changes in the selected fields at every depth. An invalid mapped list keeps positions with silent keys. Switching to an absent entry clears even the keys whose children never published (`given.held`, #4054).
+- A fixed read through a moving write follows key changes in the selected fields at every depth. An invalid mapped list keeps positions with silent keys. So does a copy of an invalid growing list inside another collection or struct (`demo.made_of_connections`, #2919). Switching to an absent entry clears even the keys whose children never published (`given.held`, #4054).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear restores the same membership (#1812).
@@ -1945,7 +1945,7 @@ analyser: done
 analyser: partial
 
 - A direct value call is checked for braces, missing and unused arguments, and specifiers. A dependent string is checked in its concrete instance. Diagnostics use `format.syntax`, `format.argument`, `format.unused` and `format.specifier`.
-- The current compile-time pattern reader builds up to 64 KiB of text per result. The hgraph target declines calls whose patterns exceed that support limit (#695).
+- The current compile-time pattern reader builds up to 64 KiB of text per result. The hgraph target declines calls whose patterns exceed that support limit (#695). A chain of 70 module constants, each the one before it, gives a pattern (UNIT-13). The helper reader spends a step of its bounded read on each constant that only names another, so a longer chain can be declined there.
 - The analyser checks demanded const inputs and concrete argument conversions after selecting the value candidate. GEN-7 reports failures that depend on the instance at its outside call. Lowering uses the same concrete values to select the checked body.
 - A pattern reached through forwarded calls is checked in the instance the entries make, and a failure is reported at the call outside every generic body that makes it, with the code of the same direct call (GEN-7, #706).
 - The same conditional demand reaches calls through a named operator requirement and an indexed pack entry (#710, #755). A selected candidate that only returns the pattern at run time does not require its compile-time value.
