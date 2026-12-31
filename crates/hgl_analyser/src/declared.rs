@@ -67,8 +67,14 @@ type Id = (usize, usize);
 /// [`Module::details`]: crate::Module::details
 pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics) {
     let constants = Constants::default();
-    let mut details = Vec::with_capacity(program.modules.len());
-    for module in &program.modules {
+    // TYPE-7, NUM-12: a module constant used as a division policy needs
+    // Core's enum members while numbering, including for implicit successors.
+    let core = program.core();
+    // Keep other modules independent of their order in the program.
+    let mut pending = Vec::new();
+    let others = (0..program.modules.len()).filter(|&index| Some(index) != core);
+    for index in core.into_iter().chain(others) {
+        let module = &program.modules[index];
         let numbered: Vec<Detail> = module
             .declarations
             .iter()
@@ -97,10 +103,14 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                 ))
             })
             .collect();
-        details.push(numbered);
+        if Some(index) == core {
+            program.modules[index].details = numbered;
+        } else {
+            pending.push((index, numbered));
+        }
     }
-    for (module, details) in program.modules.iter_mut().zip(details) {
-        module.details = details;
+    for (index, numbered) in pending {
+        program.modules[index].details = numbered;
     }
 }
 
@@ -401,7 +411,8 @@ fn left_out_number(
     }
 }
 
-fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
+/// TYPE-7: reject a non-integer during numbering or after call selection.
+pub(crate) fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
     diagnostics.emit(error(
         Category::Type,
         codes::ENUM_VALUE,
@@ -3476,6 +3487,18 @@ pub(crate) fn agree(left: &Type, right: &Type) -> bool {
     agree_as(left, right, Agreement::Known)
 }
 
+/// NATIVE-2, GEN-8: after positional renaming the parameters are fixed.
+/// Only unknown types and unresolved constant comparisons remain open.
+pub(crate) fn agree_with_fixed_parameters(left: &Type, right: &Type) -> bool {
+    agree_as(left, right, Agreement::FixedParameters)
+}
+
+/// NATIVE-2, GEN-8: a bare value slot in a served channel has the same
+/// identity as it does inside a parameter or result type.
+pub(crate) fn fixed_constants_agree(left: &Constant, right: &Constant) -> bool {
+    constants_agree_as(left, right, Agreement::FixedParameters)
+}
+
 /// True when two types are one but for what of either is not read: a
 /// type not known, or a constant not valued, which is the same as
 /// nothing, itself included ([`ConstantValue::same`]). A generic
@@ -3609,10 +3632,15 @@ pub(crate) fn result_types_differ(expected: &Type, actual: &Type, fixed: &[Locat
     )
 }
 
-/// GEN-6d: whether one constant is a parameter in `fixed` and the other
+/// GEN-6d, NATIVE-2: whether one constant is a fixed parameter and the other
 /// is another of them or a known value, two that no call makes one.
-fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) -> bool {
-    let own = |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed.contains(at));
+fn known_apart(
+    left: &ConstantValue,
+    right: &ConstantValue,
+    fixed: impl Fn(&Location) -> bool,
+) -> bool {
+    let own =
+        |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed(at));
     let known = |value: &ConstantValue| own(value) || value.key().is_some();
     (own(left) && known(right)) || (known(left) && own(right))
 }
@@ -4105,6 +4133,7 @@ enum Agreement<'a> {
     InputPattern,
     BraceInput,
     Possible,
+    FixedParameters,
     CandidateResult(&'a [Location]),
     AsRead,
 }
@@ -4126,7 +4155,10 @@ fn constants_agree_as(left: &Constant, right: &Constant, agreement: Agreement<'_
             .same(&right.value)
             .unwrap_or_else(|| match agreement {
                 Agreement::Possible => true,
-                Agreement::CandidateResult(fixed) => !known_apart(&left.value, &right.value, fixed),
+                Agreement::FixedParameters => !known_apart(&left.value, &right.value, |_| true),
+                Agreement::CandidateResult(fixed) => {
+                    !known_apart(&left.value, &right.value, |at| fixed.contains(at))
+                }
                 Agreement::AsRead => unread(left) || unread(right),
                 _ => false,
             })
@@ -4158,7 +4190,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
         (Type::PackMember { sequence: Some(_), .. }, _)
         | (_, Type::PackMember { sequence: Some(_), .. })
-            if matches!(agreement, Agreement::Possible) => true,
+            if matches!(agreement, Agreement::Possible | Agreement::FixedParameters) => true,
         (_, Type::Scalar(Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
         (
             Type::Named {

@@ -292,7 +292,7 @@ fn two_any_arms_keep_their_type() {
     );
 }
 
-/// CTRL-10, EXPR-5: an inferred float context reaches integer literals
+/// CTRL-10, EXPR-5, TYPE-14: an inferred float context reaches integer literals
 /// through nested value branches and through the nullable type.
 #[test]
 fn a_float_arm_widens_nested_integer_literals() {
@@ -307,6 +307,10 @@ fn a_float_arm_widens_nested_integer_literals() {
     let missing_else = if a { m } else { if b { 2 } }
     let missing_else_reversed = if a { if b { 2 } } else { m }
     let nullable_join = if a { 1.0 } else { if b { 2 } }
+    let explicit = if a { 1.0 } else if b { 2 } else { null }
+    let swapped = if a { 1.0 } else if b { null } else { 2 }
+    let leading = if a { if b { 2 } else { null } } else { 1.0 }
+    let nullable_float = if a { m } else if b { 2 } else { null }
     let integer = if a { 1 } else if b { 2 } else { 3 }
 }
 "#,
@@ -327,11 +331,16 @@ fn a_float_arm_widens_nested_integer_literals() {
             "missing_else: f64?",
             "missing_else_reversed: f64?",
             "nullable_join: f64?",
+            "explicit: f64?",
+            "swapped: f64?",
+            "leading: f64?",
+            "nullable_float: f64?",
             "integer: i64",
         ]
     );
 
     for conditional in [
+        "if a { 1.0 } else if b { n } else { null }",
         "if a { 1.0 } else if b { n } else { 3 }",
         "if a { if b { 3 } else { n } } else { 1.0 }",
         "if a { 1.0 } else { if b { n } }",
@@ -434,6 +443,13 @@ fn a_box_is_a_known_type_in_operations_and_constants() {
             "const A: any = true\nconst fn pick<const N: i64>() -> i64 => N\n\
              const fn crash() -> i64 => pick<A>()",
             "type/type.mismatch",
+        ),
+        // ERR-12, UNIT-13: even with an uncomputed argument the return
+        // place reads the nullable box before the call discards its value.
+        (
+            "const fn boxed(s: str, v: any?) -> any => v\n\
+             const BAD: any = boxed(\"x\" * 2, null)",
+            "type/constant.failure",
         ),
         (
             "const MISSING: any? = null\nconst BAD: any = MISSING",

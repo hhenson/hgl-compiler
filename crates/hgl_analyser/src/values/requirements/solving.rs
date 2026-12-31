@@ -18,11 +18,11 @@ use crate::values::requirement_solver::{
 /// How near the end of its stack a thread may be before a requirement's
 /// test is given more ([`Typer::answered`]). A level of the test takes
 /// about 35 KiB in an unoptimised build.
-const RED_ZONE: usize = 256 * 1024;
+pub(super) const RED_ZONE: usize = 256 * 1024;
 
 /// How much more stack a thread is given where it runs low: room for
 /// some dozens of levels.
-const STACK_GROWTH: usize = 4 * 1024 * 1024;
+pub(super) const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// GEN-3c: an open value in a trial is an unevaluated constant,
 /// whereas an open type is unknown.
@@ -321,7 +321,10 @@ impl<'a> Typer<'a> {
         part: &SourceUse,
         reads: Option<&PredicateReads>,
     ) -> Option<bool> {
+        // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
+        let stated = self.stated_parts(callee, generics, part);
         let trial = TrialFacts {
+            stated: &stated,
             reads,
             laws,
             options,
@@ -372,19 +375,59 @@ impl<'a> Typer<'a> {
         // condition are, so that a relation compares its two sides alike:
         // `atomic<strip_null(bool?)>` is a `bool` on either.
         let generics = resolved_arguments(generics);
-        self.requires_for_trial(
-            (module, declaration),
-            (&generics, type_packs),
-            member_fault,
-            TrialFacts {
-                without,
-                laws,
-                options,
-                stated,
-                supplied_packs: true,
-                ..TrialFacts::default()
-            },
-        )
+        let judge = |typer: &mut Self, laws: &[LawAnswer]| {
+            typer.requires_for_trial(
+                (module, declaration),
+                (&generics, type_packs),
+                member_fault,
+                TrialFacts {
+                    without,
+                    laws,
+                    options,
+                    stated,
+                    supplied_packs: true,
+                    ..TrialFacts::default()
+                },
+            )
+        };
+        self.consistent_laws((module, declaration), laws, judge, |result| result.1)
+    }
+
+    /// GEN-18b: test a whole guard or its type conditions with one answer
+    /// per law. A refusal wins over an unknown, which wins over success.
+    pub(in crate::values) fn consistent_laws<T>(
+        &mut self,
+        callee: (usize, usize),
+        laws: &[LawAnswer],
+        judge: impl Fn(&mut Self, &[LawAnswer]) -> Option<T>,
+        holds: impl Fn(&T) -> Option<bool>,
+    ) -> Option<T> {
+        let groups = crate::values::law_calls::mixed_laws(self.env.program, callee, laws);
+        if groups.is_empty() {
+            return judge(self, laws);
+        }
+        // GEN-18b: every consistent assignment must admit the candidate.
+        // Count in binary to avoid building an exponential table of trials.
+        let mut choices = vec![Some(false); groups.len()];
+        let mut pending = None;
+        loop {
+            if !self.may_reread() {
+                return None;
+            }
+            let result = judge(self, &answered(laws, &groups, &choices))?;
+            let verdict = holds(&result);
+            if verdict == Some(false) {
+                return Some(result);
+            }
+            let Some(next) = choices.iter().position(|value| *value == Some(false)) else {
+                return pending.or(Some(result));
+            };
+            if verdict.is_none() {
+                pending = Some(result);
+            }
+            choices[..next].fill(Some(false));
+            choices[next] = Some(true);
+        }
     }
 
     /// ERR-9, GEN-15: preserve an evaluated failure through an enclosing

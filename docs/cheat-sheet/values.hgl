@@ -46,11 +46,15 @@ test a_reserved_field {
     assert limits_by_rule().if == 1
 }
 
+# EXPR-19, GEN-5d: the comparison sees the Order held by the connection.
+fn three_lots(order: atomic<Order>) -> bool => order == ({lots: 3})
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
+    assert eval three_lots(order: [Order(lots: 3), Order(lots: 4)]) == [true, false]
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -297,17 +301,36 @@ test a_kept_entry_of_an_atomic {
 }
 
 # TYPE-5, TYPE-14: null leaves `sizes` out, and a connected null is a value of it.
-struct Depth {
-    bid: i64
+struct Depth<T> {
+    bid: T
     sizes: atomic<list<i64>?>?
 }
-fn has_sizes(depth: Depth) -> bool { when modified(depth) { return valid(depth.sizes) } }
-fn no_sizes(bid: i64) -> bool => has_sizes(Depth(bid: bid, sizes: null))
-fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth(bid: bid, sizes: sizes))
+fn has_sizes(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: sizes))
 
 test a_field_left_out {
     assert eval no_sizes(bid: [1]) == [false]
     assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a supplied link carries the whole remaining chain.
+struct Chain {
+    lots: i64
+    next: atomic<Chain>? = null
+}
+fn echo(c: Chain) -> Chain => c
+fn copy_chains(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+fn has_next(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+
+test a_chain_connection {
+    let last = Chain(lots: 2)
+    let first = Chain(lots: 1, next: last)
+    assert eval echo([last, first]) == [last, first]
+    assert eval has_next([last, first]) == [false, true]
+    assert eval copy_chains([{"a": first}]) == [{"a": first}]
 }
 
 # TYPE-9: a tuple field holds a whole order in a generic struct.
@@ -339,6 +362,28 @@ test an_entry_of_an_atomic {
     let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}
     assert eval named_lots(lots: [lots, _, lots], name: ["a", "b", _]) == [1, 2, 2]
     assert raises("value.missing_key") { eval named_lots(lots: [lots], name: ["c"]) }
+}
+
+# GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
+const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
+
+struct Depot { code: str }
+const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+
+# GEN-7, GEN-20. Each listed type has a place at the index.
+const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
+    var next = xs
+    next[0] = lot
+    return next
+}
+
+test a_part_of_a_generic_value {
+    assert with_first([4, 5], 7) == [7, 5]
+    assert with_first((6, "a"), 7) == (7, "a")
+    assert first_lot([4, 5]) == 4
+    assert first_lot((6, "a")) == 6
+    assert code_of(Exchange(code: "X")) == "X"
+    assert code_of(Depot(code: "V")) == "V"
 }
 
 test a_position_of_an_atomic {
@@ -621,6 +666,11 @@ test value_code {
 
 enum Side { buy, sell }
 
+# TYPE-7, NUM-12, OPS-1. A named policy must fit integer division.
+const policy: ZeroPolicy = .nan
+# expect-error(operator, "operator.no_candidate")
+enum Code { first = 6 //{zero: policy} 2 }
+
 test a_program_member {
     impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"
     let side: Side = Side.buy
@@ -685,6 +735,11 @@ fn current_area(shape: atomic<Shape>) -> f64 {
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
 
+# TYPE-3, EXPR-9, FN-12
+const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
+fn shape_count(circle: atomic<Round>, shape: atomic<Shape>) -> i64 =>
+    count_shapes([circle, shape])
+
 # TYPE-3, TYPE-9
 struct ShapeSample {
     label: str
@@ -708,6 +763,7 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval shape_count(circle: [dot], shape: [circle]) == [2]
     assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }

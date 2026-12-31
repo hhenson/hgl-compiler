@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::document::{Document, Part, Word, columns, first_line};
+use crate::document::{Document, Line, Part, Word, columns, first_line, text_of};
 use crate::tokens::indentation;
 
 /// The spaces of one level.
@@ -10,10 +10,7 @@ pub(crate) const INDENT: usize = 4;
 
 /// The columns a line may use however deep it is indented. Without them,
 /// deep nesting would break every operand and still not fit.
-const LEAST_COLUMNS: usize = 40;
-
-/// The spaces before a comment at the end of the longest of its lines.
-const COMMENT_GAP: usize = 2;
+pub(crate) const LEAST_COLUMNS: usize = 40;
 
 /// The text of `document`, with no line break after its last line. Lines
 /// fit in `width` columns where they can. `form` is the form of a line
@@ -28,7 +25,7 @@ pub(crate) fn print(document: &Document, width: usize, form: &str) -> String {
         chosen: HashMap::new(),
     };
     printer.run(document, 0, 0);
-    text_of(&printer.lines)
+    text_of(&printer.lines, width)
 }
 
 /// A document that is still to be printed, with the indentation of the lines
@@ -384,61 +381,6 @@ fn moved(text: &str, from: usize, to: usize) -> String {
         };
         out.push_str(&more);
         out.push_str(rest);
-    }
-    out
-}
-
-/// A printed line. A token of several lines, such as a text block, is
-/// within one.
-#[derive(Debug, Default)]
-struct Line {
-    text: String,
-    comment: Option<String>,
-    /// The line break, or nothing at the end of the text.
-    end: String,
-}
-
-impl Line {
-    fn indentation(&self) -> usize {
-        self.text.len() - self.text.trim_start_matches(' ').len()
-    }
-
-    /// The columns up to the comment.
-    fn columns(&self) -> usize {
-        columns(self.text.rsplit(['\n', '\r']).next().unwrap_or(""))
-    }
-}
-
-/// Ends the last line of `out` with the line break `form`. LEX-15: a carriage
-/// return and the line feed directly after it are one break. A space keeps
-/// them two.
-pub(crate) fn push_break(out: &mut String, form: &str) {
-    if out.ends_with('\r') && form.starts_with('\n') {
-        out.push(' ');
-    }
-    out.push_str(form);
-}
-
-/// The lines as text. The comments at the ends of consecutive lines of one
-/// indentation stand under one another.
-fn text_of(lines: &[Line]) -> String {
-    let mut out = String::new();
-    let together = |left: &Line, right: &Line| {
-        left.comment.is_some()
-            && right.comment.is_some()
-            && left.indentation() == right.indentation()
-    };
-    for run in lines.chunk_by(together) {
-        let widest = run.iter().map(Line::columns).max().unwrap_or(0);
-        for line in run {
-            out.push_str(&line.text);
-            if let Some(comment) = &line.comment {
-                let spaces = widest - line.columns() + COMMENT_GAP;
-                out.extend(std::iter::repeat_n(' ', spaces));
-                out.push_str(comment);
-            }
-            push_break(&mut out, &line.end);
-        }
     }
     out
 }
