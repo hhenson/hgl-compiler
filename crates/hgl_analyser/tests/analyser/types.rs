@@ -2698,10 +2698,10 @@ fn an_ever_longer_pack_with_key_parts_is_reported() {
 fn reflected_temporal_arguments_use_value_text() {
     let checked = module(concat!(
         "struct Day<const D: date> { value: i64 }\n",
-        "struct Clock<const T: time> { value: i64 }\n",
+        "struct TimeOfDay<const T: time> { value: i64 }\n",
         "struct Stamp<const D: datetime> { value: i64 }\n",
         "struct Term<const T: tenor> { value: i64 }\n",
-        "fn held(a: Day<@2026-01-02>, b: Clock<@09:30>, c: Clock<@09:30:00.25>,\n",
+        "fn held(a: Day<@2026-01-02>, b: TimeOfDay<@09:30>, c: TimeOfDay<@09:30:00.25>,\n",
         "    d: Stamp<@2026-01-02T00:30+01:00>, e: Term<1Y>, f: Term<12M>, g: Term<8D>) {}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -2714,8 +2714,8 @@ fn reflected_temporal_arguments_use_value_text() {
         text,
         [
             "Day<2026-01-02>",
-            "Clock<09:30:00>",
-            "Clock<09:30:00.250000>",
+            "TimeOfDay<09:30:00>",
+            "TimeOfDay<09:30:00.250000>",
             "Stamp<2026-01-01T23:30:00Z>",
             "Term<1Y>",
             "Term<1Y>",
@@ -2730,7 +2730,7 @@ fn reflected_temporal_arguments_use_value_text() {
             .to_string()
     };
     assert_eq!(source(0), "m::Day<@2026-01-02>");
-    assert_eq!(source(2), "m::Clock<@09:30:00.25>");
+    assert_eq!(source(2), "m::TimeOfDay<@09:30:00.25>");
     assert_eq!(source(3), "m::Stamp<@2026-01-01T23:30Z>");
 }
 
