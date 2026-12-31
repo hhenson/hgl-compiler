@@ -62,6 +62,7 @@ impl ExpressionFit {
                 None
             }
             Self::InputPattern
+            | Self::LiftedPattern(_)
             | Self::OperatorInput(_)
             | Self::ListParameter
             | Self::LiftedParameter => fitted_input_pattern(supplied, expected),
@@ -1417,7 +1418,15 @@ impl<'a> Typer<'a> {
             self.trace_storage(value.at);
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
-        let pattern_type = fit.input_type(&value, expected);
+        // GEN-5c.6: keep the connection for the enclosing lifted call.
+        if fit.lifts() && self.lifted_entry(&value, expected) {
+            return value;
+        }
+        let pattern_type = if fit == ExpressionFit::LiftedParameter {
+            None
+        } else {
+            fit.input_type(&value, expected)
+        };
         self.with_input_fit_report(fit, |typer| {
             typer.fit(value, pattern_type.as_ref().unwrap_or(expected), place)
         })
@@ -1432,7 +1441,7 @@ impl<'a> Typer<'a> {
     ) -> R {
         let from = self.results.diagnostics.len();
         let value = read(self);
-        if let ExpressionFit::OperatorInput(at) = fit
+        if let ExpressionFit::OperatorInput(at) | ExpressionFit::LiftedPattern(Some(at)) = fit
             && self.results.diagnostics.len() != from
         {
             let reports = self.results.diagnostics.as_slice()[from..].to_vec();
@@ -1554,6 +1563,13 @@ impl<'a> Typer<'a> {
             // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
                 let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
+                    if fit.lifts()
+                        && let Some(first) = column.first()
+                        && self.lifted_entry(first, declared)
+                        && column.iter().all(|entry| entry.ty == first.ty)
+                    {
+                        return first.ty.clone();
+                    }
                     if whole(declared) {
                         return declared.clone();
                     }
@@ -1632,6 +1648,19 @@ impl<'a> Typer<'a> {
         // An element that does not fit has been reported: the tuple is
         // of the type expected, and is not reported again.
         let ty = match expected {
+            Some(expected) if fit.lifts() => Type::Tuple(
+                elements
+                    .iter()
+                    .zip(expected)
+                    .map(|(entry, ty)| {
+                        if self.lifted_entry(entry, ty) {
+                            entry.ty.clone()
+                        } else {
+                            ty.clone()
+                        }
+                    })
+                    .collect(),
+            ),
             Some(expected) => Type::Tuple(expected.clone()),
             None => Type::Tuple(elements.iter().map(|element| element.ty.clone()).collect()),
         };
@@ -1759,6 +1788,16 @@ impl<'a> Typer<'a> {
                 self.with_input_fit_report(fit, |typer| {
                     typer.check_count(node.at(), elements.len(), (size, expected));
                 });
+            }
+            // FN-12: keep the window or atomic type of the wired entries.
+            if fit.lifts()
+                && let Type::List { size, .. } = expected
+                && let Some(first) = elements.first()
+                && self.lifted_entry(first, element)
+                && elements.iter().all(|entry| entry.ty == first.ty)
+            {
+                let ty = Type::list(first.ty.clone(), size.clone());
+                return (ExprKind::Sequence(elements), ty);
             }
             // GEN-7: a list keeps its `null` for the instance too.
             if let Type::List { size, .. } = expected

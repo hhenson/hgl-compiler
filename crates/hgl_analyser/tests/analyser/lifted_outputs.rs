@@ -90,6 +90,59 @@ fn a_value_function_takes_the_value_of_an_operators_connection() {
     }
 }
 
+/// GEN-5c.6, GEN-11a.2, FN-12: the place reaches calls in literal entries
+/// and the inputs of a value candidate. GEN-2 still permits widening.
+#[test]
+fn lifted_places_reach_nested_calls() {
+    let declarations = r#"
+fn samples(price: f64) -> rolling_window<f64, 3> { when { return price } }
+const fn batches(xs: list<list<f64>>) -> i64 => len(xs)
+const fn pair(xs: tuple<list<f64>, Order>) -> i64 => xs[1].qty
+operator first_price(prices: list<f64>) -> f64
+impl const fn first_price(prices: list<f64>) -> f64 => prices[0]
+operator book_size(book: dict<str, list<f64>>) -> i64
+impl const fn book_size(book: dict<str, list<f64>>) -> i64 => len(book)
+operator latest<T, O>(x: i64) -> O requires O in {T, Trade}
+impl fn latest(x: i64) -> atomic<Order> { when { return Order(qty: x) } }
+impl fn latest(x: i64) -> Trade { when { return Trade(qty: x) } }
+const fn same_orders<T>(a: T, b: T) -> i64 => 1
+"#;
+    for caller in [
+        r#"fn book(p: f64) -> i64 => entries({"a": recent(p)})"#,
+        r#"fn plain(p: f64) -> i64 => entries({"a": samples(p)})"#,
+        "fn batch(p: f64) -> i64 => batches([recent(p)])",
+        "fn both(p: f64, o: Order) -> i64 => pair((recent(p), whole(o)))",
+        r#"fn nested(p: f64) -> i64 => book_size({"a": recent(p)})"#,
+        "fn direct(p: f64) -> f64 => first_price(recent(p))",
+        "fn written(p: f64) -> f64 => first_price(made<rolling_window<f64, 3>>(p))",
+        "fn inferred(x: i64) -> i64 => same_orders(Order(qty: 1), latest<atomic<Order>>(x))",
+    ] {
+        let checked = module(&format!("{declarations}{caller}"));
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+    }
+}
+
+/// GEN-5c.6: nesting neither changes a bound result nor lifts a temporal input.
+#[test]
+fn nested_calls_still_obey_their_places() {
+    for caller in [
+        r#"fn bound(w: rolling_window<f64, 3>) -> i64 => entries({"a": same(w)})"#,
+        r#"fn wrong(p: str) -> i64 => entries({"a": recent(p)})"#,
+        r#"fn consume(book: dict<str, list<f64>>) -> i64 { when {} }
+fn temporal(p: f64) -> i64 => consume({"a": recent(p)})"#,
+    ] {
+        let checked = module(caller);
+        assert!(
+            checked
+                .judged()
+                .iter()
+                .any(|report| report.contains("operator/operator.no_candidate")),
+            "{caller}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-5c and GEN-19b: both spellings bind the bare result parameter
 /// to the list the place expects. An explicit window result can be lifted.
 #[test]

@@ -1481,6 +1481,19 @@ impl<'a> Typer<'a> {
         given.clone()
     }
 
+    /// GEN-5c.6: a window or atomic given as a literal entry keeps its
+    /// connection. TYPE-10's size exception belongs to the parameter itself.
+    pub(super) fn lifted_entry(&self, value: &Expr, expected: &Type) -> bool {
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters))
+    }
+
+    /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
+    pub(super) fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        self.lifted_entry(value, expected) || self.lifted_fixed_list(expected, value)
+    }
+
     /// TYPE-10, GEN-5d: check size against the connection itself or,
     /// for a value function, the ordinary value that lifting passes.
     /// The caller decides whether the parameter accepts any size (GEN-2b).

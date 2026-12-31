@@ -302,15 +302,6 @@ impl<'a> Typer<'a> {
         (expression, outcome)
     }
 
-    /// FN-12: the call reads this connection after the block selects it.
-    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
-        use super::slots::Takes;
-        self.composes(value)
-            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
-                || self.lifted_window(expected, true, value, Takes::Parameters)
-                || self.lifted_fixed_list(expected, value))
-    }
-
     /// The block `node`, read: see [`Typer::block`].
     fn block_read(
         &mut self,
@@ -337,9 +328,7 @@ impl<'a> Typer<'a> {
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
                         // FN-12: keep the physical type for admission at the call.
-                        let pattern_type = if fit == ExpressionFit::LiftedParameter
-                            && self.lifted_tail(&value, expected)
-                        {
+                        let pattern_type = if fit.lifts() && self.lifted_tail(&value, expected) {
                             Some(value.ty.clone())
                         } else {
                             fit.input_type(&value, expected)
@@ -484,11 +473,12 @@ impl<'a> Typer<'a> {
     ) -> bool {
         match fit {
             ExpressionFit::ListParameter => true,
-            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
-                super::slots::takes_any_size(ty)
-                    || self.lifted_tail(&then.value, ty)
-                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
-            }),
+            ExpressionFit::LiftedParameter | ExpressionFit::LiftedPattern(_) => expected
+                .is_some_and(|ty| {
+                    super::slots::takes_any_size(ty)
+                        || self.lifted_tail(&then.value, ty)
+                        || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+                }),
             _ => false,
         }
     }
