@@ -13,6 +13,10 @@ socket{host: str} serves venue
 channel book(symbols: atomic<set<str>>) -> dict<str, f64>
 native adaptor feeder serves book
 
+# CSVC-20.7, TYPE-16a: a delta is itself a value.
+channel wire_changes(send: delta<set<i64>>) -> delta<set<i64>>
+native adaptor relay serves wire_changes
+
 native type Symbol { text: str }
 native const fn symbol_of(text: str) -> Symbol
 native const fn trim(value: str) -> str
