@@ -111,6 +111,21 @@ pub fn dict<K: Eq + Hash + Clone, V>(written: Vec<(K, V)>) -> Vec<(K, V)> {
     entries
 }
 
+/// Gives the entry of `key` in `entries` the value `value`, or adds one (EXPR-3).
+pub fn put<K: PartialEq, V>(entries: &mut Vec<(K, V)>, key: K, value: V) {
+    match entries.iter_mut().find(|(held, _)| *held == key) {
+        Some(entry) => entry.1 = value,
+        None => entries.push((key, value)),
+    }
+}
+
+/// The value of the entry of `key` in `entries`, or `fallback` where there is none
+/// (IDX-4).
+pub fn get<K: PartialEq, V>(entries: Vec<(K, V)>, key: K, fallback: V) -> V {
+    let found = entries.into_iter().find(|(held, _)| *held == key);
+    found.map_or(fallback, |(_, value)| value)
+}
+
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).
 #[derive(Clone, Debug)]
 pub enum SetEdit<K> {

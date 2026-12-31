@@ -185,12 +185,13 @@ needs = ["tool:git"]
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.
-# Since 31 December 2026 a build of a single change only checks the format and compiles
-# with clippy. Drop this `on` and that of `check-lists` once the open changes are in.
+# Since 31 December 2026 builds of single changes and of landing groups only check the
+# format and compile with clippy. Drop this `on` and that of `check-lists` once the open
+# changes are in.
 [[step]]
 name = "test-programs"
 compile = "suites"
-on = ["main", "train", "nightly", "release", "workflow-dispatch"]
+on = ["main", "nightly", "release", "workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
@@ -290,7 +291,7 @@ needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 [[step]]
 name = "kept-runtime"
 compile = "build"
-on = ["main", "train", "nightly", "release", "workflow-dispatch"]
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "sh scripts/pack/keep-runtime"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
