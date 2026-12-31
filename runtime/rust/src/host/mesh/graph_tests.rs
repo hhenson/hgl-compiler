@@ -272,10 +272,12 @@ fn instances_and_struct_keys() {
 // stays visible to a reader that joins later with another price.
 #[test]
 fn a_live_member_keeps_the_first_payload() {
-    crate::stored! {
-        #[derive(Clone, Default, Eq)]
-        struct Item { id: i64, price: i64 }
+    #[derive(Clone, Default, Eq)]
+    struct Item {
+        id: i64,
+        price: i64,
     }
+    crate::stored::registered! { [] Item { Self { id, price } } }
     crate::value_struct! { impl Item, 1, keys::Item { id: i64, price: i64 } }
 
     impl PartialEq for Item {
