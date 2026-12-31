@@ -6,6 +6,7 @@ mod atomic_field_constructors;
 mod atomic_parents;
 mod buffer_pools;
 mod bytes_members;
+mod candidate_admission;
 mod comparison_struct_literals;
 mod constant_identity;
 mod constant_parts;

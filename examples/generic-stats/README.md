@@ -67,6 +67,9 @@ function compares two values of any struct field by field.
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
+- `advance(count)` increments a mutable integer. For a connection, only
+  the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
+  [FN-15][functions]).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).

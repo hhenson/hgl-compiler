@@ -153,11 +153,15 @@ hgraph: done
 
 analyser: partial
 
+- A connection excludes value candidates with `var` before ranking. FN-15 diagnoses the call if only a changing candidate fits (GEN-5b, `lifted_ties`).
+- A refusal lists possible result types only for a nonempty intersection (GEN-5c, `candidate_admission`).
+- A conversion to `str` takes an optional delta only if the operand already has that type. A named requirement uses the same check (GEN-5d, GEN-16, `candidate_admission`).
+
 - A call that no candidate admits names, for each candidate that only a required setting it leaves out excludes, that setting (GEN-6, #2902). Left: a required generic option.
 - A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
 - In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
-- A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). Left: in a value function, a temporal function given to a lone value candidate reports `type.mismatch`, where GEN-6j has `operator.no_candidate` (#2627).
+- A function parameter's kind, `const fn(...)` beside `fn(...)`, does not make two candidates' parameter types differ, for written and generic types and for a reflected pack, `...{Ps}`, which is compared by the inputs the call gives it (GEN-5o, GEN-6j, FN-17b, #2513). A temporal function alone leaves no candidate in a value function (GEN-6j, `lifted_ties`).
 - Where a `requires` lists an operator's result by types the call writes, as `O in {T, result<T, error>}` does, the call asks for one of them, in any module (GEN-5c condition 5, #4070). A result with a structure of its own binds its parameters from the first listed type it can be: `let window = convert<rolling_window<f64, 3>>(price)`. A type parameter alone is what the arguments make it, and otherwise the first listed type with which the candidate's `requires` holds. The place is checked against that result; it is asked before the arguments only where the arguments, and not the place alone, refuse a bare result's listed type (GEN-2b condition 2). Membership trials and instances retain the written arguments and substitute into each result list before intersecting the lists (GEN-3, GEN-7). They skip alternatives with a connection in an ordinary position, including inside a substituted struct field. Field checks use the written atomic payload before substitution collapses nested wrappers. They preserve the pack widths inferred by the constructor, so the same flat arguments with different splits are checked separately (GEN-10d). The traversal counts distinct applications per declaration and reports a limit if it cannot finish (GEN-13). A temporal field can still hold a window directly (GEN-1a condition 3, TYPE-9, TYPE-11 to TYPE-14). Tests: `written_selection`.
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
 - Brackets at an `any` keep their default list reading inside a tagged payload or a block whose tail uses a local, including when an explicit tuple type fixes another entry (GEN-5g, #2526). Tested in `operator_literal_options`.
@@ -475,6 +479,8 @@ analyser: partial
 ## GEN-13
 
 analyser: partial
+
+- A constant written for a plain operator parameter binds the candidate's corresponding plain parameter as a value. Its type is available to `requires` (GEN-13a, GEN-6f, `candidate_admission`).
 
 - Forwarding a value into a nullable slot or a list without a fixed size still checks its inner type. A caller's equality can establish the element type of a forwarded set, including a parameter nested in a tuple or a set passed to a nullable slot (GEN-7a, EXPR-5, #3007).
 

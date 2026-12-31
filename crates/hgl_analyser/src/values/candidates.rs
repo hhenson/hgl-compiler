@@ -701,6 +701,43 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
+        // GEN-5b A2: no value candidate with a var parameter can lift,
+        // even when the connection is given to another parameter. Keep
+        // the excluded candidates only for FN-15 recovery if none fit.
+        let cannot_lift = |&(module, declaration, signature): &Candidate<'a>| {
+            signature.parameters.iter().any(|parameter| parameter.var)
+                && self.env.program.modules[module].declarations[declaration]
+                    .kind
+                    .role()
+                    == Some(Role::Value)
+        };
+        if !options.requirement_probe
+            && options.template_role.is_none()
+            && candidates.iter().any(cannot_lift)
+            && given
+                .iter()
+                .any(|arg| self.category(&arg.value) == ValueCategory::Connection)
+        {
+            let (excluded, eligible): (Vec<_>, Vec<_>) =
+                candidates.iter().copied().partition(cannot_lift);
+            let selection = self.admit_eligible(operator, &eligible, given, wanted, options);
+            if !matches!(&selection.0, (selected, false) if selected.is_empty()) {
+                return selection;
+            }
+            return self.admit_eligible(operator, &excluded, given, wanted, options);
+        }
+        self.admit_eligible(operator, candidates, given, wanted, options)
+    }
+
+    /// GEN-5: try the readings of the candidates left by the role and place checks.
+    fn admit_eligible(
+        &mut self,
+        operator: OperatorRef,
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        wanted: &Wanted,
+        options: AdmissionOptions<'_>,
+    ) -> Selection<'a> {
         let sequence = (!options.requirement_probe
             && sequence_readings::may_compete(self.env.program, candidates, given, wanted))
         .then(|| self.sequence_candidates(operator, candidates, given, wanted, options))
@@ -2551,6 +2588,21 @@ impl<'a> Typer<'a> {
             let Some(ty) = ty else {
                 return Ok(false);
             };
+            // GEN-5d, GEN-16: a text conversion may take an existing
+            // optional delta, but its parameter cannot create one by
+            // contextualising the operand (TYPE-14, TYPE-16g).
+            if let Type::Delta(inner) = ty
+                && (matches!(inner.as_ref(), Type::Nullable(_))
+                    || matches!(inner.as_ref(), Type::Atomic(t) if matches!(t.as_ref(), Type::Nullable(_))))
+                && place == Place::Parameter(0)
+                && signature.result == Some(Type::Scalar(Scalar::Str))
+                && Some(operator.module) == self.env.program.core()
+                && self.env.program.modules[operator.module].declarations[operator.declaration].name
+                    == "convert"
+                && given.ty() != ty
+            {
+                return Ok(false);
+            }
             if !self.candidate_argument_admits(
                 given,
                 place,
@@ -3245,17 +3297,22 @@ impl<'a> Typer<'a> {
                     return None;
                 }
                 // A bare operator with no matching function target is
-                // a nonmatch of the outer call (GEN-5). A named
-                // function's type or an anonymous body's own error is
-                // still reported against this candidate (FN-17).
+                // a nonmatch of the outer call (GEN-5). So is a temporal
+                // function where only a value candidate can take the
+                // call and it needs a value function (GEN-6j.2).
                 let node = given.node.as_ref()?.ungrouped();
                 if node.is_name()
                     && self.source_local(&node).is_none()
                     && let Some((module, names)) = self.named_declarations(&node)
-                    && names.iter().any(|&index| {
-                        self.env.program.modules[module].declarations[index].kind
-                            == crate::program::DeclarationKind::Operator
-                    })
+                    && (names.iter().any(|&index| {
+                        program.modules[module].declarations[index].kind
+                            == DeclarationKind::Operator
+                    }) || template.value
+                        && value_candidate
+                        && names.iter().all(|&index| {
+                            program.modules[module].declarations[index].kind.role()
+                                == Some(Role::Temporal)
+                        }))
                 {
                     errors.retain(|error| !super::fit::misfit(error));
                 }
@@ -4686,9 +4743,16 @@ fn instance<'s>(
     }
     // A generic value parameter's type may name another generic
     // parameter: the `T` of `<T, const fallback: T>`.
-    for generic in &mut taken.generics {
+    for (generic, argument) in taken.generics.iter_mut().zip(&resolved) {
         if let GenericKind::Value(ty) = &mut generic.kind {
             *ty = placed(substitute_within(ty, &map), &own);
+        } else if generic.kind == GenericKind::Plain
+            && let Argument::Constant(value) = argument
+            && let Some(ty) = crate::constant::given_type(program, &value.value)
+        {
+            // GEN-13a.4, GEN-6f: the supplied value determines the
+            // parameter's type in this candidate instance alone.
+            generic.kind = GenericKind::Value(ty);
         }
     }
     // GEN-2b, GEN-5: a candidate is admitted only where what the call's

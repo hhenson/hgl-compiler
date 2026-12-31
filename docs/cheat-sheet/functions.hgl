@@ -192,3 +192,29 @@ test operator_with_its_pack_written {
     assert passes(filled<i64, str>, (3, "east"))
     assert !passes(filled<i64, str>, (0, "east"))
 }
+
+# GEN-13a, GEN-6f: a literal decides the kind of a plain parameter.
+operator count_units<N>(x: f64) -> i64
+impl const fn count_units<N>(x: f64) -> i64 requires type(N) in {i64} => 1
+test written_value { assert count_units<4>(1.0) == 1 }
+
+# GEN-5b, FN-15: the graph lifts only the candidate without var.
+operator bump<T>(value: T) -> i64
+impl const fn bump(var value: i64) -> i64 {
+    value += 1
+    return value
+}
+impl const fn bump<T>(value: T) -> i64 => 0
+fn wired(count: i64) -> i64 => bump(count)
+
+# GEN-6j: a temporal callback needs a temporal candidate.
+operator adjust<V>(f: fn(V) -> V, x: V) -> V
+impl const fn adjust(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+impl fn adjust(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn next_tick(x: i64) -> i64 { when { return x + 1 } }
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_adjust(x: i64) -> i64 => adjust(next_tick, x)
+
+# GEN-5d, GEN-16: a text conversion cannot create an optional delta.
+# expect-error(operator, "operator.no_candidate")
+const fn nullable_text(value: str?) -> str => convert<str>(value)

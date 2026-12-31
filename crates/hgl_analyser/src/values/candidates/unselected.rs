@@ -384,12 +384,12 @@ impl<'a> Typer<'a> {
                     match (wanted.place, &wanted.among) {
                         (Some(wanted), _) => format!(" and gives `{wanted}`"),
                         // What the operator's requirement admits.
-                        (None, Some(among)) => {
+                        (None, Some(among)) if !among.is_empty() => {
                             let among: Vec<String> =
                                 among.iter().map(|ty| format!("`{ty}`")).collect();
                             format!(" and gives {}", among.join(" or "))
                         }
-                        (None, None) => String::new(),
+                        (None, _) => String::new(),
                     },
                     // GEN-5c condition 6: what takes the value it passes.
                     (wanted.lifted.as_ref())
