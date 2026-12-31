@@ -181,12 +181,12 @@ call `hgl_lower::check_program` with the default target's two parameters:
 - `hgl check` reports the errors of lowering and its warnings, so it rejects a
   program with a run that is not admitted.
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
-  executable case, and with a target the case that is blocked reports them.
+  executable case.
 
-What they report holds for every target only while all targets give the same
-two parameters. The test
-`every_target_has_the_same_limits` in `crates/hgl_targets/src/lib.rs` asks for
-that.
+Lowering for another target starts from the same two parameters only while all
+targets give the same. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares these inputs, and not what the
+commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category

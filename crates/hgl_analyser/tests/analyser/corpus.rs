@@ -524,26 +524,21 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         let checked = check_broken(files);
         let (mut expected, mut found) = stated_and_found(files, &checked);
         // FN-7, FN-17: `examples.function_parameters` is checked except for
-        // two rejections not built yet, each the only one its declaration
-        // states: the connection a direct call gives a `const` parameter
-        // (#2448) and a `let` of an anonymous function (#2445).
+        // one rejection not built yet, the only one its declaration states:
+        // the connection a direct call gives a `const` parameter (#2448).
         if module == "examples.function_parameters" {
-            for (name, code, issue) in [
-                ("graph_arg", "phase/connection.as_constant", "#2448"),
-                ("held_anonymous", "type/function.value", "#2445"),
-            ] {
-                let in_gap = |entry: &String| in_declarations(files, &[name], entry);
-                let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
-                assert!(
-                    omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
-                    "{module}: `{name}` no longer states {code} alone ({issue}): {omitted:?}"
-                );
-                let reported: Vec<&String> = found.iter().filter(|entry| in_gap(entry)).collect();
-                assert!(
-                    reported.is_empty(),
-                    "{module}: `{name}` now reports {reported:?}: if {issue} is built, remove its exclusion"
-                );
-            }
+            let (name, code, issue) = ("graph_arg", "phase/connection.as_constant", "#2448");
+            let in_gap = |entry: &String| in_declarations(files, &[name], entry);
+            let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
+            assert!(
+                omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
+                "{module}: `{name}` no longer states {code} alone ({issue}): {omitted:?}"
+            );
+            let reported: Vec<&String> = found.iter().filter(|entry| in_gap(entry)).collect();
+            assert!(
+                reported.is_empty(),
+                "{module}: `{name}` now reports {reported:?}: if {issue} is built, remove its exclusion"
+            );
         }
         // UNIT-12: this example's local `keys` hides the prelude's, and the
         // specification has no annotation for a warning (hgl_spec#369).
