@@ -1045,9 +1045,10 @@ instant in UTC, `1970-01-01T00:00:01.000001Z`, and TEXT the value as the
 library's `text_of` writes it, as a trace's text is. What the program
 writes goes to the stream of `hgl` with the same name, as the run goes
 (OUT-1). Its standard output is a pipe that `hgl` copies, and the record of
-the run follows it on a line of its own. `hgl` does not wait for a process
-that the program leaves behind with that pipe open. The host sends hgraph's log, which
-hgraph writes to standard output, to standard error. An interrupt of `hgl`, or a
+the run follows it on a line of its own. Once the program
+has ended, `hgl` copies what is in the pipe at that moment and no more, so a
+process that the program leaves behind does not hold it up. The host sends
+hgraph's log, which hgraph writes to standard output, to standard error. An interrupt of `hgl`, or a
 request for it to end, is passed to the executable down its standard
 input, `stop`; an interrupt from a terminal reaches it as well. A run in
 real time asked to stop is stopped through hgraph's executor, as a test
