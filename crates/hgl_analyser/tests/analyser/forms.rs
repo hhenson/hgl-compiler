@@ -495,6 +495,35 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: str) -> i64 => 1\n",
             "3:43",
         ),
+        // GEN-17a: a named input has no position, and a written callback has no
+        // member beyond its inputs, whatever takes it.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\nimpl const fn p(f: const fn(item: i64) -> bool, x: i64) -> i64 => 1\n",
+            "3:49",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[1]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: any) -> i64 => 1\n",
+            "3:43",
+        ),
+        // GEN-17: two callbacks that reflect one pack take the same inputs.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p(f: const fn(i64) -> bool, g: const fn(str) -> bool) -> i64 => 1\n",
+            "3:43",
+        ),
+        // GEN-10: no split gives the `i64` between two packs, and one pack has
+        // one sequence.
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\nimpl const fn p(x: tuple<str, bool>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator p<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\nimpl const fn p(x: tuple<str, bool, i64, f64>) -> i64 => 1\n",
+            "3:17",
+        ),
         // A parameter that the candidate leaves out.
         (
             "operator two(a: i64, b: i64) -> i64\nimpl const fn two(a: i64) -> i64 => a\n",
@@ -537,6 +566,12 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "impl const fn plain<U>(value: U) -> i64 requires U == i64 => 1\n",
         "operator first<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\n",
         "impl const fn first(f: const fn(i64) -> bool, x: i64) -> i64 => x\n",
+        "operator both<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> i64) -> i64\n",
+        "impl const fn both(f: const fn(i64) -> bool, g: const fn(i64) -> i64) -> i64 => 1\n",
+        "operator split<...As, ...Bs>(x: tuple<...As, i64, ...Bs>) -> i64\n",
+        "impl const fn split(x: tuple<str, i64, bool>) -> i64 => 1\n",
+        "operator repeat<...As, ...Bs>(x: tuple<...As, bool, ...Bs, ...As>) -> i64\n",
+        "impl const fn repeat(x: tuple<str, bool, i64, str>) -> i64 => 1\n",
         "operator single(values: ...i64) -> i64\n",
         "impl const fn single(values: ...i64{1}) -> i64 => values[0]\n",
         "operator bump<T>(value: T, by: i64) -> i64\n",
@@ -579,20 +614,29 @@ fn a_nullable_input_never_hides_the_type_of_another() {
     }
 }
 
-/// GEN-6b.4, GEN-6d: the result is judged with the types that the parameters
-/// bind together, an `any` beside an `i64` among them.
+/// GEN-6b.4, GEN-6d, GEN-17: the result is judged with the types that the
+/// parameters bind together, an `any` beside an `i64` and the member of a
+/// written callback among them.
 #[test]
-fn an_any_beside_a_type_leaves_the_result_checked() {
-    let checked = module(concat!(
-        "operator p<T>(a: T, b: T) -> T\n",
-        "impl const fn p(a: any, b: i64) -> str => \"bad\"\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:36 operator/impl.result GEN-6"],
-        "{}",
-        checked.report
-    );
+fn an_input_that_binds_a_type_leaves_the_result_checked() {
+    for (text, at) in [
+        (
+            "operator p<T>(a: T, b: T) -> T\nimpl const fn p(a: any, b: i64) -> str => \"bad\"\n",
+            "3:36",
+        ),
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> Ps[0]\nimpl const fn p(f: const fn(i64) -> bool, x: i64) -> str => \"bad\"\n",
+            "3:54",
+        ),
+    ] {
+        let checked = module(text);
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{at} operator/impl.result GEN-6")],
+            "{text}{}",
+            checked.report
+        );
+    }
 }
 
 /// FN-15: an operator cannot declare var. That syntax has one
@@ -903,6 +947,7 @@ fn a_result_contract_checks_repeated_bindings_beside_reflected_packs() {
             "m.hgl:7:38 operator/impl.parameter GEN-6",
             "m.hgl:9:53 operator/impl.result GEN-6",
             "m.hgl:13:89 operator/impl.result GEN-6",
+            "m.hgl:15:42 operator/impl.parameter GEN-6",
         ],
         "{}",
         checked.report

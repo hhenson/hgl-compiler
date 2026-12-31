@@ -6,7 +6,9 @@ use super::*;
 use crate::declared::{names_one_of, result_types_differ, same_type, substitute_with_packs};
 use crate::substitution::infer_type_occurrences;
 use crate::types::Parameter;
-use crate::values::dependent_packs::{covers_widths, reflected_bounds};
+use crate::values::dependent_packs::{
+    covers_widths, reflect, reflected_argument, reflected_bounds,
+};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::unification::same_argument;
 
@@ -22,13 +24,11 @@ fn result_in_candidate(
     parameters: &ParameterTypes<'_>,
 ) -> Type {
     let member = |at, _: &str, key: &Constant| {
-        Some(
-            parameters
-                .packs
-                .get(&at)
-                .and_then(|pack| reflected_member(public, candidate, pack, key))
-                .unwrap_or(Type::Unknown),
-        )
+        let symbolic = parameters
+            .packs
+            .get(&at)
+            .and_then(|pack| reflected_member(public, candidate, pack, key));
+        parameters.member(public, at, key, symbolic)
     };
     let sequence = |at| {
         if let Some(pack) = parameters.tuple_pack.as_ref().filter(|pack| pack.at == at) {
@@ -43,7 +43,8 @@ fn result_in_candidate(
         .as_ref()
         .filter(|pack| names_one_of(result, &[pack.at]))
         .map_or(1, |pack| pack.count.saturating_mul(weight(pack.element)))
-        .max(captured_weight(&parameters.captured));
+        .max(captured_weight(&parameters.captured))
+        .max(captured_weight(&parameters.written));
     substitute_with_packs(result, bindings, &member, &sequence, pack_weight)
 }
 
@@ -206,7 +207,8 @@ pub(in crate::values) fn operator_types<'a>(
         &mut arguments,
         &candidate.generics,
     );
-    let parameters = ParameterTypes::new(arguments, packs, tuple_pack, captured);
+    let mut parameters = ParameterTypes::new(arguments, packs, tuple_pack, captured);
+    parameters.written = written_packs(public, &inputs);
     Ok((parameters, inputs))
 }
 
@@ -290,8 +292,8 @@ fn has_wrapped(pattern: &Type, at: Location, wrapped: &Type) -> bool {
     )
 }
 
-/// Bind the generics of a dispatch or a mesh from the corresponding candidate
-/// parameters, which have to agree exactly. For GEN-39b the selector
+/// Bind the generics of a dispatch or a mesh, or of an operator at a call, from
+/// the corresponding candidate parameters, which have to agree exactly. For GEN-39b the selector
 /// contributes its applied parent. On a conflict return the location of the
 /// input that prevented a consistent binding.
 pub(in crate::values) fn parameter_types<'a>(
@@ -502,7 +504,7 @@ fn check_bindings<'a>(
             candidate,
             &bindings,
             pack_inputs,
-            &|_, _| None,
+            (&|_, _, symbolic| symbolic, 1),
             pattern,
             dispatch.then_some(given),
         )
@@ -514,31 +516,35 @@ fn check_bindings<'a>(
     Ok(())
 }
 
+/// The type of the member of a pack at a key, from its symbolic form.
+type MemberOf<'a> = dyn Fn(Location, &Constant, Option<Type>) -> Option<Type> + 'a;
+
 /// GEN-17: express the callback and references to its members in the
 /// candidate's scope. Operator trials retain their own pack bounds. `member`
-/// reads a member that no pack of the candidate reflects.
+/// gives a member's type from the one that the candidate's own pack makes of
+/// it, if one does, and comes with the weight of the heaviest type it gives.
 fn bound_input(
     public: &Signature,
     candidate: &Signature,
     bindings: &[(Location, &Argument)],
     pack_inputs: (&HashMap<Location, &ReflectedPack>, &[hir::TypePackArgument]),
-    member: &dyn Fn(Location, &Constant) -> Option<Type>,
+    (member, member_weight): (&MemberOf<'_>, usize),
     pattern: &Type,
     dispatch_input: Option<&Type>,
 ) -> Option<Type> {
     let (packs, captured) = pack_inputs;
     let member = |at, _: &str, key: &Constant| {
-        packs
+        let symbolic = packs
             .get(&at)
-            .and_then(|pack| reflected_member(public, candidate, pack, key))
-            .or_else(|| member(at, key))
+            .and_then(|pack| reflected_member(public, candidate, pack, key));
+        member(at, key, symbolic)
     };
     let mut bound = substitute_with_packs(
         pattern,
         bindings,
         &member,
         &|at| captured_types(public, captured, at),
-        captured_weight(captured),
+        captured_weight(captured).max(member_weight),
     );
     if let Type::Function(callback) = &mut bound
         && let Some(pack) = &mut callback.named_pack
@@ -573,39 +579,35 @@ pub(in crate::values) struct ParameterTypes<'a> {
     pub(in crate::values) arguments: Vec<Argument>,
     packs: HashMap<Location, &'a ReflectedPack>,
     pub(in crate::values) captured: Vec<hir::TypePackArgument>,
+    /// See [`written_packs`]. Empty for a dispatch and a mesh.
+    written: Vec<hir::TypePackArgument>,
     tuple_pack: Option<HomogeneousPack<'a>>,
 }
 
-/// GEN-17: the member of the operator's pack `at` that a callback of the
-/// candidate writes itself: `Ps[0]` is `i64` where the candidate takes an
-/// `fn(...{Ps})` as an `fn(i64)`.
-fn written_member(inputs: &[Input<'_>], at: Location, key: &Constant) -> Option<Type> {
-    inputs.iter().find_map(|input| {
-        let (Type::Function(public), Type::Function(given)) =
-            (&input.parameter.ty, &input.given.ty)
-        else {
-            return None;
-        };
-        public.named_pack.as_ref().filter(|pack| pack.at == at)?;
-        let members: Vec<_> = given
-            .ordinary_parameters()
-            .skip(public.ordinary_parameters().count())
-            .collect();
-        let member = match &key.value {
-            ConstantValue::Int(index) if *index >= 0 => members.get(usize::try_from(*index).ok()?),
-            // A negative key counts from the last member (GEN-17a), which is
-            // not known where the candidate reflects more.
-            ConstantValue::Int(index) if given.named_pack.is_none() => {
-                let back = usize::try_from(index.unsigned_abs()).ok()?;
-                members.get(members.len().checked_sub(back)?)
-            }
-            ConstantValue::Str(name) => members
+/// GEN-17: what each callback of the candidate writes itself of a pack that
+/// its operator reflects there: `Ps` is an `i64` where the candidate takes an
+/// `fn(...{Ps})` as an `fn(i64)`. One that reflects a pack of its own after
+/// its written inputs is `forwarded_from` that pack.
+fn written_packs(public: &Signature, inputs: &[Input<'_>]) -> Vec<hir::TypePackArgument> {
+    inputs
+        .iter()
+        .filter_map(|input| {
+            let (Type::Function(template), Type::Function(given)) =
+                (&input.parameter.ty, &input.given.ty)
+            else {
+                return None;
+            };
+            let at = template.named_pack.as_ref()?.at;
+            let index = public
+                .generics
                 .iter()
-                .find(|member| member.name() == Some(name.as_str())),
-            _ => None,
-        };
-        member.map(|member| member.ty().clone())
-    })
+                .position(|generic| generic.at == at)?;
+            let entries = reflect(template, &input.given.ty);
+            let mut pack = reflected_argument(index, template, &input.given.ty, entries);
+            pack.forwarded_from = given.named_pack.as_ref().map(|pack| pack.at);
+            Some(pack)
+        })
+        .collect()
 }
 
 impl<'a> ParameterTypes<'a> {
@@ -623,6 +625,7 @@ impl<'a> ParameterTypes<'a> {
                 .collect(),
             packs,
             captured,
+            written: Vec::new(),
             tuple_pack,
         }
     }
@@ -653,14 +656,13 @@ impl ParameterTypes<'_> {
     }
 
     /// GEN-6b.1: the type that an ordinary operator gives the parameter
-    /// `pattern`, in the candidate's scope. A generic parameter that no input
+    /// of `input`, in the candidate's scope. A generic parameter that no input
     /// decides keeps its name, and a member that nothing says is open.
     pub(in crate::values) fn operator_input(
         &self,
         public: &Signature,
         candidate: &Signature,
-        inputs: &[Input<'_>],
-        pattern: &Type,
+        input: &Input<'_>,
     ) -> Type {
         let decided: Vec<_> = public
             .generics
@@ -672,16 +674,117 @@ impl ParameterTypes<'_> {
             })
             .map(|(_, (generic, argument))| (generic.at, argument))
             .collect();
-        bound_input(
+        let mut bound = bound_input(
             public,
             candidate,
             &decided,
             (&self.packs, &self.captured),
-            &|at, key| Some(written_member(inputs, at, key).unwrap_or(Type::Unknown)),
-            pattern,
+            (
+                &|at, key, symbolic| self.member(public, at, key, symbolic),
+                captured_weight(&self.written),
+            ),
+            &input.parameter.ty,
             None,
         )
-        .unwrap_or(Type::Unknown)
+        .unwrap_or(Type::Unknown);
+        if let (Type::Function(bound), Type::Function(template), Type::Function(given)) =
+            (&mut bound, &input.parameter.ty, &input.given.ty)
+            && let Some(pack) = &template.named_pack
+        {
+            self.share_written(public, pack.at, bound, given);
+        }
+        bound
+    }
+
+    /// GEN-17: the type of the member at `key` of the operator's pack `at`,
+    /// whose form in the candidate's own pack is `symbolic`. A member that a
+    /// callback writes is known, and one that nothing says yet is open. `None`
+    /// is for a key that the pack has not, every callback being written whole
+    /// (GEN-17b.5).
+    fn member(
+        &self,
+        public: &Signature,
+        at: Location,
+        key: &Constant,
+        symbolic: Option<Type>,
+    ) -> Option<Type> {
+        let packs = self.written_as(public, at);
+        // GEN-17a: a named input has its name for a key and no position, and
+        // no entry of a reflected pack is counted from the end.
+        if let Some(wanted) = hir::PackKey::from_constant(&key.value) {
+            let written = packs.iter().find_map(|pack| {
+                let entry = pack.keys.iter().position(|key| *key == wanted)?;
+                pack.types.get(entry)
+            });
+            if let Some(ty) = written {
+                return Some(ty.clone());
+            }
+        }
+        let known = matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_));
+        let whole = !packs.is_empty() && packs.iter().all(|pack| pack.forwarded_from.is_none());
+        (!(known && whole)).then(|| symbolic.unwrap_or(Type::Unknown))
+    }
+
+    /// What each callback writes of the operator's pack `at`, those that are
+    /// written whole first.
+    fn written_as(&self, public: &Signature, at: Location) -> Vec<&hir::TypePackArgument> {
+        let mut packs: Vec<_> = self
+            .written
+            .iter()
+            .filter(|pack| public.generics[pack.parameter].at == at)
+            .collect();
+        packs.sort_by_key(|pack| pack.forwarded_from.is_some());
+        packs
+    }
+
+    /// GEN-6b.1, GEN-17: several callbacks reflect one pack of the operator,
+    /// so each takes the inputs that another writes. `bound` is the operator's
+    /// type for the callback that the candidate writes as `given`.
+    fn share_written(
+        &self,
+        public: &Signature,
+        at: Location,
+        bound: &mut FunctionType,
+        given: &FunctionType,
+    ) {
+        let packs = self.written_as(public, at);
+        // The one that says the most: one written whole, or the longest.
+        let Some(first) = packs.first().filter(|_| packs.len() > 1) else {
+            return;
+        };
+        let whole = first.forwarded_from.is_none();
+        let shared = if whole {
+            *first
+        } else {
+            packs
+                .iter()
+                .copied()
+                .max_by_key(|pack| pack.types.len())
+                .unwrap_or(*first)
+        };
+        let written = given
+            .ordinary_parameters()
+            .count()
+            .saturating_sub(bound.ordinary_parameters().count());
+        // A callback that reflects a pack of its own after what it writes can
+        // still take the rest, but no fewer inputs than it writes.
+        let closed = whole && (given.named_pack.is_none() || written > shared.types.len());
+        let count = if closed {
+            shared.types.len()
+        } else {
+            written.min(shared.types.len())
+        };
+        bound.parameters.extend(
+            shared.types[..count]
+                .iter()
+                .map(|ty| FunctionParameter::Fixed {
+                    name: None,
+                    ty: ty.clone(),
+                }),
+        );
+        if closed {
+            bound.named_pack = None;
+        }
     }
 
     /// Whether an input gives a whole sequence to the pack at `index`.
@@ -704,7 +807,7 @@ impl ParameterTypes<'_> {
             candidate,
             bindings,
             (&self.packs, &self.captured),
-            &|_, _| None,
+            (&|_, _, symbolic| symbolic, 1),
             pattern,
             Some(given),
         )
@@ -785,7 +888,7 @@ pub(in crate::values) fn guarantees_success(
     let Some(implementation) = &candidate.result else {
         return false;
     };
-    let Ok((parameters, _)) = operator_types(public, candidate, role) else {
+    let Ok(parameters) = parameter_types(public, candidate, role, None) else {
         return false;
     };
     let Some(mut expected) = parameters.projected_result(public, candidate) else {
@@ -827,7 +930,7 @@ pub(in crate::values) fn callback_result(
     if !matches!(requested, Type::Nullable(_) | Type::Result { .. }) || actual == requested {
         return None;
     }
-    let (parameters, _) = operator_types(public, taken, role).ok()?;
+    let parameters = parameter_types(public, taken, role, None).ok()?;
     let expected = parameters.projected_result(public, taken)?;
     if same_type(&expected, requested) != Some(true) {
         return None;

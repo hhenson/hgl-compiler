@@ -2660,10 +2660,10 @@ pub(crate) enum TupleSplit {
 }
 
 /// Solve the tuple's width equation without binding any types (GEN-31).
-pub(crate) fn tuple_split(
-    patterns: &[Type],
+pub(crate) fn tuple_split<T>(
+    patterns: &[T],
     count: usize,
-    pack: impl Fn(&Type) -> Option<usize>,
+    pack: impl Fn(&T) -> Option<usize>,
     width: impl Fn(usize) -> Option<usize>,
 ) -> TupleSplit {
     let mut unknown = Vec::new();

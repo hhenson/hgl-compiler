@@ -6,6 +6,7 @@
 use super::success::Input;
 use super::*;
 use crate::declared::{result_types_differ, same_type};
+use crate::values::unification::{TupleSplit, tuple_split};
 
 /// The generic parameters of a candidate, as its comparison with its operator
 /// reads them.
@@ -51,11 +52,21 @@ pub(in crate::values) fn input_mismatch<'a>(
         if type_pack(input.parameter, &public.generics).is_some() {
             return None;
         }
-        let expected = parameters.operator_input(public, candidate, inputs, &input.parameter.ty);
-        let fits = comparison.takes(
-            &substitute_within(&expected, &equal),
-            &substitute_within(&input.given.ty, &equal),
+        let expected = parameters.operator_input(public, candidate, input);
+        // GEN-17b.5: a member that the operator's pack has not is no type, so
+        // not even an `any` takes it.
+        let missing = expected.any_part(
+            &|part| {
+                matches!(part, Type::PackMember { pack, sequence: None, .. }
+                    if public.generics.iter().any(|generic| generic.at == *pack))
+            },
+            &|_| false,
         );
+        let fits = !missing
+            && comparison.takes(
+                &substitute_within(&expected, &equal),
+                &substitute_within(&input.given.ty, &equal),
+            );
         (!fits).then_some((*input, expected))
     })
 }
@@ -103,11 +114,14 @@ impl Comparison<'_> {
         // Only the sequence of an unresolved pack is open. Whatever holds it
         // is compared as any other type is.
         match (expected, given) {
-            (Type::Tuple(expected), Type::Tuple(given)) => same_sequence(
+            (Type::Tuple(expected), Type::Tuple(given)) => self.same_sequence(
                 expected,
                 given,
-                |ty| self.unresolved(ty),
-                |a, b| self.same(a, b),
+                &|ty| self.unresolved(ty),
+                &|place, one| self.same_entry(place, one),
+                &|place, one, other| {
+                    matches!(place, Type::Parameter { .. }).then(|| self.known_same(one, other))
+                },
             ),
             (
                 Type::Named {
@@ -123,17 +137,30 @@ impl Comparison<'_> {
                     ..
                 },
             ) => {
+                let constants = |a: &Constant, b: &Constant| a.value.same(&b.value) != Some(false);
                 (module, declaration) == (other_module, other_declaration)
-                    && same_sequence(
+                    && self.same_sequence(
                         arguments,
                         others,
-                        |argument| matches!(argument, Argument::Type(ty) if self.unresolved(ty)),
-                        |a, b| match (a, b) {
-                            (Argument::Type(a), Argument::Type(b)) => self.same(a, b),
-                            (Argument::Constant(a), Argument::Constant(b)) => {
-                                a.value.same(&b.value) != Some(false)
+                        &|argument| match argument {
+                            Argument::Type(ty) => self.unresolved(ty),
+                            _ => None,
+                        },
+                        &|place, one| match (place, one) {
+                            (Argument::Type(place), Argument::Type(one)) => {
+                                self.same_entry(place, one)
                             }
-                            _ => a == b,
+                            (Argument::Constant(a), Argument::Constant(b)) => constants(a, b),
+                            _ => place == one,
+                        },
+                        &|place, one, other| {
+                            matches!(place, Argument::Type(Type::Parameter { .. })).then(|| match (
+                                one, other,
+                            ) {
+                                (Argument::Type(a), Argument::Type(b)) => self.known_same(a, b),
+                                (Argument::Constant(a), Argument::Constant(b)) => constants(a, b),
+                                _ => one == other,
+                            })
                         },
                     )
             }
@@ -182,10 +209,46 @@ impl Comparison<'_> {
         )
     }
 
-    /// Whether `ty` stands for the sequence of an unresolved pack.
-    fn unresolved(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
-            if self.packs.contains(at))
+    /// The unresolved pack whose sequence `ty` stands for.
+    fn unresolved(&self, ty: &Type) -> Option<usize> {
+        let (Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }) = ty else {
+            return None;
+        };
+        self.packs.iter().position(|pack| pack == at)
+    }
+
+    /// Whether `given` is the type at `place`, or can be one that the pack
+    /// there gives. An expansion of the candidate's own pack is compared by
+    /// its pattern (GEN-31).
+    fn same_entry(&self, place: &Type, given: &Type) -> bool {
+        if self.unresolved(place).is_none() {
+            return self.same(place, given);
+        }
+        match (place, given) {
+            (Type::Expansion { pattern, .. }, Type::Expansion { pattern: one, .. }) => {
+                self.same(pattern, one)
+            }
+            (Type::Expansion { pattern, .. }, one) => self.same(pattern, one),
+            _ => true,
+        }
+    }
+
+    /// See [`Places::split`].
+    fn same_sequence<T>(
+        &self,
+        expected: &[T],
+        given: &[T],
+        pack: &dyn Fn(&T) -> Option<usize>,
+        fits: &dyn Fn(&T, &T) -> bool,
+        repeats: &dyn Fn(&T, &T, &T) -> Option<bool>,
+    ) -> bool {
+        let places = Places {
+            pack,
+            fits,
+            repeats,
+            left: std::cell::Cell::new(SPLITS),
+        };
+        places.split(expected, given, &mut vec![None; self.packs.len()])
     }
 
     /// FN-17: the inputs and the result of a function type. Its `const` is a
@@ -216,23 +279,69 @@ impl Comparison<'_> {
     }
 }
 
-/// Compares two sequences place by place. From the first `open` place of
-/// `expected` to the last, any number of places can stand.
-fn same_sequence<T>(
-    expected: &[T],
-    given: &[T],
-    open: impl Fn(&T) -> bool,
-    same: impl Fn(&T, &T) -> bool,
-) -> bool {
-    let all = |expected: &[T], given: &[T]| expected.iter().zip(given).all(|(a, b)| same(a, b));
-    let (Some(first), Some(last)) = (
-        expected.iter().position(&open),
-        expected.iter().rposition(&open),
-    ) else {
-        return expected.len() == given.len() && all(expected, given);
-    };
-    let after = &expected[last + 1..];
-    given.len() >= first + after.len()
-        && all(&expected[..first], given)
-        && all(after, &given[given.len() - after.len()..])
+/// The most places and widths that are tried to split one sequence. A search
+/// that comes to it has not shown that no split fits (GEN-13).
+const SPLITS: usize = 4096;
+
+/// How the places of a sequence that holds unresolved packs are compared.
+struct Places<'f, T> {
+    /// The unresolved pack that a place of the operator's stands for.
+    pack: &'f dyn Fn(&T) -> Option<usize>,
+    /// Whether a place of the operator's, or one entry of its pack, is the
+    /// candidate's type.
+    fits: &'f dyn Fn(&T, &T) -> bool,
+    /// Whether two entries that the candidate gives one pack are the same.
+    /// `None` for a place that writes a pattern for its pack.
+    repeats: &'f dyn Fn(&T, &T, &T) -> Option<bool>,
+    /// The places and widths left to try.
+    left: std::cell::Cell<usize>,
+}
+
+impl<T> Places<'_, T> {
+    /// GEN-10: whether `expected` can be `given` with some sequence for each
+    /// unresolved pack, one pack having one sequence wherever it stands.
+    /// `found` has what each pack takes so far.
+    fn split<'t>(&self, expected: &[T], given: &'t [T], found: &mut [Option<&'t [T]>]) -> bool {
+        let Some(left) = self.left.get().checked_sub(1) else {
+            return true;
+        };
+        self.left.set(left);
+        let width = |index: usize| found[index].map(<[T]>::len);
+        let widths = tuple_split(expected, given.len(), self.pack, width);
+        if matches!(widths, TupleSplit::Impossible) {
+            return false;
+        }
+        let Some((place, rest)) = expected.split_first() else {
+            return true;
+        };
+        let Some(index) = (self.pack)(place) else {
+            return given.split_first().is_some_and(|(one, after)| {
+                (self.fits)(place, one) && self.split(rest, after, found)
+            });
+        };
+        if let Some(earlier) = found[index] {
+            let (taken, after) = given.split_at(earlier.len());
+            return taken.iter().zip(earlier).all(|(one, other)| {
+                (self.fits)(place, one) && (self.repeats)(place, one, other) != Some(false)
+            }) && self.split(rest, after, found);
+        }
+        let tried = match widths {
+            TupleSplit::Inferred { width, .. } => width..=width,
+            _ => 0..=given.len(),
+        };
+        for width in tried {
+            let (taken, after) = given.split_at(width);
+            if !taken.iter().all(|one| (self.fits)(place, one)) {
+                // A longer one holds the same entry.
+                break;
+            }
+            found[index] = Some(taken);
+            let fits = self.split(rest, after, found);
+            found[index] = None;
+            if fits {
+                return true;
+            }
+        }
+        false
+    }
 }
