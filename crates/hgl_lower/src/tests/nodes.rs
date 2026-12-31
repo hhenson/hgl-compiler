@@ -295,7 +295,7 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
             panic!("{plan:?}");
         };
         match value.collection.as_deref() {
-            Some(Collection::Invalidate(key)) => key.as_ref().and_then(Value::local),
+            Some(Collection::Invalidate(key)) => key.as_deref().and_then(Value::local),
             other => panic!("{other:?}"),
         }
     };

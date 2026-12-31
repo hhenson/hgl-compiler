@@ -30,7 +30,7 @@ mod tests;
 macro_rules! each {
     ($dict:expr, $table:ident => $what:expr) => {
         match &$dict.store {
-            Store::Own(dict::Dict { table: $table }) => $what,
+            Store::Own($crate::table::dict::Dict { table: $table }) => $what,
             Store::Members($table, ..) => $what,
         }
     };

@@ -409,11 +409,12 @@ mod tests {
     fn a_dictionary_publishes_its_net_change() {
         let mut place = Stamped::never(Book::default());
         let place = &mut place;
-        let text = |place: &mut _, now, acts: fn(&mut Out<'_, Book>) -> Result<(), Fault>| {
-            let (ended, text) = cycle(place, now, acts);
-            assert_eq!(ended, Ok(()));
-            text
-        };
+        let text =
+            |place: &mut Stamped<Book>, now, acts: fn(&mut Out<'_, Book>) -> Result<(), Fault>| {
+                let (ended, text) = cycle(place, now, acts);
+                assert_eq!(ended, Ok(()));
+                text
+            };
         assert_eq!(
             text(place, 1, |out| out.apply(change(&[], &[7]), AT)),
             "delta<dict<i64, i64>>(updated: [], removed: []), holding []"

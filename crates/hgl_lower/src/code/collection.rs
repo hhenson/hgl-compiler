@@ -28,7 +28,7 @@ pub enum Collection {
     Received(LocalId),
     /// It gives nothing, and takes the value of `out` away, or of the entry of `out`
     /// that has this key (END-4, END-11).
-    Invalidate(Option<Value>),
+    Invalidate(Option<Box<Value>>),
 }
 
 /// A property of the change of a set or a dictionary (TYPE-16c).
@@ -98,7 +98,10 @@ impl Values<'_> {
                     child,
                 },
                 _,
-            ) => Collection::Invalidate(Some(self.apart(self.out_entry(child)?.1))),
+            ) => {
+                let (_, key) = self.out_entry(child)?;
+                Collection::Invalidate(Some(Box::new(self.apart(key))))
+            }
             _ => return None,
         })
     }
