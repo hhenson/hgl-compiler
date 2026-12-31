@@ -59,6 +59,8 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     // of it (`RaiseTrace`).
     std::vector<Raised> raised;
     std::uint64_t departures = 0;
+    // The time of the cycle under way, where a capture has this observe it.
+    std::optional<hgraph::DateTime> cycle;
     // The last failure raised as hgraph's own exception (`count_failure`),
     // whose end nothing tells.
     std::optional<Raised> counted;
@@ -130,11 +132,13 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     /// matches from different places are left, nothing tells which it was, and
     /// the place is `unknown_site`: never one that may be wrong (#5032).
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
-        // One that had this very context is a match for certain.
-        const auto certain = [&](const Raised& event) { return event.propagated && matches(event, returned); };
-        const bool exact = std::ranges::any_of(raised, certain) || (counted && certain(*counted));
+        // One that had this very context goes before those that had none, but
+        // for one that the SDK can have given the same in this cycle.
+        const auto had_it = [&](const Raised& event) { return event.propagated && matches(event, returned); };
+        const bool exact = std::ranges::any_of(raised, had_it) || (counted && had_it(*counted));
+        const bool given_now = !cycle || !returned.context || returned.context->evaluation_time == *cycle;
         const auto fits = [&](const Raised& event) {
-            return event.propagated == exact && matches(event, returned);
+            return matches(event, returned) && (event.propagated || !exact || given_now);
         };
         const Raised* ended = nullptr;
         const Raised* held = nullptr;
@@ -161,7 +165,9 @@ struct CaptureRun final : hgraph::LifecycleObserver {
             return of_sdk ? counted : std::nullopt;
         }
         unclear = unclear || of_sdk || (ended && held && !same_place(ended->failure.place, held->failure.place));
-        auto given = ended && !(held && held->contained) ? *ended : *held;
+        // Contain the raise of this evaluation, also where a held one that was
+        // contained before can account for the failure.
+        auto given = ended ? *ended : of_sdk ? *counted : *held;
         if (unclear) {
             given.failure.place = {.where = unknown_site()};
         }
@@ -209,6 +215,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     void on_before_graph_evaluation(const hgraph::GraphView& graph) override {
         // No failure goes on past its cycle: what is left was handled.
         if (!graph.is_nested()) {
+            cycle = graph.evaluation_time();
             forget_raises();
         }
         if (retiring.empty() || graph.node_count() == 0) {

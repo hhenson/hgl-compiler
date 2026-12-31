@@ -905,12 +905,24 @@ struct HoldFailures {
 
 /// Throws the held failure at the input's index. -1 raises an equal one of its
 /// own, and -2 one of hgraph's. 10 and more first handles another of hgraph's,
-/// and then throws the one at the index less 10.
+/// and then throws the one at the index less 10. -3 holds one with the context
+/// that hgraph is about to give, and then raises an equal one with none.
 struct ThrowHeld {
     static constexpr auto name = "test::throw_held";
-    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::NodeView node, hgraph::DateTime now,
+                     hgraph::Out<hgraph::TS<i64>>) {
         const i64 given = value.value();
-        if (given == -1) {
+        if (given == -3) {
+            auto same = hglrt::make_error("the same text");
+            same.context = hgraph::ErrorContext{
+                std::string{name} + "@" + std::to_string(node.instance_identity()), "evaluate", now};
+            try {
+                hglrt::raise(same);
+            } catch (const hglrt::Failure&) {
+                HoldFailures::held.push_back(std::current_exception());
+            }
+        }
+        if (given == -1 || given == -3) {
             fail_second();
         }
         if (given == -2) {
@@ -990,8 +1002,20 @@ TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)
         }
     }
     SUBCASE("nor where a new one is thrown while an equal one is held") {
-        while_held({fail_first}, [] { run_captured<CapturedHeld>({-1}); });
+        // The held one was captured before. Three captures took two raises.
+        const auto interrupting = hglrt::failures_interrupting_evaluation();
+        while_held({fail_first}, [] { run_captured<CapturedHeld>({0, 0, -1}); });
+        CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+        REQUIRE(errors.size() == 3);
+        CHECK(errors[0].place.where.line() == 41);
+        CHECK(errors[1].place.where.line() == 41);
+        check_unknown_place(errors[2]);
+    }
+    SUBCASE("nor where the held one has the context that the new one gets") {
+        while_held({}, [] { run_captured<CapturedHeld>({-3}); });
         REQUIRE(errors.size() == 1);
+        REQUIRE(errors[0].context.has_value());
+        CHECK(errors[0].context->phase == "evaluate");
         check_unknown_place(errors[0]);
     }
     SUBCASE("nor where the one thrown is hgraph's") {
