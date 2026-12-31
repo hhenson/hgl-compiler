@@ -24,6 +24,7 @@ parser: done
 
 analyser: partial
 
+- A list literal supplies the size of an operator input `list<T, N>` when the call writes only `T` (GEN-8, TYPE-10). Tests in `written_selection` compare the prefix with the full call and reject a different length.
 - GEN-2b.6–7, TYPE-3, TYPE-10. A later `list<Shape>` can widen T from `Round` to `Shape` in a call taking `T` and `list<T>`, including graph replay and operator selection. Each matching occurrence counts, even when a later argument supplies the pack width needed to locate it (GEN-10). Operator tuple splits can both decide and widen T. Graph replay can widen an intermediate parent again (GEN-7). A dictionary literal can supply an open key type and widen its value type together (EXPR-9). Each argument must fit after widening. Written and expected bindings stay fixed. Tests in `generics`, `atomic_parents` and `late_arguments` (#4815).
 - GEN-2d, CTRL-5, CTRL-10, EXPR-9. Written list counts in value blocks and live conditional branches decide dimensions before defaults, including inside rows. A returning block and an unsized local supply no count. Tests in `generics` (#4815).
 - A bare struct name in a requirement, including the subject of `field_types`, needs defaults for all required arguments (GEN-2a, GEN-10e).
@@ -380,6 +381,7 @@ parser: done
 
 analyser: partial
 
+- When a candidate gives a lambda its list size `M`, a result size defaulted to `M` constrains that candidate before lifting and in an untyped let (GEN-2, GEN-5c, FN-17). Tests in `lifted_outputs` cover lambdas and named callbacks.
 - A function request that takes a default stays open for admission, including after a positional pack. A binding from `requires` can close the slot before defaults apply. Named packs consume no written slots, so a request can supply every writable argument even with named packs (GEN-8a, GEN-8b).
 - With an omitted positional pack or a retained pack slot, the fixed arguments still determine required defaults of matching candidates (GEN-2d). A mixed suffix keeps its known entries and length for matching (GEN-8b). A request checks operators even in skipped operands of the default taken. A concrete implementation also checks the operator’s defaults it takes. A candidate can override a public default unless the requested output needs it directly, through another default or through a binding equality. The supplied arguments determine which conditional arm supplies the value before an equality binds the result size (GEN-3c, GEN-6g, GEN-8d, GEN-13, EXPR-6, CTRL-10).
 - GEN-8d lets an omitted default wait for a result parameter it reads, including through equalities. Tested in `declaration_calls`.
