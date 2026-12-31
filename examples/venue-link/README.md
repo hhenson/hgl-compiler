@@ -91,6 +91,18 @@ in `on_input` and offers changes as a
 wait and name different symbols arrive in one cycle. A second price of one
 symbol waits for a later cycle, so none is missed.
 
+A third venue, in [`venue_requests.hgl`](venue_requests.hgl), sends the
+client and request IDs of each query:
+
+```hgl
+channel venue_requests(send: atomic<list<Query>>) -> atomic<Receipt>
+```
+
+The [provider](native/hgraph/examples/venue_requests.cpp) returns each
+query's key and the ID of the preceding request. The first receipt has
+`last: request_id?` set to null. The second request waits for the first
+receipt, and its own receipt includes a predecessor.
+
 ## Run it
 
 Run these from the example directory, with no source directory given: a
@@ -103,6 +115,8 @@ $ hgl test --integration-only --target hgraph
 passed   executable  examples.venue_book::changes_of_different_symbols_arrive_together
 ...
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
+...
+passed   executable  examples.venue_requests::the_second_receipt_has_a_predecessor
 ...
 ```
 

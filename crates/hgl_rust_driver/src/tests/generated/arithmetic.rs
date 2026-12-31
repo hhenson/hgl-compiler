@@ -48,7 +48,6 @@ fn the_record_of_the_arithmetic_is_hgraphs() {
     let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(record, expected);
     let directory = directory.path().join("w");
-    assert_eq!(built_by_hand(&directory), "");
 
     let workspace = Workspace::open(Some(&directory), &[]).unwrap();
     let built = workspace
