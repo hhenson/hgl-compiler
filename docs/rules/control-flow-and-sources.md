@@ -559,6 +559,8 @@ hgl-rust: partial
 
 - A branch gives one `var`, or the graph's result. A `var` that each path replaces before a
   read keeps no producer (FN-3).
+- A bare graph return leaves struct fields silent, including nested fields
+  (TIME-9, TST-7, #4830).
 - Left: a selection that gives more than one connection.
 
 ## CTRL-15
