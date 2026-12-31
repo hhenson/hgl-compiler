@@ -302,15 +302,6 @@ impl<'a> Typer<'a> {
         (expression, outcome)
     }
 
-    /// FN-12: the call reads this connection after the block selects it.
-    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
-        use super::slots::Takes;
-        self.composes(value)
-            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
-                || self.lifted_window(expected, true, value, Takes::Parameters)
-                || self.lifted_fixed_list(expected, value))
-    }
-
     /// The block `node`, read: see [`Typer::block`].
     fn block_read(
         &mut self,
@@ -337,9 +328,7 @@ impl<'a> Typer<'a> {
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
                         // FN-12: keep the physical type for admission at the call.
-                        let pattern_type = if fit == ExpressionFit::LiftedParameter
-                            && self.lifted_tail(&value, expected)
-                        {
+                        let pattern_type = if fit.lifts() && self.lifted_tail(&value, expected) {
                             Some(value.ty.clone())
                         } else {
                             fit.input_type(&value, expected)
@@ -484,11 +473,12 @@ impl<'a> Typer<'a> {
     ) -> bool {
         match fit {
             ExpressionFit::ListParameter => true,
-            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
-                super::slots::takes_any_size(ty)
-                    || self.lifted_tail(&then.value, ty)
-                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
-            }),
+            ExpressionFit::LiftedParameter | ExpressionFit::LiftedPattern(_) => expected
+                .is_some_and(|ty| {
+                    super::slots::takes_any_size(ty)
+                        || self.lifted_tail(&then.value, ty)
+                        || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+                }),
             _ => false,
         }
     }
@@ -1850,10 +1840,12 @@ impl<'a> Typer<'a> {
                     element = Some(Type::Unknown);
                 }
                 let ty = element.get_or_insert_with(|| value.ty.clone());
-                let pattern = fit.input_type(&value, ty);
-                let value = typer.with_input_fit_report(fit, |typer| {
-                    typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry")
-                });
+                let value = typer.fit_list_entry(value, ty, fit);
+                let carried = if fit.lifts() && typer.lifted_entry(&value, ty) {
+                    value.ty.clone()
+                } else {
+                    ty.clone()
+                };
                 typer.flow.cut_facts(present);
                 typer.flow.resume(&before, returned, true);
                 entries.push(Expr::unsettled(
@@ -1862,7 +1854,7 @@ impl<'a> Typer<'a> {
                         value: Some(Box::new(value)),
                         returns: false,
                     },
-                    ty.clone(),
+                    carried,
                     entry.at(),
                 ));
                 None
@@ -1883,8 +1875,10 @@ impl<'a> Typer<'a> {
                 && entries
                     .iter()
                     .any(|entry| self.category(entry) == ValueCategory::Connection);
+        let element = element.unwrap_or(Type::Unknown);
+        let wired = self.wired_element(entries.iter(), &element, fit);
         let ty = Type::List {
-            element: Box::new(element.unwrap_or(Type::Unknown)),
+            element: Box::new(wired.unwrap_or(element)),
             size: if fixed || connected {
                 Self::pass_count(entries.len())
             } else {
@@ -2016,7 +2010,12 @@ impl<'a> Typer<'a> {
             Type::Unknown
         } else {
             Type::List {
-                element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
+                element: Box::new(
+                    element
+                        .filter(|ty| !(fit.lifts() && self.lifted_entry(&value, ty)))
+                        .cloned()
+                        .unwrap_or_else(|| value.ty.clone()),
+                ),
                 // EXPR-17, GEN-5d: retain the count for inference without
                 // giving an ordinary list a fixed type outside a sized place.
                 size: if fixed.is_none() && category.is_none_or(|c| c == ValueCategory::Value) {

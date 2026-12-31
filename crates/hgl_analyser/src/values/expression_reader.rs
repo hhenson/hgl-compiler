@@ -55,7 +55,8 @@ impl<'a> Typer<'a> {
     ) -> (Expr, Use) {
         // FN-12, GEN-5c condition 6: a call here is one the lifted function
         // takes. A block or conditional says so of its tails instead.
-        let lifted_call = (fit == ExpressionFit::LiftedParameter)
+        let lifted_call = fit
+            .lifts()
             .then(|| node.ungrouped())
             .filter(|inner| !inner.block() && !inner.conditional())
             .map(|inner| match super::symbols::symbol_span(&inner) {
@@ -63,13 +64,28 @@ impl<'a> Typer<'a> {
                 None => inner.construction().at(),
             });
         // EXPR-1, TYPE-10: a block or conditional passes its own
-        // place through to the tail. Literal entries get ordinary places.
+        // place through to the tail. GEN-5c.6 also reaches literal and EXPR-17 loop entries,
+        // but never looks through a delta at its payload.
         let fit = if matches!(
             fit,
-            ExpressionFit::ListParameter | ExpressionFit::LiftedParameter
+            ExpressionFit::ListParameter
+                | ExpressionFit::LiftedParameter
+                | ExpressionFit::LiftedPattern(_)
         ) {
             let inner = node.ungrouped();
-            if inner.block() || inner.conditional() {
+            if inner.block()
+                || inner.conditional()
+                || fit.lifts()
+                    && (inner.view().aggregate().is_some()
+                        || matches!(
+                            inner.term(),
+                            Term::Iterate {
+                                collect: CollectionMode::List,
+                                ..
+                            }
+                        ))
+                    && !matches!(not_null(expected), Some(Type::Delta(_)))
+            {
                 fit
             } else {
                 ExpressionFit::Value
