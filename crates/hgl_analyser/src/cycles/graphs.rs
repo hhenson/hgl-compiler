@@ -202,14 +202,28 @@ impl Scan {
                 self.arm(false, |scan| scan.expression(entry));
                 false
             }
-            ExprKind::Call { callee, .. } => {
+            ExprKind::Call {
+                callee,
+                arguments,
+                text,
+                ..
+            } => {
+                // EXPR-2, FN-3. A return in an argument can skip the call itself.
+                for argument in arguments {
+                    self.expression(&argument.value);
+                }
+                if let Some(text) = text {
+                    for conversion in text.conversions.iter().flatten() {
+                        self.expression(conversion);
+                    }
+                }
                 if self.decided == 0
                     && !self.skipped
                     && let Some(called) = Callee::declaration(callee)
                 {
                     self.calls.push((expression.at, called));
                 }
-                true
+                false
             }
             _ => true,
         }

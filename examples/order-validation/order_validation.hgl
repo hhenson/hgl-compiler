@@ -294,6 +294,28 @@ test an_unknown_instrument_fails_the_run {
     }
 }
 
+# FN-18, FN-20, UNIT-8. An optional desk limit can be absent. A desk that
+# supplies one must supply a number.
+fn capped{cap: i64?}(count: i64) -> i64
+    expect cap != null raises "order.limit"
+{
+    when modified(count) && valid(count) {
+        if valid(cap) {
+            if cap != null {
+                if count > cap { return cap }
+            }
+        }
+        return count
+    }
+}
+fn uncapped(count: i64) -> i64 => capped(count)
+fn capped_at_two(count: i64) -> i64 => capped{cap: 2}(count)
+
+test an_optional_desk_limit {
+    assert eval uncapped([3, 2]) == [3, 2]
+    assert eval capped_at_two([3, 2]) == [2, 2]
+}
+
 test an_expect_line_fails_the_call {
     assert eval sized(order: [
         Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),

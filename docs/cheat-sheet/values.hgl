@@ -39,6 +39,10 @@ test a_size_from_a_field {
     assert resolved_size(Sized<5>(v: 7)).v == 7
 }
 
+# GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
+const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
 struct LimitsByRule {
     if: i64
     max: i64
@@ -132,6 +136,19 @@ const fn arrival<T>(change: delta<T>) -> delta<T> => change
 
 test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
+}
+
+# GEN-1a, GEN-17, TYPE-16: only the window position is under delta.
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> {
+    first: Ts[FIRST]
+    change: delta<Ts[SECOND]>
+}
+const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
+
+test a_window_in_a_delta_position {
+    assert !has_change<rolling_window<f64, 3>>(null)
 }
 
 # TYPE-16a: a generic field takes the delta type of its argument.
@@ -714,6 +731,23 @@ test keys_with_parts {
     }
 }
 
+# OPS-2, OPS-12, OPS-14
+struct Money {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+
+const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)
+
+test paired_fees_compare_by_amount {
+    let a = Fee(cost: Money(amount: 1, note: "x"))
+    let b = Fee(cost: Money(amount: 1, note: "y"))
+    assert paired(a, b)
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
@@ -845,7 +879,19 @@ const fn twice_of(n: i64) -> i64 => n * 2
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
+# FN-1, ERR-2: the tag takes its type from the fixed parameter.
+const fn fixed_success(const r: result<i64, error>) -> bool => is_ok(r)
+const fn fixed_tag() -> bool => fixed_success(ok(1))
+
+# FN-1, GEN-16b: the requirement supplies a value operation.
+operator advance<T>(x: T) -> T
+impl const fn advance(x: i64) -> i64 => x + 1
+const fn keep_fixed<T>(const x: T) -> T => x
+const fn next_fixed<T>(const a: T) -> T requires advance(T) -> T => keep_fixed(advance(a))
+
 test a_computed_constant {
+    assert next_fixed(3) == 4
+    assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }

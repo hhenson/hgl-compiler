@@ -1666,6 +1666,54 @@ fn a_constructor_in_an_arm_takes_the_candidates_type() {
     );
 }
 
+/// GEN-41, GEN-5n: every pack entry can supply the struct at a nested place.
+#[test]
+fn pack_parent_order_uses_every_tuple() {
+    for args in ["([], 0), ([s], 0)", "([s], 0), ([], 0)"] {
+        let checked = module(&format!(
+            "abstract struct Shape {{}}
+abstract struct Flat : Shape {{}}
+struct Square : Flat {{}}
+operator pick<T>(xs: ...T) -> i64
+impl const fn pick(xs: ...tuple<list<Flat>, i64>) -> i64 => 1
+impl const fn pick(xs: ...tuple<list<Shape>, i64>) -> i64 => 2
+const fn probe(s: Square) -> i64 => pick({args})"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+        assert_eq!(
+            selected(&checked, "probe"),
+            ["pick(tuple<list<Flat>, i64>)"]
+        );
+    }
+}
+
+/// GEN-5h.4, GEN-6g: an omitted parameter has no written integer literal.
+#[test]
+fn omitted_places_must_agree_for_literal_preference() {
+    for omitted in ["bool", "str"] {
+        let checked = module(&format!(
+            "operator pick<A, B, C>(a: A, b: B, c: C? = null) -> i64
+impl const fn pick(a: f64, b: i64, c: str? = null) -> i64 => 1
+impl const fn pick(a: f64, b: f64, c: {omitted}? = null) -> i64 => 2
+const fn probe() -> i64 => pick(1, 2)"
+        ));
+        if omitted == "bool" {
+            assert_eq!(
+                checked
+                    .judging()
+                    .map(|d| d.code.as_str())
+                    .collect::<Vec<_>>(),
+                ["operator/operator.ambiguous"],
+                "{}",
+                checked.report
+            );
+        } else {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+            assert_eq!(selected(&checked, "probe"), ["pick(f64, f64, str?)"]);
+        }
+    }
+}
+
 /// GEN-5h.2,4 (R3, R7), TYPE-16, ERR-2 (#4614): a literal counts under the
 /// delta that takes what is written, as it does under a `?`: the candidate
 /// that widens both wins over those that widen one, and one that widens none
