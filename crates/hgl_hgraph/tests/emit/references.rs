@@ -55,11 +55,10 @@ fn references_are_written() {
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
         "= ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
-        // EXPR-7: a dictionary's entry selected in a graph, a node of its
-        // own whose result designates it, given as a connection of the
+        // EXPR-7: a dictionary's entry selected in a graph, the library's
+        // node whose result designates it, given as a connection of the
         // entry; a value key a constant connection.
-        "::hgraph::In<\"dictionary\", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_",
-        "::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);",
+        "::hglrt::shared_node<::hglrt::SelectedEntry<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Str>, ::hgraph::TS<::hgraph::Int>>>(wiring_, ",
         ".as<::hgraph::TS<::hgraph::Int>>();",
         "::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{\"A\"})",
     ] {
@@ -219,8 +218,7 @@ fn a_live_index_selects_a_lists_child() {
         "const auto port_01_ = ::hgl::m_hgl::m_::w_::pick_hgl(wiring_, index_hgl);",
         "return ::hglrt::element_port(port_00_, port_01_);",
         // The growing list's child, by a node on the list and the index.
-        "::hglrt::select_element(list_, index_, out_);",
-        "(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
+        "::hglrt::shared_node<::hglrt::SelectedElement<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>>(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
