@@ -14,6 +14,7 @@ macro_rules! catalogue {
                 text: $text,
                 rule: $rule,
                 issue: $issue,
+                untracked: None,
             };
         )*
 
@@ -228,6 +229,7 @@ mod tests {
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
                 include_str!("../../../hgl_lower/src/wire/comprehension.rs"),
+                include_str!("../../../hgl_lower/src/wire/dispatch.rs"),
                 include_str!("../../../hgl_lower/src/wire/mapping.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),

@@ -504,10 +504,10 @@ fn unwired(
         | Stmt::Bind(_)
         | Stmt::Output { .. }
         | Stmt::ChannelStatus { .. }
-        | Stmt::Unread { .. } => refused(
-            statement_at(statement, site.locals),
-            &reasons::WIRE_STATEMENT,
-        ),
+        | Stmt::Unread { .. } => Step::Refused {
+            error: Unwritten::ruled_out(statement_at(statement, site.locals), "FN-3"),
+            first: Vec::new(),
+        },
     }
 }
 

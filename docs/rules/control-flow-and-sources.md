@@ -353,7 +353,6 @@ lowering: partial
 - In a graph, a block with no statements gives its tail as a connection. A block
   with a temporal exit follows CTRL-5 above. Other blocks with statements are
   `Block` steps.
-  A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
 - Nested wiring-time guards leave the fallthrough declarations and tail in the
   same connection block (CTRL-5).
 - Left: the forms the `hgraph` entry lists.
@@ -651,12 +650,11 @@ analyser: planned
 
 - `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
 
-lowering: partial
+lowering: done
 
 - The copy rule marks a loop that changes the place it iterates, so that it runs over a copy: a value function's `for` whose body changes the place, and a value loop form (EXPR-17) whose entry does, in an application's entry arguments too (UNIT-14) (`hgl_lower::copies`).
-- Left: a composed loop form with no pass count known at compile time (EXPR-17, `COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
-hgraph: partial
+hgraph: done
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
 - Holds a copy where `lowering` marks the loop. Otherwise a statement `for` visits a place
@@ -664,7 +662,6 @@ hgraph: partial
   form visits a dictionary place where it is, and holds a copy of a list or set
   (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
-- Left: the forms the `lowering` entry reports.
 
 ## SOURCE-1
 

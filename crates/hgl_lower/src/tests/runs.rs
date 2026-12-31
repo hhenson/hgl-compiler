@@ -175,16 +175,13 @@ fn a_replay_with_no_instance_is_refused_in_its_plan() {
     assert!(
         matches!(
             &replayed.replay,
-            Err(refused) if refused.reason.name == reasons::REPLAY_INSTANCE.name
+            Err(refused) if refused.reason.name == reasons::RULED_OUT.name
         ),
         "{:?}",
         replayed.replay
     );
     let printed = Printer::new(&program).plan(&Ok(plan.clone()));
-    assert!(
-        printed.contains(" unwritten(REPLAY_INSTANCE @"),
-        "{printed}"
-    );
+    assert!(printed.contains(" unwritten(RULED_OUT @"), "{printed}");
 }
 
 /// UNIT-14, RUN-1, RUN-6: an application's run statement has a plan:
@@ -337,7 +334,7 @@ fn a_refused_run_prints_its_reason() {
     let (program, plan) = first_plan();
     let refused: Result<RunPlan, Unwritten> = Err(Unwritten {
         at: plan.at,
-        reason: &reasons::EVAL_TARGET,
+        reason: &reasons::EVAL_CORE,
         parameter: None,
         instance: None,
     });
@@ -346,7 +343,7 @@ fn a_refused_run_prints_its_reason() {
         "@{}:{}..{}",
         plan.at.file, plan.at.span.start, plan.at.span.end
     );
-    assert_eq!(printed, format!("run unwritten(EVAL_TARGET {at})\n"));
+    assert_eq!(printed, format!("run unwritten(EVAL_CORE {at})\n"));
 }
 
 /// TST-3, TST-4, TST-10, TST-16, SVC-11: bindings precede the body,
@@ -509,7 +506,7 @@ test copied {
     }
     *runs.plans_mut().next().unwrap() = Err(Unwritten {
         at,
-        reason: &reasons::EVAL_TARGET,
+        reason: &reasons::EVAL_CORE,
         parameter: None,
         instance: None,
     });

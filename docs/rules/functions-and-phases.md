@@ -64,7 +64,7 @@ lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
 - Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016). A sink in the `restart` option of an inner capture belongs to its parent graph. Tests: `child_sinks`.
-- Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
+- Left: a delta made of connections, and a connection that stands as a statement, are reported (`WIRE_CONNECTION`, `CONNECTION_HERE`).
 
 hgraph: partial
 
@@ -157,7 +157,7 @@ lowering: partial
 
 - Turns a value helper over connections into a lifted step: its connections are the node's inputs and the rest its configuration (`hgl_lower::wire::lifting`).
 - Omitted configuration uses the selected parameter type, including for an empty list inherited from an operator and a tuple whose entries come from a bound type pack (GEN-6g, GEN-10d, UNIT-8, #3175).
-- Left: a lifted call lowering cannot wire is reported (`LIFT_CALL`).
+- Left: a lifted call of a native that takes a function is reported (`LIFT_INSTANCE`).
 
 hgraph: partial
 
@@ -211,7 +211,6 @@ lowering: partial
 - Loops and switch arms in value functions also use `Give`. Calls in statement position use `Do`, which records whether to discard a result (#4426).
 - Left: a `return` in a standalone typed block and the body of a function written in place stay typed.
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
-- Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
 
 hgraph: partial
 
@@ -263,7 +262,7 @@ analyser: partial
 lowering: partial
 
 - Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys (`hgl_lower::instances`).
-- Left: a lifted call that leaves out a pack is reported (`LIFT_PACK`).
+- Left: a `capture` of a native that takes a pack is reported (`CAPTURE_INSTANCE`).
 
 hgraph: partial
 
@@ -283,7 +282,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `inject global_state` and its calls on the store are evaluated where they stand (`Step::Evaluate`, FN-9); `a_statement_that_wires_nothing_is_one_step`. An `inject` of another capability is reported defensively (`WIRE_INJECT`).
+- A graph's `inject global_state` and its calls on the store are evaluated where they stand (`Step::Evaluate`, FN-9); `a_statement_that_wires_nothing_is_one_step`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -542,7 +541,6 @@ analyser: partial
 lowering: partial
 
 - Gives the hidden inputs an instance's function argument takes, and the lowered specializations a child reaches (`hgl_lower::nodes`, `selection`).
-- An anonymous function whose capture names no local of the enclosing graph is reported defensively (`WIRE_CAPTURE`); one with no captures is wired.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

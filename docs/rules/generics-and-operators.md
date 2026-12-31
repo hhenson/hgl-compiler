@@ -433,7 +433,7 @@ analyser: partial
 lowering: partial
 
 - Identifies a packed instance by its captured types and keys (`hgl_lower::instances`).
-- Left: an argument given to a pack that lowering cannot wire is reported (`WIRE_PACK`).
+- Left: a `capture` of a native that takes a pack is reported (`CAPTURE_INSTANCE`).
 
 hgraph: partial
 

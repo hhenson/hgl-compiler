@@ -89,7 +89,7 @@ impl Builder<'_, '_> {
         let (declared, arguments, temporal) = if let Callee::Anonymous(function) = callee {
             anonymous = anonymous_signature(function);
             bound = anonymous_arguments(site.locals, function, arguments)
-                .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+                .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
             (&anonymous, &bound, !function.template.value)
         } else {
             let (module, declaration) = origin.ok_or_else(unknown)?;
@@ -218,7 +218,7 @@ impl Builder<'_, '_> {
                 let index = placed.parameter(argument);
                 let parameter = index
                     .and_then(|i| signature.parameters.get(i))
-                    .ok_or_else(|| Unwritten::new(arg.at, &reasons::WIRE_PACK))?;
+                    .ok_or_else(|| Unwritten::ruled_out(arg.at, "GEN-10"))?;
                 if !arg.is_connection() && (lifted || parameter.constant) {
                     (arg, arg.ty.clone(), Some(parameter.name.clone()), false)
                 } else {

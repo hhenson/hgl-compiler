@@ -155,7 +155,7 @@ test t {
         let mut wiring = crate::instances::run_wiring(&program, call, &value.ty).expect("a wiring");
         let gone = wiring.inputs.remove(1).0;
         let error = wired(&site, value, wiring).expect_err("a trace with no input");
-        assert_eq!(error.reason.name, reasons::EVAL_TRACE.name);
+        assert_eq!(error.reason.name, reasons::RULED_OUT.name);
         assert_eq!(error.at, arguments[gone].value.at);
         refused += 1;
     });

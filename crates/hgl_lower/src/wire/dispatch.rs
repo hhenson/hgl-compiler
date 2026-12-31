@@ -213,7 +213,7 @@ impl Builder<'_, '_> {
     ) -> Result<Operand, Unwritten> {
         let at = held.named.unwrap_or(expr.at);
         let program = self.site.program;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "GEN-39");
         let id = callee.declaration().ok_or_else(unknown)?;
         let mut public = Public::of(program, callee, arguments).ok_or_else(unknown)?;
         let (declared, known) =
@@ -288,7 +288,7 @@ impl Builder<'_, '_> {
     ) -> Result<Arm, Unwritten> {
         let program = self.site.program;
         let instances = self.site.instances;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "GEN-39");
         let arguments = found.arguments(arguments);
         let instance = if instances.instanced_call(program, &found.callee) {
             let made = instances.find_call(program, &found.callee, &arguments);

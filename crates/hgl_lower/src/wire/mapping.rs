@@ -106,7 +106,7 @@ pub struct Reduction {
 
 fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
-        KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
+        KeyedMapProblem::ConstantKey(at) => Unwritten::ruled_out(at, "MAP-9"),
         KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
     }
 }
@@ -401,13 +401,8 @@ impl Builder<'_, '_> {
             unreachable!("bound callback")
         };
         if let Callee::Anonymous(function) = callee {
-            let bound = anonymous_arguments(site.locals, function, arguments).ok_or_else(|| {
-                if reduction {
-                    Unwritten::new(call.at, &reasons::REDUCTION_CAPTURE)
-                } else {
-                    Unwritten::new(function.at, &reasons::MAP_CAPTURE)
-                }
-            })?;
+            let bound = anonymous_arguments(site.locals, function, arguments)
+                .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-14"))?;
             for (position, argument) in bound.iter().enumerate().skip(arguments.len()) {
                 let value = &argument.value;
                 let (ty, port) = if reduction && !lifted {
