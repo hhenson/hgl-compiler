@@ -2337,7 +2337,8 @@ export fn split_literal(bonus: i64) -> dict<str, i64> =>
 }
 
 /// FN-19, UNIT-13: a module constant computed by a call can be a pack's key.
-/// The check succeeds even when C++ cannot yet write the lookup.
+/// The check succeeds even when C++ cannot yet write the lookup: the constant
+/// reader does not follow a loop.
 #[cfg(feature = "nightly")]
 #[test]
 fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
@@ -2346,7 +2347,7 @@ fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
         (
             "module_key",
             concat!(
-                "const fn name() -> str => \"a\"\n",
+                "const fn name() -> str { var text = \"\"\n for i in 0..<1 { text += \"a\" }\n return text }\n",
                 "const key: str = name()\n",
                 "const fn fetch<...As>(args: ...{As}) -> i64 => args[key + \"b\"]\n",
                 "test example { assert fetch(ab: 1) == 1 }\n",
@@ -2355,7 +2356,7 @@ fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
         (
             "generic_key",
             concat!(
-                "const fn name() -> str => \"a\"\n",
+                "const fn name() -> str { var text = \"\"\n for i in 0..<1 { text += \"a\" }\n return text }\n",
                 "const key: str = name()\n",
                 "const fn fetch<const given: str, ...As>(args: ...{As}) -> i64 => args[given]\n",
                 "test example { assert fetch<key>(a: 1) == 1 }\n",
@@ -2395,6 +2396,31 @@ fn pack_entries_with_unread_constant_keys_decline_cpp_emission() {
             "{name}: {stderr}"
         );
     }
+}
+
+/// FN-19, GEN-13, UNIT-13: a module constant computed by a call that the
+/// constant reader follows selects its pack entry, in a body and as a
+/// generic argument.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn pack_entries_with_computed_constant_keys_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let _ = formatting::printed_cases(
+        "computed-pack-keys",
+        "demo.computed_pack_keys",
+        concat!(
+            "module demo.computed_pack_keys\n",
+            "const fn name() -> str => \"a\"\n",
+            "const key: str = name()\n",
+            "const fn joined<...As>(args: ...{As}) -> i64 => args[key + \"b\"]\n",
+            "const fn given<const at: str, ...As>(args: ...{As}) -> i64 => args[at]\n",
+            "test module_key { assert joined(a: 1, ab: 2) == 2 }\n",
+            "test generic_key { assert given<key>(b: 1, a: 2) == 2 }\n",
+        ),
+        2,
+    );
 }
 
 /// ERR-5 and ERR-12: an application's failed build reports the failure at

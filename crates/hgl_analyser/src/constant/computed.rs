@@ -243,7 +243,12 @@ pub(crate) fn fails_in_part(
                         return false;
                     };
                     return steps.is_empty()
-                        && fails_in_part((at.owner, *tail), expected, scope, waiting);
+                        && fails_in_part(
+                            (at.owner, tail_expression(at, *tail)),
+                            expected,
+                            scope,
+                            waiting,
+                        );
                 }
                 ConstantValue::Bool(false) => {}
                 guard => {
@@ -947,7 +952,7 @@ fn statements(
 
 /// The expression of the `tail` of a region at `at`: a block's last one is
 /// written as a statement.
-fn tail_expression(at: At, tail: Use) -> Use {
+pub(super) fn tail_expression(at: At, tail: Use) -> Use {
     Use {
         at: at.body.term_site(tail.term),
         ..tail
