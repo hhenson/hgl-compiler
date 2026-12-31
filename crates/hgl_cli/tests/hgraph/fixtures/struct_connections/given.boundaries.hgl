@@ -262,6 +262,16 @@ fn written(side: bool, a: Round, b: Round) -> f64 {
     return radius(chosen[0]) + radius(reduce(pick, row, seed))
 }
 
+# TIME-9a.1, IDX-7: a moving write can replace the first round or extend
+# the row. The named position keeps its concrete fields on either branch.
+fn written_at(side: bool, i: i64, a: Round, b: Round) -> f64 {
+    let original: list<Shape> = [a]
+    var row = original
+    row[i] = b
+    let chosen = if side { row } else { original }
+    return radius(chosen[0])
+}
+
 # FN-3: a constant's fields keep their own structs.
 fn left(pair: Pair) -> f64 => radius(pair.left)
 fn fixed(const pair: Pair) -> f64 => left(pair)
@@ -275,6 +285,7 @@ test whole_fields {
     assert raises("value.unset_read") { eval sized(short: [false], a: [a], b: [_], scale: [1.0]) }
     assert eval moved_size(i: [1, 0, 1], a: [a], b: [b]) == [7.0, 5.0, 7.0]
     assert eval written(side: [true, false], a: [a], b: [b]) == [10.0, 7.0]
+    assert eval written_at(side: [true, _, _, false], i: [0, 1, 0, _], a: [a], b: [b]) == [5.0, 2.0, 5.0, 2.0]
     assert eval count_row(a: [a], b: [b]) == [2]
     assert eval fixed(pair: Pair(left: a, right: b)) == [2.0]
 }

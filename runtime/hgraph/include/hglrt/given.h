@@ -350,6 +350,8 @@ struct SelectionShape {
     // the separate producers of its keys where the graph knows them.
     std::vector<hgraph::Value> keys{};
     decltype(GivenFacts::present) present = nullptr;
+    /// IDX-7: moving writes can supply keys outside the named slots.
+    bool open_parts = false;
 
     static SelectionShape join(const SchemaMeta* declared, const std::vector<GivenSource>& sources);
     hgraph::WiringPortRef pack(hgraph::Wiring& wiring, GivenSource source) const;

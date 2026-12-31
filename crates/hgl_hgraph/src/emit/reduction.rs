@@ -161,7 +161,7 @@ impl Emitter<'_> {
         let reduced = holds.named(format!(
             "::{runtime}::{function}({WIRING}, {name}items_, {zero}{capture_argument})"
         ));
-        // FN-3: keep a reduction whose child holds a sink with one passive
+        // RED-9, FN-3: keep a reduction whose child holds a sink with one passive
         // no-output reader in the enclosing graph.
         if self.holds_sink_for(&reduction.child) {
             format!("::{runtime}::keep({WIRING}, {reduced})")

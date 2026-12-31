@@ -680,9 +680,12 @@ SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vecto
             if (facts && facts->none) {
                 continue;
             }
-            if (!facts || !facts->parts || facts->open_parts || facts->has_moving_parts()) {
+            if (!facts || !facts->parts || facts->open_parts) {
                 return {declared, own, own, {}, {}};
             }
+            // TIME-9a.1: at_key includes moving writes for each named
+            // position. Only those positions have slots across the switch.
+            shape.open_parts |= facts->has_moving_parts();
             shape.present = facts->present;
             for (const auto& [key, part] : *facts->parts) {
                 if (key.has_value() && std::ranges::none_of(shape.keys, [&](const auto& prior) {
@@ -753,7 +756,7 @@ GivenSource SelectionShape::unpack(const WiringPortRef& source, const Sample& sa
             entries->emplace_back(keys[at], std::move(parts[at + 1]));
         }
         return {parts.front().source, std::make_shared<const GivenFacts>(
-            GivenFacts{.parts = std::move(entries), .present = present})};
+            GivenFacts{.parts = std::move(entries), .open_parts = open_parts, .present = present})};
     }
     return structural_given(own, std::move(parts));
 }

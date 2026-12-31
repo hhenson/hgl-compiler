@@ -487,12 +487,15 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"value", ::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
-        // when, line 96 (TIME-3)
-        {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
-            [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
-            ::hglrt::publish(out_, tenfold_hgl);
-        }
+        ::hglrt::WholeEvaluation<decltype(out_)> whole_evaluation_{out_};
+        whole_evaluation_.run([&](auto& out_) {
+            // when, line 96 (TIME-3)
+            {
+                ::hglrt::publish(out_, ::hglrt::checked_whole(value_hgl));
+                [[maybe_unused]] const ::hgraph::Int tenfold_hgl = ::hglrt::require_result(::hgl::demo_hgl::lifting_hgl::m_::attempt_hgl(::hglrt::checked_whole(value_hgl)), ::std::source_location::current());
+                ::hglrt::publish(out_, tenfold_hgl);
+            }
+        });
     }
 };
 }  // namespace n_::write_then_fail_hgl
