@@ -181,6 +181,7 @@ analyser: partial
 
 - A field label in a folded struct argument reads no constant, including in nested braces. A constant holding a struct keeps its declaration reference, including through boxes and collections. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - For an `expect` at a call, the constant reader runs value functions that loop over sets and dictionaries with whole keys (FN-20, CTRL-12, tested in `expected_calls.rs`).
+- A constant can give a different list size in each application (UNIT-14). The constant reader follows a single selectable value implementation under the same limits as a value function. It reads an inherited parameter default in the operator’s scope before using implicit null (GEN-5, GEN-6g, `application_candidates`).
 - A constant has the type it is written with, an ordinary value type, and its expression is read as a value of it with no parameter in scope
 - It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter, `N == C`, `C == N`, `N in {C, 5}`, it is that value (a `const` option named there rejects, #2255) and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)
 - Where its value is needed, a size, a generic value argument, a `requires` operand, a default, a `switch` label, a delta's key, a tuple's index, an enum's number, it is followed to it by the one reader (`constant`), through the constants it names, in its expression and its type, each worked out once as a value of its own type: an `i64` constant is no `f64` (EXPR-5)
@@ -230,7 +231,7 @@ analyser: done
 - Those statements, the defaults among them, and the arguments of the run statement's call are value code: a call of a node, a graph or a source there is `call.role`, the code proposed, an operator selects among all its candidates and a temporal one selected is `call.role` too (GEN-5), and nothing is lifted; the call of the entry is composition (RUN-1)
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`), a generic one where it is declared, whether or not a call makes an instance of it (#2514).
-- Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
+- When a module constant, parameter default or field default selects differently, the analyser keeps a typed program for each application. Lowering plans each separately and hgraph links each entry with its own definitions (#2458, UNIT-13, GEN-5).
 - Its path is no other file's. The first file of the path is the unit and each later one is reported (`application.duplicate_path`). As in UNIT-1, an unfinished path claims no prefix.
 
 docs: done

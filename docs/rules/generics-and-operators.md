@@ -167,6 +167,8 @@ hgraph: done
 
 analyser: partial
 
+- A module constant or default selects in each application's view, including through a helper (UNIT-13, UNIT-14, `application_candidates`).
+
 - A value candidate called on constants can supply an atomic result in composition. A nullable argument or value result can be read before wiring. Brackets take their reading from the atomic payload, a nullable atomic delta or a braced field (FN-3, GEN-5c, GEN-5g). Tested in `atomic_constants` and `aggregate_candidates`.
 - R1 can keep a checked child as a whole nullable result. R4 counts a nullable read after a result read. R5 distinguishes a nullable lifted payload from an omission mark on an atomic. A missing `else` leaves a contextual enum member nonnullable when a connection selects the branch (GEN-5f, GEN-5k, GEN-5l, TYPE-14, CTRL-13). Tested in `aggregate_candidates` and `atomic_parents`.
 - A constant used as a parent type argument in an `is` test does not by itself prevent retrying an integer literal as a float (GEN-5j). Tested in `requires_is`.
