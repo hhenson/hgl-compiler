@@ -1133,12 +1133,15 @@ The generated code compiles with `-Wall -Wextra -Werror`.
 On a pull request, `run-changed-fixtures` (`macos-run-changed-fixtures` on
 macOS) runs the cases of each `.hgl` file under `hgraph/fixtures/` whose
 content the change adds or edits, once `check-changed-fixtures` has passed.
-It starts the file's suite with `HGL_FIXTURE_FILE` naming the file. The
-suite's folder is still the program, so companion modules resolve, and only
-that file's cases are built and run. A file with cases in a folder that no
-suite runs fails the step. The step's log names as "not run here" a file with
-no case of its own, and one that does not fit in ten minutes. It also gives
-the time of each file and the number of runtime libraries built. The report,
+It runs adjacent changed files of one folder through a single suite with
+`HGL_FIXTURE_FILES` and selects the union of their test names. The suite's
+folder is still the program, so companion modules resolve, and each file's
+cases are checked against its own inventory. Single fixtures use
+`HGL_FIXTURE_FILE`. Ambiguous names and declaration rejections run
+individually. A file with cases in a folder that no suite runs fails the
+step. The step's log names as "not run here" a file with no case of its own,
+and one that does not fit in ten minutes. It gives elapsed time for each
+fixture or batch and the number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.

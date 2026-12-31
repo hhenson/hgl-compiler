@@ -1,8 +1,7 @@
 //! Run the planned cases of `test-changed` on several workers (#4635). One
-//! lock covers each launch and each error, so cases start in the order of the
-//! queue, and none starts after an error. No output is written under it: a
-//! worker writes the record of its case to a file, and the calling thread
-//! prints the records in plan order.
+//! lock orders planned launches and records runner errors. A worker writes
+//! each batch transcript to a file, and the calling thread prints records
+//! in plan order.
 
 use std::error::Error;
 use std::fs::File;
@@ -29,7 +28,7 @@ struct Schedule<'a, L> {
     programs: Vec<&'a Program>,
     launch: L,
     /// The cases still to start, and the threads that each may use.
-    queue: std::vec::IntoIter<usize>,
+    queue: std::vec::IntoIter<Vec<usize>>,
     threads: usize,
     /// The first error of the runner itself. No case starts after it.
     error: Option<Box<dyn Error + Send + Sync>>,
@@ -37,18 +36,21 @@ struct Schedule<'a, L> {
 
 impl<'a, L, R> Schedule<'a, L>
 where
-    L: FnMut(&'a Program, &'a str, usize) -> HarnessResult<Option<R>>,
+    L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>>,
 {
     /// Start the next case, or give none for it once the deadline has passed.
     /// The caller holds the lock until the process runs.
-    fn launch_next(&mut self) -> Option<(usize, Option<R>)> {
+    fn launch_next(&mut self) -> Option<(Vec<usize>, Option<R>)> {
         if self.error.is_some() {
             return None;
         }
-        let index = self.queue.next()?;
-        let name = &self.plan[index].name;
-        match (self.launch)(self.programs[index], name, self.threads) {
-            Ok(running) => Some((index, running)),
+        let indices = self.queue.next()?;
+        let names = indices
+            .iter()
+            .map(|&index| self.plan[index].name.as_str())
+            .collect();
+        match (self.launch)(self.programs[indices[0]], names, self.threads) {
+            Ok(running) => Some((indices, running)),
             Err(error) => {
                 self.fail(error);
                 None
@@ -71,10 +73,10 @@ struct Ended {
 }
 
 /// Write a record to a file of its own.
-fn keep(
+fn keep<T>(
     scratch: &Path,
-    record: impl FnOnce(&mut File) -> HarnessResult<Option<u8>>,
-) -> (Option<TempPath>, HarnessResult<Option<u8>>) {
+    record: impl FnOnce(&mut File) -> HarnessResult<T>,
+) -> (Option<TempPath>, HarnessResult<T>) {
     match NamedTempFile::new_in(scratch) {
         Ok(mut file) => {
             let result = record(file.as_file_mut());
@@ -126,11 +128,35 @@ impl<W: Write> Printer<'_, W> {
     }
 }
 
+/// Keep launch order and the edited boundary. Bound each process's share
+/// of the deadline and leave multiple batches available to the workers.
+fn batches(
+    indices: Vec<usize>,
+    plan: &[PlannedCase],
+    programs: &[&Program],
+    jobs: usize,
+) -> Vec<Vec<usize>> {
+    const MAX_CASES: usize = 8;
+    let groups = indices.chunk_by(|&left, &right| {
+        plan[left].program == plan[right].program && plan[left].edited == plan[right].edited
+    });
+    let mut batches = Vec::new();
+    for group in groups {
+        let size = if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
+            group.len().div_ceil(jobs).clamp(2, MAX_CASES)
+        } else {
+            1
+        };
+        batches.extend(group.chunks(size).map(<[usize]>::to_vec));
+    }
+    batches
+}
+
 /// Run the cases with up to `jobs` workers. `launch` gets the threads that its
 /// case may use, and gives none once the deadline has passed. What it starts
 /// waits for the case, then gives any error of the wait and what writes the
 /// record. Records wait in `scratch` until they are printed.
-pub(super) fn run_cases<'a, W, L, R, E>(
+pub(super) fn run_batches<'a, W, L, R, E>(
     plan: &'a [PlannedCase],
     pack: &'a Pack,
     jobs: usize,
@@ -140,9 +166,9 @@ pub(super) fn run_cases<'a, W, L, R, E>(
 ) -> Result<(bool, Vec<String>)>
 where
     W: Write,
-    L: FnMut(&'a Program, &'a str, usize) -> HarnessResult<Option<R>> + Send,
+    L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>> + Send,
     R: FnOnce() -> (HarnessResult<()>, E),
-    E: FnOnce(&mut File) -> HarnessResult<Option<u8>>,
+    E: FnOnce(&mut File) -> HarnessResult<Vec<Option<u8>>>,
 {
     let programs = plan
         .iter()
@@ -176,11 +202,11 @@ where
         loop {
             // The guard goes at the end of this statement, before the wait.
             let next = schedule.lock().unwrap().launch_next();
-            let Some((index, running)) = next else {
+            let Some((indices, running)) = next else {
                 return;
             };
             let (record, result) = match running {
-                None => (None, Ok(None)),
+                None => (None, Ok(vec![None; indices.len()])),
                 Some(running) => {
                     let (waited, record) = running();
                     // Before the record, so that no case starts while it is written.
@@ -190,15 +216,33 @@ where
                     keep(scratch, record)
                 }
             };
-            let result = result.map_err(fail);
-            // This fails only where the calling thread has panicked.
-            let _ = sender.send((index, Ended { record, result }));
+            let mut record = record;
+            let mut results = result
+                .and_then(|codes| {
+                    if codes.len() != indices.len() {
+                        return Err("changed-test batch has the wrong number of results".into());
+                    }
+                    Ok(codes)
+                })
+                .map_err(fail)
+                .into_iter()
+                .flatten();
+            for index in indices {
+                // Keep the shared transcript with the first case in plan order.
+                let ended = Ended {
+                    record: record.take(),
+                    result: results.next().ok_or(()),
+                };
+                let _ = sender.send((index, ended));
+            }
         }
     };
     // It owns the sender, so the records end when the last case has.
     let run = || {
         let sender = sender;
-        for (cases, workers) in [(first, 1), (shared, jobs), (last, 1)] {
+        let singles = |cases: Vec<_>| cases.into_iter().map(|index| vec![index]).collect();
+        let shared = batches(shared, plan, &programs, jobs);
+        for (cases, workers) in [(singles(first), 1), (shared, jobs), (singles(last), 1)] {
             let workers = workers.min(cases.len());
             if workers == 0 {
                 continue;
@@ -236,6 +280,33 @@ where
     Ok((printer.failed, printer.deferred_edits))
 }
 
+/// Adapt the single-case scheduler fixtures to the batch interface.
+#[cfg(test)]
+pub(super) fn run_cases<'a, W, L, R, E>(
+    plan: &'a [PlannedCase],
+    pack: &'a Pack,
+    jobs: usize,
+    scratch: &Path,
+    out: W,
+    mut launch: L,
+) -> Result<(bool, Vec<String>)>
+where
+    W: Write,
+    L: FnMut(&'a Program, &'a str, usize) -> HarnessResult<Option<R>> + Send,
+    R: FnOnce() -> (HarnessResult<()>, E),
+    E: FnOnce(&mut File) -> HarnessResult<Option<u8>>,
+{
+    run_batches(plan, pack, jobs, scratch, out, |program, names, threads| {
+        assert_eq!(names.len(), 1);
+        Ok(launch(program, names[0], threads)?.map(|running| {
+            move || {
+                let (waited, record) = running();
+                (waited, move |out: &mut File| Ok(vec![record(out)?]))
+            }
+        }))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,7 +322,7 @@ mod tests {
     /// A pack of an ordinary program and the one with the deadline checks.
     fn two_programs() -> Pack {
         let program = |label: &str| Program {
-            crate_dir: PathBuf::from("crates/hgl_analyser"),
+            crate_dir: PathBuf::from("crates/example"),
             kind: "test".into(),
             label: label.into(),
             path: PathBuf::new(),
@@ -271,6 +342,57 @@ mod tests {
             name: name.into(),
             edited,
         }
+    }
+
+    #[test]
+    fn analyser_batches_keep_edit_priority_and_deadline_checks_stay_alone() -> Result<()> {
+        let mut pack = two_programs();
+        for program in &mut pack.programs {
+            program.crate_dir = "crates/hgl_analyser".into();
+        }
+        let plan = [
+            planned(1, "total::edited", true),
+            planned(0, "a", true),
+            planned(0, "b", true),
+            planned(0, "c", true),
+            planned(0, "d", true),
+            planned(0, "kept_a", false),
+            planned(0, "kept_b", false),
+            planned(1, "total::kept", false),
+        ];
+        let scratch = tempfile::tempdir()?;
+        let mut launched = Vec::new();
+        let (failed, deferred) = run_batches(
+            &plan,
+            &pack,
+            2,
+            scratch.path(),
+            io::sink(),
+            |_, names, threads| {
+                if names[0].starts_with("total::") {
+                    assert_eq!(threads, 2);
+                    assert_eq!(names.len(), 1);
+                }
+                let count = names.len();
+                launched.push(names);
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count]))
+                }))
+            },
+        )?;
+        assert!(!failed);
+        assert!(deferred.is_empty());
+        assert_eq!(
+            launched,
+            [
+                vec!["total::edited"],
+                vec!["a", "b"],
+                vec!["c", "d"],
+                vec!["kept_a", "kept_b"],
+                vec!["total::kept"],
+            ]
+        );
+        Ok(())
     }
 
     /// The first case ends only once the second has, so the two overlap. The

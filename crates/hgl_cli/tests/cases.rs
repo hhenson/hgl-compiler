@@ -30,7 +30,7 @@ fn check_rejections(root: &std::path::Path) {
         text(&output.stdout),
         text(&output.stderr)
     );
-    check_results(root, &json, Suite::Rejections, None);
+    check_results(root, &json, Suite::Rejections, &[]);
 }
 
 /// TST-1, TST-13, ERR-9: the bad result type in a private candidate
