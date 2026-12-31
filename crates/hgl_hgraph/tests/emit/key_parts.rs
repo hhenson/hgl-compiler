@@ -191,7 +191,7 @@ fn a_join_chooses_among_keys_that_hold_selected_keys() {
 
 /// MAP-5, TYPE-3, TYPE-25: the same of an abstract struct in the key where a
 /// struct that it can be has a selected key in it. One without such a struct
-/// keeps the plain join.
+/// keeps the plain join. A generic one can have it by its argument.
 #[test]
 fn a_join_asks_what_an_abstract_key_can_hold() {
     let unit = unit(concat!(
@@ -202,13 +202,17 @@ fn a_join_asks_what_an_abstract_key_can_hold() {
         "struct Tag : Label { size: i64 }\n",
         "struct Crate { what: Holder }\n",
         "struct Named { what: Label }\n",
+        "abstract struct Cargo { id: str }\n",
+        "struct Packed<T> : Cargo { payload: T }\n",
+        "struct Parcel { what: Cargo }\n",
         "fn total(a: i64, b: i64) -> i64 { when { return a + b } }\n",
         "fn held(a: dict<Crate, i64>, b: dict<Crate, i64>) -> dict<Crate, i64> => map(total, a, b)\n",
         "fn plain(a: dict<Named, i64>, b: dict<Named, i64>) -> dict<Named, i64> => map(total, a, b)\n",
+        "fn sent(a: dict<Parcel, i64>, b: dict<Parcel, i64>) -> dict<Parcel, i64> => map(total, a, b)\n",
     ));
     for (written, count) in [
-        ("::hglrt::joined_map_keys(", 2),
-        ("::hglrt::first_split_keys(", 2),
+        ("::hglrt::joined_map_keys(", 3),
+        ("::hglrt::first_split_keys(", 4),
     ] {
         assert_eq!(unit.matches(written).count(), count, "{written}\n{unit}");
     }

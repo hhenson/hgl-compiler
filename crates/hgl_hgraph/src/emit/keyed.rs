@@ -176,19 +176,31 @@ pub(super) fn holds_dictionary(program: &Program, ty: &Type) -> bool {
 
 /// True where `ty` has a key in it, at any depth, that goes by its parts
 /// (TYPE-25.9), also inside another key, a `result` or a nullable, or in a struct
-/// that an abstract one can be (TYPE-3). Which of these a connection holds apart,
-/// and so has to take after a switch, the library's `HeldKeys` asks of the form.
+/// that an abstract one can be (TYPE-3). An `any` and a field of a generic
+/// descendant's own parameter count: either can hold such a struct. Which of these
+/// a connection holds apart, and so has to take after a switch, the library's
+/// `HeldKeys` asks of the form.
 pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
+    fn wanted(ty: &Type) -> bool {
+        has_key_parts(ty)
+            || matches!(
+                ty,
+                Type::Scalar(Scalar::Any) | Type::Parameter { .. } | Type::PackMember { .. }
+            )
+    }
     fn more(ty: &Type) -> Vec<&Type> {
         match ty {
             Type::Dict { key, value } => vec![&**key, &**value],
             Type::Result { value, error } => vec![&**value, &**error],
-            Type::Set(part) | Type::Nullable(part) | Type::Atomic(part) => vec![&**part],
+            Type::Set(part)
+            | Type::Nullable(part)
+            | Type::Atomic(part)
+            | Type::RollingWindow { value: part, .. } => vec![&**part],
             _ => Vec::new(),
         }
     }
     let mut seen = Vec::new();
-    if has_part(program, ty, has_key_parts, more, &mut seen) {
+    if has_part(program, ty, wanted, more, &mut seen) {
         return true;
     }
     // `seen` has each struct in `ty`. One that inherits from it is asked too, as
@@ -206,7 +218,7 @@ pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
         at += 1;
         for detail in descendants(program, (module, declaration)) {
             for member in &detail.members {
-                if has_part(program, &member.ty, has_key_parts, more, &mut seen) {
+                if has_part(program, &member.ty, wanted, more, &mut seen) {
                     return true;
                 }
             }

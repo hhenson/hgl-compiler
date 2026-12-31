@@ -1696,7 +1696,7 @@ hgraph: partial
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
 - A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
-- Where the key goes by parts of a struct, or has such a key in it as a set of them does (the language's TYPE-25), a child of a join has the value that the first split argument to have the key holds as the child starts, also after a switch of that argument. It keeps it (#3966). A split set does the same. Where the set comes to be another one that holds another value of the key, a child that lives keeps its key, and each child reads the member that the set holds now (MAP-2). Test: `demo.selected_keys`.
+- Where the key goes by parts of a struct, or has or can have such a key in it, as a set of them, an abstract struct or an `any` does (the language's TYPE-25), a child of a join has the value that the first split argument to have the key holds as the child starts, also after a switch of that argument. It keeps it (#3966). A split set does the same. Where the set comes to be another one that holds another value of the key, a child that lives keeps its key, and each child reads the member that the set holds now (MAP-2). Test: `demo.selected_keys`.
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
@@ -1727,7 +1727,11 @@ hgraph: partial
 - A reference split loses validity when its source is invalid and has no
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
-- Left: child lifetimes for several split growing lists (#370).
+- A direct scalar dictionary input in `stop` sees the current entry,
+  including a first arrival before gather. A continuing binding keeps
+  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- Left: child lifetimes for several split growing lists (#370) and
+  checking first arrivals of composite entries in `stop`.
 
 hgl-rust: partial
 
@@ -2428,7 +2432,7 @@ hgraph: partial
 hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
-- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. Native instances share one cutoff for concurrent offers. All locks are released before a `stop` that begins with the cycle (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
@@ -2678,7 +2682,7 @@ hgl-rust: partial
 hgraph: done
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
-- The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
+- The runtime library's part: the failure names the adaptor, the channel, any supplied path (including `""`) and the phase.
 - `emit/channels.rs` writes what uses it.
 
 ## CSVC-31

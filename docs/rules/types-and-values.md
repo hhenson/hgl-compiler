@@ -391,6 +391,7 @@ lowering: partial
 
 hgraph: partial
 
+- A held schema names each applied parent once across shared inheritance paths (TYPE-3, TYPE-4, `shared_held_parents_have_bounded_output`, #4829).
 - A nullable struct field projected from an atomic struct publishes an atomic optional. A null guard projects the present payload as one whole struct endpoint (ERR-12, #3826).
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic

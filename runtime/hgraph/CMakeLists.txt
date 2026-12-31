@@ -310,6 +310,8 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 include(CTest)
 if(BUILD_TESTING)
+    set_source_files_properties(src/services.cpp tests/services_tests.cpp
+        PROPERTIES COMPILE_DEFINITIONS HGLRT_COUNT_WITHDRAWALS)
     # The macOS runtime CTest jobs run this case with CMake 3.27 or newer,
     # which added support for linking shared libraries through text stubs.
     if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)

@@ -336,16 +336,19 @@ bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
     }
 }
 
-/// Whether two publications are the same, keys apart.
-template <class T, class D>
-bool same_cell(const Seen<T, D>& left, const Seen<T, D>& right) {
-    if (left.written != nullptr && right.written != nullptr) {
-        return same_written<T, D>(*left.written, *right.written);
-    }
-    if (left.published != nullptr && right.published != nullptr) {
+/// TST-4, TST-16: recordings compare published deltas even when their
+/// held types differ. Only a written expectation can ask for a whole value.
+template <class Left, class Right, class T, class U, class D>
+bool same_cell(const Seen<T, D>& left, const Seen<U, D>& right) {
+    if constexpr (std::is_same_v<Left, Recording<T, D>> && std::is_same_v<Right, Recording<U, D>>) {
         return eq__T_T(*left.published, *right.published);
+    } else {
+        static_assert(std::is_same_v<T, U>, "a written trace must match the held type");
+        if (left.written != nullptr && right.written != nullptr) {
+            return same_written<T, D>(*left.written, *right.written);
+        }
+        return left.written != nullptr ? matches(*left.written, right) : matches(*right.written, left);
     }
-    return left.written != nullptr ? matches(*left.written, right) : matches(*right.written, left);
 }
 
 // ---- The text of a publication holding a window (TST-4, TYPE-11) --------
@@ -594,7 +597,7 @@ std::string seen_text(const Seen<T, D>& seen) {
 }
 } // namespace detail
 
-/// Where two traces of one type first differ (TST-4: "compare presence,
+/// Where two traces of one delta type first differ (TST-4: "compare presence,
 /// exact present data, and shape/length ... A mismatch identifies the first
 /// differing cycle/time and expected/observed data"): none where they are
 /// the same. They are the same where they have the same publications, each
@@ -604,9 +607,6 @@ std::string seen_text(const Seen<T, D>& seen) {
 /// other trace is of, where it is one.
 template <class Left, class Right>
 std::optional<std::string> difference(const Left& left, const Right& right) {
-    using T = typename detail::trace_of<Left>::type;
-    static_assert(std::is_same_v<T, typename detail::trace_of<Right>::type>,
-                  "hglrt::testing::difference: two traces of one type");
     // The held C++ type alone loses the distinction between a window and a
     // list (TYPE-11): the two traces' deltas must be one type as well.
     static_assert(std::is_same_v<typename detail::trace_of<Left>::delta,
@@ -641,7 +641,7 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
             }
             return differ(other.key, "nothing", detail::seen_text(other));
         }
-        if (!detail::same_cell(mine, other)) {
+        if (!detail::same_cell<Left, Right>(mine, other)) {
             return differ(mine.key, detail::seen_text(mine), detail::seen_text(other));
         }
     }

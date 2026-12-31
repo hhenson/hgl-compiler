@@ -1378,6 +1378,8 @@ fn an_activity_query_in_stop_is_written() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
+    // TIME-5: an activity-only read needs no MAP-7 dictionary lookup.
+    assert!(!unit.contains("stop_readers"), "{unit}");
     assert_eq!(
         unit.matches("::hglrt::fn_is_active_in_stop(value_hgl)")
             .count(),

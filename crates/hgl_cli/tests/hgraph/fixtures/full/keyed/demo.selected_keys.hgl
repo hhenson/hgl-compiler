@@ -793,12 +793,47 @@ const fn row_strikes(rows: dict<str, set<Holder>>) -> f64 {
 }
 fn reheld_strikes(step: i64) -> f64 => crate_strikes(reheld(step))
 fn reheld_row_strikes(step: i64) -> f64 => row_strikes(reheld_rows(step))
+fn row_strikes_at(step: i64, rows: dict<str, set<Holder>>) -> f64 {
+    when modified(step) && valid(rows) { return row_strikes(rows) }
+}
+fn sampled_row_strikes(step: i64) -> f64 => row_strikes_at(step, reheld_rows(step))
 
 test a_key_inside_an_abstract_struct_is_the_one_that_last_came {
     assert eval reheld_strikes(step: [1]) == [2.0]
     assert eval reheld_strikes(step: [0, 1]) == [1.0, 1.0]
     assert eval reheld_row_strikes(step: [1]) == [2.0]
-    assert eval reheld_row_strikes(step: [0, 1]) == [1.0, 1.0]
+    # END-5: the row has the key that it had, so it does not tick.
+    assert eval reheld_row_strikes(step: [0, 1]) == [1.0, _]
+    assert eval sampled_row_strikes(step: [0, 1]) == [1.0, 1.0]
 }
 
-# eval-run: compiler, 25 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# MAP-5, TYPE-3: the struct behind the abstract one is generic, and its argument
+# has the key. A key that comes late to the second split is still the first's.
+struct Load { items: set<Option with key {.id}> }
+impl const fn compare_(lhs: Load, rhs: Load) -> CmpResult => strikes(lhs.items) <=> strikes(rhs.items)
+abstract struct Cargo {}
+struct Packed<T> : Cargo { payload: T }
+struct Parcel { what: Cargo }
+const fn parcel(id: str, strike: f64) -> Parcel =>
+    Parcel(what: Packed<Load>(payload: Load(items: {Option(id: id, strike: strike),})))
+const fn cargo_order(lhs: Cargo, rhs: Cargo) -> CmpResult => lhs <=> rhs
+# How many of the keys have the strike 1.
+const fn low_ones(book: dict<Parcel, i64>) -> i64 {
+    let low = parcel("a", 1.0)
+    var total = 0
+    for held, count in book { if cargo_order(held.what, low.what) == .equivalent { total += 1 } }
+    return total
+}
+fn both_counts(x: i64, y: i64) -> i64 { when { return x + y } }
+fn low_parcels(x: dict<Parcel, i64>, y: dict<Parcel, i64>) -> i64 =>
+    low_ones(map(both_counts, x, y))
+
+test a_generic_struct_behind_an_abstract_key_is_that_of_the_first_split {
+    let low = parcel("a", 1.0)
+    let high = parcel("a", 2.0)
+    let other = parcel("z", 16.0)
+    assert eval low_parcels(x: [{low: 1, other: 1}],
+        y: [{other: 1}, delta<dict<Parcel, i64>>(updated: {high: 1})]) == [0, 1]
+}
+
+# eval-run: compiler, 26 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
