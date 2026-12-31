@@ -167,6 +167,10 @@ pub(super) use named_operators::{
 };
 use stated_types::{MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember};
 
+/// GEN-7c: a reflected predicate and the truth value that lets it pass
+/// under its enclosing negations, used only while its answer is unknown.
+type ReflectedAnswer = (crate::body::Site, bool);
+
 /// The operands of a `requires`.
 #[ext(RequirementSource)]
 impl SourceUse {
@@ -1161,6 +1165,7 @@ impl<'a> Typer<'a> {
                 reads: None,
                 field: None,
                 stated: &[],
+                deferred: &[],
                 value_types: &[],
                 used_value_type: None,
                 options: &[],
@@ -1239,7 +1244,7 @@ impl<'a> Typer<'a> {
         arguments: (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
-        pending: &[crate::body::Site],
+        pending: &[ReflectedAnswer],
     ) -> bool {
         let before = self.results.diagnostics.len();
         let ordinary =
@@ -1280,7 +1285,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
-        pending: &[crate::body::Site],
+        pending: &[ReflectedAnswer],
     ) -> bool {
         let program = self.env.program;
         let own = self.stated_for();
@@ -1584,25 +1589,26 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// GEN-7c, GEN-17: try this binding before leaving any conjunct
-    /// to reflection. A false result already rules the binding out. Only
-    /// an unknown result needs a second check of the independent conjuncts.
+    /// GEN-7c, GEN-17: try this binding with reflection left open.
+    /// Only an unknown verdict needs a second pass that gives unresolved
+    /// reflected predicates the answers most favourable to the caller.
     fn binding_holds(
         &mut self,
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &[crate::body::Site]),
+        (stated, pending): (&[crate::body::Site], &[ReflectedAnswer]),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
-        let mut judge = |facts: &[crate::body::Site]| {
+        let mut judge = |deferred: &[ReflectedAnswer]| {
             self.requires_for_trial(
                 callee,
                 given,
                 None,
                 TrialFacts {
                     laws,
-                    stated: facts,
+                    stated,
+                    deferred,
                     value_types,
                     used_value_type,
                     ..TrialFacts::default()
@@ -1610,8 +1616,8 @@ impl<'a> Typer<'a> {
             )
             .map(|(_, held, _)| held)
         };
-        match judge(stated) {
-            Some(None) if !pending.is_empty() => judge(&[stated, pending].concat()),
+        match judge(&[]) {
+            Some(None) if !pending.is_empty() => judge(pending),
             held => held,
         }
     }
@@ -1624,7 +1630,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &[crate::body::Site]),
+        (stated, pending): (&[crate::body::Site], &[ReflectedAnswer]),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
@@ -1832,7 +1838,7 @@ impl<'a> Typer<'a> {
             if let Some(held) = held {
                 return !held;
             }
-            let depends = part.generic_reads(program).any(|at| {
+            let reflected = |at| {
                 placed.iter().any(|pack| {
                     pack.forwarded_from.is_some()
                         && !pack.holds_its_source()
@@ -1840,13 +1846,27 @@ impl<'a> Typer<'a> {
                             .get(pack.parameter)
                             .is_some_and(|parameter| parameter.at == at)
                 })
-            });
+            };
             // GEN-18b: an unstated law cannot wait for reflection.
             let asks_law = part
                 .operations()
                 .any(|node| laws.iter().any(|(site, _)| *site == node.site()));
-            if depends && !asks_law {
-                pending.push(part.site());
+            if !asks_law {
+                // GEN-7c: in !(A || B), deferring B still requires !A.
+                // Enter a quantifier over a known domain to keep the
+                // independent obligations in its body as well.
+                let leaves = super::law_calls::wanted_leaves(part, &|node| {
+                    node.iteration_domain()
+                        .as_ref()
+                        .unwrap_or(node)
+                        .generic_reads(program)
+                        .any(reflected)
+                });
+                pending.extend(
+                    leaves
+                        .into_iter()
+                        .map(|(node, wanted)| (node.site(), wanted)),
+                );
             }
             prove = true;
             false

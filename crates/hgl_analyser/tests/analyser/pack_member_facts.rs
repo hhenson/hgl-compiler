@@ -1253,6 +1253,18 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
         "constraint/requires.unmet",
     );
     accepts(&source.replace("{i64, str}", "{i64}"));
+    // GEN-7c: an unrestricted R also admits str. Only the reflected
+    // quantifier may wait, on either side of the negated disjunction.
+    let open = source.replace("\n    requires R in {i64, str}", "");
+    rejects(&open, "constraint/requires.unmet");
+    rejects(
+        &open.replace(
+            "R != i64 || any P in types(Ps) { P != i64 }",
+            "any P in types(Ps) { P != i64 } || R != i64",
+        ),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace("R in {i64, str}", "R == i64"));
 }
 
 /// GEN-7c, GEN-10d, GEN-17a: the sequence in a written tuple has the

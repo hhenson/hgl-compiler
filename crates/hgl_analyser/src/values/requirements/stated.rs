@@ -1995,6 +1995,7 @@ fn declared_condition_with_field(
             reads: None,
             field,
             stated: &[],
+            deferred: &[],
             value_types,
             used_value_type: None,
             options: &[],

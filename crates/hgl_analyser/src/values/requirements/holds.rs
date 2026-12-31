@@ -156,6 +156,8 @@ pub(super) struct Told<'t> {
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller states too.
     pub(super) stated: &'t [crate::body::Site],
+    /// GEN-7c: answers for unresolved reflected predicates in a trial.
+    pub(super) deferred: &'t [ReflectedAnswer],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
     pub(super) value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
@@ -462,6 +464,7 @@ pub(super) fn requires_holds(
         annotation: &keyed_type,
         symbolic: &symbolic,
         stated: place.stated,
+        deferred: place.deferred,
         callable: &callable,
         constant: place.constant,
         caller_pack: place.caller_pack,
@@ -644,6 +647,8 @@ pub(super) struct PackScope<'a> {
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
     pub(super) stated: &'a [crate::body::Site],
+    /// GEN-7c: answers for unresolved reflected predicates in a trial.
+    pub(super) deferred: &'a [ReflectedAnswer],
     /// Whether a requirement inside a quantifier holds.
     pub(super) callable: &'a KeyedCall<'a>,
     /// See [`Told::constant`].
@@ -753,13 +758,26 @@ pub(super) fn holds_with_packs(
     scope: Option<&PackScope<'_>>,
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
+    let judge = || {
+        holds_subtree(node, of, scope, keys).or_else(|| {
+            let deferred = scope?.deferred;
+            if deferred.is_empty() {
+                return None;
+            }
+            let site = node.condition_term().site();
+            deferred
+                .iter()
+                .find(|(at, _)| *at == site)
+                .map(|(_, answer)| *answer)
+        })
+    };
     let Some(member) = scope.and_then(|scope| scope.nested_member) else {
-        return holds_subtree(node, of, scope, keys);
+        return judge();
     };
     // Preserve a sibling's fault, but keep this subtree's fault only
     // while its own answer is still needed (GEN-15, GEN-17b.5).
     let earlier = member.take();
-    let held = holds_subtree(node, of, scope, keys);
+    let held = judge();
     let nested = member.take();
     member.set(earlier.or(nested.filter(|_| held.is_none())));
     held
