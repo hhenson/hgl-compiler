@@ -1082,9 +1082,12 @@ pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
         Shape::Members(members) => together(members.iter().map(silent_wires)),
-        Shape::List(element, _) => {
-            format!("::std::array::from_fn(|_| {})", silent_wires(element))
-        }
+        // The length is written, as a `default` that no value reaches drops what it
+        // returns, and then nothing else says it.
+        Shape::List(element, length) => format!(
+            "::std::array::from_fn::<_, {length}, _>(|_| {})",
+            silent_wires(element)
+        ),
     }
 }
 

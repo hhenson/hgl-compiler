@@ -179,7 +179,35 @@ fn quoted_bid(b: bool, x: i64, y: i64, q: Quote) -> i64 {
     let made = quoted(b, x, y, q)
     return made.bid
 }
+fn listed_or_none(b: bool, a: list<i64, 2>, c: list<i64, 2>) -> list<i64, 2> {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = c
+        default: { return }
+    }
+    return q
+}
+fn nested_or_none(b: bool, a: tuple<list<i64, 2>, bool>) -> tuple<list<i64, 2>, bool> {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = a
+        default: { return }
+    }
+    return q
+}
+fn first_listed(b: bool, a: list<i64, 2>, c: list<i64, 2>) -> i64 {
+    let made = listed_or_none(b, a, c)
+    return made[0]
+}
+fn first_nested(b: bool, x: i64, y: i64) -> i64 {
+    let made = nested_or_none(b, ([x, y], b))
+    return made[0][1]
+}
 test covered {
+    assert eval first_listed([true, false], [[1, 2], _], [[3, 4], _]) == [1, 3]
+    assert eval first_nested([true, false], [5, _], [6, _]) == [6, 6]
     assert eval picked([true, false], [Quote(bid: 1, ask: 2), _], [Quote(bid: 3, ask: 4), _], [9, _]) == [1, 3]
     assert eval quoted_bid([true, false], [5, _], [6, _], [Quote(bid: 1, ask: 2), _]) == [5, 6]
 }

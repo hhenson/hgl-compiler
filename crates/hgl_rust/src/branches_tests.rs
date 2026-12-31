@@ -192,6 +192,28 @@ fn paired(on: bool, a: tuple<i64, i64>) -> tuple<i64, i64> => if on { a }
     holds(&text, &parts);
 }
 
+/// CTRL-6, CTRL-14: a bare `return` in a default that no value reaches gives a list that
+/// never ticks. Its closure's result is dropped, so the list says its own length.
+#[test]
+fn a_dropped_list_says_its_length() {
+    let (text, said) = written(
+        "fn pick(b: bool, a: list<i64, 2>, c: list<i64, 2>) -> list<i64, 2> {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = c
+        default: { return }
+    }
+    return q
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let silent = "::std::array::from_fn::<_, 2, _>(|_| wiring.replay::<i64>(vec![]))";
+    holds(&text, &["let _ = (|| {", silent]);
+    assert!(!text.contains("from_fn(|_|"), "{text}");
+}
+
 /// TYPE-5, CTRL-7, CTRL-14, RUN-4: a branch has a tuple or a list as the graph around it
 /// does, a parameter by reference and a local in a box. So does what takes its result.
 #[test]
