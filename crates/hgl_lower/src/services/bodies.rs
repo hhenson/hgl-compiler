@@ -29,7 +29,7 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use crate::calls::{keyed_map_call, ordered_list_reduction};
-use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
+use crate::graphs::{argument_arms, nested_return, returning_temporal_if, switch_returns};
 
 use super::unmade::{Searched, Unmade, Use};
 use crate::work::{Work, note};
@@ -919,6 +919,7 @@ impl<'a, 't> Walk<'a, 't> {
                 selector,
                 cases,
                 default,
+                covered,
                 at,
             }) => {
                 self.expression(selector);
@@ -929,8 +930,7 @@ impl<'a, 't> Walk<'a, 't> {
                     walk.block(default.as_deref().unwrap_or_default(), None);
                 };
                 if selector.is_connection() {
-                    let returns = cases.iter().any(|case| may_return(&case.body))
-                        || default.as_deref().is_some_and(may_return);
+                    let returns = switch_returns(cases, default.as_deref(), *covered);
                     let child = self.in_child(ChildKind::Switch, *at, arms);
                     if returns {
                         self.returning.get_or_insert(child);

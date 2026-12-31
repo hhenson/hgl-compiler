@@ -34,7 +34,8 @@ use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::substitution::{
-    fixed_pack_position, place_pack_keys, project_pack_member, substitute, tests_a_pack_key,
+    TypePart, fixed_pack_position, for_each_part, place_pack_keys, project_pack_member, substitute,
+    tests_a_pack_key,
 };
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
@@ -3991,6 +3992,114 @@ fn delta_may_normalize(of: &Type) -> bool {
             | Type::Nullable(_) => true,
             _ => false,
         },
+        _ => false,
+    }
+}
+
+/// GEN-2b, TYPE-16: `ty` with each delta that waits for a type not known
+/// replaced by a type not known. A plain value fits a `delta<T>` for some T,
+/// `delta<i64>` is `i64`, but does not say which. A delta that keeps its
+/// identity whatever T is, `delta<list<T>>`, stays. So does a
+/// `delta<atomic<T>>`: each value that fits one says what T is, so one still
+/// open was given a value that does not fit.
+pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
+    fn open(ty: &mut Type) {
+        match ty {
+            Type::Delta(of)
+                if !matches!(**of, Type::Atomic(_))
+                    && delta_may_normalize(of)
+                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+            {
+                *ty = Type::Unknown;
+            }
+            // A trace's cell names what its endpoint publishes (TST-5), and
+            // a callback's slots are matched on their own (FN-17).
+            Type::Trace { .. } | Type::Endpoint(_) | Type::Function(_) => {}
+            _ => for_each_part(ty, &mut |part| {
+                if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+                    open(inner);
+                }
+            }),
+        }
+    }
+    open(&mut ty);
+    ty
+}
+
+/// TYPE-16a: whether a part of `actual` fits its open `delta<delta<T>>` in
+/// `expected` for no T. The inner delta is a scalar, a delta of its own or,
+/// by an atomic, a composite whole. The delta of that is the scalar, that
+/// delta or the composite's delta: never a composite whole. A tuple whose
+/// every element is nullable can be what the `updated` of a tuple's delta
+/// holds, which that delta admits (TYPE-16c, TYPE-16d), so it is not refused.
+/// [`with_open_deltas`] keeps no trace of this limit. `actual` is the type of
+/// a held value: `Typer::open_delta_refuses` reads one written out.
+pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
+    let under_null = |ty: &Type| match ty {
+        Type::Nullable(inner) => (**inner).clone(),
+        other => other.clone(),
+    };
+    let all = |expected: &[Type], actual: &[Type]| {
+        expected.len() == actual.len()
+            && (expected.iter().zip(actual)).any(|(left, right)| nested_delta_refuses(left, right))
+    };
+    match (expected, actual) {
+        (Type::Delta(of), _) => {
+            matches!(under_null(of), Type::Delta(_))
+                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && match under_null(actual) {
+                    Type::Tuple(elements) => {
+                        (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
+                    }
+                    Type::List { .. } | Type::Set(_) | Type::Dict { .. } => true,
+                    Type::Named { kind, .. } => kind == NamedKind::Struct,
+                    _ => false,
+                }
+        }
+        (Type::Nullable(expected), _) => nested_delta_refuses(expected, &under_null(actual)),
+        (Type::Tuple(expected), Type::Tuple(actual)) => all(expected, actual),
+        (
+            Type::List { element, .. },
+            Type::List {
+                element: actual, ..
+            },
+        )
+        | (Type::Set(element), Type::Set(actual)) => nested_delta_refuses(element, actual),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: actual_key,
+                value: actual_value,
+            },
+        ) => nested_delta_refuses(key, actual_key) || nested_delta_refuses(value, actual_value),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: actual_value,
+                error: actual_error,
+            },
+        ) => nested_delta_refuses(value, actual_value) || nested_delta_refuses(error, actual_error),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: actual_arguments,
+                ..
+            },
+        ) => {
+            (module, declaration) == (actual_module, actual_declaration)
+                && arguments.len() == actual_arguments.len()
+                && arguments.iter().zip(actual_arguments).any(|pair| {
+                    matches!(pair, (Argument::Type(left), Argument::Type(right))
+                        if nested_delta_refuses(left, right))
+                })
+        }
         _ => false,
     }
 }

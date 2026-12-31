@@ -317,4 +317,29 @@ test the_subscription_chosen_in_a_member {
     assert eval each_near(keys: [{"a": 3}, _, _, {"b": 4}]) == [_, {"a": 30}, _, _, {"b": 40}]
     assert eval each_far(keys: [{"a": 3}, _, _, {"b": 4}]) == [_, {"a": 300}, _, _, {"b": 400}]
 }
-# eval-run: compiler, 14 tests: The one of several emitted calls of a service that is composed, and the rank of the child that leaves the others out (CTRL-15, SVC-39, #2729)
+# CSVC-14, CSVC-43: a publisher and a requestor have distinct client IDs.
+const fn compare_clients(
+    rs: dict<tuple<requestor_id, request_id>, i64>,
+    events: dict<requestor_id, i64>
+) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    var answers: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
+    for key, value in rs {
+        for client, event in events {
+            answers[key] = ok(if client == key[0] { 0 } else { 1 })
+        }
+    }
+    return answers
+}
+adaptor mixed serves doubled, noted {
+    doubled = compare_clients(doubled.requests, noted.value)
+}
+fn compare_ids(x: i64) -> i64 {
+    noted(x)
+    return told(doubled(x).outcome)
+}
+test separate_clients {
+    bind mixed
+    assert eval compare_ids(x: [7]) == [_, _, 1]
+}
+
+# eval-run: compiler, 15 tests: The one of several emitted calls of a service that is composed, and the rank of the child that leaves the others out (CTRL-15, SVC-39, #2729)
