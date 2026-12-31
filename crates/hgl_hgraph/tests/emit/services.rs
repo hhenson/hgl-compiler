@@ -1174,3 +1174,31 @@ test parts {
     let held = text.matches("::hglrt::services::holding(wiring_").count();
     assert_eq!(held, 2, "{text}");
 }
+
+/// SVC-13, GEN-39e.7: an `if` around a dispatch holds the clients of what the
+/// program chooses in it, where the dispatch stands in it or in a graph called there.
+#[test]
+fn a_branch_holds_the_clients_of_a_dispatch_in_it() {
+    let charged = "fn charged(what: atomic<Instrument>) -> i64 => fee(what)";
+    for (helper, call) in [("", "fee(what)"), (charged, "charged(what)")] {
+        let text = written(&format!(
+            r#"
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+{helper}
+fn opened(open: bool, what: atomic<Instrument>) -> i64 {{
+    if open {{ return {call} }}
+    return 0
+}}
+test priced {{
+    bind market::steady{{level: 7}}
+    assert eval opened([true], [Share(id: "a")]) == [7]
+}}
+"#
+        ));
+        // The switch of the dispatch, and the `if` around it.
+        let held = text.matches("::hglrt::services::holding(wiring_").count();
+        assert_eq!(held, 2, "{text}");
+    }
+}

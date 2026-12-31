@@ -122,6 +122,8 @@ fn a_round_takes_clients_signals_and_values_of_unknown_type() {
         "a_request",
         "a_publication",
         "clients_of_a_rehearsed_branch",
+        "a_client_in_a_branch_around_a_round",
+        "a_client_in_a_branch_around_a_dispatch",
         "a_feed_restarts_a_captured_part",
         "a_signal",
         "a_signal_of_separate_connections",

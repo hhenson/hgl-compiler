@@ -1,4 +1,4 @@
-# eval-run: compiler, 9 tests: what the layouts of a round take across a call on a part: a service's client, a `signal`, an `any` and an abstract value (GEN-39g, #4513).
+# eval-run: compiler, 11 tests: what the layouts of a round take across a call on a part: a service's client, a `signal`, an `any` and an abstract value (GEN-39g, #4513).
 module demo.dispatch_across
 
 abstract struct Instrument { id: str }
@@ -98,6 +98,34 @@ test clients_of_a_rehearsed_branch {
     bind desk
     let lent = Lent(id: "b", on: Share(id: "a"))
     assert eval rehearsed(open: [true, _, false], what: [lent], key: [3]) == [_, 231, 0]
+}
+
+# SVC-13. A child around the call holds the clients of what the call chooses, on a
+# round or not, also through a graph that it calls.
+fn opened(open: bool, what: atomic<Instrument>, key: i64) -> i64 {
+    if open { return charged(what, key) }
+    return 0
+}
+
+dispatch price(what: atomic<Instrument>, key: i64) -> i64 => scaled(key)
+
+impl fn price(what: atomic<Lent>, key: i64) -> i64 => scaled(key) + 1
+
+fn priced(open: bool, what: atomic<Instrument>, key: i64) -> i64 {
+    if open { return price(what, key) }
+    return 0
+}
+
+test a_client_in_a_branch_around_a_round {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval opened(open: [true, _, false], what: [lent], key: [3]) == [_, 131, 0]
+}
+
+test a_client_in_a_branch_around_a_dispatch {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval priced(open: [true, _, false], what: [lent], key: [3]) == [_, 31, 0]
 }
 
 # ERR-8, SVC-4. The part captured in one layout reads the feed in another. The
