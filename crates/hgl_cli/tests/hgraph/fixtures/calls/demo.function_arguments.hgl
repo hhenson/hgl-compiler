@@ -633,4 +633,10 @@ const fn in_each_arm(x: i64) -> i64 =>
     open_result(fn(v) {
         return if v > 0 { return 3 } else { return 4 }
     }, x)
-test a_return_in_each_arm { assert eval in_each_arm(x: [1, 0]) == [3, 4] }
+const fn in_each_arm_of_a_function(x: i64) -> i64 {
+    return if x > 0 { return 3 } else { return 4 }
+}
+test a_return_in_each_arm {
+    assert eval in_each_arm(x: [1, 0]) == [3, 4]
+    assert eval in_each_arm_of_a_function(x: [1, 0]) == [3, 4]
+}

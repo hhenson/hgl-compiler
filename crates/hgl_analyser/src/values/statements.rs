@@ -357,8 +357,7 @@ impl<'a> Typer<'a> {
                 bare.push(*at);
                 return;
             };
-            // CTRL-5: the returns within it are the ones that give a value.
-            if only_returns(value) || nulls.record(value) {
+            if nulls.record(value) {
                 return;
             }
             let mut value = value.clone();
@@ -691,7 +690,12 @@ impl<'a> Typer<'a> {
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.flow.record_return();
-                Stmt::Return { value, at }
+                match value {
+                    // Every path through the value returns before this does, so
+                    // the value stands as a statement, as at a body's end.
+                    Some(value) if only_returns(&value) => Stmt::Expr(value),
+                    value => Stmt::Return { value, at },
+                }
             }
             // A block or an `if` on a line of its own: its value, when
             // it has one, is dropped.
