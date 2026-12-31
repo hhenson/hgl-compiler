@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 namespace hglrt {
 
@@ -434,9 +435,65 @@ bool changed(const View& view) {
     return false;
 }
 
+/// `keys_that_lost_a_value`, by the tests that `changed` makes for the wake.
+template <class View>
+std::vector<hgraph::Value> lost_keys(const View& dictionary) {
+    std::vector<hgraph::Value> lost;
+    const auto data = dictionary.data_view().as_dict();
+    const auto entries = dictionary.as_dict();
+    const auto now = dictionary.evaluation_time();
+    const bool structural = data.structural_delta_current(now);
+    if (structural) {
+        for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = data.next_removed_slot(slot)) {
+            if (!data.slot_occupied(slot)) {
+                continue;
+            }
+            const auto key = data.key_at_slot(slot);
+            // A key can come back in the cycle, or stay as its value leaves.
+            if (data.slot_live(slot) && holds_value(entries.at(key).data_view())) {
+                continue;
+            }
+            if (lost_entry(data, slot, now)) {
+                lost.emplace_back(key);
+            }
+        }
+    }
+    if (!data.modified(now)) {
+        return lost;
+    }
+    for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+         slot = data.next_modified_slot(slot)) {
+        if (!data.slot_live(slot) || (structural && data.slot_removed(slot))) {
+            continue;
+        }
+        const auto key = data.key_at_slot(slot);
+        const auto child = entries.at(key);
+        if (holds_value(child.data_view())) {
+            continue;
+        }
+        const auto tick = keyed_tick(child, std::nullopt);
+        if (tick.has_value() ? *tick : lost_part(child)) {
+            lost.emplace_back(key);
+        }
+    }
+    return lost;
+}
+
 } // namespace
 
 bool detail::holds_entry_value(const hgraph::TSDataView& data) { return holds_value(data); }
+
+std::vector<hgraph::Value> detail::keys_that_lost_a_value(const hgraph::TSInputView& dictionary) {
+    return lost_keys(dictionary);
+}
+std::vector<hgraph::Value> detail::keys_that_lost_a_value(const hgraph::TSOutputView& dictionary) {
+    return lost_keys(dictionary);
+}
+
+bool detail::entry_is_held(const hgraph::TSInputView& entry) {
+    return entry.valid() && (!can_hold_size(*entry.schema()) || holds_value(entry.data_view()));
+}
 
 bool detail::value_moved(const hgraph::TSInputView& view) {
     return keyed_tick(view, std::nullopt).value_or(true);
@@ -593,7 +650,7 @@ bool held_before(const hgraph::TSDataView& shown, hgraph::DateTime now) {
         return false;
     }
     const auto* schema = shown.schema();
-    if (schema->is_unbounded_tsl()) {
+    if (schema->is_unbounded_tsl() || has_sized_entries(*schema)) {
         // The writer noted it before its first write of the cycle.
         if (const auto held = detail::ListGrowth::was_valid(shown, now)) {
             return *held;
@@ -672,6 +729,14 @@ bool part_was_held(const hgraph::TSInputView& child) {
 }
 
 } // namespace
+
+bool detail::entry_was_held(const hgraph::TSDataView& dictionary, std::size_t slot, hgraph::DateTime now) {
+    if (!has_sized_entries(*dictionary.schema())) {
+        return true;
+    }
+    const auto entries = dictionary.as_dict();
+    return entries.slot_removed(slot) ? lost_entry(entries, slot, now) : part_held_before(entries.at_slot(slot), now);
+}
 
 detail::Before detail::before_cycle(const hgraph::TSInputView& parent, std::size_t index) {
     const auto now = parent.evaluation_time();

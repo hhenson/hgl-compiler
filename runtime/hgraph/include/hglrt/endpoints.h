@@ -631,6 +631,21 @@ bool value_moved(const hgraph::TSInputView& view);
 /// whatever its entries hold, also where each has only the size of a list.
 [[nodiscard]] bool holds_entry_value(const hgraph::TSDataView& data);
 
+/// TIME-7, END-5: the keys of `dictionary`, whose entries can have the size of a
+/// list and no value, that held a value before the cycle and hold none now, for
+/// a reader that did not move. hgraph lists the key of such an entry as it
+/// leaves, with a value or not, and not as it loses its last value.
+[[nodiscard]] std::vector<hgraph::Value> keys_that_lost_a_value(const hgraph::TSInputView& dictionary);
+[[nodiscard]] std::vector<hgraph::Value> keys_that_lost_a_value(const hgraph::TSOutputView& dictionary);
+
+/// CTRL-13.2: whether the entry at `slot` of `dictionary`, which a reader left in
+/// the cycle `now`, held a value before the cycle, where hgraph says it was
+/// published. An entry with only the size of a list held none.
+[[nodiscard]] bool entry_was_held(const hgraph::TSDataView& dictionary, std::size_t slot, hgraph::DateTime now);
+
+/// Whether the dictionary entry `entry` holds a value now, by the same measure.
+[[nodiscard]] bool entry_is_held(const hgraph::TSInputView& entry);
+
 } // namespace detail
 
 /// `modified<T>(input: endpoint<T>) -> bool` (END-2): whether the endpoint
@@ -747,9 +762,17 @@ class Departures {
 /// Whether its parent's delta has an update for the child `child` (TIME-7,
 /// TYPE-16c, core's END-5): it "ends valid and has a delta in the cycle", and
 /// "that delta must name a change, or the child must have become valid".
+/// A set that the reader moved to can have the members it held (CTRL-13.1).
 template <class E>
 bool has_update(const E& child) {
-    return has_delta(child) && !only_departures(child);
+    if (!has_delta(child) || only_departures(child)) {
+        return false;
+    }
+    if constexpr (requires { endpoint_read<schema_of<E>>::moved_unchanged(child); }) {
+        return !endpoint_read<schema_of<E>>::moved_unchanged(child);
+    } else {
+        return true;
+    }
 }
 
 /// What a reader held of a child as the cycle began, where the child has no

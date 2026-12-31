@@ -992,6 +992,9 @@ hgraph: partial
   itself a dictionary that has only such keys. A list of dictionaries
   names a position whose dictionary lost its last value in the `removed` of
   its delta (TYPE-16, #4518, `demo.sized_entries`).
+  The dictionary's own delta takes the same measure: it names such a key in
+  `removed` as its entry loses its last value, not as the key then leaves,
+  also where the reader moves (END-3, #4521, `keys_that_lost_a_value`).
   An empty dictionary that gets only such keys loses its value, which wakes
   a reader that does not require it to be valid (END-4).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.

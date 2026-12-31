@@ -1,0 +1,90 @@
+module review.moved_members
+
+# eval-run: compiler, 6 tests: the members that hgraph's links say a set's reader held before it moved #3021
+# CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c: a move to another set adds what the
+# reader did not hold and removes what it holds no more. Two sets with the same
+# members give a tick that names no change.
+
+# Whether nothing was added, and whether nothing was removed.
+fn quiet_sides(names: set<i64>) -> tuple<bool, bool> {
+    when modified(names) {
+        let none: set<i64> = {,}
+        let change = delta_value(names)
+        return (change.added == none, change.removed == none)
+    }
+}
+
+# The third cycle of `b` makes the two replays two inputs.
+fn by_if(side: bool, a: set<i64>, b: set<i64>) -> tuple<bool, bool> => quiet_sides(if side { a } else { b })
+
+test an_if_between_equal_sets {
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{1, 2}, _, {3,}]) ==
+        [(false, true), (true, true), (false, false)]
+}
+
+fn routed(venue: i64, a: set<i64>, b: set<i64>) -> set<i64> {
+    switch venue {
+        case 1: return a
+        default: return b
+    }
+}
+fn by_switch(venue: i64, a: set<i64>, b: set<i64>) -> tuple<bool, bool> => quiet_sides(routed(venue, a, b))
+
+test a_switch_between_equal_sets {
+    assert eval by_switch(venue: [1, 2], a: [{1, 2}], b: [{1, 2}, _, {3,}]) ==
+        [(false, true), (true, true), (false, false)]
+}
+
+fn pick(side: bool, ref a: set<i64>, ref b: set<i64>) -> ref set<i64> {
+    when modified(side) {
+        if side { return a }
+        return b
+    }
+}
+fn by_reference(side: bool, a: set<i64>, b: set<i64>) -> tuple<bool, bool> => quiet_sides(pick(side, a, b))
+fn by_key(key: str, rows: dict<str, set<i64>>) -> tuple<bool, bool> => quiet_sides(rows[key])
+
+test a_reference_and_a_key_between_equal_sets {
+    assert eval by_reference(side: [true, false], a: [{1, 2}], b: [{1, 2}, _, {3,}]) ==
+        [(false, true), (true, true), (false, false)]
+    assert eval by_key(key: ["a", "b"], rows: [{"a": {1, 2}, "b": {1, 2}}]) == [(false, true), (true, true)]
+}
+
+# The controls: other members are a change, on one side or on both.
+test other_members_are_a_change {
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{2, 3}]) == [(false, true), (false, false)]
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{1, 2, 3}]) == [(false, true), (false, true)]
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{1,}]) == [(false, true), (true, false)]
+}
+
+# CTRL-13.2: the set left behind loses its members in the cycle of the move. The
+# reader held them until then.
+fn withdrawn(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 0 { return {1, 2} }
+        invalidate(out)
+    }
+}
+fn from_a_withdrawn_set(side: bool, step: i64, b: set<i64>) -> tuple<bool, bool> => by_if(side, withdrawn(step), b)
+
+test a_set_cleared_as_the_reader_leaves_was_held {
+    assert eval from_a_withdrawn_set(side: [true, false], step: [0, 1], b: [{1, 2}]) == [(false, true), (true, true)]
+    assert eval from_a_withdrawn_set(side: [true, false], step: [0, 1], b: [{2, 3}]) == [(false, true), (false, false)]
+}
+
+# CTRL-13.1, TYPE-16c: an entry that is a set with the members held has no update.
+fn no_row_changed(rows: dict<str, set<i64>>) -> bool {
+    when modified(rows) {
+        for name, row in delta_value(rows).updated { return false }
+        return true
+    }
+}
+fn by_rows(side: bool, a: dict<str, set<i64>>, b: dict<str, set<i64>>) -> bool =>
+    no_row_changed(if side { a } else { b })
+
+test an_equal_row_has_no_update {
+    assert eval by_rows(side: [true, false], a: [{"r": {1, 2}}], b: [{"r": {1, 2}}, _, {"r": {3,}}]) ==
+        [false, true, false]
+    assert eval by_rows(side: [true, false], a: [{"r": {1, 2}}], b: [{"r": {1, 3}}]) == [false, false]
+}

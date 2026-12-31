@@ -455,6 +455,12 @@ hgraph: partial
   CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
   specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
   `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+- A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
+  more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
+  change, and an entry or a field that is such a set has no update (`members_moved` in `map_entries.cpp`; #3021;
+  CTRL-13.1, CTRL-13.3, TIME-10). Tests: `review.moved_members`.
+- Left: a sample of the set that the reader has already gives each member as added, as at a first selection
+  (`demo.branch_samples`): hgraph's link does not tell the two apart (CTRL-13.3).
 - Left: a sample of the growing list that the reader has already gives its size though it did not change, and
   omits a removal of that cycle (CTRL-13.2, CTRL-13.4). A field with an output of its own that first publishes
   in the cycle in which the reader leaves it counts as held (CTRL-13.6).

@@ -14,6 +14,7 @@
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -375,14 +376,56 @@ std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& vie
     const bool changed = entries.structural_delta_current(view.evaluation_time());
     const auto size = entries.slot_capacity();
     for (std::size_t slot = 0; slot < size; ++slot) {
-        if (entries.slot_occupied(slot) && had_value(entries, slot, changed)) {
+        if (entries.slot_occupied(slot) && had_value(entries, slot, changed) &&
+            detail::entry_was_held(before, slot, view.evaluation_time())) {
             const auto key = entries.key_at_slot(slot);
-            if (!view.contains(key) || !view.at(key).valid()) {
+            if (!view.contains(key) || !detail::entry_is_held(view.at(key))) {
                 lost.emplace_back(key);
             }
         }
     }
     return lost;
+}
+
+std::optional<MemberMove> members_moved(const hgraph::TSSInputView& view) {
+    const auto before = view.base().sampled_move().prior;
+    if (!before.valid() || before.schema()->kind != hgraph::TSTypeKind::TSS) {
+        return std::nullopt;
+    }
+    const auto members = before.as_set();
+    const auto now = view.evaluation_time();
+    // CTRL-13.2: hgraph does not call a set modified in the cycle that clears
+    // it, and still marks the members that the clear took.
+    const bool changed = members.modified(now) || before.tracking().cleared_at(now);
+    const auto capacity = members.slot_capacity();
+    const auto was_held = [&](std::size_t slot) {
+        if (!members.slot_occupied(slot)) {
+            return false;
+        }
+        return members.slot_live(slot) ? !(changed && members.slot_added(slot))
+                                       : changed && members.slot_removed(slot);
+    };
+    MemberMove move;
+    for (std::size_t slot = 0; slot < capacity; ++slot) {
+        if (was_held(slot)) {
+            move.held = true;
+            const auto member = members.at_slot(slot);
+            if (!view.contains(member)) {
+                move.removed.emplace_back(member);
+            }
+        }
+    }
+    for (const auto& member : view.values()) {
+        auto slot = members.find_slot(member);
+        if (slot >= capacity) {
+            // One that left in the cycle keeps its slot until the cycle ends.
+            slot = members.find_stored_slot(member);
+        }
+        if (slot >= capacity || !was_held(slot)) {
+            move.added.emplace_back(member);
+        }
+    }
+    return move;
 }
 
 void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
