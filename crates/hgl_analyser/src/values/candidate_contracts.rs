@@ -32,17 +32,13 @@ use super::tables::BareReaders;
 
 mod dispatch;
 mod ties;
-pub(crate) use ties::CoreTies;
 #[cfg(test)]
 pub(crate) use ties::take_core_searches;
+pub(crate) use ties::{CoreTies, warn_ties};
 
-/// Report contradictions and ties that follow from the candidates' declarations.
-pub(crate) fn check_candidate_contracts(
-    program: &Program,
-    diagnostics: &mut Diagnostics,
-    tests: bool,
-    core_ties: Option<&CoreTies>,
-) {
+/// Report contradictions that follow from the candidates' declarations.
+/// Their ties are [`warn_ties`]'s.
+pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Diagnostics) {
     dispatch::selectors(program, diagnostics);
     let constants = Constants::default();
     // Index written types once per module, including imported operators.
@@ -184,7 +180,6 @@ pub(crate) fn check_candidate_contracts(
         }
     }
     key_structs.warn(program, diagnostics);
-    ties::check(program, diagnostics, tests, core_ties);
 }
 
 /// GEN-19, GEN-19c to GEN-19e: a candidate of a core operator for a read
@@ -722,7 +717,55 @@ fn result_constraints(
             fixed.push(generic.at);
         }
     }
-    (fixed, replacements)
+    (fixed, compose_result_constraints(replacements))
+}
+
+/// GEN-6d.1: resolve leaves first so A == list<B> and B == list<C>
+/// give the same projection for A and list<B>. Each round removes at
+/// least one binding or stops at a cycle. GEN-13d bounds each expansion
+/// in substitute_within, and the accumulated expansions share a budget.
+fn compose_result_constraints(mut pending: Vec<(Location, Argument)>) -> Vec<(Location, Argument)> {
+    if pending.len() < 2 {
+        return pending;
+    }
+    let mut resolved = Vec::new();
+    let mut remaining = crate::substitution::WEIGHT;
+    for _ in 0..crate::instance_set::NESTING {
+        let open: Vec<_> = pending.iter().map(|(at, _)| *at).collect();
+        let (mut ready, waiting): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|(_, arg)| !matches!(arg, Argument::Type(ty) if mentions(ty, &open)));
+        pending = waiting;
+        if ready.is_empty() {
+            break;
+        }
+        let map: Vec<_> = resolved.iter().map(|(at, arg)| (*at, arg)).collect();
+        for (_, arg) in &mut ready {
+            if let Argument::Type(ty) = arg
+                && !map.is_empty()
+                && crate::type_facts::mentions_any(ty)
+            {
+                let projected = substitute_within(ty, &map);
+                if let Some(left) = remaining.checked_sub(crate::substitution::weight(&projected)) {
+                    remaining = left;
+                    *ty = projected;
+                } else {
+                    *ty = Type::Unknown;
+                }
+            }
+        }
+        resolved.extend(ready);
+        if pending.is_empty() {
+            return resolved;
+        }
+    }
+    // Cyclic or over-deep dependencies cannot prove a mismatch.
+    resolved.extend(
+        pending
+            .into_iter()
+            .map(|(at, _)| (at, Argument::Type(Type::Unknown))),
+    );
+    resolved
 }
 
 /// UNIT-13: a constant that `==` finds equal to a different constant.

@@ -1366,24 +1366,32 @@ fn a_type_condition_can_exclude_the_boxed_integer_reading() {
     }
 }
 
+/// GEN-6d.1. Check the declaration alone, including its front-end diagnostics.
+fn check_candidate_result(text: &str, valid: bool) {
+    let checked = module(text);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(
+        checked.findings.len(),
+        usize::from(!valid),
+        "{}",
+        checked.report
+    );
+    if !valid {
+        assert_eq!(checked.findings[0].code, "operator/impl.result");
+    }
+}
+
 /// GEN-1.2, GEN-6d.1. A result-only parameter still has one identity.
 #[test]
 fn repeated_output_parameters_agree_without_a_call() {
     for (ty, value, valid) in [("i64", "x", true), ("str", "\"a\"", false)] {
-        let checked = module(&format!(
-            "operator pair<R>(x: i64) -> tuple<R, R>\n\
-             impl const fn pair(x: i64) -> tuple<i64, {ty}> => (x, {value})\n"
-        ));
-        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-        assert_eq!(
-            checked.findings.len(),
-            usize::from(!valid),
-            "{}",
-            checked.report
+        check_candidate_result(
+            &format!(
+                "operator pair<R>(x: i64) -> tuple<R, R>\n\
+                 impl const fn pair(x: i64) -> tuple<i64, {ty}> => (x, {value})\n"
+            ),
+            valid,
         );
-        if !valid {
-            assert_eq!(checked.findings[0].code, "operator/impl.result");
-        }
     }
 }
 
@@ -1392,19 +1400,35 @@ fn repeated_output_parameters_agree_without_a_call() {
 #[test]
 fn dependent_equalities_constrain_the_candidate_result_shape() {
     for (ty, value, valid) in [("A", "x", true), ("i64", "0", false)] {
-        let checked = module(&format!(
-            "operator keep<T, U>(x: T, y: U) -> T\n\
-             impl const fn keep<A, B>(x: A, y: B) -> {ty} requires A == list<B> => {value}\n"
-        ));
-        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-        assert_eq!(
-            checked.findings.len(),
-            usize::from(!valid),
-            "{}",
-            checked.report
+        check_candidate_result(
+            &format!(
+                "operator keep<T, U>(x: T, y: U) -> T\n\
+                 impl const fn keep<A, B>(x: A, y: B) -> {ty} requires A == list<B> => {value}\n"
+            ),
+            valid,
         );
-        if !valid {
-            assert_eq!(checked.findings[0].code, "operator/impl.result");
+    }
+}
+
+/// GEN-6d.1. Compose dependencies on both sides before comparing the results.
+#[test]
+fn dependent_result_equalities_apply_transitively() {
+    for guard in [
+        "A == list<B> && B == list<C>",
+        "B == list<C> && A == list<B>",
+    ] {
+        for (result, value, valid) in [
+            ("list<B>", "x", true),
+            ("list<list<C>>", "[]", true),
+            ("list<i64>", "[]", false),
+        ] {
+            check_candidate_result(
+                &format!(
+                    "operator keep<T, U, V>(x: T, y: U, z: V) -> T\n\
+                     impl const fn keep<A, B, C>(x: A, y: B, z: C) -> {result} requires {guard} => {value}\n"
+                ),
+                valid,
+            );
         }
     }
 }

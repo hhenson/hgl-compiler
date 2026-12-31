@@ -3926,28 +3926,24 @@ export fn exact() -> str => g((1, 2))"#,
 /// both required generic options together.
 #[test]
 fn two_required_generic_options_can_tie() {
-    let declarations = concat!(
-        "operator pick(x: i64) -> i64\n",
-        "impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64 => 1\n",
-        "impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64 => 2\n",
-    );
-    let called = module(&format!(
-        "{declarations}const fn f() -> i64 => pick{{a: false, b: false}}(1)\n"
-    ));
-    assert_eq!(called.front_end_errors, 0, "{}", called.report);
-    assert!(
-        called
-            .findings
-            .iter()
-            .any(|finding| finding.code == "operator/operator.ambiguous"),
-        "{}",
-        called.report
-    );
-    let checked = module(declarations);
-    assert_eq!(
-        warnings(&checked),
-        ["m.hgl:3", "m.hgl:4"],
-        "{}",
-        checked.report
-    );
+    for (guard, value) in [("", "false"), (" requires a && b", "true")] {
+        let declarations = format!(
+            "operator pick(x: i64) -> i64\n\
+             impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64{guard} => 1\n\
+             impl const fn pick<const a: bool, const b: bool>(x: i64) -> i64{guard} => 2\n"
+        );
+        let checked = module(&declarations);
+        assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+        assert_eq!(
+            warnings(&checked),
+            ["m.hgl:3", "m.hgl:4"],
+            "{}",
+            checked.report
+        );
+        let called = module(&format!(
+            "{declarations}const fn f() -> i64 => pick{{a: {value}, b: {value}}}(1)\n"
+        ));
+        assert_eq!(called.front_end_errors, 0, "{}", called.report);
+        assert_ambiguous(&called);
+    }
 }

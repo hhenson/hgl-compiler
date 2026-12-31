@@ -260,7 +260,10 @@ impl CoreTies {
 }
 
 /// Look for a concrete call that leaves multiple candidates equally preferred.
-pub(super) fn check(
+/// It reports only warnings, so an analysis for errors alone leaves it out
+/// (`pipeline::View`). No error may come to depend on it: the tests of
+/// `hgl_runner` compare the errors with and without it.
+pub(crate) fn warn_ties(
     program: &Program,
     diagnostics: &mut Diagnostics,
     tests: bool,
@@ -1452,7 +1455,7 @@ fn record_tied_call<'t>(
         // GEN-6e, GEN-6h.2: seed the shared required options together.
         // Keep sets separate so another overload's keys cannot spoil a call.
         let mut options = Vec::new();
-        let mut seeds = Vec::new();
+        let mut required = Vec::new();
         for generic in &signature.generics {
             let GenericKind::Value(ty) = &generic.kind else {
                 continue;
@@ -1470,10 +1473,10 @@ fn record_tied_call<'t>(
                 continue;
             }
             let values = witness_constants(typer, candidates, &key, ty);
-            if let Some(seed) = values.first()
+            if !values.is_empty()
                 && crate::values::operands::generic_default(program, candidate, generic).is_none()
             {
-                seeds.push(generic_input(declaration.at, key.clone(), ty, seed.clone()));
+                required.push(options.len());
             }
             options.push((key, ty, values));
         }
@@ -1487,31 +1490,47 @@ fn record_tied_call<'t>(
             given.truncate(base);
             true
         };
-        if seeds.len() > 1 && !judge(&seeds) {
-            return outcome;
+        // GEN-6e.4: each required option has its own list of values.
+        // Count through their product without allocating the product.
+        let mut seeds = Vec::new();
+        for mut trial in 0..MAX_CONFIG_TRIALS {
+            let mut inputs = Vec::new();
+            for &position in &required {
+                let (key, ty, values) = &options[position];
+                let value = values[trial % values.len()].clone();
+                trial /= values.len();
+                inputs.push(generic_input(declaration.at, key.clone(), ty, value));
+            }
+            if trial != 0 {
+                break;
+            }
+            if inputs.len() > 1 && !judge(&inputs) {
+                return outcome;
+            }
+            if seeds.is_empty() {
+                seeds = inputs;
+            }
+            if seeds.len() < 2 {
+                break;
+            }
         }
-        for (key, ty, values) in options {
+        for (position, (key, ty, values)) in options.into_iter().enumerate() {
             let single = !tried.contains(&(key.clone(), ty));
             if single {
                 tried.push((key.clone(), ty));
             }
-            let mut together: Vec<_> = seeds
-                .iter()
-                .filter(|seed| seed.key != key)
-                .cloned()
-                .collect();
             for value in values {
                 let input = generic_input(declaration.at, key.clone(), ty, value);
                 // A guard or an input may already supply the siblings.
                 if single && !judge(std::slice::from_ref(&input)) {
                     return outcome;
                 }
-                if !together.is_empty() && !seeds.contains(&input) {
-                    together.push(input);
-                    if !judge(&together) {
+                if !seeds.is_empty() && !required.contains(&position) {
+                    seeds.push(input);
+                    if !judge(&seeds) {
                         return outcome;
                     }
-                    together.pop();
+                    seeds.pop();
                 }
             }
         }
@@ -1568,6 +1587,13 @@ fn witness_constants(
     ty: &Type,
 ) -> Vec<Constant> {
     let mut choices: Vec<_> = scalar_seed(ty).into_iter().collect();
+    // GEN-6e.4: a bare Boolean guard has no literal to collect below.
+    if matches!(ty, Type::Scalar(Scalar::Bool)) {
+        choices.push(Constant {
+            text: "true".into(),
+            value: ConstantValue::Bool(true),
+        });
+    }
     let program = typer.env.program;
     for &(module, index, signature) in candidates {
         if key.generic_parameter(signature).is_none() {

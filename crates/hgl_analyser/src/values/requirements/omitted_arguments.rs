@@ -444,12 +444,17 @@ impl Typer<'_> {
                         {
                             return true;
                         }
-                        matches!(
-                            self.value_equality(declaration, generics, other, found, &[]),
-                            Some((index, Some(Argument::Constant(peer))))
-                                if index == slot && peer != *constant
+                        // GEN-15a.1: a peer such as k == j - 1.0
+                        // may offer the other sign after j settles.
+                        match self.value_equality(declaration, generics, other, found, &[]) {
+                            Some((index, None)) => index == slot,
+                            Some((index, Some(Argument::Constant(peer)))) => {
+                                index == slot
+                                    && peer != *constant
                                     && peer.value.equals(&constant.value) == Some(true)
-                        )
+                            }
+                            _ => false,
+                        }
                     })
                 {
                     continue;

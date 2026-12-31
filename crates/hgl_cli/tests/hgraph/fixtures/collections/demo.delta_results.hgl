@@ -5,6 +5,12 @@ fn book_change(book: dict<str, i64>) -> delta<dict<str, i64>> {
     when modified(book) { return delta_value(book) }
 }
 
+fn same(xs: list<i64>) -> list<i64> => xs
+
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+
 fn list_change(change: delta<list<i64>>) -> delta<list<i64>> {
     when modified(change) { return delta_value(change) }
 }
@@ -28,6 +34,11 @@ test dictionary_result {
 
 # TST-5, TST-7, TYPE-16: the timed form holds the same delta values.
 test list_result {
+    # TST-3, TST-4, TST-16: both runs publish the same list delta.
+    assert eval same([[1]]) == eval changed([[1]])
+    assert eval changed([[1]]) != eval same([[2]])
+    # TST-7: each run chooses its own notation.
+    assert eval same([[1]]) == eval same([0s: [1]])
     assert eval list_change(change: [
         0s: delta<list<i64>>(updated: [0: 3], size_modified: 1),
         2s: delta<list<i64>>(removed: [0]),

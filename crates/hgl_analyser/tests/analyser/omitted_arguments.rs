@@ -1219,10 +1219,15 @@ fn keys_and_types_can_rank_witnesses_differently() {
 /// the positive zero offer passes the negated type identity test.
 #[test]
 fn a_filter_can_decide_between_equal_zero_offers_in_either_order() {
-    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+    for (extra, offers) in [
+        ("", "k == 0.0 && k == -0.0"),
+        ("", "k == -0.0 && k == 0.0"),
+        (", const j: f64", "k == -0.0 && j == 1.0 && k == j - 1.0"),
+        (", const j: f64", "j == 1.0 && k == -0.0 && k == j - 1.0"),
+    ] {
         let checked = module(&format!(
             "struct Z<const k: f64> {{ v: i64 }}\n\
-             const fn pick<const k: f64>() -> i64\n    requires {offers} && !(Z<k> == Z<-0.0>) => 7\n\
+             const fn pick<const k: f64{extra}>() -> i64\n    requires {offers} && !(Z<k> == Z<-0.0>) => 7\n\
              const fn use_it() -> i64 => pick()\n\
              test picked {{ assert use_it() == 7 }}\n"
         ));
