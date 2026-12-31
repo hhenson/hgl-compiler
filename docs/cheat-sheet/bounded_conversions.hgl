@@ -14,6 +14,7 @@ const fn stamped<T>(s: Stamp<T>) -> i64 requires T in {i64} => applied(s, stamp_
 # GEN-7d, TYPE-14. An equality can give the result a shape while T stays open.
 const fn present<P, T>(x: T) -> P requires P == T? => x
 const fn singleton<P, T>(x: T) -> P requires P == list<T> => [x]
+const fn either_present<P, T, U>(x: T, y: U) -> P requires P == U? && P == T? => x
 
 test bounded_conversions {
     assert as_number(3) == 3
@@ -21,6 +22,7 @@ test bounded_conversions {
     assert stamped(Stamp(at: 5)) == 5
     assert present<i64?, i64>(6) == 6
     assert singleton<list<i64>, i64>(7) == [7]
+    assert either_present<i64?, i64, i64>(8, 9) == 8
 }
 
 # GEN-3b. A `Sample<str>` is no `Reading<i64>`.

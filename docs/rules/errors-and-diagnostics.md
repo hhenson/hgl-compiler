@@ -369,7 +369,7 @@ analyser: done
 - In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof. Generic bounds determine whether that suffix marks omission for both the guard and the resulting read, including in a type query (TYPE-9, TYPE-14, TYPE-18, GEN-7d, #3815, #3830).
 - After a struct test in a hook, `atomic<S?>` and `atomic<S?>?` inputs still admit comparison with `null`. An omission-only `atomic<S>?` input rejects that comparison (EXPR-34, TYPE-14, #3079). Tests: `is_values.connections`.
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
-- A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
+- A generic graph keeps a non-null proof when the binding settles to a value or a connection. It completes the payload type inside an atomic connection and retains any recorded null failure on unproved reads (GEN-7, TYPE-9, #4128).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
   not null where it holds, and an S where the type tested for is its own or
   inherits from it: across `!` and the connectives, after a block, a `while`
@@ -387,6 +387,9 @@ analyser: done
 
 lowering: done
 
+- A hook tests the declared nullable payload of an `atomic<T?>` or
+  `atomic<T?>?` input even after a guard proves it present. The proved
+  read has type `T` (TYPE-9, TYPE-14, #4128).
 - Shared value lowering distinguishes testing the declared optional, reading a proved binding and taking a checked payload (#3556). A comparison with null also classifies blocks and conditionals whose only result is null (CTRL-10, TYPE-14, #3813).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`). A held result given to a node as a `T?` has a step of its own: that read cannot fail, and the node is then the one given the nullable by the call (FN-3, #4585). A composed null guard selects the branch that reads its nullable input (EXPR-6, CTRL-2, #4317).
 - Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
@@ -438,8 +441,13 @@ analyser: partial
   struct test proves its fact of the name it tested alone (ERR-3, ERR-12). A
   written type or a `var` reads the input there. `start` may hold an input so
   too, and a use there that reads or asks it is `input.lifecycle` (TIME-5).
-- Left: a whole `ref` parameter or a `signal` given to an inferred `let`, which
-  is still refused at the `let` (FN-16, TYPE-12, #2463).
+- A whole `ref` parameter or a `signal` is held so too. A use of the name that
+  requires a value is refused where it stands, as one of the parameter's own
+  name is (`ref.read`, `type.not_ordinary`; FN-16, TYPE-12, #2463).
+- In a generic node, an instance that reads the operands of an operator call
+  again reads a `let` that holds a child as that child. A read that is checked
+  when it runs stays so there, and one that a test proves is not null keeps
+  that proof (GEN-7, TIME-1, ERR-12, #2454).
 - A runtime-checked child read, a constant key or position that only `all_valid` of its dictionary or unsized list admits among them, or an admitted whole read of a dictionary, an unsized list or a window, gives T, `result<T, error>`, or `T?` according to its place. The nullable form discards the error as ERR-15 does.
 - FN-14. A direct anonymous call keeps the endpoint for these whole child reads. The body can guard the read or take its nullable or result form, including through a child alias (#4264).
 - Comparing a runtime-checked child, a list, a dictionary or a window read whole, or a delta with `null` takes the nullable form when its concrete type is nonnullable (#2403). If the child has a nullable type, the comparison reads its payload, and an unset child still fails unless `all_valid` of its parent admits it (TIME-9). A child that is itself a result is tested for its read, and a held failure is not null. An operator candidate can keep the whole read result, including from a child bound in a generic hook (GEN-7, ERR-15).

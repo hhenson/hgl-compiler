@@ -751,7 +751,10 @@ impl<'a> Shape<'a> {
         };
         let at = self.at(default);
         let duration = Type::Scalar(Scalar::Duration);
-        if let Ok(value) = crate::constant::read((self.owner, default), Some(&duration), &scope)
+        // UNIT-8, SVC-7: follow value functions even when no client
+        // ever uses this default.
+        if let Ok(read) = crate::constant::computed((self.owner, default), Some(&duration), &scope)
+            && let Ok(value) = crate::constant::fit(read, Some(&duration), self.program)
             && !reported(self.diagnostics, at)
             && let Some(report) = short_timeout(&value, at)
         {

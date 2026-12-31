@@ -36,6 +36,15 @@ use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Signature, Type};
 use hgl_diagnostics::Location;
 
+/// ERR-12, TYPE-9, TYPE-14. A hook reads the atomic payload. An outer
+/// omission marker does not make that payload nullable.
+pub(crate) fn declared_read(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Atomic(inner) => inner,
+        ty => ty,
+    }
+}
+
 /// A run of statements in source order (CTRL-5).
 #[derive(Debug, Clone, Default)]
 pub struct Block {
@@ -84,6 +93,7 @@ impl Block {
                             })
                 }
                 StatementKind::Append { parts, .. } => parts.iter().any(Value::leaves),
+                StatementKind::SetPart { value, .. } => value.leaves(),
                 StatementKind::Var { value: None, .. } | StatementKind::Typed(_) => false,
             })
     }
@@ -99,6 +109,7 @@ pub struct Statement {
     /// What a typed statement of a hook does, for a target that reads no typed
     /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3), and a write or an
     /// `invalidate` of a set or a dictionary that is the result (TIME-7, END-11).
+    /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
 }
@@ -139,6 +150,20 @@ pub enum StatementKind {
         local: LocalId,
         /// Evaluated before the write.
         value: Value,
+    },
+    /// EXPR-3, GEN-20a. Replace a part of a local. The steps are evaluated in
+    /// order, then the value, and then the place is looked up. It stands only in
+    /// a [plan](Statement::plan).
+    SetPart {
+        /// The local that holds the part.
+        local: LocalId,
+        /// The way to the part, the outermost step first.
+        path: Vec<Step>,
+        /// Evaluated before the write.
+        value: Value,
+        /// EXPR-18. For a compound assignment, where `value` reads the part: its
+        /// operand at this place names it by the steps evaluated already.
+        updates: Option<Location>,
     },
     /// FN-7, EXPR-18. Run a call for its effect.
     Do {
@@ -241,6 +266,9 @@ pub(crate) enum Returns {
     Publishes,
     /// It gives the value function's result.
     Gives,
+    /// There is none: the body is a test's (TST-3). Its runs, its assertions and
+    /// its bindings of traces stay typed, and `runs` says what each does.
+    Tests,
 }
 
 /// The context shared by a concrete node's hooks, or of a value function.
@@ -299,19 +327,23 @@ impl Reads for Lower<'_> {
     }
 
     fn effect(&self, expr: &Expr) -> Option<StatementKind> {
-        if self.returns == Returns::Gives
-            && let ExprKind::Call { callee, .. } = &expr.kind
-        {
-            return Some(StatementKind::Do {
-                value: self.values().value(expr),
-                effect: if callee.has_result(self.program) == Some(false) {
-                    Effect::Void
-                } else {
-                    Effect::Drop
-                },
-            });
+        if self.returns == Returns::Publishes {
+            return None;
         }
-        None
+        let (value, effect) = match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                let void = callee.has_result(self.program) == Some(false);
+                let effect = if void { Effect::Void } else { Effect::Drop };
+                (self.values().value(expr), effect)
+            }
+            // TST-8: a run that stands as a statement is the test plan's.
+            ExprKind::Eval { .. } => return None,
+            _ if self.returns != Returns::Tests => return None,
+            // CTRL-10. Its tail is a statement too, which can be a run.
+            ExprKind::Block { .. } => (self.values().discarded_block(expr), Effect::Void),
+            _ => (self.values().value(expr), Effect::Drop),
+        };
+        Some(StatementKind::Do { value, effect })
     }
 
     fn input(&self, local: LocalId) -> bool {
@@ -393,7 +425,7 @@ impl Lower<'_> {
                 continue;
             }
             let at = crate::statement::statement_at(statement, &self.body.locals);
-            if self.returns == Returns::Gives
+            if self.returns != Returns::Publishes
                 && let Some(kind) = self.function_action(statement, hoisted)
             {
                 block.statements.push(Statement::new(at, kind));
@@ -405,7 +437,8 @@ impl Lower<'_> {
                     local,
                     value: Some(value),
                 } if self.body.locals[*local].kind == LocalKind::Let
-                    && !matches!(self.body.locals[*local].ty, Type::Endpoint(_)) =>
+                    && !matches!(self.body.locals[*local].ty, Type::Endpoint(_))
+                    && !self.binds_trace(*local) =>
                 {
                     let ty = &self.body.locals[*local].ty;
                     StatementKind::Let {
@@ -425,7 +458,10 @@ impl Lower<'_> {
                 _ => StatementKind::Typed(Box::new(statement.clone())),
             };
             let plan = matches!(kind, StatementKind::Typed(_))
-                .then(|| self.hook_action(statement, hoisted))
+                .then(|| match self.returns {
+                    Returns::Publishes => self.hook_action(statement, hoisted),
+                    Returns::Gives | Returns::Tests => self.part_action(statement),
+                })
                 .flatten();
             block.statements.push(Statement {
                 plan: plan.map(Box::new),
@@ -433,6 +469,11 @@ impl Lower<'_> {
             });
         }
         block
+    }
+
+    /// TST-16. Whether `local` is a trace that a test binds.
+    fn binds_trace(&self, local: LocalId) -> bool {
+        self.returns == Returns::Tests && matches!(self.body.locals[local].ty, Type::Trace { .. })
     }
 }
 
@@ -451,20 +492,7 @@ impl Values<'_> {
         else {
             return self.reads.effect(expr);
         };
-        let arm = |expr| {
-            let (statements, tail) = crate::graphs::parts(expr);
-            let mut block = self.reads.value_block(statements, self.locals);
-            if let Some(value) = tail {
-                let kind = self.dropped(value);
-                let plan = kind.is_none().then(|| self.invalidation(value)).flatten();
-                let typed = || StatementKind::Typed(Box::new(Stmt::Expr(value.clone())));
-                block.statements.push(Statement {
-                    plan: plan.map(Box::new),
-                    ..Statement::new(value.at, kind.unwrap_or_else(typed))
-                });
-            }
-            block
-        };
+        let arm = |expr| self.discarded(expr);
         Some(StatementKind::If(Box::new(Choice {
             cond: self.value(condition),
             then: arm(then),
@@ -473,5 +501,21 @@ impl Values<'_> {
                 .as_ref()
                 .is_some_and(|arm| matches!(arm.kind, ExprKind::If { .. })),
         })))
+    }
+    /// CTRL-10. The statements of `expr`, a block or a branch whose value is
+    /// dropped. Its tail is the last of them.
+    fn discarded(&self, expr: &Expr) -> Block {
+        let (statements, tail) = crate::graphs::parts(expr);
+        let mut block = self.reads.value_block(statements, self.locals);
+        if let Some(value) = tail {
+            let kind = self.dropped(value);
+            let plan = kind.is_none().then(|| self.invalidation(value)).flatten();
+            let typed = || StatementKind::Typed(Box::new(Stmt::Expr(value.clone())));
+            block.statements.push(Statement {
+                plan: plan.map(Box::new),
+                ..Statement::new(value.at, kind.unwrap_or_else(typed))
+            });
+        }
+        block
     }
 }

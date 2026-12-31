@@ -117,7 +117,6 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/endpoints.rs", 1),
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
-    ("src/values/expressions.rs", 1),
     ("src/values/operands.rs", 1),
     ("src/values/results.rs", 1),
     ("src/values/written.rs", 3),
@@ -295,6 +294,7 @@ const ENTRIES: &[&str] = &[
     "use crate::ParsedFile;",
     "pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
     "pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
+    "pub fn analyse_errors(files: &[ParsedFile], diagnostics: &mut Diagnostics) {",
     "files: &[ParsedFile],",
     "files: &'a [ParsedFile],",
 ];

@@ -199,7 +199,7 @@ impl Value {
         {
             Tested::Null
         } else if let Some(id) = self.local()
-            && matches!(declared(id).omission_removed(), Type::Nullable(_))
+            && matches!(super::declared_read(declared(id)), Type::Nullable(_))
         {
             Tested::Binding(id)
         } else if matches!(self.ty, Type::Nullable(_)) {
@@ -439,6 +439,12 @@ impl Values<'_> {
             make: None,
             collection: None,
         }
+    }
+
+    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
+        let block = self.discarded(expr);
+        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
     }
 
     fn flow(&self, expr: &Expr, simple: bool) -> Flow {

@@ -39,8 +39,11 @@ pub(crate) fn native_key(target: Target) -> Result<String> {
         "scripts/package-release.sh",
         "crates/hgl_build_tool/Cargo.toml",
         "crates/hgl_build_tool/check-sdk-stamp",
-        // The audit's path walk, which `hgl prepare` shares.
-        "crates/resolve_path.rs",
+        // The audit's stamp reader and path walk, which the hgraph driver shares.
+        "crates/hgl_stamp_and_path/Cargo.toml",
+        "crates/hgl_stamp_and_path/src/lib.rs",
+        "crates/hgl_stamp_and_path/src/resolve_path.rs",
+        "crates/hgl_stamp_and_path/src/sdk_stamp.rs",
     ];
     // Flags and launchers can read arbitrary files, including forced
     // includes and response files. A key for their spelling is insufficient.

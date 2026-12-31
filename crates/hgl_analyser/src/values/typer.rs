@@ -73,6 +73,8 @@ pub(super) struct Typer<'a> {
     pub(super) modes: Modes,
     /// The locals, facts and control state of the current read.
     pub(super) flow: Flow,
+    /// SVC-48: declarations called in this typing owner's written body.
+    pub(super) called_channels: OnceCell<HashSet<(usize, usize)>>,
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
@@ -150,6 +152,15 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
+    /// GEN-7, TIME-1: each child read of the generic body that is checked
+    /// when it runs, by where it is, with whether `all_valid` of its parent
+    /// admits it. An instance reads the operands of a call again with no
+    /// guards in place ([`Typer::checked_again`]).
+    pub(super) checked_reads: HashMap<Location, bool>,
+    /// GEN-7, ERR-12: each read of a held child that a test of the generic
+    /// body proves is not null, by where it is, with the type it has there
+    /// ([`Typer::proved_again`]).
+    pub(super) proved_reads: HashMap<Location, Type>,
     /// GEN-5: the most specific candidates that the last requirement answered
     /// admits, where the reader asks for them: with no one of them selected,
     /// they tell a failed selection from a type with no candidate.
@@ -266,12 +277,15 @@ impl<'a> Typer<'a> {
             env: Rc::new(env),
             sources: ReadSources::default(),
             anonymous_flow: None,
+            called_channels: OnceCell::new(),
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
             pack_connections: HashSet::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
+            checked_reads: HashMap::new(),
+            proved_reads: HashMap::new(),
             admitted: None,
             rereads,
             expressing: 0,

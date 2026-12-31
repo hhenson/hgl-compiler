@@ -209,10 +209,15 @@ fn started(quote: Quote) -> bool {
 fn complete(quote: Quote) -> bool {
     when valid([]) { return all_valid(quote) }
 }
+fn all_there<T>(value: T) -> bool requires T in struct {
+    when valid([]) { return all_valid(value) }
+}
+fn quote_there(quote: Quote) -> bool => all_there(quote)
 
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
+    assert eval quote_there(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
 }
 
 fn kept(quote: Quote) -> Quote => quote
@@ -777,6 +782,15 @@ const fn has_limit<const limit: i64?>() -> bool => limit != null
 test a_nullable_generic_value {
     assert has_limit<3>()
     assert has_limit<null>() == false
+}
+
+# GEN-14c: the first `>` closes the argument list, so the `<` compares.
+const TIGHT: i64 = 2
+const fn is_on<const on: bool>() -> bool => on
+
+test a_comparison_as_a_generic_argument {
+    assert is_on<TIGHT<3>()
+    assert is_on<(TIGHT > 3)>() == false
 }
 
 # GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
