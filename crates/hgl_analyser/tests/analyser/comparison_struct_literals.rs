@@ -318,6 +318,47 @@ const fn members() -> bool => joined(rhs: {p: 1}, lhs: {1, 2})
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// EXPR-19, TYPE-5, EXPR-9: a braced collection can supply the other
+/// operand's schema without taking a struct candidate's field names.
+#[test]
+fn symbols_and_named_calls_agree_on_two_braced_operands() {
+    let checked = module(
+        r#"struct Pair { p: i64 }
+impl const fn add_(lhs: Pair, rhs: dict<str, i64>) -> i64 => lhs.p
+impl const fn add_(lhs: Pair, rhs: set<i64>) -> i64 => lhs.p
+const fn dictionary() -> i64 => ({p: 1}) + ({"x": 1})
+const fn named_dictionary() -> i64 => add_({p: 1}, {"x": 1})
+const fn members() -> i64 => ({p: 1}) + ({1, 2})
+const fn named_members() -> i64 => add_({p: 1}, {1, 2})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let checked = module(
+        r#"struct Pair { p: i64 }
+impl const fn add_(lhs: Pair, rhs: Pair) -> i64 => lhs.p + rhs.p
+impl const fn add_<V>(lhs: Pair, rhs: dict<str, V>) -> i64 => lhs.p
+const fn symbol(a: Pair) -> i64 => a + ({"p": "ok"})
+const fn named(a: Pair) -> i64 => add_(a, {"p": "ok"})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-5d, FN-12, TYPE-9, TYPE-11: a lifted comparison takes the schema
+/// from the value held by the connection, on either side.
+#[test]
+fn lifted_operands_supply_their_held_struct_schema() {
+    let checked = module(
+        r#"struct Pair { p: i64 }
+fn direct(a: atomic<Pair>) -> bool => a == ({p: 1})
+fn reversed(a: atomic<Pair>) -> bool => ({p: 1}) == a
+fn window(w: rolling_window<Pair, 3>) -> bool => eq_(w, [{p: 1}])
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// FN-3, FN-12, TYPE-5: the other operand's block keeps its locals while the
 /// candidates of a brace literal are asked. Its atomic connection gives `T`
 /// the payload that `requires` names, as the connection's own name does. A
@@ -391,6 +432,37 @@ const fn kind(name: str, size: i64) -> str {{
     }
     let after = checked("", &format!("mul_(rhs: {block}, lhs: {{name: count}})"));
     assert_eq!(after.summary(), NONE, "{}", after.report);
+}
+
+/// EXPR-13, EXPR-3, TYPE-5: the right operand supplies its declared type
+/// before the left block is read. Only the read after the block checks
+/// whether the block assigned the local.
+#[test]
+fn a_left_field_literal_can_assign_the_right_operand() {
+    let check = |assignment: &str| {
+        module(&format!(
+            r#"struct Pair {{ p: i64 }}
+impl const fn add_(lhs: Pair, rhs: i64) -> i64 => lhs.p + rhs
+const fn sum() -> i64 {{
+    var n: i64
+    return ({{
+        {assignment}
+        ({{p: 2}})
+    }}) + n
+}}
+"#
+        ))
+    };
+    let assigned = check("n = 1");
+    assert_eq!(assigned.summary(), NONE, "{}", assigned.report);
+
+    let unassigned = check("");
+    let codes: Vec<_> = unassigned
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(codes, ["name/binding.unassigned"], "{}", unassigned.report);
 }
 
 /// TYPE-5, EXPR-9, EXPR-10, EXPR-19: a parameter that cannot take

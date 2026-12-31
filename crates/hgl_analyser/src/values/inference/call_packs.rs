@@ -343,7 +343,8 @@ impl<'a> Typer<'a> {
             let (bound, rejected, deferred) = self.read_dependent_call(
                 (name, list),
                 (callable, given.dependent_pack),
-                (places.slots, &map, &defaulted),
+                places,
+                (&map, &defaulted),
                 (&mut given.assigned, &mut given.values),
             );
             given.rejected_dependent |= rejected;
@@ -375,6 +376,7 @@ impl<'a> Typer<'a> {
         given: &GivenArguments,
         learned: &mut Learned,
         packs: &mut CallPacks,
+        takes: Takes,
     ) -> Vec<(hir::TypePackArgument, bool)> {
         let generics = places.generics;
         // GEN-3: later tuple evidence can determine a partition that an
@@ -422,6 +424,23 @@ impl<'a> Typer<'a> {
             .into_iter()
             .filter(|&index| learned.found[index].is_some());
         learned.by_tuples.extend(decided);
+        // GEN-1c restricts fields to a bare T. GEN-2b.6 allows
+        // function arguments to widen through a settled tuple.
+        if takes == Takes::Parameters && !tuple_inputs.is_empty() {
+            // A type first decided by a tuple split also came from an
+            // argument. Leave written and expected bindings fixed.
+            let mut by_input = learned.by_argument.clone();
+            for &index in &learned.by_tuples {
+                by_input[index] = true;
+            }
+            super::widen_inputs(
+                &tuple_inputs,
+                generics,
+                &by_input,
+                &mut learned.found,
+                &|a, b| self.widens(a, b),
+            );
+        }
         let captures =
             tuple_pack_bindings(generics, &mut learned.found, &self.env.signature.generics);
         let captures_width: Vec<(Location, usize)> = captures

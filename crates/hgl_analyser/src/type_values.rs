@@ -117,6 +117,8 @@ pub(crate) fn instance_parameter_names(
 
 #[cfg(test)]
 thread_local! {
+    static OWNER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static STORAGE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Containment ranges built by [`check_deltas`] on this thread (#1649).
     static ROOT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Containment checks made by [`check_deltas`] on this thread (#1649).
@@ -231,15 +233,6 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
     }
 }
 
-/// Raw delta applications belonging to this declaration, including local types.
-fn declaration_deltas(
-    program: &Program,
-    (module, declaration): (usize, usize),
-) -> impl Iterator<Item = &crate::types::DeltaInput> {
-    let declared = &program.modules[module].declarations[declaration];
-    owner_deltas(program, declared.typing_owner())
-}
-
 /// Raw delta applications written in `owner`.
 fn owner_deltas(
     program: &Program,
@@ -256,19 +249,30 @@ fn owner_deltas(
 /// need checking once a making call supplies their kinds (GEN-7/13, TYPE-16/18).
 /// Feed the existing bounded instance traversal rather than walking calls again.
 pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
+    // TYPE-16a: normalization can erase a delta. Classify the raw
+    // payloads once, including those written inside declaration bodies.
+    let dependent: HashSet<_> = program
+        .modules
+        .iter()
+        .flat_map(|unit| &unit.delta_inputs)
+        .filter(|input| {
+            #[cfg(test)]
+            OWNER_VISITS.set(OWNER_VISITS.get() + 1);
+            input.payload.any_part(
+                &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+                &|constant| constant.value.key().is_none(),
+            )
+        })
+        .map(|input| input.key.owner())
+        .collect();
     let mut declarations = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
-        for declaration in 0..unit.declarations.len() {
+        for (declaration, declared) in unit.declarations.iter().enumerate() {
             if has_instance_query(program, (module, declaration))
                 || parameters(program, (module, declaration))
                     .iter()
                     .any(|generic| generic.name == "Type" && generic.kind == GenericKind::Plain)
-                || declaration_deltas(program, (module, declaration)).any(|input| {
-                    input.payload.any_part(
-                        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-                        &|constant| constant.value.key().is_none(),
-                    )
-                })
+                || dependent.contains(&declared.typing_owner())
             {
                 declarations.push((module, declaration));
             }
@@ -595,25 +599,44 @@ impl StoredTypes {
 impl TypeStorage {
     fn new(program: &Program) -> Self {
         let mut structs = HashMap::new();
-        loop {
-            let mut changed = false;
-            for (module, unit) in program.modules.iter().enumerate() {
-                for (declaration, detail) in unit.details.iter().enumerate() {
-                    let Detail::Struct(read) = detail else {
-                        continue;
-                    };
-                    let mut next = StoredTypes::default();
-                    for field in &read.members {
-                        next.include(StoredTypes::of(&field.ty, program, &structs));
-                    }
-                    if structs.get(&(module, declaration)) != Some(&next) {
-                        structs.insert((module, declaration), next);
-                        changed = true;
-                    }
+        // TYPE-18: a field can gain stored types only when a struct
+        // it names changes. Include names inside generic arguments too.
+        let users = RefCell::new(HashMap::<_, Vec<_>>::new());
+        let mut pending = VecDeque::new();
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (declaration, detail) in unit.details.iter().enumerate() {
+                let Detail::Struct(read) = detail else {
+                    continue;
+                };
+                let id = (module, declaration);
+                structs.insert(id, StoredTypes::default());
+                pending.push_back(id);
+                for field in &read.members {
+                    field.ty.names_declaration(&|target| {
+                        users.borrow_mut().entry(target).or_default().push(id);
+                        false
+                    });
                 }
             }
-            if !changed {
-                break;
+        }
+        let users = users.into_inner();
+        let mut queued: HashSet<_> = pending.iter().copied().collect();
+        while let Some(id @ (module, declaration)) = pending.pop_front() {
+            queued.remove(&id);
+            let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+                continue;
+            };
+            #[cfg(test)]
+            STORAGE_VISITS.set(STORAGE_VISITS.get() + 1);
+            let mut next = StoredTypes::default();
+            for field in &read.members {
+                next.include(StoredTypes::of(&field.ty, program, &structs));
+            }
+            if structs[&id] != next {
+                structs.insert(id, next);
+                if let Some(users) = users.get(&id) {
+                    pending.extend(users.iter().copied().filter(|user| queued.insert(*user)));
+                }
             }
         }
         Self { structs }
@@ -785,5 +808,34 @@ mod tests {
         assert_eq!(wide.len(), 12, "one report per field");
         assert!(narrow_checks > 0);
         assert_eq!(narrow_checks, wide_checks);
+    }
+
+    /// TYPE-16a, TYPE-18: independent signatures need one owner lookup
+    /// each, even when none of the delta payloads is generic.
+    #[test]
+    fn independent_delta_owners() {
+        let mut text = String::from("module m\n");
+        for n in 0..500 {
+            text.push_str(&format!("const fn read{n}(x: delta<i64>) -> i64 => x\n"));
+        }
+        super::OWNER_VISITS.set(0);
+        assert!(delta_checks(&text).0.is_empty());
+        let visits = super::OWNER_VISITS.get();
+        assert!((500..=1000).contains(&visits), "{visits}");
+    }
+
+    /// TYPE-18: a forward reference propagates storage to its users.
+    #[test]
+    fn forward_storage_chain() {
+        let mut text = String::from("module m\n");
+        for n in 1..100 {
+            text.push_str(&format!("struct S{n} {{ next: S{} }}\n", n + 1));
+        }
+        text.push_str("struct S100 { descriptor: Type }\nconst fn f(x: delta<i64>) -> i64 => x\n");
+        text.push_str("struct Bad { value: delta<S1> }\n");
+        super::STORAGE_VISITS.set(0);
+        assert_eq!(delta_checks(&text).0.len(), 1);
+        let visits = super::STORAGE_VISITS.get();
+        assert!((100..=202).contains(&visits), "{visits}");
     }
 }

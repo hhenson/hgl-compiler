@@ -180,6 +180,8 @@ analyser: partial
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
 - A guard on a child of a heterogeneous pack entry proves that child and each containing collection valid up to the selected entry (TIME-1, TIME-9, FN-19). An inferred `let` keeps the written path for guards and reads through either name (ERR-14). A known sibling still needs its own guard or its immediate parent's `all_valid` (`payload.unguarded`). The instance resolves any unknown selector and checks whether a longer path reads an atomic payload (GEN-7, TYPE-9, #806, #3066).
 - A guard on an inferred child alias of a generic input proves each known ancestor valid, including for a parent's delta read. The instance checks the remaining path (ERR-14, GEN-7, TIME-9, #3853).
+- `getattr_(items["q"], "bid")` guards and reads the child that `items["q"].bid` is, before the entry's type is known too; the instance judges the field (GEN-19b, TIME-9, #3029). Tests: `children`.
+- A child of a heterogeneous pack entry at an index known only when the program runs, `items[0][at]`, is left to the instance, which checks it as the same read of an input of that type (TIME-1, GEN-7, #2971). Tests: `children`.
 - Where guards meet, `all_valid(q) || valid(q.bid)` admits `q.bid` alone. If either alternative uses a deferred pack entry or child index, fitting checks that both alternatives admit the selected child. Only a definite match rules out an atomic payload. A `delta_value` read requires the endpoint itself to be admitted (TIME-1, TIME-9, GEN-7a, TYPE-9, #3066).
 - An uncalled generic declaration checks admission for `delta_value(items[0].bid)`. When alternative guards conditionally select the same entry, their joined collection shape still excludes atomic projection for that entry. Positions counted from opposite ends can share a guard when the pack admits the length at which they coincide. For a pack of one type, the join preserves the fixed field path and fitting checks both alternatives against the resolved selectors (TIME-1, TIME-9, GEN-7a, GEN-7l/p, TYPE-9, #3605).
 - For a dictionary or an unsized list, `all_valid(xs) || valid(xs[3])` admits a read of that child but leaves its presence to be checked at runtime. This includes the error form for a `result` return (TIME-1, ERR-14, #3066).
@@ -481,7 +483,7 @@ hgl-rust: partial
 - `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
   node is given, and of a part of one at a position that is written out (#4543).
 - Left: switched activity, timers and other endpoint operations.
-- A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
+- A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct or a silent graph result never ticks, even inside a node input. Replacing a field supplies its wire and leaves the other fields unchanged (CTRL-14, GEN-21c, #4830). An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
 - Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
 
 ## TIME-10
@@ -626,7 +628,8 @@ analyser: partial
   has the type each instance gives it, and a conflict only an instance has is
   told at the call outside every generic body that led to it (GEN-7p). The
   conditions of `expect` lines are read as the body is (FN-20). The check
-  includes anonymous functions, including those in an application's
+  includes direct anonymous calls with the enclosing instance's payload
+  types (FN-7, #4729) and anonymous functions in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
 - A key read from a `str?` is as known as its value (ERR-12), and a constant
   that `map` hands to a named callback fixes that callback's `const` parameter
