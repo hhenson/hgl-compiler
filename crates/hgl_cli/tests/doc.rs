@@ -1162,3 +1162,44 @@ fn authored_heading_fences_preserve_example_order() {
         ])
     );
 }
+
+/// LEX-11, LEX-12, SDOC-3: clock and offset colons belong to the key.
+#[test]
+fn requirement_entries_preserve_temporal_literals() {
+    let root = scratch("documentation-temporal-keys");
+    let source = write(
+        &root,
+        "instants.hgl",
+        r#"module instants
+
+/** UTC instant.
+Requires:
+    t == @2024-01-01T00:00Z: UTC.
+*/
+export const fn at<const t: datetime>(v: i64) -> i64 requires t == @2024-01-01T00:00Z => v
+
+/** Local instant.
+Requires:
+    t == @2024-01-01T01:00+01:00[Europe/Paris]: Paris.
+*/
+export const fn zoned<const t: zoned_datetime>(v: i64) -> i64
+    requires t == @2024-01-01T01:00+01:00[Europe/Paris] => v
+"#,
+    );
+    let model: Value = serde_json::from_slice(&document(&[&source])).unwrap();
+    let instants = module(&model, "instants");
+    for (name, key, description) in [
+        ("at", "t == @2024-01-01T00:00Z", "UTC."),
+        (
+            "zoned",
+            "t == @2024-01-01T01:00+01:00[Europe/Paris]",
+            "Paris.",
+        ),
+    ] {
+        let comment = &declaration(instants, name)["documentation"];
+        assert_eq!(
+            comment["sections"][0]["entries"],
+            json!([{"key": key, "text": description}])
+        );
+    }
+}

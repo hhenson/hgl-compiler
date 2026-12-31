@@ -222,15 +222,11 @@ pub(super) fn read(text: &str, start: u32) -> CommentDocumentation {
                 position: example.position,
                 runnable: example.runnable,
             }));
-            // SDOC-3: HTML renders contract sections in full. Only the
-            // parameter tables render separate entry and prose fragments.
-            if matches!(heading, "Requires:" | "Properties:") {
-                Markdown::read(text, false)
-            } else {
-                Markdown {
-                    text,
-                    ..Markdown::default()
-                }
+            // SDOC-3: HTML uses the entries and prose. JSON also keeps
+            // the complete section text.
+            Markdown {
+                text,
+                ..Markdown::default()
             }
         };
         sections.push(Section {
@@ -436,7 +432,7 @@ mod tests {
     use super::{READS, read};
 
     #[test]
-    fn contract_entries_preserve_the_written_key_and_fenced_prose() {
+    fn contract_entries_preserve_the_written_key_and_skip_fenced_keys() {
         // SDOC-3, GEN-16h: only the final colon starts the description.
         let comment = read(
             r#"/** A contract.
@@ -457,7 +453,6 @@ Properties:
         let properties = &comment.sections[1];
         assert_eq!(properties.entries.len(), 1);
         assert_eq!(properties.entries[0].key, "associative");
-        assert_eq!(properties.text.fences.len(), 1);
     }
 
     #[test]

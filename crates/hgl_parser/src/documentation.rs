@@ -3,7 +3,9 @@
 
 use std::ops::{Range, RangeInclusive};
 
-use hgl_source::{SourceFile, Span, line_break_length};
+use hgl_diagnostics::Diagnostics;
+use hgl_lexer::{TokenKind, lex};
+use hgl_source::{SourceFile, SourceMap, Span, line_break_length};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use crate::ast::{AstNode, Item, SourceFile as AstSourceFile};
@@ -441,7 +443,7 @@ impl<'a> Section<'a> {
     }
 
     fn entry_lines(&self) -> impl Iterator<Item = (usize, Entry<'_>)> {
-        let mut literal = Vec::new();
+        let mut excluded = Vec::new();
         if matches!(
             self.heading,
             Some("Args:" | "Type Args:" | "Requires:" | "Properties:")
@@ -449,14 +451,27 @@ impl<'a> Section<'a> {
             // The four spaces that delimit the section are outside its
             // Markdown. Use their original lines to recover key spans.
             let normalized = joined(&self.lines, |line| without_margin(line.text));
-            literal.extend(fenced_lines(&normalized));
+            excluded.extend(fenced_lines(&normalized));
+            // SDOC-7: leave reference definitions in the section prose so
+            // every entry can use them, including a Requires description.
+            if self.heading == Some("Requires:") && normalized.contains("]:") {
+                let markdown = Parser::new_ext(&normalized, Options::ENABLE_TABLES);
+                let starts: Vec<_> = std::iter::once(0)
+                    .chain(normalized.match_indices('\n').map(|(at, _)| at + 1))
+                    .collect();
+                for (_, definition) in markdown.reference_definitions().iter() {
+                    let first = starts.partition_point(|&start| start <= definition.span.start) - 1;
+                    let end = starts.partition_point(|&start| start < definition.span.end);
+                    excluded[first..end].fill(true);
+                }
+            }
         }
         self.lines
             .iter()
             .enumerate()
-            .zip(literal)
-            .filter_map(|((index, line), fenced)| {
-                if fenced || indent(line.text) != 4 {
+            .zip(excluded)
+            .filter_map(|((index, line), skip)| {
+                if skip || indent(line.text) != 4 {
                     return None;
                 }
                 let content = &line.text[4..];
@@ -483,21 +498,25 @@ impl<'a> Section<'a> {
     }
 }
 
-/// SDOC-3: skip colons in qualified names, literals and nested operands
-/// such as the options of a constraint call (GEN-16h).
+/// SDOC-3: only a top-level colon separates a requirement from its text.
+/// The lexer keeps qualified names, strings and clock or offset colons
+/// distinct from that separator (LEX-11, LEX-12). Discard diagnostics
+/// because the description after the key is Markdown.
 fn requirement_separator(content: &str) -> Option<usize> {
-    let mut chars = content.char_indices().peekable();
-    let mut quoted = false;
+    let mut sources = SourceMap::new();
+    let file = sources.add("<documentation requirement>", content).ok()?;
+    // SourceMap removes a leading byte order mark. Keep the comment offset.
+    let prefix = content.len() - sources.file(file).text().len();
     let mut depth = 0_usize;
-    while let Some((index, ch)) = chars.next() {
-        match ch {
-            '\\' if quoted => {
-                chars.next();
+    for token in lex(&sources, file, &mut Diagnostics::new()) {
+        match token.kind {
+            // GEN-16h: constraint options can contain named arguments.
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
             }
-            '"' => quoted = !quoted,
-            '(' | '[' | '{' if !quoted => depth += 1,
-            ')' | ']' | '}' if !quoted => depth = depth.saturating_sub(1),
-            ':' if !quoted && depth == 0 && chars.next_if(|&(_, next)| next == ':').is_none() => {
+            TokenKind::Colon if depth == 0 => {
+                let index = prefix + token.span.start as usize;
                 return (index > 0).then_some(index);
             }
             _ => {}

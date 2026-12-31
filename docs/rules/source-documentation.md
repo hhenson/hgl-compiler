@@ -28,6 +28,7 @@ docs: done
 
 parser: done
 
+- Requirement keys keep clock and offset colons (LEX-11, LEX-12). Markdown reference definitions remain prose (SDOC-7).
 - A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
 - An outdented fence that ends `Examples:` emits the local warning `doc.example_indent` at its `hgl` opener and at each later one, until a heading or prose at the margin (#2233, #2373, #3701).
 
@@ -45,7 +46,7 @@ docs: done
 - Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
 - An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples. A link reference definition holds for the whole section, its table rows included, and the first of two in source order wins (SDOC-7, #4484)
 - Fenced Markdown preserves literal text in headings and entries
-- JSON includes requirement and property entries. HTML keeps those sections in full.
+- JSON includes requirement and property entries. HTML lists them before the section prose, including its displayed examples.
 
 ## SDOC-4
 
