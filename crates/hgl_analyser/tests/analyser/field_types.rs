@@ -1331,13 +1331,13 @@ fn field_comprehensions_check_the_entries_of_each_pass() {
     }
 }
 
-/// CTRL-15, GEN-7: graph statement traversal is still unsupported (#373).
+/// CTRL-15, GEN-7: a generic graph statement waits for its layout.
 #[test]
-fn graph_field_statement_reports_at_declaration() {
+fn graph_field_statement_accepts_a_struct_requirement() {
     let checked = module(
         "export fn touch<S>(q: S) -> S requires S in struct {\n    for name in q {}\n    return q\n}\n",
     );
-    assert_eq!(checked.judged(), ["m.hgl:3:17 type/type.mismatch CTRL-15"]);
+    assert!(checked.judged().is_empty(), "{}", checked.report);
 }
 
 /// EXPR-17, TYPE-10, GEN-7: even before counting fields, the result is fixed.

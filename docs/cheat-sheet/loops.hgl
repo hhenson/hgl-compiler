@@ -143,6 +143,34 @@ struct PairOfQuotes {
 const fn empty_names(row: Empty) -> list<str> => [for name in row: name]
 fn quote_names<S>(row: S) -> list<str, 1> requires S in struct => [for name in row: name]
 
+# CTRL-15, CTRL-17: both passes keep the fields of the first pair.
+struct Prices {
+    bid: i64
+    ask: i64
+}
+fn held_prices(pair: Prices, replacement: Prices, base: i64) -> i64 {
+    var held = pair
+    var total = base
+    for name, value in held {
+        if name == "bid" {
+            held = replacement
+            held.ask = replacement.ask + 1
+        }
+        total = total + value + getattr_(held, name)
+    }
+    return total
+}
+fn atomic_prices(held: atomic<Prices>, base: i64) -> i64 {
+    var total = base
+    for name, value in held { total = total + value }
+    return total
+}
+
+test graph_fields {
+    assert eval held_prices(pair: [Prices(bid: 1, ask: 2)], replacement: [Prices(bid: 10, ask: 20)], base: [0]) == [34]
+    assert eval atomic_prices(held: [Prices(bid: 1, ask: 2)], base: [0]) == [3]
+}
+
 test field_pass_selection {
     let pair = PairOfQuotes(first: Quote(bid: 1), second: Quote(bid: 2))
     assert accepts_rows(pair) == [true, true]

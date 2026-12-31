@@ -1408,3 +1408,104 @@ fn graph_instances_reject_a_loop_whose_sequence_settles_to_change() {
         checked.report
     );
 }
+
+/// CTRL-15, CTRL-17: the graph loop retains the original receiver.
+#[test]
+fn graph_struct_passes() {
+    use hgl_analyser::hir::{Node, walk_statement_nodes};
+    for ty in ["Quote", "atomic<Quote>"] {
+        for names in ["name", "name, value"] {
+            let read = if names == "name" {
+                "getattr_(held, name)"
+            } else {
+                "value"
+            };
+            let checked = module(&format!(
+                "struct Quote {{ bid: f64\n    ask: f64 }}
+fn sum(quote: {ty}, other: {ty}, price: f64) -> f64 {{
+    var held = quote
+    var total = price
+    for {names} in held {{
+        held = other
+        total = total + {read}
+    }}
+    return total
+}}
+"
+            ));
+            assert_eq!(checked.summary(), NONE, "{ty} {names}: {}", checked.report);
+            let graph = body(&checked, "sum");
+            let mut fields = Vec::new();
+            walk_statement_nodes(&graph.statements, &mut |node| {
+                if let Node::Expression(expr) = node
+                    && let ExprKind::Field { base, member } = &expr.kind
+                    && let ExprKind::Local(id) = base.kind
+                {
+                    assert_eq!(expr.category, ValueCategory::Connection);
+                    fields.push((id, *member));
+                }
+            });
+            let held = graph
+                .locals
+                .iter()
+                .position(|local| local.name == "held")
+                .unwrap();
+            let [(first, 0), (second, 1)] = fields.as_slice() else {
+                panic!("expected bid then ask, got {fields:?}");
+            };
+            assert_eq!(first, second);
+            assert_eq!(*first == held, names == "name");
+        }
+    }
+}
+
+/// CTRL-15, GEN-7 I6: the instance supplies the layout.
+#[test]
+fn generic_graph_struct_passes() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n    ask: f64 }\n",
+        "fn count<S>(row: S, price: f64) -> f64 requires S in struct {\n",
+        "    var total = price\n",
+        "    for name in row { total = total + price }\n",
+        "    return total\n",
+        "}\n",
+        "fn count_quote(q: Quote, p: f64) -> f64 => count(q, p)\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+}
+
+/// CTRL-15, CTRL-16, EXPR-7: each pass checks the selected branch with
+/// the field type that a direct projection would have.
+#[test]
+fn graph_struct_passes_select_by_inherited_name() {
+    let checked = module(
+        r#"abstract struct Tagged { tag: str }
+struct Row : Tagged { cells: list<i64> }
+fn inspect(row: atomic<Row>, base: i64) -> i64 {
+    var total = base
+    for name, value in row {
+        if name == "cells" { let cells = value }
+        else { let tag: str = value }
+    }
+    return total
+}
+fn ordinary(const row: Row) -> str {
+    var label = ""
+    for name in row { label = label + name }
+    return label
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let values: Vec<_> = locals(&checked, "inspect")
+        .into_iter()
+        .filter(|item| item.starts_with("value:"))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "value: str (connection)",
+            "value: atomic<list<i64>> (connection)"
+        ]
+    );
+}

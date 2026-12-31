@@ -1066,9 +1066,8 @@ impl<'a> Typer<'a> {
         }
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&domain);
-        if !self.modes.graph()
-            && let Some(members) = self.iteration_fields(&sequence, &names)
-        {
+        // CTRL-7, CTRL-15: compose one lexical block per field.
+        if let Some(members) = self.iteration_fields(&sequence, &names) {
             let body = node.iteration_body();
             let statements =
                 self.field_passes((&domain, sequence), &names, members, |typer, mut pass| {
@@ -1080,8 +1079,7 @@ impl<'a> Typer<'a> {
         if let Some(statement) = self.range_loop(node, &domain, &sequence, &names) {
             return statement;
         }
-        let (names, outer, _, generic_fields) =
-            self.bind_iteration(&domain, &sequence, &names, !self.modes.graph());
+        let (names, outer, _, generic_fields) = self.bind_iteration(&domain, &sequence, &names);
         let body = self.with_iteration_admission(generic_fields, |typer| {
             typer.loop_body(node.iteration_body().as_ref())
         });
@@ -1114,20 +1112,14 @@ impl<'a> Typer<'a> {
         domain: &SourceUse,
         sequence: &Expr,
         names: &[TokenSite],
-        supports_fields: bool,
     ) -> (Vec<LocalId>, LoopMark, ValueCategory, bool) {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        // CTRL-15: defer only where the instance expands field passes.
-        // Graph statements still lack that expansion (#373).
-        let generic_fields = supports_fields
-            && matches!(names.len(), 1 | 2)
-            && matches!(
-                sequence.ty,
-                Type::Parameter { .. } | Type::PackMember { .. }
-            )
-            && self.requires_struct(&sequence.ty);
+        let layout = self.iteration_layout(sequence);
+        let generic_fields = matches!(names.len(), 1 | 2)
+            && matches!(layout, Type::Parameter { .. } | Type::PackMember { .. })
+            && self.requires_struct(layout);
         let types = if generic_fields {
             self.results.defer_field_loop();
             // GEN-19b: with one name, `getattr_(q, name)` reads the field,
@@ -1140,7 +1132,7 @@ impl<'a> Typer<'a> {
                 ),
             };
             let at = Location::new(self.env.file, bound.span);
-            field_item = Some((at, shown.clone(), sequence.ty.clone()));
+            field_item = Some((at, shown.clone(), layout.clone()));
             vec![
                 Type::Scalar(Scalar::Str),
                 Type::Parameter { name: shown, at },
@@ -1374,6 +1366,17 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
+    /// CTRL-15: take the layout from the payload, keeping the original
+    /// connection for each atomic field projection (EXPR-7).
+    fn iteration_layout<'b>(&self, sequence: &'b Expr) -> &'b Type {
+        if self.modes.graph()
+            && let Type::Atomic(payload) = &sequence.ty
+        {
+            return payload;
+        }
+        &sequence.ty
+    }
+
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
     /// bindings expands into a pass per field.
     fn iteration_fields(
@@ -1387,7 +1390,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 kind: NamedKind::Struct,
                 ..
-            } = &sequence.ty
+            } = self.iteration_layout(sequence)
             && let Some(Detail::Struct(layout)) =
                 self.env.program.modules[*module].details.get(*declaration)
         {
@@ -1891,7 +1894,7 @@ impl<'a> Typer<'a> {
             return self.range_list(node, (&entry, name), values, expected, fit);
         }
         let (bindings, outer, over, generic_fields) =
-            self.bind_iteration(&sequence_node, &sequence, &names, true);
+            self.bind_iteration(&sequence_node, &sequence, &names);
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
