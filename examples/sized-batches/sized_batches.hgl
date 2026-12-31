@@ -136,7 +136,7 @@ const fn reading_kind<...Ts>(values: ...Ts) -> str {
 
 test a_pair_of_readings_has_its_own_candidate {
     assert reading_kind(2.0) == "point"
-    assert reading_kind(2.0, 5.0) == "interval"
+    assert reading_kind(2.0, 5.0) == "interval" && reading_kind(2.0, 5) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
