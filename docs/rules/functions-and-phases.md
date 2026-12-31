@@ -382,6 +382,11 @@ lowering: partial
   enclosing locals, including bindings from a preceding switch (UNIT-12, CTRL-6, #3444).
 - Left: value code keeps the typed tree for the targets to write.
 
+hgl-rust: partial
+
+- An anonymous graph function takes the connections and the ordinary values that it captures after its parameters (#4736). Tests: `maps_tests`, `generated::maps`.
+- Left: an anonymous value function over connections.
+
 ## FN-15
 
 parser: done
@@ -553,6 +558,11 @@ hgraph: partial
 - The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It allows 200,000 copied nodes per request and 2,000,000 across all instances in one pass. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
 - An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
+
+hgl-rust: partial
+
+- A call of an anonymous graph function, that of a `map` among them, is a Rust function of its own in that of the graph (#4736). A named function is given to a `map` as its call.
+- Left: a function specialized with a callable argument, and an anonymous value function over connections.
 
 ## FN-18
 

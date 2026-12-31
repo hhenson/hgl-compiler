@@ -14,6 +14,7 @@ mod branches;
 mod composites;
 mod format;
 mod keyed;
+mod maps;
 mod nodes;
 mod shapes;
 mod sinks;
