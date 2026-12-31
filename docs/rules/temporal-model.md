@@ -101,7 +101,7 @@ analyser: partial
 
 - A `when` inside another block is rejected
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name
-- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order (#2392, #2496)
+- `valid(out)` names no input: it stays in condition order (EXPR-6) and leaves default input admission intact. `valid(out, a)` requires both before checking conditions (#2392, #2496, #4814).
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
 - The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. A selector in a configured `&&` leaves the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
@@ -151,6 +151,10 @@ hgraph: partial
 - An unrelated captured failure leaves an empty designation or a switch
   away from a target publishing for the first time quiet (TIME-10, ERR-8,
   #4360). Tests: `demo.wake_guard`.
+- A failed key read that attachment handles interrupts no evaluation. A later
+  switch from a target publishing for the first time to one with no value is
+  no loss (CAP-6, ERR-8, #4420). Tested in
+  `runtime/hgraph/tests/timing_run_tests.cpp`.
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
@@ -361,6 +365,11 @@ hgl-rust: partial
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
+  A temporary part absent at both cycle and evaluation start reports no loss
+  and leaves its composite unchanged. An equal write or loss of a held part
+  still publishes. A whole write on a later
+  walk preserves that walk’s initial field history. A key recreated on a later
+  walk still reports losses of fields held before the cycle (CTRL-13, #4889).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507) and sees
   the updated list when it reads `out` in the same evaluation. An index that

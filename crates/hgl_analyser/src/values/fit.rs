@@ -27,7 +27,8 @@ use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
-    agree, agree_with_input_pattern, mentions, names_one_of, same_type, substitute_within,
+    agree, agree_with_input_pattern, mentions, names_one_of, nested_delta_refuses, same_type,
+    substitute_within,
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
@@ -812,6 +813,114 @@ impl<'a> Typer<'a> {
                 _ => false,
             },
             _ => false,
+        }
+    }
+
+    /// EXPR-5, TYPE-14: whether `value`, of the type `actual`, fits
+    /// `expected`. The place types each entry of a tuple written out, so
+    /// `(1, 2)` fits a `tuple<f64, i64?>` that a held `tuple<i64, i64>`
+    /// does not. It types each branch of an `if` too, but for one that
+    /// returns (CTRL-10).
+    pub(super) fn admits_tuple(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
+        if self.admits(expected, actual)
+            || fits_declared_input_pattern(actual, expected)
+            || is_integer_literal(value) && accepts_float(expected)
+        {
+            return true;
+        }
+        if matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return true;
+        }
+        if let Some(branches) = value.kind.branch_values() {
+            return !branches.is_empty()
+                && (branches.into_iter())
+                    .all(|branch| self.admits_tuple(expected, branch, &branch.ty));
+        }
+        match (expected, &value.kind, actual) {
+            (Type::Tuple(places), ExprKind::Tuple(entries), Type::Tuple(types))
+                if places.len() == entries.len() && types.len() == entries.len() =>
+            {
+                places
+                    .iter()
+                    .zip(entries)
+                    .zip(types)
+                    .all(|((place, entry), ty)| self.admits_tuple(place, entry, ty))
+            }
+            _ => false,
+        }
+    }
+
+    /// TYPE-16a, TYPE-16d.6: whether a part of `value`, of the type `actual`,
+    /// fits its open `delta<delta<T>>` in `expected` for no T
+    /// ([`nested_delta_refuses`]). A tuple written out there takes the type
+    /// of the `updated` of a tuple's delta, so it fits for some T. The parts
+    /// of a literal, an `ok` or `err` and a construction that writes no type
+    /// arguments take their places from `expected` too (EXPR-9, ERR-2). So
+    /// does each branch that an `if` has, with an `else` or none, but for one
+    /// that returns (CTRL-10). A held value has the type it has.
+    pub(super) fn open_delta_refuses(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
+        let refuses =
+            |expected: &Type, part: &Expr| self.open_delta_refuses(expected, part, &part.ty);
+        if matches!(value.kind, ExprKind::Block { returns: true, .. }) {
+            return false;
+        }
+        if let Some(branches) = value.kind.branch_values() {
+            return (branches.into_iter()).any(|branch| refuses(expected, branch));
+        }
+        let place: &Type = match expected {
+            Type::Nullable(inner) => inner,
+            other => other,
+        };
+        match (place, &value.kind) {
+            (_, ExprKind::NullableValue(inner) | ExprKind::NullRead { value: inner, .. }) => {
+                refuses(expected, inner)
+            }
+            (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+                refuses(if *success { value } else { error }, payload)
+            }
+            (Type::Delta(_), ExprKind::Tuple(_)) => false,
+            (Type::Tuple(places), ExprKind::Tuple(entries)) if places.len() == entries.len() => {
+                (places.iter().zip(entries)).any(|(place, entry)| refuses(place, entry))
+            }
+            (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+                entries.iter().any(|entry| refuses(element, entry))
+            }
+            (Type::List { element, .. }, ExprKind::ListComprehension { entry, .. }) => {
+                refuses(element, entry)
+            }
+            (Type::Dict { key, value }, ExprKind::Pairs(pairs)) => {
+                (pairs.iter()).any(|(left, right)| refuses(key, left) || refuses(value, right))
+            }
+            (
+                Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    widths,
+                    ..
+                },
+                ExprKind::Construct {
+                    module: made_module,
+                    declaration: made,
+                    arguments: fields,
+                    infer_types: true,
+                    ..
+                },
+            ) if (module, declaration) == (made_module, made) => {
+                let program = self.env.program;
+                let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+                    return false;
+                };
+                fields.iter().any(|field| {
+                    field
+                        .parameter
+                        .and_then(|index| {
+                            program.specialized_member(read, arguments, widths.as_deref(), index)
+                        })
+                        .is_some_and(|place| refuses(&place, &field.value))
+                })
+            }
+            _ => nested_delta_refuses(expected, actual),
         }
     }
 
@@ -1729,6 +1838,17 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
         },
         Type::Tuple(positions) => Some(Type::updated_positions(positions)),
         _ => None,
+    }
+}
+
+/// The type that something written out at `place` is read as: a `?` around it
+/// left out, and the payload of a delta that takes what is written (TYPE-14,
+/// TYPE-16). GEN-5h.2 counts a literal at any depth, so also under such a
+/// delta.
+pub(super) fn written_place(place: &Type) -> Type {
+    match place {
+        Type::Nullable(inner) => written_place(inner),
+        _ => delta_payload(place).map_or_else(|| place.clone(), |payload| written_place(&payload)),
     }
 }
 

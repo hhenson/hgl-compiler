@@ -776,6 +776,11 @@ impl<'a> Typer<'a> {
     }
 
     fn fit_return(&mut self, value: Expr, result: &Type) -> Expr {
+        // TYPE-12, FN-1: a value function gives a whole value, which a wider
+        // result type does not make of a struct with a window.
+        if self.value_body() && self.reject_window_publication(&value, result) {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         self.fit_result(value, result, "the function's result")
     }
 
@@ -795,6 +800,12 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// FN-1: in the body of a `const fn`, whose every local and result is an
+    /// ordinary value.
+    fn value_body(&self) -> bool {
+        !self.modes.graph() && self.env.declaration.kind.role() == Some(crate::program::Role::Value)
+    }
+
     /// The type of a local that holds a value, written or read at `at`.
     /// TYPE-12: a struct with a window in a field is no ordinary value, and
     /// "a place that requires its value rejects what it is given
@@ -809,8 +820,9 @@ impl<'a> Typer<'a> {
         initial: Option<&Expr>,
     ) -> Type {
         let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
-        // SOURCE-1: ordinary locals in a source hold values too.
-        if !kept && self.modes.hook().is_none() && !self.modes.generating() {
+        // SOURCE-1, FN-1: ordinary locals in a source and in a value
+        // function hold values too.
+        if !kept && self.modes.hook().is_none() && !self.modes.generating() && !self.value_body() {
             return ty;
         }
         // TYPE-12: a written abstract type may hide the initializer's
@@ -1012,10 +1024,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// TYPE-12, TIME-9a: a hook assignment reads its right hand side
-    /// whole. TIME-7 publications take their own path.
+    /// TYPE-12, TIME-9a: an assignment outside a graph reads its right hand
+    /// side whole, in each hook, a source and a value function. TIME-7
+    /// publications take their own path.
     fn fit_assignment(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
-        if self.reads_children() && *ty != Type::Unknown && self.reject_window_value(&value) {
+        if !self.modes.graph() && *ty != Type::Unknown && self.reject_window_value(&value) {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
         self.reject_abstract_read(&value);
