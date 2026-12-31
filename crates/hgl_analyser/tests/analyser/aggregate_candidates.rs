@@ -931,8 +931,8 @@ const fn calls() {
 /// GEN-5h.2, GEN-8 (#4570): a call that writes the first of its generic
 /// arguments leaves the rest to its place, so a literal given to one of
 /// those counts at R3, in a nested call too. A literal whose type the call
-/// writes is no candidate's widening, and a pack takes every type from its
-/// place on (GEN-8b).
+/// writes is no candidate's widening. Each call stands in a list, whose
+/// entries are read as the candidate's.
 #[test]
 fn r3_counts_the_literals_a_written_prefix_leaves_to_the_place() {
     let checked = module(
@@ -944,24 +944,18 @@ struct Box<T> { value: T }
 const fn make_pair<A, B>(left: A, right: B) -> Pair<A, B> =>
     Pair(left: left, right: right)
 const fn boxed<T>(value: T) -> Box<T> => Box(value: value)
-const fn packed<A, ...Ts>(left: A, rest: ...Ts) -> Pair<A, tuple<...Ts>?> =>
-    Pair(left: left, right: null)
 
 operator label<A, B>(p: list<Pair<A, B>>, tag: str?) -> str
 impl const fn label(p: list<Pair<i64, i64>>, tag: str?) -> str => "ints"
 impl const fn label(p: list<Pair<i64, f64>>, tag: str) -> str => "widened_float"
 
-operator nested<T>(p: Box<T>, tag: str?) -> str
-impl const fn nested(p: Box<Pair<i64, i64>>, tag: str?) -> str => "ints"
-impl const fn nested(p: Box<Pair<i64, f64>>, tag: str) -> str => "widened_float"
+operator nested<T>(p: list<Box<T>>, tag: str?) -> str
+impl const fn nested(p: list<Box<Pair<i64, i64>>>, tag: str?) -> str => "ints"
+impl const fn nested(p: list<Box<Pair<i64, f64>>>, tag: str) -> str => "widened_float"
 
-operator fixed<A, B>(p: Pair<A, B>, tag: str?) -> str
-impl const fn fixed(p: Pair<f64, i64>, tag: str?) -> str => "written"
-impl const fn fixed(p: Pair<f64, f64>, tag: str) -> str => "widened_float"
-
-operator many<T>(p: T, tag: str?) -> str
-impl const fn many(p: Pair<f64, tuple<i64, i64>?>, tag: str?) -> str => "written"
-impl const fn many(p: Pair<f64, tuple<i64, f64>?>, tag: str) -> str => "widened_float"
+operator fixed<A, B>(p: list<Pair<A, B>>, tag: str?) -> str
+impl const fn fixed(p: list<Pair<f64, i64>>, tag: str?) -> str => "written"
+impl const fn fixed(p: list<Pair<f64, f64>>, tag: str) -> str => "widened_float"
 
 const fn labels() {
     let a = label([make_pair(1, 2)], "ok")
@@ -970,16 +964,12 @@ const fn labels() {
     let d = label([make_pair<i64>(1, 2.0)], "ok")
 }
 const fn nests() {
-    let a = nested(boxed(make_pair<i64>(1, 2)), "ok")
-    let b = nested(Box(value: make_pair<i64>(1, 2)), "ok")
+    let a = nested([boxed(make_pair<i64>(1, 2))], "ok")
+    let b = nested([Box(value: make_pair<i64>(1, 2))], "ok")
 }
 const fn fixes() {
-    let a = fixed(make_pair<f64>(1, 2), "ok")
-    let b = fixed(make_pair<f64, f64>(1, 2), "ok")
-}
-const fn packs() {
-    let a = many(packed<f64>(1, 2, 3), "ok")
-    let b = many(packed<f64, i64, f64>(1, 2, 3), "ok")
+    let a = fixed([make_pair<f64>(1, 2)], "ok")
+    let b = fixed([make_pair<f64, f64>(1, 2)], "ok")
 }
 "#,
     );
@@ -991,19 +981,66 @@ const fn packs() {
     );
     assert_eq!(
         selected(&checked, "nests"),
-        ["nested(Box<Pair<i64, i64>>, str?)"; 2]
+        ["nested(list<Box<Pair<i64, i64>>>, str?)"; 2]
     );
     assert_eq!(
         selected(&checked, "fixes"),
-        ["fixed(Pair<f64, i64>, str?)", "fixed(Pair<f64, f64>, str)"]
-    );
-    assert_eq!(
-        selected(&checked, "packs"),
         [
-            "many(Pair<f64, tuple<i64, i64>?>, str?)",
-            "many(Pair<f64, tuple<i64, f64>?>, str)"
+            "fixed(list<Pair<f64, i64>>, str?)",
+            "fixed(list<Pair<f64, f64>>, str)"
         ]
     );
+}
+
+/// GEN-5h.2, GEN-8b (#4570): the types written from a pack's place on are the
+/// positional pack's, so a generic parameter declared after it, and a tuple's
+/// pack declared before it, are left to the place and their literals count.
+#[test]
+fn r3_counts_the_literals_beside_a_written_pack() {
+    for (call, whole, widened) in [
+        // The prefix ends before the pack.
+        (
+            "before<f64>(1, 2, 3)",
+            "Pair<f64, tuple<i64, i64>?>",
+            "Pair<f64, tuple<i64, f64>?>",
+        ),
+        // Both types are the pack's, and `B` is left.
+        (
+            "after<i64, i64>(2, 1, 1)",
+            "Pair<tuple<i64, i64>?, i64>",
+            "Pair<tuple<i64, i64>?, f64>",
+        ),
+        // The type is that of `Ts`, and `Us` is left.
+        (
+            "beside<str>((1, 2), \"a\")",
+            "Pair<tuple<i64, i64>, tuple<str>?>",
+            "Pair<tuple<i64, f64>, tuple<str>?>",
+        ),
+    ] {
+        let checked = module(&format!(
+            r#"struct Pair<A, B> {{
+    left: A
+    right: B
+}}
+const fn before<A, ...Ts>(left: A, rest: ...Ts) -> Pair<A, tuple<...Ts>?> =>
+    Pair(left: left, right: null)
+const fn after<...Ts, B>(right: B, rest: ...Ts) -> Pair<tuple<...Ts>?, B> =>
+    Pair(left: null, right: right)
+const fn beside<...Us, ...Ts>(left: tuple<...Us>, rest: ...Ts) -> Pair<tuple<...Us>, tuple<...Ts>?> =>
+    Pair(left: left, right: null)
+operator label<T>(p: list<T>, tag: str?) -> str
+impl const fn label(p: list<{whole}>, tag: str?) -> str => "whole"
+impl const fn label(p: list<{widened}>, tag: str) -> str => "widened"
+const fn call() -> str => label([{call}], "ok")
+"#
+        ));
+        assert!(!checked.rejected, "{call}: {}", checked.report);
+        assert_eq!(
+            selected(&checked, "call"),
+            [format!("label(list<{whole}>, str?)")],
+            "{call}"
+        );
+    }
 }
 
 /// GEN-8 condition 3, GEN-5h.2 (#4570): a constructor writes all of its

@@ -16,8 +16,11 @@ use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
 use crate::program::Program;
 use crate::program_tables::Given;
 use crate::type_facts::mentions_where;
-use crate::types::{Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Type};
+use crate::types::{
+    Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Signature, Type,
+};
 use crate::values::fit::{not_null, open, whole};
+use crate::values::inference::given_slots;
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::shared_packs::{is_pack, with_written_packs};
 use crate::values::unification::{bare_parameter, infer};
@@ -269,9 +272,9 @@ pub(super) fn placed_arguments<'e>(
 /// A construction or a function's call, beside what its callee declares.
 struct GenericParts<'p, 'e> {
     generics: &'p [GenericParameter],
-    /// The indices of those a call can write, in order (GEN-8b). Empty for a
-    /// construction, which writes all of them or none.
-    slots: Vec<usize>,
+    /// The callee's signature; `None` for a construction, which writes all of
+    /// its generic arguments or none (GEN-8).
+    signature: Option<&'p Signature>,
     /// What a call gives; `None` for a construction.
     result: Option<&'p Type>,
     /// The declared type of each parameter or field.
@@ -289,22 +292,17 @@ impl<'p> GenericParts<'p, '_> {
             .collect()
     }
 
-    /// The generic parameters that `count` written arguments give (GEN-8): the
-    /// first of a call's, where a type pack takes all from its place on
-    /// (GEN-8b), and every one of a construction's.
+    /// The generic parameters that `count` written arguments give (GEN-8): those
+    /// of [`given_slots`] for a call, and every one of a construction's.
     fn given(&self, count: usize) -> Vec<Location> {
-        if count > 0 && self.result.is_none() {
+        if count == 0 {
+            return Vec::new();
+        }
+        let Some(signature) = self.signature else {
             return self.generics.iter().map(|own| own.at).collect();
-        }
-        let mut given = Vec::new();
-        for &slot in self.slots.iter().take(count) {
-            let generic = &self.generics[slot];
-            given.push(generic.at);
-            if is_pack(generic) {
-                break;
-            }
-        }
-        given
+        };
+        let slots = given_slots(signature, count).into_iter();
+        slots.map(|slot| self.generics[slot].at).collect()
     }
 
     /// The generic parameters that the type of the whole can decide: those it
@@ -364,7 +362,7 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
         } => match declared(*module, *declaration) {
             Some(Detail::Struct(own)) => Some(GenericParts {
                 generics: &own.generics,
-                slots: Vec::new(),
+                signature: None,
                 result: None,
                 places: own.members.iter().map(|member| &member.ty).collect(),
                 arguments,
@@ -383,7 +381,7 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
         } => match declared(*module, *declaration) {
             Some(Detail::Callable(own)) => Some(GenericParts {
                 generics: &own.generics,
-                slots: own.written_generics(),
+                signature: Some(own),
                 result: Some(own.result.as_ref()?),
                 places: own.parameters.iter().map(|own| &own.ty).collect(),
                 arguments,
