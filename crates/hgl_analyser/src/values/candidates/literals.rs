@@ -46,9 +46,11 @@ pub(super) fn widens_default_literals(public: &ConstantValue, fitted: &ConstantV
 /// True when an integer literal was widened among the entries of a
 /// sequence, a tuple or a tagged payload, or the arguments of a constructor or
 /// a function's call that takes its generic arguments from its place, at any
-/// depth. A literal widened inside another call by name among the entries is
-/// that call's, and is not counted; one widened under a symbol that is
-/// core's own arithmetic is. `value` is what `node` was read as.
+/// depth. An argument whose type the call writes is left out, and one that it
+/// leaves to its place is not (GEN-8). A literal widened inside another call
+/// by name among the entries is that call's, and is not counted; one widened
+/// under a symbol that is core's own arithmetic is. `value` is what `node` was
+/// read as.
 ///
 /// `first` is its first reading, with nothing expected of it. A literal of
 /// an argument that is an `f64` there too, as one beside an empty list in a
@@ -133,7 +135,7 @@ impl Widening<'_, '_> {
                 arguments.any(|(index, argument)| {
                     let first = first.and_then(|first| first.get(index));
                     entries.found(first.map(|first| &first.value), argument)
-                }) && !self.types.generics(value.at)
+                })
             }
             // Either side of a pair: `["a": 1]` where an `f64` is asked for.
             // EXPR-9: its place can turn a sequence of tuples into pairs.
