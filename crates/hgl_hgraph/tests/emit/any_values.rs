@@ -1370,6 +1370,23 @@ fn a_compile_time_argument_compares_two_nullable_boxes() {
     assert!(unit.contains(" == "), "{unit}");
 }
 
+/// EXPR-6, GEN-8, GEN-13 (#4571): `&&` and `||` of such comparisons are
+/// written as C++ writes them. What they give, in a graph too, is in the
+/// fixture `audit.joined_box_comparisons`.
+#[test]
+fn a_compile_time_argument_connects_comparisons_of_boxes() {
+    for symbol in ["&&", "||"] {
+        let unit = module(&format!(
+            "module m\n{ARGUMENT_BOXES}\
+             const OTHER: any? = 1\n\
+             test joined {{\n    \
+             let read = flag<(!(LEFT == RIGHT) {symbol} (LEFT != OTHER))>()\n    \
+             assert read\n}}\n"
+        ));
+        assert!(unit.contains(&format!(" {symbol} ")), "{unit}");
+    }
+}
+
 /// OPS-2, TYPE-8 (#4510): the lift in such an argument boxes its payload,
 /// and is refused where the box would lose an `==` the program declares.
 #[test]
@@ -1426,6 +1443,69 @@ fn a_compile_time_argument_keeps_a_declared_equality_of_boxes() {
             reason.contains("a comparison of boxes in a compile-time argument"),
             "{ty}: {reason}"
         );
+    }
+}
+
+/// Two required boxes whose values a generic call leaves to the run, and
+/// optional boxes of the same two values.
+const REQUIRED_BOXES: &str = "\
+const fn given<T>(value: T) -> T => value
+const NUMBER: i64 = given<i64>(1)
+const TEXT: str = given<str>(\"a\")
+const LEFT: any = NUMBER
+const RIGHT: any = TEXT
+const LEFT_OPTIONAL: any? = NUMBER
+const RIGHT_OPTIONAL: any? = TEXT
+const fn flag<const enabled: bool>() -> bool => enabled
+const fn optional<const A: any?, const B: any?>() -> bool => flag<(A == B)>()
+const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
+";
+
+/// OPS-2, TYPE-8, GEN-8 (#4580): two required boxes are compared as `any`,
+/// which a declared equality for `any?` alone does not take, as in the direct
+/// comparison. One for `any` does, and blocks the test. So does either for a
+/// comparison with an `any?`, however its value was given. TST-1: what one
+/// test declares is a candidate for every test of the module.
+/// What the accepted comparison gives is in the fixture
+/// `audit.required_box_equality`.
+#[test]
+fn a_compile_time_argument_compares_required_boxes_by_their_own_type() {
+    for (compared, blocking) in [
+        ("flag<(LEFT == RIGHT)>()", &["any"][..]),
+        ("flag<(LEFT != RIGHT)>()", &["any"]),
+        ("required<LEFT, RIGHT>()", &["any"]),
+        (
+            "flag<(LEFT_OPTIONAL == RIGHT_OPTIONAL)>()",
+            &["any", "any?"],
+        ),
+        ("flag<(LEFT == RIGHT_OPTIONAL)>()", &["any", "any?"]),
+        ("optional<LEFT, RIGHT>()", &["any", "any?"]),
+    ] {
+        for ty in ["any", "any?"] {
+            let source = format!(
+                "module m\n{REQUIRED_BOXES}\
+                 test scoped {{\n    \
+                 impl const fn eq_(lhs: {ty}, rhs: {ty}) -> bool => true\n    \
+                 let read = {compared}\n    \
+                 assert read || !read\n}}\n\
+                 test plain {{\n    \
+                 let read = {compared}\n    \
+                 assert read || !read\n}}\n"
+            );
+            let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+            for name in ["scoped", "plain"] {
+                let reason = emitted.blocked(name);
+                if blocking.contains(&ty) {
+                    assert!(
+                        reason.as_ref().is_some_and(|reason| reason
+                            .contains("a comparison of boxes in a compile-time argument")),
+                        "{compared} {ty} {name}: {reason:?}"
+                    );
+                } else {
+                    assert_eq!(reason, None, "{compared} {ty} {name}");
+                }
+            }
+        }
     }
 }
 
