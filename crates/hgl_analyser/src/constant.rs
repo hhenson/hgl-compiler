@@ -2507,10 +2507,7 @@ fn constant_expression(
             // Two fields sharing a prior constant must not double its tree.
             // This also preserves its declared parent or nullable type.
             // A box or collection can hide the same shared struct.
-            Ok(value)
-                if computed::copied_parts(&value)
-                    .any(|part| matches!(part, ConstantValue::Struct(..))) =>
-            {
+            Ok(value) if contains_record(&value) => {
                 // LEX-12, EXPR-6: a folded field knows which operands ran.
                 // Scan the source only if evaluation was incomplete.
                 let mut read = named(ty, worked_out(&value).then_some(needs_offset));
@@ -2572,6 +2569,11 @@ fn constant_expression(
         }
         Err(_) => Err(Fault::Reported),
     }
+}
+
+/// TYPE-25: a record in a folded default still needs field projection.
+pub(crate) fn contains_record(value: &ConstantValue) -> bool {
+    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Struct(..)))
 }
 
 /// The type a constant's declaration, or a generic value parameter's,
@@ -2847,6 +2849,15 @@ fn qualified_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .filter(|base| !base.missing())
         .ok_or(Fault::Reported)?;
     let Some(of) = names_enum(base, scope) else {
+        // TYPE-2, LEX-12: a valid property of a zoned literal still
+        // has a type when its offset is known only at runtime. EXPR-6
+        // can then skip this read in a Boolean field initializer.
+        if let Some(scalar) = computed::temporal_argument(at) {
+            return Ok(Typed {
+                needs_offset: true,
+                ..Typed::unevaluated(Some(Type::Scalar(scalar)))
+            });
+        }
         // FN-1: "a field of ... a constant".
         return parts::part(at, scope);
     };

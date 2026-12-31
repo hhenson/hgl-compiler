@@ -32,7 +32,7 @@ use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Role as FunctionRole};
-use crate::type_facts::{contains_query, symbolic};
+use crate::type_facts::symbolic;
 use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
 use hgl_source::FileId;
 
@@ -253,13 +253,8 @@ pub(super) fn of_constant(
 /// by its name included. `None` for any other.
 pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<Typed> {
     let read = placed(read, ty, scope).ok()?;
-    let named = |value: &ConstantValue| {
-        matches!(
-            value,
-            ConstantValue::Named { .. } | ConstantValue::Unknown | ConstantValue::Parameter { .. }
-        )
-    };
-    (worked_out(&read.value) && !contains_query(&read.value, &named)).then_some(read)
+    (worked_out(&read.value) && !crate::type_facts::contains_unresolved_leaf(&read.value))
+        .then_some(read)
 }
 
 /// `read` as a value of `ty`, with the type its box holds (TYPE-8).
@@ -895,7 +890,7 @@ pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
 
 /// TYPE-2: a date or clock property has type i64 even where the literal
 /// has no compile-time value. Check the property on its actual scalar.
-fn temporal_argument(at: At) -> Option<Scalar> {
+pub(super) fn temporal_argument(at: At) -> Option<Scalar> {
     let at = at.to(walk::ungrouped(at.body, at.used));
     let (base, member) = match at.term() {
         Term::Apply {

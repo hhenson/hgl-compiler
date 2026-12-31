@@ -338,6 +338,38 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-7l, OPS-2: keep the guard of a computed key symbolic until
+    /// the instance can select structural equality for a named argument.
+    /// Reading the call with the name already substituted can lose the
+    /// choice before that selection.
+    pub(super) fn computed_instance_key(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+    ) -> Option<ConstantValue> {
+        if self.env.instance().is_empty() || !whole(ty) {
+            return None;
+        }
+        let read = self
+            .in_constant_scope(node, &|at| self.value_parameter(at), &[], |scope| {
+                crate::constant::computed((node.owner, node.used), Some(ty), scope)
+            })
+            .ok()?;
+        // As in checked_value, a call that reads a zone without its
+        // offset cannot supply a known key (LEX-12).
+        if read.evaluation_failed()
+            || !matches!(read.value, ConstantValue::Choice(_))
+            || !read.value.names_one_of(&self.env.generic_locations())
+            || self
+                .constants
+                .reads_left_out(self.env.program, (node.owner, node.used))
+        {
+            return None;
+        }
+        let value = crate::constant::fit(read, Some(ty), self.env.program).ok()?;
+        Some(self.substitute_given(value))
+    }
+
     /// Like [`Self::source_constant`], following value calls when needed for
     /// a named generic argument (GEN-8c).
     pub(super) fn computed_constant(

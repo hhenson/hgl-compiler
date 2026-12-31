@@ -1504,12 +1504,11 @@ fn a_local_list_size_respects_user_comparison_candidates() {
     }
 }
 
-/// UNIT-1, EXPR-16, OPS-12 and TYPE-10: a program-supplied named part of
-/// module `core` can declare its own comparison implementation, so membership
-/// in `core` alone does not establish OPS-12 semantics.
+/// GEN-43, OPS-12, EXPR-16 and TYPE-10: core's closed comparisons
+/// follow compare_ even when a core part writes another body.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
-fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
+fn a_local_list_size_uses_closed_comparisons_across_core_parts() {
     for (part_decl, body) in [
         (
             "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
@@ -1554,20 +1553,16 @@ fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
         files.push(("m.hgl", &caller));
         let checked = check(&files);
         let findings: Vec<_> = found(&checked);
-        let line = 6 + body.lines().count();
-        assert_eq!(
-            findings,
-            [format!("{line} list.size")],
+        assert!(
+            findings.is_empty(),
             "{core_part}\n{caller}\n{}",
             checked.report
         );
     }
 }
 
-/// OPS-2, OPS-12, EXPR-16 and TYPE-10: an omitted inner comparison option
-/// takes the callee's default, so a nonzero inner tolerance default keeps
-/// the comparison out of range proofs even when the outer wrapper's own
-/// defaults are zero.
+/// OPS-12, EXPR-16 and TYPE-10: the defaults on the selected closed
+/// comparison determine the tolerance, independently of its body.
 #[test]
 fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
     let caller = "module m\n\
@@ -1585,48 +1580,50 @@ fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
     let exact = check(&[("m.hgl", caller)]);
     assert_eq!(found(&exact), Vec::<String>::new(), "{}", exact.report);
 
-    let mut modified = false;
-    let mut patched_core: Vec<(&str, String)> = hgl_analyser::CORE_FILES
+    // OPS-12: omitting the options inside ne_ cannot change its own
+    // defaults, even when eq_ has different defaults.
+    let original = "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
+    let inner = original.replace("ne_", "eq_");
+    let body = format!("{original} =>\n    !eq_{{abs: abs, rel: rel}}(lhs, rhs)");
+    let mut patched_core: Vec<_> = hgl_analyser::CORE_FILES
         .iter()
-        .map(|&(name, text)| {
-            // The core is a submodule checkout, so a Windows checkout may hold CRLF line
-            // breaks; the patterns below span lines and are written with `\n`.
-            let mut updated = text.replace("\r\n", "\n");
-            if name == "<core>/native/scalar_operators.hgl" {
-                let eq_orig =
-                    "native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-                let eq_new =
-                    "native impl const fn eq_{abs: f64 = 2.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-                assert!(updated.contains(eq_orig));
-                updated = updated.replace(eq_orig, eq_new);
-                let ne_orig =
-                    "native impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-                if updated.contains(ne_orig) {
-                    let ne_new =
-                        "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool => !eq_(lhs, rhs)";
-                    updated = updated.replace(ne_orig, ne_new);
-                }
-                modified = true;
-            } else if name == "<core>/core/core.hgl" {
-                let ne_core_orig =
-                    "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_{abs: abs, rel: rel}(lhs, rhs)";
-                // A silent miss would leave the core unpatched and the test red for a
-                // reason it does not name (hgl-compiler#1873).
-                assert!(updated.contains(ne_core_orig));
-                let ne_core_new =
-                    "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_(lhs, rhs)";
-                updated = updated.replace(ne_core_orig, ne_core_new);
-            }
-            (name, updated)
-        })
+        .map(|&(name, text)| (name, text.replace("\r\n", "\n")))
         .collect();
-    assert!(modified);
+    let patch = |files: &mut [(&str, String)], before: &str, after: &str| {
+        let (_, core) = files
+            .iter_mut()
+            .find(|(_, text)| text.contains(before))
+            .unwrap();
+        *core = core.replace(before, after);
+    };
+    patch(
+        &mut patched_core,
+        &inner,
+        &inner.replace("abs: f64 = 0.0", "abs: f64 = 2.0"),
+    );
+    patch(
+        &mut patched_core,
+        &body,
+        &format!("{original} => !eq_(lhs, rhs)"),
+    );
     patched_core.push(("m.hgl", caller.to_string()));
-    let files: Vec<(&str, &str)> = patched_core
-        .iter()
-        .map(|(name, text)| (*name, text.as_str()))
-        .collect();
-    let checked = check(&files);
+    let inspect = |sources: &[(&str, String)]| {
+        let files: Vec<_> = sources
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect();
+        check(&files)
+    };
+    let exact = inspect(&patched_core);
+    assert!(found(&exact).is_empty(), "{}", exact.report);
+
+    // The same tolerance on the selected comparison reaches input.
+    patch(
+        &mut patched_core,
+        original,
+        &original.replace("abs: f64 = 0.0", "abs: f64 = 2.0"),
+    );
+    let checked = inspect(&patched_core);
     assert_eq!(found(&checked), ["10 list.size"], "{}", checked.report);
 }
 

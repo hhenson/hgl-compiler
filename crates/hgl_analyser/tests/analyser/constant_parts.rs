@@ -1757,10 +1757,10 @@ const fn trigger() -> bool => build_it<{value}>()
 "#
         )
     };
-    // OPS-12, GEN-5: an unrelated overload cannot change core equality.
+    // GEN-43, OPS-12, GEN-5: an unrelated overload cannot change core equality.
     let unrelated = r#"struct Quote { price: i64 }
 struct DifferentQuote { price: i64 }
-impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
+impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equivalent"#;
     // GEN-7l, ERR-9, CTRL-10: the diagnostic read must select the same
     // arm as specialization even with another equality in scope.
     let guarded = source("Settings", "settings", unrelated);
@@ -1776,13 +1776,13 @@ impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
         .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
     assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
     assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
-    let results = "impl const fn eq_(lhs: result<i64, str>, rhs: result<i64, str>) -> bool => true";
-    let boxes = "impl const fn eq_(lhs: Box<str>, rhs: Box<str>) -> bool => true";
+    let results = "impl const fn compare_(lhs: Box<result<i64, str>>, rhs: Box<result<i64, str>>) -> CmpResult => .equivalent";
+    let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
     // GEN-2, GEN-6: neither a mismatched constructor nor a missing
     // generic option supplies an applicable candidate.
-    let lists = "impl const fn eq_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> bool => false";
-    let flavor =
-        "impl const fn eq_<const flavor: i64>(lhs: Settings, rhs: Settings) -> bool => flavor == 1";
+    let lists =
+        "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .less";
+    let flavor = "impl const fn compare_<const flavor: i64>(lhs: Settings, rhs: Settings) -> CmpResult => if flavor == 1 { .equivalent } else { .less }";
     for (ty, value) in [
         ("Settings", "settings"),
         ("Outer", "outer"),
@@ -1800,26 +1800,26 @@ impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
     let child = r#"abstract struct Base<T> { value: T }
 struct Child : Base<i64> {}
 const CHILD: Child = Child(value: 1)
-impl const fn eq_(lhs: Base<str>, rhs: Base<str>) -> bool => false"#;
+impl const fn compare_(lhs: Base<str>, rhs: Base<str>) -> CmpResult => .less"#;
     assert_eq!(
         found(&source("Child", "CHILD", child)),
         ["30 type/list.size"]
     );
     // GEN-10, OPS-2: one splice takes both positions of the field.
-    let pair = r#"struct Record { pair: tuple<i64, str> }
-const RECORD: Record = Record(pair: (1, "a"))
-impl const fn eq_<...Ts>(lhs: tuple<...Ts>, rhs: tuple<...Ts>) -> bool => false"#;
+    let pair = r#"struct Record { pair: Box<tuple<i64, str>> }
+const RECORD: Record = Record(pair: Box<tuple<i64, str>>(value: (1, "a")))
+impl const fn compare_<...Ts>(lhs: Box<tuple<...Ts>>, rhs: Box<tuple<...Ts>>) -> CmpResult => .less"#;
     assert_eq!(found(&source("Record", "RECORD", pair)), [""; 0]);
-    let custom = "impl const fn eq_(lhs: Settings, rhs: Settings) -> bool => false";
+    let custom = "impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .less";
     assert!(found(&source("Settings", "settings", custom)).is_empty());
     // GEN-6: the omitted option is not a third operand.
-    let scaled = "impl const fn eq_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> bool => false";
+    let scaled = "impl const fn compare_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> CmpResult => .less";
     assert_eq!(found(&source("Settings", "settings", scaled)), [""; 0]);
     // OPS-2: a user comparison for a leaf also changes structural equality.
     let tone = r#"enum Tone { dark, light }
 struct Paint { tone: Tone }
 const PAINT: Paint = Paint(tone: Tone.dark)
-impl const fn eq_(lhs: Tone, rhs: Tone) -> bool => false"#;
+impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .less"#;
     assert_eq!(found(&source("Paint", "PAINT", tone)), [""; 0]);
     // OPS-2: keys have their own equality. Only a dictionary's
     // values participate in selection.
@@ -1852,10 +1852,10 @@ struct Sample { reading: Reading }
 const READING_SAMPLE: Sample = Sample(reading: Reading(value: 0.0 / 0.0))"#;
     let nan = source("Sample", "READING_SAMPLE", nested);
     assert_eq!(found(&nan), [""; 0]);
-    // OPS-12: an unrelated ne_ still leaves the core complement in place.
+    // OPS-12: an unrelated compare_ still leaves the core complement in place.
     let different = nan.replace("x == x", "x != x");
     assert_eq!(found(&different), ["30 type/list.size"]);
-    let other = "impl const fn ne_(lhs: Settings, rhs: Settings) -> bool => false";
+    let other = "impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .equivalent";
     assert_eq!(
         found(&format!("{different}{other}\n")),
         ["30 type/list.size"]

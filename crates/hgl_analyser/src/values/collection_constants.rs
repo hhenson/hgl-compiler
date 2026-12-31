@@ -504,7 +504,10 @@ impl Typer<'_> {
     /// TYPE-8: fitting records the contained type in the constant itself.
     fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
         // EXPR-9, UNIT-13: a value call on constants can repeat a literal.
-        let value = self.checked_value(node, Some(ty)).ok()?;
+        let value = match self.checked_value(node, Some(ty)) {
+            Err(crate::constant::Fault::NotConstant) => self.computed_instance_key(node, ty)?,
+            read => read.ok()?,
+        };
         // GEN-7l: on replay a named struct can now decide a key's
         // conditional. Use the instance's candidates before checking repeats.
         Some(crate::constant::fold_instance_operation(
@@ -580,6 +583,9 @@ impl Typer<'_> {
         if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map)
             && let Ok(value) = crate::constant::fit(read, Some(expected), program)
             && crate::constant::worked_out(&value)
+            // TYPE-25: nested constructors must use the same record
+            // identities as their explicitly supplied counterparts.
+            && !crate::constant::contains_record(&value)
             && !value.is_box_projection()
         {
             return Some(Rc::new(KeyValue::Leaf(value)));
@@ -654,6 +660,39 @@ impl Typer<'_> {
         projected
     }
 
+    /// CTRL-10, GEN-8: the type check visits both arms of a computed
+    /// generic argument. Only the arm evaluated in this instance can
+    /// acquire a duplicate from the supplied constants (EXPR-9).
+    fn skipped_argument_arm(&self, node: Written<'_>) -> bool {
+        use crate::body::Term;
+        use crate::body::terms::Role;
+        use crate::body::walk::Edge;
+
+        if self.env.instance().is_empty() {
+            return false;
+        }
+        let mut child = node.retain();
+        let mut skipped = false;
+        while let Some((parent, edge)) = child.parent_edge() {
+            match (parent.term(), edge) {
+                (Term::Apply { inputs, .. }, Edge::Input(i)) if inputs[i].role == Role::Generic => {
+                    return skipped;
+                }
+                (Term::Select { subject: None, .. }, Edge::ArmBody(index))
+                    if !skipped
+                        && let Some(guard) = parent.guard()
+                        && let Ok(ConstantValue::Bool(selected)) =
+                            self.given_constant(&guard, Some(&Type::Scalar(Scalar::Bool))) =>
+                {
+                    skipped = selected != (index == 0);
+                }
+                _ => {}
+            }
+            child = parent;
+        }
+        false
+    }
+
     pub(super) fn check_collection_constants<'a, 'e>(
         &mut self,
         nodes: impl Iterator<Item = Written<'a>>,
@@ -675,7 +714,9 @@ impl Typer<'_> {
             // decides may repeat another in the instance.
             self.defer_value_check(&value, node);
             let at = node.at();
-            if let Some(first) = written.repeats(None, &value, at) {
+            if let Some(first) = written.repeats(None, &value, at)
+                && !self.skipped_argument_arm(node)
+            {
                 let report = kind.report(first, at);
                 // ERR-9: a required constant may already have reported
                 // this pair of occurrences before the expression read.
