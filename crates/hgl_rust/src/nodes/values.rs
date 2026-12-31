@@ -126,6 +126,16 @@ impl Writer<'_> {
                     text.push_str(&written);
                 }
                 StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(shape) = self.edited() => {
+                    let edit = self.edit(&shape, &to.path, Some(value), statement.at, depth);
+                    let _ = writeln!(text, "{tab}{edit}");
+                }
+                StatementKind::Publish { to, .. } if !to.path.is_empty() => {
+                    self.decline(statement.at, "a write of this part of the result");
+                }
+                StatementKind::Publish {
                     to: _,
                     change: Change::Whole(value),
                 } => {
@@ -661,6 +671,19 @@ impl Writer<'_> {
         if let Ok(Target::Operation(id)) = call.target
             && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
             && natives::is_structural(id, ty)
+        {
+            return self.structural(call, ty, depth);
+        }
+        // OPS-12, OPS-14, COLL-11: core's set order gives equivalent
+        // exactly for the same members. Respect a program's compare_.
+        if self.names.core == Some(module)
+            && name == "eq_"
+            && let [hgl_analyser::Argument::Type(ty @ Type::Set(_))] = call.generics.as_slice()
+            && let hgl_lower::code::Instance::Made(position) = call.instance
+            && let Some(instance) = self.lowered.instances.at(position)
+            && matches!(instance.key().answers.as_slice(),
+                [hgl_analyser::instance_set::AnswerKey::Candidate { declaration: (owner, _), .. }]
+                    if *owner == module)
         {
             return self.structural(call, ty, depth);
         }

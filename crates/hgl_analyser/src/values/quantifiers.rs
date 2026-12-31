@@ -20,7 +20,7 @@ use hgl_diagnostics::Location;
 
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
-use super::unification::infer;
+use super::unification::{bare_parameter, infer};
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
@@ -1165,7 +1165,7 @@ pub(super) fn known_type(ty: &Type) -> bool {
 /// iteration keys in place. An unresolved strip_null supplies no type.
 fn type_reader<'a>(
     program: &'a Program,
-    generics: &[GenericParameter],
+    generics: &'a [GenericParameter],
     packs: &'a PackTypes<'_>,
     keys: &[(Location, &'a Argument)],
     values: &'a [Option<Argument>],
@@ -1179,6 +1179,14 @@ fn type_reader<'a>(
     map.extend_from_slice(keys);
     move |node| {
         let ty = &program.written_of(node.owner, node.used)?.ty;
+        // GEN-3c, GEN-13: a bare value name can be recorded as Type::Parameter.
+        // Leave it to value_equality even after its constant is known. A size
+        // inside a type pattern such as list<T, N> still participates in inference.
+        if let Some(slot) = bare_parameter(ty, generics)
+            && matches!(generics[slot].kind, GenericKind::Value(_))
+        {
+            return None;
+        }
         super::requirements::strip_null(packs.project(ty, &map).ok()?)
     }
 }

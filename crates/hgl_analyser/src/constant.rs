@@ -150,6 +150,9 @@ pub(crate) struct Constants {
     /// True during `read`, before declaration details, struct fields and
     /// body locals exist: `type(e)` queries defer to a later pass (TYPE-18).
     defer_type_queries: bool,
+    /// TYPE-5, UNIT-13: keyed struct literals folded before HIR exists.
+    /// A computed argument shares the record with its enclosing reader.
+    pub(crate) folded_structs: Rc<RefCell<HashSet<Location>>>,
     /// Set where a call of a value function is followed ([`computed`]).
     followed: Option<computed::Calls>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
@@ -1110,6 +1113,23 @@ pub(crate) fn refitted(
     }
 }
 
+/// TYPE-10, UNIT-13: keep the containers inspected by `sizes_hold`, but
+/// drop their payloads. Keep nested names for shape or source checks.
+fn collection_shape(mut value: ConstantValue) -> Option<std::sync::Arc<ConstantValue>> {
+    fn prune(value: &mut ConstantValue) {
+        match value {
+            ConstantValue::List(items)
+            | ConstantValue::Tuple(items)
+            | ConstantValue::Set(items, _)
+            | ConstantValue::Dict(items, _) => items.iter_mut().for_each(prune),
+            ConstantValue::Named { .. } => {}
+            _ => *value = ConstantValue::Null,
+        }
+    }
+    prune(&mut value);
+    (!matches!(value, ConstantValue::Null)).then(|| std::sync::Arc::new(value))
+}
+
 /// TYPE-10: check the actual count even when the declared type omits it.
 fn check_length(length: usize, expected: &Type) -> Result<(), Fault> {
     if let Type::List {
@@ -1247,8 +1267,34 @@ pub(crate) fn sized_name(
 /// of `list<list<i64>>` holding `[[1, 2]]` is no `list<list<i64, 3>>`,
 /// though its type says no size.
 fn sizes_hold(value: &ConstantValue, expected: &Type, program: &Program) -> Result<(), Fault> {
+    check_sizes(value, expected, program, &mut HashSet::new())
+}
+
+/// TYPE-10, UNIT-13: check each shared shape once per expected type
+/// position. Two tuple fields may require different sizes of the same list.
+fn check_sizes(
+    value: &ConstantValue,
+    expected: &Type,
+    program: &Program,
+    checked: &mut HashSet<(*const ConstantValue, *const Type)>,
+) -> Result<(), Fault> {
     match (value, expected) {
-        (_, Type::Nullable(inner)) => sizes_hold(value, inner, program),
+        (_, Type::Nullable(inner)) => check_sizes(value, inner, program, checked),
+        (
+            ConstantValue::Named {
+                shape: Some(shape), ..
+            },
+            _,
+        ) => {
+            // Both trees live for this entire check. Use their addresses
+            // only as keys so the shared shape itself is never hashed.
+            let key = (std::sync::Arc::as_ptr(shape), std::ptr::from_ref(expected));
+            if !checked.contains(&key) {
+                check_sizes(shape, expected, program, checked)?;
+                checked.insert(key);
+            }
+            Ok(())
+        }
         (
             ConstantValue::Named {
                 module,
@@ -1261,21 +1307,21 @@ fn sizes_hold(value: &ConstantValue, expected: &Type, program: &Program) -> Resu
             check_length(values.len(), expected)?;
             values
                 .iter()
-                .try_for_each(|value| sizes_hold(value, element, program))
+                .try_for_each(|value| check_sizes(value, element, program, checked))
         }
         (ConstantValue::Tuple(values), Type::Tuple(elements)) if values.len() == elements.len() => {
             values
                 .iter()
                 .zip(elements)
-                .try_for_each(|(value, element)| sizes_hold(value, element, program))
+                .try_for_each(|(value, element)| check_sizes(value, element, program, checked))
         }
         (ConstantValue::Set(values, _), Type::Set(element)) => {
-            (values.iter()).try_for_each(|value| sizes_hold(value, element, program))
+            (values.iter()).try_for_each(|value| check_sizes(value, element, program, checked))
         }
         (ConstantValue::Dict(_, _), Type::Dict { key, value: of }) => {
             value.entries().try_for_each(|(name, value)| {
-                sizes_hold(name, key, program)?;
-                sizes_hold(value, of, program)
+                check_sizes(name, key, program, checked)?;
+                check_sizes(value, of, program, checked)
             })
         }
         _ => Ok(()),
@@ -1326,7 +1372,7 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
                     .zip(right)
                     .all(|(left, right)| fits_part(left, right))
         }
-        // GEN-6g, GEN-13, TYPE-10: a struct's arguments are invariant.
+        // GEN-6g, GEN-8, GEN-13, TYPE-10: a struct's arguments are invariant.
         // Only a known difference rules out an open application.
         (Type::Named { .. }, Type::Named { .. }) => {
             crate::substitution::same_type(ty, expected) != Some(false)
@@ -1407,6 +1453,10 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // A child the parser found missing has been reported there.
     if at.missing() {
         return Err(Fault::Reported);
+    }
+    // TYPE-5, GEN-8: a constructor can itself be a generic argument.
+    if let Some(read) = parts::inline_struct(parts::constructor(at), expected, scope) {
+        return read;
     }
     if let Term::Select {
         subject: None,
@@ -2381,6 +2431,7 @@ fn constant_expression(
                 module,
                 declaration,
                 offset_left_out,
+                shape: None,
                 nullable: matches!(ty, Some(Type::Nullable(_))),
                 alias: None,
             },
@@ -2423,6 +2474,22 @@ fn constant_expression(
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
         Ok(read) => match fit_or_inherit(read, ty.as_ref(), program) {
+            // UNIT-13: keep a reference at each declaration boundary.
+            // Two fields sharing a prior constant must not double its tree.
+            // This also preserves its declared parent or nullable type.
+            // A box or collection can hide the same shared struct.
+            Ok(value)
+                if computed::copied_parts(&value)
+                    .any(|part| matches!(part, ConstantValue::Struct(..))) =>
+            {
+                // LEX-12, EXPR-6: a folded field knows which operands ran.
+                // Scan the source only if evaluation was incomplete.
+                let mut read = named(ty, worked_out(&value).then_some(needs_offset));
+                if let ConstantValue::Named { shape, .. } = &mut read.value {
+                    *shape = collection_shape(value);
+                }
+                Ok(read)
+            }
             // A dictionary that is not worked out is held by its name
             // (UNIT-13): its entries are of its type.
             Ok(value)
@@ -2480,7 +2547,7 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a struct with explicit type arguments or none, a parameter,
+/// a scalar, an enum, a struct with explicit arguments or none, a parameter,
 /// and a nullable, list, set,
 /// dictionary or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
@@ -2616,6 +2683,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
     Some(match value {
         ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
+        ConstantValue::Struct(ty, _) => (**ty).clone(),
         ConstantValue::Tuple(values) => Type::Tuple(
             values
                 .iter()
@@ -4195,6 +4263,7 @@ fn needs_evaluation(value: &ConstantValue) -> bool {
         | V::Binary(..)
         | V::Field(..)
         | V::Entry(..) => true,
+        V::Struct(_, fields) => fields.iter().any(|(_, value)| needs_evaluation(value)),
         V::Boxed(_, value, _) => needs_evaluation(value),
         V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
             values.iter().any(needs_evaluation)
@@ -4571,7 +4640,8 @@ fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
 
 /// The order of numbers, temporal values, strings and bools
 /// (OPS-2). `None` for two values of any other type.
-fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
+/// The order of supported native scalar operands (NUM-2, OPS-2).
+pub(crate) fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
     match (left, right) {
         (ConstantValue::Int(left), ConstantValue::Int(right))
         | (ConstantValue::Duration(left), ConstantValue::Duration(right)) => Some(left.cmp(right)),
@@ -4688,6 +4758,9 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
+        ConstantValue::Struct(ty, fields) => {
+            !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))
+        }
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
@@ -5081,6 +5154,9 @@ pub(crate) fn repeated_when_given(
     let (kind, parts, places) = match value {
         ConstantValue::Set(parts, places) => (Keyed::Member, parts, places),
         ConstantValue::Dict(parts, places) => (Keyed::Key, parts, places),
+        ConstantValue::Struct(_, fields) => {
+            return fields.iter().find_map(|(_, value)| within(value));
+        }
         ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
             return parts.iter().find_map(within);
         }
@@ -5207,6 +5283,9 @@ pub(crate) fn fails_when_given(
             fails_when_given(from, given)
                 || matches!(constructed(members, &from.substituted(given)), Some(None))
         }
+        ConstantValue::Struct(_, fields) => fields
+            .iter()
+            .any(|(_, value)| fails_when_given(value, given)),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().any(|value| fails_when_given(value, given))
         }
@@ -5253,6 +5332,7 @@ impl ConstantValue {
                 | ConstantValue::Tenor(_)
                 | ConstantValue::Temporal(_)
                 | ConstantValue::Member(_) => true,
+                ConstantValue::Struct(_, fields) => fields.iter().all(|(_, value)| known(value)),
                 ConstantValue::Boxed(_, value, _) => known(value),
                 ConstantValue::List(items)
                 | ConstantValue::Tuple(items)
@@ -5356,6 +5436,18 @@ impl ConstantValue {
                     return ConstantValue::Unevaluated;
                 };
                 box_value(ty, part(value), *lifted)
+            }
+            ConstantValue::Struct(ty, fields) => {
+                let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
+                    return ConstantValue::Unevaluated;
+                };
+                ConstantValue::Struct(
+                    ty,
+                    fields
+                        .iter()
+                        .map(|(name, value)| (name.clone(), part(value)))
+                        .collect(),
+                )
             }
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),

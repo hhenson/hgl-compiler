@@ -259,7 +259,10 @@ impl Reader<'_> {
     /// but a struct there needs its arguments just as in a type annotation.
     fn field_domain_type(&self, node: Use) -> bool {
         let body = self.body();
-        if body.parents.root(node.term) != Some(crate::body::Slot::Requires) {
+        if !matches!(
+            body.parents.root(node.term),
+            Some(crate::body::Slot::Requires | crate::body::Slot::OrderCondition)
+        ) {
             return false;
         }
         let Around::Input { parent, input } = self.around(node) else {
@@ -722,7 +725,10 @@ impl Reader<'_> {
         };
         right.term == set.term
             && self.predicate(relation) == Some(Predicate::Membership)
-            && self.body().parents.root(relation.term) == Some(crate::body::Slot::Requires)
+            && matches!(
+                self.body().parents.root(relation.term),
+                Some(crate::body::Slot::Requires | crate::body::Slot::OrderCondition)
+            )
             && self.body().declaration.role == crate::body::OwnerRole::Operator
             && self.constraint_type(*left)
             && self

@@ -746,7 +746,7 @@ impl<'a> Typer<'a> {
             // Only for one that fits the template, whose mismatch is
             // otherwise the report, and not while an enclosing call's
             // candidates are ranked: the selected one's is read again.
-            if matches_template(self.env.program, template, &actual) && !self.modes.defer_parts() {
+            if self.fits_template(template, &actual) && !self.modes.defer_parts() {
                 self.check_structural(
                     (module, declaration),
                     (&chosen.generics, &chosen.type_packs),
@@ -824,7 +824,10 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, D2: a candidate that is not known to fit is none.
         let tied: &[Chosen] = if unknown { &[] } else { &matches };
-        let report = self.callback_refusal(name, at, tied);
+        let report = (tied.is_empty())
+            .then(|| self.unordered_comparison(&name.text, at, &given))
+            .flatten()
+            .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
     }
@@ -1095,7 +1098,9 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
-        if !matches_template(self.env.program, template, &candidate) {
+        // GEN-7d, FN-17: test an explicit specialization under each
+        // type the enclosing declaration still admits.
+        if !self.fits_template(template, &candidate) {
             let result = signature.result.as_ref();
             self.report_destination(token, (operator, public), explicit, (&map, result));
             self.template_mismatch(node.at(), template, &signature);

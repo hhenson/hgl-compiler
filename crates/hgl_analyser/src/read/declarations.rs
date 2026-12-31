@@ -1121,9 +1121,17 @@ impl Reader<'_> {
     /// constraints.
     fn constrained(&mut self) {
         let body = self.body();
-        let Some(clause) = body.root(Slot::Requires) else {
-            return;
-        };
+        for clause in [Slot::Requires, Slot::OrderCondition]
+            .into_iter()
+            .filter_map(|slot| body.root(slot))
+        {
+            self.read_constraint_kinds(clause);
+        }
+    }
+
+    /// Read only kind evidence from a condition, including an order condition.
+    fn read_constraint_kinds(&mut self, clause: Use) {
+        let body = self.body();
         let written = walk::written(body, [clause]);
         // GEN-3 and GEN-13: read category operands before kinds settle.
         // This also follows a named type's argument kinds in Box<T>.

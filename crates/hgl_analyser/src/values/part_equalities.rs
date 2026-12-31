@@ -302,11 +302,21 @@ impl Typer<'_> {
                 ty: ty.clone(),
                 test_candidates: scope,
                 answer: Answer::Unread,
+                comparison_call: false,
                 past_size: false,
             });
         }
         let failures = crate::declared::size_failures();
         let answer = self.equality_answer(complement, &ty);
+        // OPS-14. Dictionary comparison uses == for each value. Record it
+        // after reserving the dictionary above so recursive fields stop.
+        if let Type::Dict { value, .. } = &ty
+            && core_dictionary(program, &answer)
+        {
+            self.note_equality((**value).clone());
+        }
+        let comparison_call = matches!(ty, Type::List { .. } | Type::Tuple(_))
+            && self.independent_selection(|typer| typer.needs_collection_call(&answer));
         if let Some(equality) = program
             .equalities
             .borrow_mut()
@@ -314,8 +324,43 @@ impl Typer<'_> {
             .find(|equality| equality.ty == ty && equality.test_candidates == scope)
         {
             equality.answer = answer;
+            equality.comparison_call = comparison_call;
             equality.past_size = crate::declared::size_failures() > failures;
         }
+    }
+
+    /// OPS-14, GEN-16. Follow the orders of list and tuple members. A
+    /// tuple's member answers are separate from the scalar requirements
+    /// used to identify the call's instance. Keep the call for a program's
+    /// candidate, a held struct or a nested structural value comparison.
+    fn needs_collection_call(&mut self, answer: &Answer) -> bool {
+        let program = self.env.program;
+        let structural = structural_equality(program);
+        let mut pending = vec![answer.clone()];
+        while let Some(next) = pending.pop() {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } = next
+            else {
+                continue;
+            };
+            let callee = (module, declaration);
+            if Some(module) != program.core()
+                || Some(callee) == structural
+                || matches!(generics.as_slice(), [Argument::Type(ty)]
+                    if super::requirements::abstract_struct(program, ty) == Some(true))
+            {
+                return true;
+            }
+            pending.extend(requirements);
+            pending.extend(self.member_answers(callee, &generics, &type_packs));
+        }
+        false
     }
 
     /// Answer core's equality requirement for two values of one type.
@@ -828,7 +873,11 @@ pub(crate) fn part_equality(
     ty: &Type,
     scope: Option<TestCandidateScope>,
 ) -> PartEquality {
-    let Some(answer) = program.equality(ty, scope) else {
+    let recorded = program.equalities.borrow();
+    let Some(equality) = recorded
+        .iter()
+        .find(|e| e.ty == *ty && e.test_candidates == scope)
+    else {
         return PartEquality::Unselected;
     };
     let Answer::Candidate {
@@ -836,17 +885,28 @@ pub(crate) fn part_equality(
         declaration,
         requirements,
         ..
-    } = &answer
+    } = &equality.answer
     else {
         return PartEquality::Unselected;
     };
-    if structural_equality(program) == Some((*module, *declaration)) {
+    if structural_equality(program) == Some((*module, *declaration))
+        || (matches!(ty, Type::Dict { .. }) && core_dictionary(program, &equality.answer))
+    {
         PartEquality::Structural
-    } else if of_core(program, *module, requirements) {
+    } else if of_core(program, *module, requirements) && !equality.comparison_call {
         PartEquality::Plain
     } else {
-        PartEquality::Declared(answer)
+        PartEquality::Declared(equality.answer.clone())
     }
+}
+
+/// OPS-12, OPS-14. Walk a dictionary's values only when core supplies
+/// both the default equality and its comparison. Either can be overridden.
+fn core_dictionary(program: &Program, answer: &Answer) -> bool {
+    matches!(answer, Answer::Candidate { module, requirements, .. }
+        if Some(*module) == program.core()
+            && matches!(requirements.as_slice(), [Answer::Candidate { module: order, .. }]
+                if order == module))
 }
 
 /// True where the candidate is core's, and so is each that answers its
