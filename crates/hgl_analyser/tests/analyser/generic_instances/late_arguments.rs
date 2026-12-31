@@ -2010,10 +2010,30 @@ fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
 fn a_late_list_can_supply_a_parent() {
     check(
         "const fn choose<V>(a: V, b: list<V>) -> bool => true\n\
-         const fn both<V, W>(a: V, b: tuple<list<V>, W>) -> bool => true",
+         const fn both<V, W>(a: V, b: tuple<list<V>, W>) -> bool => true\n\
+         const fn repeated<V>(a: V, b: tuple<V, list<V>>) -> bool => true",
         &[
             ("[as_base()]", "choose(Child(count: 1), chosen)", &[]),
             ("([as_base()], 2)", "both(Child(count: 1), chosen)", &[]),
+            (
+                "[as_base()]",
+                "repeated(Child(count: 1), (Child(count: 2), chosen))",
+                &[],
+            ),
         ],
+    );
+}
+
+/// GEN-2b.6, GEN-7, GEN-10: the parent is visible only after the last
+/// argument fixes the first pack's width. Check both direct and late calls.
+#[test]
+fn a_later_pack_width_exposes_a_parent() {
+    check(
+        "const fn split<T, ...Us, ...Vs>(a: T, b: tuple<...Us, list<T>, ...Vs>, c: tuple<...Us>) -> bool => true",
+        &[(
+            "(1, [as_base()], true)",
+            "split(Child(count: 1), chosen, (1,))",
+            &[],
+        )],
     );
 }

@@ -2321,6 +2321,48 @@ pub(crate) fn infer_with_parts(
     found: &mut [Option<Argument>],
     partial: &mut dyn FnMut(Location, &Type),
 ) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Partial(partial),
+    );
+}
+
+/// GEN-2b.6: report every complete type at a matching parameter,
+/// including later occurrences which cannot change the first binding.
+/// The caller supplies scratch bindings for tuple splits (GEN-10).
+pub(crate) fn infer_type_occurrences(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    visit: &mut dyn FnMut(Location, &Type),
+) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Complete(visit),
+    );
+}
+
+/// Callback inference observes partial shapes and pack captures.
+/// Widening observes complete types in the same structural walk.
+enum InferenceNotes<'a> {
+    Partial(&'a mut dyn FnMut(Location, &Type)),
+    Complete(&'a mut dyn FnMut(Location, &Type)),
+}
+
+fn infer_noting(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    notes: &mut InferenceNotes<'_>,
+) {
     match (pattern, actual) {
         (_, Type::Unknown) => {}
         (Type::Parameter { at, .. }, actual) => {
@@ -2331,9 +2373,12 @@ pub(crate) fn infer_with_parts(
             }) {
                 // An open size leaves a type partial, as an open type does.
                 if !incomplete(actual) {
+                    if let InferenceNotes::Complete(note) = notes {
+                        note(*at, actual);
+                    }
                     find(*at, Argument::Type(actual.clone()), generics, found);
-                } else {
-                    partial(*at, actual);
+                } else if let InferenceNotes::Partial(note) = notes {
+                    note(*at, actual);
                 }
             }
         }
@@ -2342,11 +2387,11 @@ pub(crate) fn infer_with_parts(
                 .ordinary_parameters()
                 .zip(actual.ordinary_parameters())
             {
-                infer_with_parts(pattern.ty(), actual.ty(), generics, found, partial);
+                infer_noting(pattern.ty(), actual.ty(), generics, found, notes);
             }
             match (&pattern.result, &actual.result) {
                 (Some(pattern), Some(actual)) => {
-                    infer_with_parts(pattern, actual, generics, found, partial)
+                    infer_noting(pattern, actual, generics, found, notes)
                 }
                 (Some(Type::Parameter { at, .. }), None) if pattern.result_admits_none => {
                     // FN-17: a result-only parameter takes the absence
@@ -2357,12 +2402,10 @@ pub(crate) fn infer_with_parts(
             }
         }
         (Type::Nullable(pattern), Type::Nullable(actual)) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
         // A `T` given where a `T?` is expected (TYPE-14).
-        (Type::Nullable(pattern), actual) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
-        }
+        (Type::Nullable(pattern), actual) => infer_noting(pattern, actual, generics, found, notes),
         (
             Type::Named {
                 module,
@@ -2379,7 +2422,7 @@ pub(crate) fn infer_with_parts(
         ) if (module, declaration) == (actual_module, actual_declaration) => {
             let mut each = |pattern: &Argument, actual: &Argument| match (pattern, actual) {
                 (Argument::Type(pattern), Argument::Type(actual)) => {
-                    infer_with_parts(pattern, actual, generics, found, partial);
+                    infer_noting(pattern, actual, generics, found, notes);
                 }
                 (Argument::Constant(pattern), Argument::Constant(actual)) => {
                     infer_constant(pattern, actual, generics, found);
@@ -2395,11 +2438,11 @@ pub(crate) fn infer_with_parts(
             if let Some((patterns, actuals)) = split.middle
                 && let (Some(patterns), Some(actuals)) = (types_of(patterns), types_of(actuals))
             {
-                infer_tuple(&patterns, &actuals, generics, found, partial);
+                infer_tuple(&patterns, &actuals, generics, found, notes);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {
-            infer_tuple(patterns, actuals, generics, found, partial);
+            infer_tuple(patterns, actuals, generics, found, notes);
         }
         (
             Type::List { element, size },
@@ -2408,7 +2451,7 @@ pub(crate) fn infer_with_parts(
                 size: actual_size,
             },
         ) => {
-            infer_with_parts(element, actual, generics, found, partial);
+            infer_noting(element, actual, generics, found, notes);
             if let (Some(size), Some(actual_size)) = (size, actual_size) {
                 infer_constant(size, actual_size, generics, found);
             }
@@ -2427,32 +2470,32 @@ pub(crate) fn infer_with_parts(
                     if matches!(actual_of.as_ref(), Type::Atomic(_))
                         || !matches!(Type::atomic((**actual_of).clone()), Type::Atomic(_)) =>
                 {
-                    infer_with_parts(pattern_of, actual_of, generics, found, partial);
+                    infer_noting(pattern_of, actual_of, generics, found, notes);
                 }
                 actual
                     if !matches!(actual, Type::Nullable(_))
                         && Type::delta(Type::atomic(actual.clone())) == *actual =>
                 {
-                    infer_with_parts(inner, actual, generics, found, partial);
+                    infer_noting(inner, actual, generics, found, notes);
                 }
                 _ => {}
             }
         }
         // TYPE-25.8: explicit parts constrain the key but do not bind T.
         (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
-        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_with_parts(
+        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_noting(
             &pattern.without_key_parts(),
             &actual.without_key_parts(),
             generics,
             found,
-            partial,
+            notes,
         ),
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
         | (Type::Delta(pattern), Type::Delta(actual)) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
         // A generic target's trace has its parameter's own type as its
         // cell, and a tuple's trace the tuple it is of (TST-5,
@@ -2461,9 +2504,9 @@ pub(crate) fn infer_with_parts(
             Type::Delta(of)
                 if matches!(**of, Type::Tuple(_)) && !matches!(**pattern, Type::Delta(_)) =>
             {
-                infer_with_parts(pattern, of, generics, found, partial)
+                infer_noting(pattern, of, generics, found, notes)
             }
-            _ => infer_with_parts(pattern, actual, generics, found, partial),
+            _ => infer_noting(pattern, actual, generics, found, notes),
         },
         // TYPE-9: "For non-composite S, `atomic<S>` normalizes to S
         // before matching". An `atomic<T>` given a value of a type that
@@ -2471,13 +2514,7 @@ pub(crate) fn infer_with_parts(
         (Type::Atomic(pattern), actual)
             if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
         {
-            infer_with_parts(
-                &pattern.without_key_parts(),
-                actual,
-                generics,
-                found,
-                partial,
-            )
+            infer_noting(&pattern.without_key_parts(), actual, generics, found, notes)
         }
         (
             Type::Dict { key, value },
@@ -2486,8 +2523,8 @@ pub(crate) fn infer_with_parts(
                 value: actual_value,
             },
         ) => {
-            infer_with_parts(key, actual_key, generics, found, partial);
-            infer_with_parts(value, actual_value, generics, found, partial);
+            infer_noting(key, actual_key, generics, found, notes);
+            infer_noting(value, actual_value, generics, found, notes);
         }
         (
             Type::RollingWindow {
@@ -2501,7 +2538,7 @@ pub(crate) fn infer_with_parts(
                 minimum: actual_minimum,
             },
         ) => {
-            infer_with_parts(value, actual, generics, found, partial);
+            infer_noting(value, actual, generics, found, notes);
             infer_constant(maximum, actual_maximum, generics, found);
             // TYPE-11: "Omitted minimum equals maximum."
             if let Some(minimum) = minimum {
@@ -2516,8 +2553,8 @@ pub(crate) fn infer_with_parts(
                 error: actual_error,
             },
         ) => {
-            infer_with_parts(value, actual_value, generics, found, partial);
-            infer_with_parts(error, actual_error, generics, found, partial);
+            infer_noting(value, actual_value, generics, found, notes);
+            infer_noting(error, actual_error, generics, found, notes);
         }
         _ => {}
     }
@@ -2585,7 +2622,7 @@ fn infer_tuple(
     actuals: &[Type],
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
-    partial: &mut dyn FnMut(Location, &Type),
+    notes: &mut InferenceNotes<'_>,
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
     let width = |index| match &found[index] {
@@ -2620,7 +2657,7 @@ fn infer_tuple(
                         Type::Expansion {
                             pack: passed,
                             pattern: one,
-                        } => infer_each(pattern, one, (index, length), generics, found).map(
+                        } => infer_each(pattern, one, (index, length), generics, found, notes).map(
                             |element| {
                                 if matches!(&element, Type::Parameter { at, .. } if at == passed) {
                                     element
@@ -2632,7 +2669,7 @@ fn infer_tuple(
                                 }
                             },
                         ),
-                        _ => infer_each(pattern, actual, (index, length), generics, found),
+                        _ => infer_each(pattern, actual, (index, length), generics, found, notes),
                     })
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
@@ -2641,7 +2678,9 @@ fn infer_tuple(
                 // GEN-10d, FN-17b: every occurrence constrains the same
                 // sequence, even if the first supplied only its width.
                 let tuple = Type::Tuple(captured);
-                partial(generics[index].at, &tuple);
+                if let InferenceNotes::Partial(note) = notes {
+                    note(generics[index].at, &tuple);
+                }
                 if found[index].is_none() {
                     found[index] = Some(Argument::Type(tuple));
                 }
@@ -2651,7 +2690,7 @@ fn infer_tuple(
             let Some(actual) = actuals.get(position) else {
                 return;
             };
-            infer_with_parts(pattern, actual, generics, found, partial);
+            infer_noting(pattern, actual, generics, found, notes);
             position += 1;
         }
     }
@@ -2668,6 +2707,7 @@ fn infer_each(
     (pack, length): (usize, usize),
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
+    notes: &mut InferenceNotes<'_>,
 ) -> Option<Type> {
     // GEN-30, condition 2: an expansion of the pack written inside its
     // pattern, `...Ts` in `tuple<Ts, ...Ts>`, is every type of the pack.
@@ -2679,7 +2719,12 @@ fn infer_each(
     each[pack].kind = GenericKind::Type;
     let mut local = found.to_vec();
     local[pack] = None;
-    infer(&pattern, actual, &each, &mut local);
+    // GEN-31: the expansion's local bindings stay local, but each
+    // occurrence of another type parameter can still supply a parent.
+    match notes {
+        InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
+        InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
+    }
     let element = match local[pack].take() {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,

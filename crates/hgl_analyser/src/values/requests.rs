@@ -12,7 +12,7 @@ use super::fit::{
 };
 use super::held::held_type;
 use super::inference::{
-    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions, widening_input,
+    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions, widen_inputs,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
@@ -243,7 +243,11 @@ pub(super) fn from_place(
                 infer(&parameter.ty, actual, &public.generics, &mut said);
             }
         }
-        settle_public_tuples(public, supplied, &mut said);
+        settle_tuple_inputs(
+            &public_tuples(public, supplied),
+            &public.generics,
+            &mut said,
+        );
         found[index] = said.swap_remove(index);
         settle_atomic_result(public, expected, index, found);
         return;
@@ -253,19 +257,17 @@ pub(super) fn from_place(
 
 /// GEN-3, GEN-10: a later input can settle a pack that an earlier tuple
 /// could not split.
-fn settle_public_tuples(
-    public: &Signature,
-    supplied: &[Option<&Type>],
-    found: &mut [Option<Argument>],
-) {
-    let tuples: Vec<(&Type, &Type)> = public
+fn public_tuples<'a>(
+    public: &'a Signature,
+    supplied: &[Option<&'a Type>],
+) -> Vec<(&'a Type, &'a Type)> {
+    public
         .parameters
         .iter()
         .zip(supplied)
         .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
         .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
-        .collect();
-    settle_tuple_inputs(&tuples, &public.generics, found);
+        .collect()
 }
 
 /// The type given to each public parameter, where the call gives it one.
@@ -355,14 +357,13 @@ impl<'a> Typer<'a> {
             let Some(actual) = *actual else {
                 continue;
             };
-            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, &public.generics)
-                && by_argument[generic]
-                && let Some(Argument::Type(decided)) = &found[generic]
-                && self.widens(decided, actual)
-            {
-                found[generic] = Some(Argument::Type(actual.clone()));
-                continue;
-            }
+            widen_inputs(
+                &[(&parameter.ty, actual)],
+                generics,
+                &by_argument,
+                found,
+                &|a, b| self.widens(a, b),
+            );
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
             // GEN-2b.8: one argument leaves the parts of a key open for another.
             let pattern = &parameter.ty;
@@ -372,7 +373,11 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
-        settle_public_tuples(public, supplied, found);
+        let tuples = public_tuples(public, supplied);
+        settle_tuple_inputs(&tuples, generics, found);
+        widen_inputs(&tuples, generics, &by_argument, found, &|a, b| {
+            self.widens(a, b)
+        });
     }
 
     /// GEN-5: compare the known parts of the requested output. A place

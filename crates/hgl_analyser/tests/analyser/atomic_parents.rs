@@ -670,3 +670,41 @@ fn parent(s: atomic<Shape>) -> i64 => tag(s)
         );
     }
 }
+
+/// GEN-2b.6–7, GEN-5, EXPR-9: a parent under a list widens T for
+/// functions and operators alike. An open dictionary key still infers.
+#[test]
+fn nested_parents_and_open_dictionary_keys() {
+    let checked = module(&format!(
+        "{SHAPES}\
+const fn keyed<T, K>(x: T, d: dict<K, T>) -> i64 => 1
+const fn pair<T>(a: T, b: tuple<T, list<T>>) -> i64 => 1
+operator tag<T>(a: T, b: list<T>) -> i64
+impl const fn tag<T>(a: T, b: list<T>) -> i64 => 1
+const fn key(x: Round) -> i64 => keyed(x, {{1: x}})
+const fn repeated(x: Round, xs: list<Shape>) -> i64 => pair(x, (x, xs))
+const fn by_operator(x: Round, xs: list<Shape>) -> i64 => tag(x, xs)
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2b.7, GEN-5: operator input inference cannot widen a written
+/// parameter or one decided by the expected result.
+#[test]
+fn nested_operator_parents_leave_fixed_bindings_alone() {
+    for (call, result) in [("pick<Round>(x, xs)", "Shape"), ("pick(x, xs)", "Round")] {
+        let checked = module(&format!(
+            "{SHAPES}\
+operator pick<T>(a: T, b: list<T>) -> T
+impl const fn pick<T>(a: T, b: list<T>) -> T => a
+const fn fixed(x: Round, xs: list<Shape>) -> {result} => {call}
+"
+        ));
+        assert!(
+            checked.report.contains("operator.no_candidate"),
+            "{call}: {}",
+            checked.report
+        );
+    }
+}

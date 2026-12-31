@@ -2225,7 +2225,7 @@ impl<'a> Typer<'a> {
         let before_packs = self.results.diagnostics.len();
         let mut packs = self.read_callback_packs((name, list), places, &mut given, &mut learned);
         for (pack, bound_reported) in
-            self.settle_call_packs(list, places, &given, &mut learned, &mut packs)
+            self.settle_call_packs(list, places, &given, &mut learned, &mut packs, takes)
         {
             let pack = self.hold_call_pack(
                 (name, list),
@@ -2430,7 +2430,7 @@ impl<'a> Typer<'a> {
             .collect();
         self.learn_from_payload(places, given, learned, (index, node), &unfound, takes);
         if takes_its_type(node)
-            || self.waits_for_schema(node, widenable)
+            || self.waits_for_schema(node, pattern, widenable)
             || !(mentions(pattern, &unfound)
                 || mentions(pattern, &open_packs)
                 || widenable.is_some()
@@ -2565,7 +2565,12 @@ impl<'a> Typer<'a> {
     /// TYPE-5: field names cannot decide a generic schema. A later
     /// argument may supply it; an earlier inferred struct is already
     /// the literal's expected type and cannot be widened by labels.
-    fn waits_for_schema(&self, node: &SourceUse, widenable: Option<usize>) -> bool {
+    fn waits_for_schema(&self, node: &SourceUse, pattern: &Type, widenable: Option<usize>) -> bool {
+        // EXPR-9: dictionary keys are operands. A known value type
+        // cannot prevent a key from deciding its own parameter.
+        if matches!(not_null(Some(pattern)), Some(Type::Dict { .. })) {
+            return false;
+        }
         let keyed = node.ungrouped();
         keyed.view().keyed()
             && (widenable.is_some()
@@ -2736,7 +2741,7 @@ impl<'a> Typer<'a> {
             learned.evidence_slots.push(index);
         }
         if widenable.is_some() {
-            widening_inputs(
+            visit_widening_inputs(
                 pattern,
                 actual,
                 generics,
@@ -3150,12 +3155,7 @@ impl<'a> Typer<'a> {
     /// `actual` does. True where the argument can still widen it once its type
     /// settles, and the graph instance decides it again (GEN-7), as `replayed`
     /// says. The other fields are read as the struct found meanwhile.
-    pub(super) fn widen_or_reopen(
-        &self,
-        found: &mut Option<Argument>,
-        actual: &Type,
-        replayed: bool,
-    ) -> bool {
+    fn widen_or_reopen(&self, found: &mut Option<Argument>, actual: &Type, replayed: bool) -> bool {
         let Some(Argument::Type(decided)) = &*found else {
             return false;
         };
@@ -4424,7 +4424,7 @@ fn widenable_parameter(ty: &Type, generics: &[GenericParameter]) -> Option<usize
 /// `actual` would widen it to: the part of `actual` that stands where
 /// the parameter does. A value given at a `T?` or an `atomic<T>` place
 /// is that part itself (TYPE-14, FN-3).
-pub(super) fn widening_input<'t>(
+fn widening_input<'t>(
     pattern: &Type,
     actual: &'t Type,
     generics: &[GenericParameter],
@@ -4452,7 +4452,7 @@ pub(super) fn widening_input<'t>(
 /// and graph replay. Keep pack widths for tuple splitting. Only a type
 /// decided by a previous argument can change, and placement still checks
 /// the original arguments against the resulting types.
-pub(super) fn widening_inputs(
+fn visit_widening_inputs(
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
@@ -4477,19 +4477,63 @@ pub(super) fn widening_inputs(
             }
         })
         .collect();
-    infer(pattern, actual, generics, &mut evidence);
-    for (index, input) in evidence.iter().enumerate() {
-        if by_argument[index] && may_widen(&found[index]) {
-            match input {
-                Some(Argument::Type(input)) => visit(index, &mut found[index], input),
-                // GEN-7: an unsettled argument can hide the entire
-                // container until replay. Keep its parameter open.
-                None if mentions(pattern, &[generics[index].at]) => {
-                    visit(index, &mut found[index], &Type::Unknown);
-                }
-                _ => {}
+    let mut seen = vec![false; generics.len()];
+    crate::substitution::infer_type_occurrences(
+        pattern,
+        actual,
+        generics,
+        &mut evidence,
+        &mut |at, input| {
+            if let Some(index) = generics.iter().position(|generic| generic.at == at)
+                && by_argument[index]
+                && may_widen(&found[index])
+            {
+                seen[index] = true;
+                visit(index, &mut found[index], input);
             }
+        },
+    );
+    // GEN-7: an unsettled argument can hide the entire container
+    // until replay. Keep its parameter open.
+    for (index, generic) in generics.iter().enumerate() {
+        if !seen[index]
+            && by_argument[index]
+            && may_widen(&found[index])
+            && mentions(pattern, &[generic.at])
+        {
+            visit(index, &mut found[index], &Type::Unknown);
         }
+    }
+}
+
+/// GEN-2b.6–7, GEN-10: apply parent evidence to argument bindings
+/// only. Once tuple widths settle, even a fully bound tuple can expose
+/// a previously hidden parent. No further width can change by widening.
+pub(super) fn widen_inputs(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    by_argument: &[bool],
+    found: &mut [Option<Argument>],
+    widens: &dyn Fn(&Type, &Type) -> bool,
+) {
+    for &(pattern, actual) in inputs {
+        if widenable(pattern, generics, Takes::Parameters, by_argument, found).is_none() {
+            continue;
+        }
+        visit_widening_inputs(
+            pattern,
+            actual,
+            generics,
+            by_argument,
+            found,
+            |_, binding, input| {
+                if let Some(Argument::Type(decided)) = binding
+                    && widens(decided, input)
+                {
+                    *decided = input.clone();
+                }
+            },
+        );
     }
 }
 
@@ -4528,7 +4572,7 @@ fn read_only_to_widen(
 
 /// True where a later argument can widen what `found` says: a struct,
 /// or an atomic connection of one (TYPE-3).
-pub(super) fn may_widen(found: &Option<Argument>) -> bool {
+fn may_widen(found: &Option<Argument>) -> bool {
     match found {
         Some(Argument::Type(Type::Atomic(held))) => matches!(**held, Type::Named { .. }),
         Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),

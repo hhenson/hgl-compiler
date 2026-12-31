@@ -5,7 +5,7 @@
 use super::*;
 use crate::values::Fact;
 use crate::values::inference::{
-    infer_complete, known_arguments, revisit_tuple_inputs, widenable, widening_inputs,
+    infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
 use crate::values::lifting::{fill_type, settle_type};
 use crate::values::operands::{generic_default, has_ordered_block};
@@ -1312,15 +1312,12 @@ impl<'a> Typer<'a> {
             // GEN-2: a later abstract parent can widen a parameter
             // inferred from an earlier argument.
             if widenable.is_some() {
-                widening_inputs(
-                    pattern,
-                    actual,
+                widen_inputs(
+                    &[(pattern, actual)],
                     generics,
                     &inferred_here,
                     found,
-                    |_, binding, actual| {
-                        self.widen_or_reopen(binding, actual, false);
-                    },
+                    &|a, b| self.widens(a, b),
                 );
             }
             infer_complete(pattern, actual, generics, found);
@@ -1333,6 +1330,9 @@ impl<'a> Typer<'a> {
             .map(|(pattern, actual): &(&Type, Type)| (*pattern, actual))
             .collect();
         revisit_tuple_inputs(&inputs, generics, found, infer_complete);
+        widen_inputs(&inputs, generics, &inferred_here, found, &|a, b| {
+            self.widens(a, b)
+        });
         true
     }
 

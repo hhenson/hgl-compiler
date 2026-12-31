@@ -195,6 +195,13 @@ struct Round : Shape {}
 const fn pick<T>(one: T, many: list<T>) -> T => one
 const fn picked(x: Round, xs: list<Shape>) -> str => pick(x, xs).name
 
+# GEN-2b.6, GEN-5. The second occurrence in the pair supplies Shape.
+const fn pick_pair<T>(one: T, pair: tuple<T, list<T>>) -> T => one
+const fn paired_name(x: Round, xs: list<Shape>) -> str => pick_pair(x, (x, xs)).name
+operator pick_many<T>(one: T, many: list<T>) -> i64
+impl const fn pick_many<T>(one: T, many: list<T>) -> i64 => 1
+const fn picked_count(x: Round, xs: list<Shape>) -> i64 => pick_many(x, xs)
+
 # GEN-2d, CTRL-10. Only branches giving a row supply its length.
 const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N
 const fn columns(c: bool) -> i64 => cols([if c { [1, 2] } else { [3, 4] }])
