@@ -1654,6 +1654,37 @@ fn simplest_each(
     Ok(placed)
 }
 
+/// [`with_simplest_parts`] of an operation with two operands. `None` for any
+/// other value too.
+fn simplest_binary(
+    value: &ConstantValue,
+    rules: &[(ConstantValue, ConstantValue)],
+    room: &mut usize,
+) -> Result<Option<ConstantValue>, TooHeavy> {
+    let ConstantValue::Binary(operator, left, right) = value else {
+        return Ok(None);
+    };
+    // TYPE-8, OPS-2: work with the operands without their marks, and mark a
+    // comparison that is still deferred again.
+    let required = value.required_boxes();
+    let (left, right) = required.unwrap_or((&**left, &**right));
+    let Some([left, right]) = simplest_pair(left, right, rules, room)? else {
+        return Ok(None);
+    };
+    let folded = match folded_within_bound(*operator, &left, &right) {
+        ConstantValue::Unevaluated | ConstantValue::Unknown => ConstantValue::Binary(
+            *operator,
+            Box::new(left.into_owned()),
+            Box::new(right.into_owned()),
+        ),
+        folded => folded,
+    };
+    Ok(Some(match required {
+        Some(_) => folded.with_required_boxes(),
+        None => folded,
+    }))
+}
+
 /// `value` with each of its parts the [`simplest`], and worked out where it
 /// can be. An operation whose evaluation fails stays as it is written. `None`
 /// where no rule applies to a part. The parts are charged to `room`.
@@ -1680,25 +1711,7 @@ fn with_simplest_parts(
                 folded
             })
         }
-        ConstantValue::Binary(operator, left, right) => {
-            // TYPE-8, OPS-2: work with the operands without their marks, and
-            // mark a comparison that is still deferred again.
-            let required = value.required_boxes();
-            let (left, right) = required.unwrap_or((&**left, &**right));
-            let Some([left, right]) = simplest_pair(left, right, rules, room)? else {
-                return Ok(None);
-            };
-            let folded = folded_within_bound(*operator, &left, &right);
-            let folded = if failed(&folded) {
-                ConstantValue::Binary(*operator, boxed(left), boxed(right))
-            } else {
-                folded
-            };
-            Some(match required {
-                Some(_) => folded.with_required_boxes(),
-                None => folded,
-            })
-        }
+        ConstantValue::Binary(..) => simplest_binary(value, rules, room)?,
         ConstantValue::Entry(of, key, projection) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);

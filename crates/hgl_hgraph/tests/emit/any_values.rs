@@ -1468,7 +1468,8 @@ const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
 /// OPS-2, TYPE-8, GEN-8 (#4580): two required boxes are compared as `any`,
 /// which a declared equality for `any?` alone does not take, as in the direct
 /// comparison. One for `any` does, and blocks the test. So does either for a
-/// comparison with an `any?`, however its value was given.
+/// comparison with an `any?`, however its value was given. TST-1: what one
+/// test declares is a candidate for every test of the module.
 #[test]
 fn a_compile_time_argument_compares_required_boxes_by_their_own_type() {
     for (compared, blocking) in [
@@ -1494,17 +1495,18 @@ fn a_compile_time_argument_compares_required_boxes_by_their_own_type() {
                  assert read || !read\n}}\n"
             );
             let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-            let reason = emitted.blocked("scoped");
-            if blocking.contains(&ty) {
-                assert!(
-                    reason.as_ref().is_some_and(|reason| reason
-                        .contains("a comparison of boxes in a compile-time argument")),
-                    "{compared} {ty}: {reason:?}"
-                );
-            } else {
-                assert_eq!(reason, None, "{compared} {ty}");
+            for name in ["scoped", "plain"] {
+                let reason = emitted.blocked(name);
+                if blocking.contains(&ty) {
+                    assert!(
+                        reason.as_ref().is_some_and(|reason| reason
+                            .contains("a comparison of boxes in a compile-time argument")),
+                        "{compared} {ty} {name}: {reason:?}"
+                    );
+                } else {
+                    assert_eq!(reason, None, "{compared} {ty} {name}");
+                }
             }
-            assert_eq!(emitted.blocked("plain"), None, "{compared} {ty}");
         }
     }
 }

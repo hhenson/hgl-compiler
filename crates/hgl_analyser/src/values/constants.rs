@@ -1438,6 +1438,63 @@ impl Program {
         })
     }
 
+    /// EXPR-6, GEN-8: the negation, the connective or the comparison of two
+    /// boxes that `value` leaves to the run, as [`Self::constant`] gives it.
+    pub(crate) fn boolean_constant(&self, value: &ConstantValue, at: Location) -> Option<ExprKind> {
+        use crate::hir::{BinaryOperator, UnaryOperator};
+        let written = |kind: ExprKind, ty: Type| Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        };
+        let part = |value: &ConstantValue| {
+            let ty = Type::Scalar(Scalar::Bool);
+            Some(Box::new(written(self.constant(value, &ty, at)?, ty)))
+        };
+        match value {
+            // Read the Boolean operand before negating it. TYPE-14: the
+            // comparison may depend on both boxes being absent.
+            ConstantValue::Unary(operator @ UnaryOperator::Not, operand) => Some(ExprKind::Unary {
+                operator: *operator,
+                operand: part(operand)?,
+            }),
+            // A connective keeps the order of its operands, and evaluates the
+            // right one only where the left does not settle it.
+            ConstantValue::Binary(
+                operator @ (BinaryOperator::And | BinaryOperator::Or),
+                left,
+                right,
+            ) => Some(ExprKind::Binary {
+                operator: *operator,
+                left: part(left)?,
+                right: part(right)?,
+                test_candidates: None,
+            }),
+            _ => {
+                let (operator, left, right) = value.boxed_comparison(self)?;
+                let mut left = self.box_operand(left, at)?;
+                let right = self.box_operand(right, at)?;
+                // TYPE-8, OPS-2: a comparison of two `any?` stays one where
+                // each operand is a required read forwarded to it.
+                let any = Type::Scalar(Scalar::Any);
+                if value.required_boxes().is_none() && left.ty == any && right.ty == any {
+                    left = written(
+                        ExprKind::NullableValue(Box::new(left)),
+                        Type::Nullable(Box::new(any)),
+                    );
+                }
+                Some(ExprKind::Binary {
+                    operator,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    test_candidates: None,
+                })
+            }
+        }
+    }
+
     /// A constant a generic value parameter is given, `value` of type
     /// `ty`, as the expression that reads it, written at `at`: `None`
     /// for one whose value is not held. A list, string set and tuple
@@ -1505,50 +1562,10 @@ impl Program {
             })
         };
         match value {
-            // EXPR-6, GEN-8: read the Boolean operand before negating it.
-            // TYPE-14: the comparison may depend on both boxes being absent.
-            ConstantValue::Unary(operator @ crate::hir::UnaryOperator::Not, operand)
+            ConstantValue::Unary(crate::hir::UnaryOperator::Not, _) | ConstantValue::Binary(..)
                 if *ty == Type::Scalar(Scalar::Bool) =>
             {
-                Some(ExprKind::Unary {
-                    operator: *operator,
-                    operand: Box::new(element(operand, ty)?),
-                })
-            }
-            // EXPR-6, GEN-8: a connective of such operands keeps their order,
-            // and evaluates the right one only where the left does not settle it.
-            ConstantValue::Binary(
-                operator @ (crate::hir::BinaryOperator::And | crate::hir::BinaryOperator::Or),
-                left,
-                right,
-            ) if *ty == Type::Scalar(Scalar::Bool) => Some(ExprKind::Binary {
-                operator: *operator,
-                left: Box::new(element(left, ty)?),
-                right: Box::new(element(right, ty)?),
-                test_candidates: None,
-            }),
-            ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
-                let (operator, left, right) = value.boxed_comparison(self)?;
-                let mut left = self.box_operand(left, at)?;
-                let right = self.box_operand(right, at)?;
-                // TYPE-8, OPS-2: a comparison of two `any?` stays one where
-                // each operand is a required read forwarded to it.
-                let any = Type::Scalar(Scalar::Any);
-                if value.required_boxes().is_none() && left.ty == any && right.ty == any {
-                    left = Expr {
-                        kind: ExprKind::NullableValue(Box::new(left)),
-                        ty: Type::Nullable(Box::new(any)),
-                        at,
-                        category: ValueCategory::Unsettled,
-                        widened: false,
-                    };
-                }
-                Some(ExprKind::Binary {
-                    operator,
-                    left: Box::new(left),
-                    right: Box::new(right),
-                    test_candidates: None,
-                })
+                self.boolean_constant(value, at)
             }
             // TYPE-8, GEN-5k: reconstruct the typed payload before boxing
             // it. In particular a nullable needs its own NullableValue.

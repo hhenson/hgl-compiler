@@ -5,7 +5,9 @@
 //! A call that leads into a round, and each call on it, takes its children from
 //! one table of layouts (GEN-39g.6, `hglrt::Round`). Each of these calls gives a
 //! layout the same connections: the selector as the declared `atomic<S>`, and one
-//! source for each input.
+//! source for each input. A client of a service in a layout reads and writes the
+//! run's own object of the instance (SVC-11, `hglrt/services.h`), so it needs no
+//! input of the layout.
 
 use hgl_analyser::Type;
 use hgl_lower::selection::Graph;
@@ -13,8 +15,9 @@ use hgl_lower::services::BodyId;
 use hgl_lower::wire::{Arm, Call, Dispatched, LAYOUTS, Plan};
 
 use super::lists::fixed_list;
+use super::structs::unheld_leaf;
 use super::windows::holds_window;
-use super::{Emitter, configuration, names, nodes, nodes::ResultForm, reasons};
+use super::{Emitter, configuration, names, nodes::ResultForm, reasons};
 
 /// The outer wiring parameters and the corresponding child boundary.
 /// HGraph takes all connections first, followed by scalar captures.
@@ -111,8 +114,17 @@ impl Emitter<'_> {
         } else {
             self.dispatch_holds(bodies)
         };
-        if round && let Some(refused) = self.round_refused(call, dispatch, first, holds.any()) {
-            return Some(refused);
+        if round
+            && let Some(window) = dispatch
+                .result
+                .as_ref()
+                .filter(|ty| holds_window(self.program, ty))
+        {
+            // TYPE-11: the node that gives a layout's result passes on what
+            // changes, and not the samples that a window holds already (#4586).
+            return Some(
+                self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[window])),
+            );
         }
         let selector = dispatch.selector;
         let Inputs {
@@ -143,11 +155,18 @@ impl Emitter<'_> {
         {
             return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
         }
+        // SVC-13: a child that holds a client is named by its result, so one
+        // with none is given one that never ticks. GEN-39g.6: the calls of a round
+        // share a layout and may hold other clients, so in a program with a service
+        // each of them has that form.
+        let silent =
+            result.is_none() && (holds.any() || (round && !self.services.instances().is_empty()));
+        self.piece.services |= silent;
         let (returns, schema) = if let Some(ty) = result {
             let schema = self.temporal_schema(ty, at)?;
             (format!("::hgraph::Port<{schema}>"), schema)
         } else {
-            let schema = if holds.any() {
+            let schema = if silent {
                 format!("{}::Nothing", super::services::LIBRARY)
             } else {
                 "void".into()
@@ -268,8 +287,8 @@ impl Emitter<'_> {
 ",
                 child.join(", ")
             ));
-            let branch = if result.is_none() {
-                holds.sink_graph(&branch)
+            let branch = if silent {
+                format!("{}::Sink<{branch}>", super::services::LIBRARY)
             } else {
                 branch
             };
@@ -288,6 +307,11 @@ impl Emitter<'_> {
         }
         if !plain {
             let sources = if round {
+                // ERR-8, SVC-4: a layout is wired apart from the call on the round
+                // that chooses it, so that call says which feeds its parts read.
+                if holds.any() && form_of == (Form::Round { enters: false }) {
+                    body.push_str(&format!("        round_.reads({{{}}});\n", holds.list()));
+                }
                 body.push_str("        round_.lay_out(wiring_);\n");
                 "inputs_"
             } else {
@@ -314,6 +338,9 @@ impl Emitter<'_> {
                 });
             } else if holds.any() {
                 body.push_str(&format!("        {};\n", holds.sink(&port, &schema)));
+            } else if silent {
+                // FN-3: hgraph drops a node with a result that nothing reads.
+                body.push_str(&format!("        ::hglrt::keep(wiring_, {port});\n"));
             } else {
                 body.push_str(&format!("        {switch};\n"));
             }
@@ -324,39 +351,6 @@ impl Emitter<'_> {
         );
         self.temporal.as_mut()?.lifted.push(helper);
         Some(format!("{name}::wire_"))
-    }
-
-    /// What a layout of a round cannot take or give yet, reported. A service
-    /// client needs an endpoint of the graph around (#4513). A `signal` over
-    /// separate connections has no one source. Values that hold an `any` or an
-    /// abstract struct cannot be told apart by identity. A window's samples do
-    /// not cross the node that gives a layout's result.
-    fn round_refused(
-        &mut self,
-        call: &Call,
-        dispatch: &Dispatched,
-        first: &Arm,
-        holds: bool,
-    ) -> Option<String> {
-        let at = call.operation;
-        if holds {
-            return Some(self.missing_reason(at, &reasons::DISPATCH_ROUND_SERVICE));
-        }
-        let program = self.program;
-        let taken = call.inputs.iter().zip(&first.inputs);
-        let refused = taken
-            .filter_map(|(input, taken)| match &input.constant {
-                Some((ty, _)) => nodes::holds_unknown(program, ty).then_some(ty),
-                None => matches!(taken.ty.omission_removed(), Type::Signal).then_some(&taken.ty),
-            })
-            .chain(
-                dispatch
-                    .result
-                    .as_ref()
-                    .filter(|ty| holds_window(program, ty)),
-            )
-            .next()?;
-        Some(self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[refused])))
     }
 
     /// GEN-39b, GEN-39e.4: all arms agree on the non-selector inputs.
@@ -417,6 +411,12 @@ impl Emitter<'_> {
                         )
                     });
                     values.push(arg);
+                } else if round && matches!(taken, Type::Signal) {
+                    // TYPE-12: whether separate connections make what it is given
+                    // differs by call, so those tick through one source.
+                    child.push(format!("::hgraph::Port<{schema}> {arg}"));
+                    sources.push(format!("::hglrt::signal_source(wiring_, {arg}).erased()"));
+                    values.push(arg);
                 } else if round && (self.structural_parent(taken) || fixed_list(taken)) {
                     // EXPR-9, EXPR-15: whether separate connections make it
                     // differs by call, so a layout reads its parts through one.
@@ -457,6 +457,10 @@ impl Emitter<'_> {
         // has no registered HGL constructor to read its contents (GEN-39f).
         let mut cases = String::new();
         for (ty, number) in &plan.structs {
+            // TYPE-3: a struct with no value in hgraph is held in no connection.
+            if unheld_leaf(self.program, ty) {
+                continue;
+            }
             let leaf = self.written_type(ty, call.operation)?;
             cases.push_str(&format!("            if (leaf_ == ::hgraph::scalar_descriptor<{leaf}>::value_meta()) {{ out_.set(::hgraph::Int{{{number}}}); return; }}\n"));
         }

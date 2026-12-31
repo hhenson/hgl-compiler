@@ -1568,6 +1568,20 @@ impl<'a> Typer<'a> {
         {
             fixed[index] = Some(Argument::Type(ty.clone()));
         }
+        // TYPE-25.7: so is a key that the declared body passes on. An argument
+        // `list<K>` has its parts no longer in the instance, being no key.
+        let settled_keys = self.env.inputs.settled_keys;
+        for (parameter, ty) in settled_keys
+            .and_then(|settled| settled.get(&call.at()))
+            .into_iter()
+            .flatten()
+        {
+            if let Some(index) = generics.iter().position(|own| own.at == *parameter)
+                && fixed[index].is_none()
+            {
+                fixed[index] = Some(Argument::Type(ty.clone()));
+            }
+        }
         Some(ExplicitGenerics {
             sources,
             fixed,

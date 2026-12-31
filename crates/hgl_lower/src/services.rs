@@ -596,13 +596,39 @@ impl Services {
             };
             clients.extend(&sites.reaches);
             pending.extend(sites.calls.iter().map(|call| call.body));
-            for (_, _, chosen) in &sites.dispatched {
+            for (_, _, chosen, _) in &sites.dispatched {
                 if let Some(targets) = crate::meshes::choices(program, view, chosen) {
                     pending.extend(targets.into_iter().filter_map(|(_, body)| body));
                 }
             }
         }
         clients
+    }
+
+    /// SVC-13, GEN-39e.7: the clients that stand, at any depth, in the children of
+    /// `sites` that `made` takes, by their places in [`Sites::children`]. Those of
+    /// the implementations that `view` chooses in them are among them, which
+    /// [`Child::reaches`] leaves out.
+    pub fn child_clients(
+        &self,
+        program: &Program,
+        view: crate::wire::ProgramId,
+        sites: &Sites,
+        made: impl Fn(usize) -> bool,
+    ) -> std::collections::BTreeSet<usize> {
+        let within = |child: Option<usize>| {
+            std::iter::successors(child, |&child| sites.children[child].parent).any(&made)
+        };
+        let calls = sites.calls.iter().filter(|call| within(call.child));
+        let mut bodies: Vec<_> = calls.map(|call| call.body).collect();
+        for (_, _, chosen, child) in &sites.dispatched {
+            if within(*child)
+                && let Some(targets) = crate::meshes::choices(program, view, chosen)
+            {
+                bodies.extend(targets.into_iter().filter_map(|(_, body)| body));
+            }
+        }
+        self.dispatch_clients(program, view, bodies)
     }
 
     /// Each body that composes a graph, with what it calls.
