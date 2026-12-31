@@ -225,6 +225,7 @@ test a_set_sampled_again_as_it_changes_gives_the_change {
 # CTRL-13.1, CTRL-13.2: a dictionary. An equal scalar is an update, an equal set
 # is none, and a key that leaves in the cycle is removed.
 fn same_rows(side: bool, rows: dict<str, set<i64>>) -> bool => no_row_changed(if side { rows } else { rows })
+
 # Whether no key was removed, and whether "y" alone was.
 fn book_sides(book: dict<str, i64>) -> tuple<bool, bool> {
     when modified(book) {

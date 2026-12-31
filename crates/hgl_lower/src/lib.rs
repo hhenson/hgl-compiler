@@ -162,7 +162,8 @@ pub struct Lowered<'a> {
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
-/// passes it can write of a graph's loops that return (CTRL-5).
+/// passes it can write of a graph's loops that return. The same limit
+/// separately bounds extra copies of continuations per graph (CTRL-5, CTRL-14).
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);

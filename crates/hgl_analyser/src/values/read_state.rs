@@ -621,6 +621,9 @@ pub(super) struct PackSlice {
     /// here, counted from 0. `None` until an instance says how many entries
     /// the pack has.
     pub(super) taken: Option<Vec<usize>>,
+    /// The fewest and the most entries it takes, of a pack of any length its
+    /// declaration admits (GEN-10). The fewest is 0 where that is not known.
+    pub(super) extent: (u64, Option<u64>),
 }
 
 /// The compile-time shape of a pack bound by `let` (FN-19).
@@ -647,7 +650,7 @@ pub(super) type PairResults<T> = HashMap<Site, Vec<(PairScope, Option<Type>, T)>
 pub(super) struct PairPhases {
     pub(super) scope: Location,
     pub(super) call: SourceUse,
-    pub(super) categories: HashMap<Site, Vec<(PairScope, ValueCategory, bool)>>,
+    pub(super) categories: PairResults<(ValueCategory, bool)>,
     pub(super) probe_types: PairResults<Type>,
     /// The value signature's inferred result when checking a callback-dependent
     /// pair. A discarded reading has no flow or bindings to replay.
