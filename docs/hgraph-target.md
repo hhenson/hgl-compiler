@@ -87,7 +87,7 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | Lifted call | A generated node that calls the instance |
 | Source | A node with no input that schedules itself. The body is a C++23 coroutine, an `hglrt::generator` of a time and a payload (`<hglrt/generator.h>`: `std::generator`'s shape, written once for every platform because Apple clang 21's standard library has no `std::generator`), held in the node's state, made in `start` and destroyed in `stop`: `yield` inside loops and branches is written as it reads, with the body's locals in the coroutine's frame. A trial ran one on hgraph: the trace was right, a failure inside the body was the node's failure, and the frame was freed after a finished and after a failed run |
 | `ref` parameter and result | hgraph's `REF` input and output. Returning a whole `ref` parameter publishes the reference that input holds when the `return` runs, and no more: a `REF` output keeps what it was given, which is the specification's rule since hhenson/hgl_spec#147. Returning a whole ordinary input, or a child of an input of either kind, `ref` or not (a fixed-list or growing-list position, a tuple position, a struct field, a dictionary entry), designates that endpoint, which is followed through a re-binding: the node is active on that binding, publishes the new designation there and runs no handler for it (FN-16). A whole `ref` parameter is not followed: its designation stays as sampled until the node writes again. A child of a child that is not a struct field or tuple position path, such as `rows[idx].value` of a `list<Row>`, is reported as unsupported. A designation the result holds already is not published again (TIME-10) |
-| Failure | Thrown as hgraph's `ExecutionFailure` carrying `CanonicalError` (code, message, node, phase, time). `capture` is hgraph's `compiled::try_except_` of a compiled child, with canonical errors, a node of its own. `assert raises` finds the failure in the exception it catches |
+| Failure | Thrown as hgraph's `ExecutionFailure` carrying `CanonicalError` (code, message, node, phase, time). `capture` is a node of its own over a compiled child, as hgraph's `compiled::try_except_` with canonical errors, but for exceptions of the host (below). `assert raises` finds the failure in the exception it catches |
 | Test | Core's `replay` and `record` are compiled like any module. The compiler writes each eval's entry graph, runs the executor in simulation and reads the recording from the run's store |
 | Application | The same, in an executable of its own whose host is `libhglrt`'s, in simulation or in real time; a run in real time its host asks to stop is stopped through the engine's control |
 
@@ -101,18 +101,9 @@ C++ does not check what Rust would. Three rules stand in for it.
   through a slot the node fills before each resumption.
 - An internal fault is no HGL failure (ERR-1): only `ExecutionFailure` may be
   captured. hgraph's `try_except_node` turns any other exception into an
-  uncoded error and drops the exception. So a `Failure` tells the run when it
-  is destroyed: a handled one ends with no exception in flight, one that leaves
-  its node ends as the SDK's replacement unwinds. `capture` takes an error that
-  equals one that left its node, one with a code, and one that follows a
-  `count_failure` in the same evaluation. It ends the run for any other
-  (`src/capture_run.h`). So it still takes an exception of the host
-  - with the text of an uncoded `Failure` that native code caught in the same
-    evaluation, where it throws from that handler or still holds the caught
-    exception, as in a `std::exception_ptr`;
-  - after native code called `count_failure` and caught that failure itself,
-    earlier in the evaluation;
-  - under an SDK executor driven directly, and not by `libhglrt`'s host.
+  uncoded error, so `capture` has an evaluator of its own on hgraph's nested
+  graph node (`src/capture.cpp`). It publishes what carries an
+  `ExecutionFailure`. Any other exception goes on as it is and ends the run.
 - CI runs the whole suite a second time under the address and
   undefined-behaviour sanitizers.
 
@@ -604,7 +595,7 @@ wires each new node and runs its hooks.
 | [1838](https://github.com/hhenson/hgraph/issues/1838) | A lighter front end for generated code (`types/generated.h`) | `libhglrt`'s headers, and so generated units, include it; the precompiled header still pays |
 | [1839](https://github.com/hhenson/hgraph/issues/1839) | A runtime and wiring library without Arrow (`HGRAPH_WITH_ARROW=OFF`) | The SDK is built so: 14 MB where it was 54, its prefix fmt, spdlog and simdjson; a test of `libhglrt` fails where Arrow or hgraph's standard library is included or linked |
 | [1837](https://github.com/hhenson/hgraph/issues/1837), [1835](https://github.com/hhenson/hgraph/issues/1835), [1836](https://github.com/hhenson/hgraph/issues/1836) | `add_node` keeps a builder's own scalars; `try_except_<G>` takes options for canonical errors; a `tenor` scalar | In use |
-| [1871](https://github.com/hhenson/hgraph/issues/1871) | `compiled::try_except_` in the front end for generated code | `capture` wires it; no header of `libhglrt` takes `graph_wiring.h`, which a test checks |
+| [1871](https://github.com/hhenson/hgraph/issues/1871) | `compiled::try_except_` in the front end for generated code | `capture` follows it with an evaluator of its own; no header of `libhglrt` takes `graph_wiring.h`, which a test checks |
 | [1874](https://github.com/hhenson/hgraph/issues/1874) | A `std::optional<U>` member of a mapped aggregate for an `Optional<U>` field | An atomic or nullable struct that holds optional or nested-struct fields is written |
 | [1880](https://github.com/hhenson/hgraph/issues/1880) | `CanonicalError` hashes, so a node may be configured with one | An `error` configuration is held directly as `hgraph::Scalar<_, error>` (`emit/configuration.rs`) |
 | [1881](https://github.com/hhenson/hgraph/issues/1881) | A `REF<TS<Optional<T>>>` input bound to a `TS<T>` output through the widening | A connection of T given to a `ref` parameter of `T?` is written |

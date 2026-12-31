@@ -206,9 +206,7 @@ class Failure : public hgraph::ExecutionFailure {
 void discard_handled_failure(std::uint64_t before) noexcept;
 
 /// Counts a failure that is raised as hgraph's own exception and not as a
-/// `Failure`, which counts itself. Call it as the last thing before the throw:
-/// native code that catches that exception and then throws one of the host's
-/// in the same evaluation has the latter taken for it.
+/// `Failure`, which counts itself. Call it as the last thing before the throw.
 void count_failure(bool propagated = false) noexcept;
 
 /// ERR-4: did the most recent HGL failure already carry its origin when

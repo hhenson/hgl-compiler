@@ -14,6 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/shell.rs"]
 mod shell;
 
@@ -186,8 +188,11 @@ fn a_staged_tree_is_known_by_its_files_not_its_name() {
 #[cfg(unix)]
 fn tool(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable::publish_executable(
+        path,
+        format!("#!/bin/sh\n{body}\n").as_bytes(),
+        std::fs::Permissions::from_mode(0o755),
+    );
 }
 
 /// `git ARGUMENTS` in `directory`, which must succeed, as its output.

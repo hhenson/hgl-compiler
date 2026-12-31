@@ -21,6 +21,7 @@
 
 #include <hglrt/channels.h>
 #include <hglrt/collections.h>
+#include <hglrt/control.h>
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
@@ -314,6 +315,10 @@ namespace detail {
 [[nodiscard]] bool served_in_hgl(std::string_view name);
 } // namespace detail
 
+/// SVC-16: check a limit without registering a call. An empty name
+/// means no instance is bound, so only positivity needs checking.
+void check_burst(std::string_view name, i64 max_burst);
+
 /// Says how the call of the channel `name` in the graph being composed
 /// receives (SVC-16), whether or not that call is then composed: `max_burst`
 /// is judged before the run wherever the call stands.
@@ -324,6 +329,8 @@ struct CallSite {
     std::string_view name;
     Form form;
     std::optional<i64> max_burst{};
+    /// A fallback member occupies a position but never calls the instance.
+    bool member_only = false;
 };
 
 namespace detail {
@@ -397,7 +404,11 @@ struct Call {
         const std::string_view name = std::get<sizeof...(Inputs) - 2>(given);
         const hgraph::Port<hgraph::TS<i64>>& wake = std::get<sizeof...(Inputs) - 1>(given);
         if (detail::served_in_hgl(name)) {
-            // Its `reset` starts nothing again (SVC-47).
+            // SVC-47 item 2, FN-3 item 4: reset starts nothing again,
+            // but the graph that produces it still runs.
+            if constexpr (Resets) {
+                hglrt::keep(wiring, std::get<Sends>(given));
+            }
             const auto& instances = services::detail::composing()->instances;
             const services::detail::CallSite* chosen = services::detail::site_of(name, site);
             const services::Channel<F, S, R, Sends> call{

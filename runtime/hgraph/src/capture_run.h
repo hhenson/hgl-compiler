@@ -78,10 +78,8 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     /// that leaves a node, so that one ends while its successor unwinds. One
     /// that a handler took to its end does so with nothing in flight.
     ///
-    /// Native code that keeps a caught one, or throws from its handler, can end
-    /// it as a later exception unwinds. It then counts as having left. Only an
-    /// equal text can confuse the two, and to end the run for a failure of
-    /// HGL's would be worse than to capture an exception of the host.
+    /// Native code that keeps a caught one can end it as a later failure
+    /// unwinds. It then counts as having left, but before that failure does.
     void destroyed(std::uint64_t sequence) noexcept {
         const auto event = std::ranges::find(raised, sequence, &Raised::sequence);
         if (event == raised.end()) {
@@ -96,8 +94,8 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     }
 
     /// The raise that `returned`, an error from the SDK, comes from: the last
-    /// equal one that left its node. Else a counted one, or none for an
-    /// exception that is no failure of HGL's or hgraph's (ERR-1).
+    /// equal one that left its node. Else a counted one, or none. It gives the
+    /// place (ERR-17), and does not tell whether to capture (`evaluate_part`).
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
         const Raised* found = nullptr;
         for (const auto& event : raised) {

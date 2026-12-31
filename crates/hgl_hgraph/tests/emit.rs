@@ -1532,7 +1532,7 @@ fn a_tag_test_of_a_connection_proves_no_payload() {
 }
 
 /// A capture whose configuration holds an `f64` is written (ERR-7): every
-/// boundary is a node of its own, hgraph's `compiled::try_except_`, which
+/// boundary is a node of its own, `capture_boundary` of `libhglrt`, which
 /// it interns with no other, so that two whose configurations are `0.0`
 /// and `-0.0` stay two. The SDK test of `demo.configurations` runs two such.
 #[test]

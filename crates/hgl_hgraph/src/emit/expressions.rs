@@ -340,6 +340,12 @@ impl Emitter<'_> {
                                 format!("::{}::checked_whole({name})", runtime::NAMESPACE)
                             })
                     }
+                    // TIME-1, TIME-7: test the current optional, including
+                    // a null staged by an earlier write to the result.
+                    super::nodes::Role::Out => {
+                        scope.acted = true;
+                        self.temporal_read(&scope.body.locals[local].ty, super::nodes::OUT, of.at)
+                    }
                     super::nodes::Role::Config => super::configuration::read(
                         self.program,
                         &scope.body.locals[local].ty,
@@ -566,7 +572,7 @@ impl Emitter<'_> {
                         && base
                             .local_read()
                             .is_some_and(|local| scope.window_lists.contains(&local));
-                    let mut base = self.expression(scope, base);
+                    let mut base = self.index_operand(scope, base);
                     let held = if snapshot {
                         base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
                         "const auto&"
@@ -587,7 +593,7 @@ impl Emitter<'_> {
                         return "0".to_string();
                     }
                     let site = self.index_location(index);
-                    let base = self.expression(scope, base);
+                    let base = self.index_operand(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
                     format!("{}({base}, {index}{site})", element_read(of))

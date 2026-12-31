@@ -17,6 +17,7 @@
 
 #include <array>
 #include <chrono>
+#include <exception>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
@@ -649,11 +650,20 @@ void fail_second();
 
 /// -1 fails as HGL does, -2 and -3 as only the host can. -4 and -5 catch an
 /// HGL failure themselves before they fail as the host and as HGL do, with the
-/// text of the one they caught. -6 throws the host's from the handler.
+/// text of the one they caught. -6 throws the host's from the handler, and -7
+/// after the handler, while it still holds what it caught.
 struct HostThrow {
     static constexpr auto name = "test::host_throw";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
         const i64 given = value.value();
+        std::exception_ptr kept;
+        if (given == -7) {
+            try {
+                fail_first();
+            } catch (const hglrt::Failure&) {
+                kept = std::current_exception();
+            }
+        }
         if (given == -4 || given == -5) {
             try {
                 fail_first();
@@ -664,13 +674,13 @@ struct HostThrow {
             try {
                 hglrt::fail("test.code", "the same text");
             } catch (const hglrt::Failure& caught) {
-                throw std::runtime_error(caught.what());
+                throw std::length_error(caught.what());
             }
         }
         if (given == -1 || given == -5) {
             fail_second();
         }
-        if (given == -2 || given == -4) {
+        if (given == -2 || given == -4 || given == -7) {
             throw std::length_error("the same text");
         }
         if (given == -3) {
@@ -686,15 +696,16 @@ struct CapturedHostThrow {
     }
 };
 
+/// hgraph's root graph names the node and nests what was thrown.
+void check_host_exception(const std::exception& failure) {
+    CHECK_FALSE(hglrt::carried_error(failure).has_value());
+    CHECK(hglrt::describe(failure).find("the same text") != std::string::npos);
+    CHECK_THROWS_AS(std::rethrow_if_nested(failure), std::length_error);
+}
+
 template <class Graph>
-void check_host_escape(const Dense<i64>& values, std::string_view message = "the same text") {
-    check_escape<Graph>(values, [message](const std::exception& failure) {
-        CHECK_FALSE(hglrt::carried_error(failure).has_value());
-        const auto text = hglrt::describe(failure);
-        CHECK(text.find(message) != std::string::npos);
-        CHECK(text.find("test::host_throw") != std::string::npos);
-        CHECK(text.find("evaluate") != std::string::npos);
-    });
+void check_host_escape(const Dense<i64>& values) {
+    check_escape<Graph>(values, check_host_exception);
 }
 
 TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR-1, ERR-8)") {
@@ -703,7 +714,10 @@ TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR
         CHECK(errors.empty());
     }
     SUBCASE("one that is no std::exception") {
-        check_host_escape<CapturedHostThrow>({-3, 4}, "unknown error");
+        check_escape<CapturedHostThrow>({-3, 4}, [](const std::exception& failure) {
+            CHECK_FALSE(hglrt::carried_error(failure).has_value());
+            CHECK(hglrt::describe(failure).find("unknown error") != std::string::npos);
+        });
         CHECK(errors.empty());
     }
     SUBCASE("inside an enclosing capture") {
@@ -712,6 +726,10 @@ TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR
     }
     SUBCASE("after an HGL failure that the same evaluation caught") {
         check_host_escape<CapturedHostThrow>({-4, 4});
+        CHECK(errors.empty());
+    }
+    SUBCASE("while an HGL failure with its text is still held") {
+        check_host_escape<CapturedHostThrow>({-7, 4});
         CHECK(errors.empty());
     }
     SUBCASE("in the place of a coded HGL failure") {
@@ -728,6 +746,24 @@ TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR
             CHECK(failure.place.where.line() == 43);
         }
     }
+}
+
+TEST_CASE("an exception of the host also escapes a standalone SDK executor (ERR-1, ERR-8)") {
+    errors.clear();
+    hgraph::Wiring wiring;
+    const auto boundary = hglrt::capture<CapturedHostThrow>(wiring, replayed(wiring, Dense<i64>{-1, -2, 4}));
+    hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    hgraph::GraphExecutorBuilder builder;
+    builder.graph_builder(std::move(wiring).finish()).start_time(start).end_time(start + 3us);
+    auto executor = builder.make_executor();
+    try {
+        executor.view().run();
+        FAIL("the standalone executor returned after an exception of the host");
+    } catch (const std::exception& failure) {
+        check_host_exception(failure);
+    }
+    // The HGL failure before it was captured.
+    CHECK(errors.size() == 1);
 }
 
 TEST_CASE("an uncaptured failure is reported at its own place, not that of an equal one caught before (ERR-17)") {
@@ -766,6 +802,31 @@ struct CapturedCounted {
         return hgraph::wire<CountedFailure>(wiring, value);
     }
 };
+
+/// Handles a counted failure and then throws the host's exception.
+struct HostThrowAfterCount {
+    static constexpr auto name = "test::host_throw_after_count";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Out<hgraph::TS<i64>>) {
+        try {
+            hglrt::count_failure();
+            throw hgraph::ExecutionFailure{
+                {.code = std::nullopt, .message = "the same text", .context = std::nullopt}};
+        } catch (const hgraph::ExecutionFailure&) {
+        }
+        throw std::length_error("the same text");
+    }
+};
+
+struct CapturedHostThrowAfterCount {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<HostThrowAfterCount>(wiring, value);
+    }
+};
+
+TEST_CASE("an exception of the host escapes a capture after a counted failure was handled (ERR-1, ERR-8)") {
+    check_host_escape<CapturedHostThrowAfterCount>({1, 2});
+    CHECK(errors.empty());
+}
 
 TEST_CASE("a capture takes a failure raised as hgraph's own exception (ERR-4, ERR-8)") {
     errors.clear();

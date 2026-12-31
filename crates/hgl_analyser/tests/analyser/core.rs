@@ -1365,7 +1365,7 @@ fn formatting_helper_input_proofs_do_not_leak_to_another_input() {
 }
 
 /// FMT-4, UNIT-13: an earlier helper may call a later module's helper.
-/// Defer the pattern until every typed body exists instead of indexing it early.
+/// UNIT-13, FMT-4: a pattern helper can call a helper in a later module.
 #[test]
 fn formatting_helper_patterns_wait_for_later_module_bodies() {
     let checked = check(&[
