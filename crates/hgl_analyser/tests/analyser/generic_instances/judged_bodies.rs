@@ -425,27 +425,25 @@ fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     );
 }
 
-/// GEN-13d, FN-7: a local anonymous function makes the same instances
-/// as a direct call, even though execution stops after three steps.
+/// GEN-13d, FN-7: an anonymous function called where it is written makes
+/// the instances of its body, even though execution stops after three steps.
 #[test]
-fn a_let_bound_function_cannot_hide_unbounded_instances() {
+fn an_anonymous_function_cannot_hide_unbounded_instances() {
     let checked = module(concat!(
         "const fn climb<const N: i64>(x: i64) -> i64 {\n",
-        "    let next = fn(y: i64) => climb<N + 1>(y)\n",
-        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "    return if x <= 0 { N } else { (fn(y: i64) => climb<N + 1>(y))(x - 1) }\n",
         "}\n",
         "test endless { assert climb<0>(3) == 3 }\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:23 type/generic.instance_limit GEN-13"],
+        ["m.hgl:5:23 type/generic.instance_limit GEN-13"],
         "{}",
         checked.report
     );
     let finite = module(concat!(
         "const fn turn<const N: i64>(x: i64) -> i64 {\n",
-        "    let next = fn(y: i64) => turn<((N + 1) % 4)>(y)\n",
-        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "    return if x <= 0 { N } else { (fn(y: i64) => turn<((N + 1) % 4)>(y))(x - 1) }\n",
         "}\n",
         "test bounded { assert turn<0>(3) == 3 }\n",
     ));
@@ -455,18 +453,18 @@ fn a_let_bound_function_cannot_hide_unbounded_instances() {
 /// FN-7, GEN-13d: a test has no lexical caller. The initializer is
 /// the only place that starts the unbounded chain of instances.
 #[test]
-fn a_test_reaches_a_generic_root_in_a_local_function() {
+fn a_test_reaches_a_generic_root_in_an_anonymous_function() {
     let checked = module(concat!(
         "const fn climb<const N: i64>(x: i64) -> i64 =>\n",
         "    if x <= 0 { N } else { climb<N + 1>(x - 1) }\n",
         "test endless {\n",
-        "    let next = fn(y: i64) => climb<0>(y)\n",
-        "    assert next(3) == 3\n",
+        "    let next = (fn(y: i64) => climb<0>(y))(3)\n",
+        "    assert next == 3\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:30 type/generic.instance_limit GEN-13"],
+        ["m.hgl:5:31 type/generic.instance_limit GEN-13"],
         "{}",
         checked.report
     );
@@ -1011,10 +1009,10 @@ fn type_trials_follow_the_forwarded_value_parameter_identity() {
     );
 }
 
-/// GEN-7c and GEN-13: a newly proved call uses only plain scalar and
-/// enum types. A marked receiver must take exactly the stated type.
+/// GEN-7c and GEN-13: a marked receiver reads its declared type,
+/// including after promotion to nullable.
 #[test]
-fn type_trials_require_plain_types_and_exact_marked_slots() {
+fn type_trials_respect_the_receiving_mark() {
     let checked = module(concat!(
         "enum Mode { slow, fast }\n",
         "const fn enum_slot<const M: Mode>() -> bool requires type(M) == Mode => true\n",
@@ -1125,7 +1123,7 @@ fn type_trials_require_written_plain_alternatives() {
 /// GEN-3d and GEN-7c: joining a value query to an ordinary parameter
 /// cannot discard i64 from a direct domain that also admits str.
 #[test]
-fn type_trials_do_not_join_ordinary_and_value_types() {
+fn combined_trials_do_not_discard_normalized_alternatives() {
     let checked = module(concat!(
         "const fn only_str<M>() -> bool requires type(M) == str => true\n",
         "const fn bad<T, N>(x: T) -> bool\n",
@@ -1493,4 +1491,215 @@ fn rejected() -> i64 => bad(1) #! operator/operator.no_candidate GEN-5
     )]);
     let instance = instance_called_by(&checked, body(&checked, "admitted"));
     assert!(called(&checked, &instance).contains(&"add_(i64, i64)".to_string()));
+}
+
+/// GEN-7c, GEN-13b: both domains must prove the same call.
+#[test]
+fn combined_declaration_trials() {
+    let checked = module(
+        r#"const fn only_pair<T, M>() -> bool requires T == i64 && type(M) == str => true
+const fn independent<T, N>(x: T) -> bool requires T in {i64} && type(N) == str => only_pair<T, N>()
+const fn wide<T, N>(x: T) -> bool requires T in {i64, f64} && type(N) == str => only_pair<T, N>()
+const fn mixed<T, N>(x: T) -> bool requires T in {i64} && type(N) in {str, i64} => only_pair<T, N>()
+const fn expects<const M: i64?>() -> bool requires type(M) == i64? => true
+const fn fwd<const N: i64>() -> bool requires type(N) == i64 => expects<N>()
+const fn used() -> bool => fwd<1>()
+const fn use_pair() -> bool => independent<i64, "ok">(1)
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:81 constraint/requires.unmet GEN-7",
+            "m.hgl:5:84 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7c, FN-19b: a concrete function fixes the reflected pack.
+#[test]
+fn concrete_declaration_trials() {
+    let checked = module(
+        r#"const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn plus(a: i64, b: i64) -> i64 => a + b
+const fn relay<...As>(args: ...{As}) -> i64 => need(plus, ...args)
+const fn same_inputs<...Ps>(f: const fn(...{Ps}) -> i64, args: ...{Ps}) -> i64 => need(f, ...args)
+const fn via_parameter<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> i64 => need(f, ...args)
+const fn nested<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { tuple<As[k]> == tuple<Ps[k]> } => f(...args)
+const fn via_nested<...As{1}>(args: ...{As}) -> i64 => nested(plus, ...args)
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:48 constraint/requires.unmet GEN-7",
+            "m.hgl:7:86 constraint/requires.unmet GEN-7",
+            "m.hgl:10:56 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7c: a pass leaves only the conjunct naming its key to the instance.
+#[test]
+fn loop_declaration_trials() {
+    let checked = module(
+        r#"const fn scaled<const K: str, T>(value: T) -> f64 requires K in {"a", "b"} && T in {i64, f64} => 1.0
+const fn scale<T>(value: T) -> f64 requires T in {i64, f64} => 1.0
+const fn total<T, ...Ps>(value: T, args: ...{Ps}) -> f64 {
+    var sum = 0.0
+    for k in arg_keys(Ps) { sum = sum + scaled<k>(value) }
+    return sum
+}
+const fn entries<...Ps>(args: ...{Ps}) -> f64 {
+    var sum = 0.0
+    for k in arg_keys(Ps) { sum = sum + scale(args[k]) }
+    return sum
+}
+const fn either<const K: str, T>(value: T) -> f64 requires K in {"a"} || T == i64 => 1.0
+const fn known<T, ...Ps>(value: T, args: ...{Ps}) -> f64
+    requires T in {i64, f64} && each k in arg_keys(Ps) { Ps[k] in {i64, f64} } {
+    var sum = 0.0
+    for k in arg_keys(Ps) {
+        sum = sum + scaled<k>(value)
+        sum = sum + scale(args[k])
+        sum = sum + either<k>(value)
+    }
+    return sum
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:41 constraint/requires.unmet GEN-7",
+            "m.hgl:11:41 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, GEN-29a.3–4: an expansion writes the whole pack.
+#[test]
+fn expansion_declaration_trials() {
+    let checked = module(
+        r#"const fn f<...Ts>(items: ...Ts) -> i64 => 1
+const fn relay<...Us>(xs: ...Us) -> i64 => f<...Us>(1)
+const fn exact<...Us>(xs: ...Us) -> i64 requires tuple<...Us> == tuple<i64, str> => f<...Us>(1, "a")
+const fn every<...Us{2}>(xs: ...Us) -> i64 requires each T in types(Us) { T == i64 } => f<...Us>(1, 2)
+const fn neg<...Us>(xs: ...Us) -> i64 requires !(tuple<...Us> == tuple<i64, str>) => f<...Us>(1, "a")
+const fn either<...Us>(xs: ...Us) -> i64 requires tuple<...Us> == tuple<i64, str> || tuple<...Us> == tuple<> => f<...Us>(1, "a")
+const fn empty<...Us>(xs: ...Us) -> i64 requires tuple<...Us> == tuple<> => f<...Us>(1)
+const fn extra<...Us>(xs: ...Us) -> i64 requires tuple<...Us> == tuple<str> => f<i64, ...Us>(1, "a")
+const fn echo<...Ts>(xs: tuple<...Ts>) -> tuple<...Ts> => xs
+const fn pass<...Us>(xs: tuple<...Us>) -> tuple<...Us> => echo<...Us>(xs)
+test passed { assert pass((1, "a")) == (1, "a") && pass(()) == () }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:53 type/pack.cardinality GEN-29",
+            "m.hgl:5:98 type/type.mismatch EXPR-5",
+            "m.hgl:5:101 type/type.mismatch EXPR-5",
+            "m.hgl:6:95 type/pack.cardinality GEN-29",
+            "m.hgl:7:122 type/pack.cardinality GEN-29",
+            "m.hgl:8:86 type/pack.cardinality GEN-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7c, FN-19b: the witness has to be present in every admitted pack.
+#[test]
+fn witness_declaration_trials() {
+    let checked = module(
+        r#"const fn some<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == str } => 1
+const fn keyed<const n: i64, ...Ts>(head: i64, tail: ...Ts) -> i64 requires any k in arg_keys(Ts) { n == k } => n
+const fn guaranteed<...Us{2}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => some(...xs)
+const fn nonempty<...Us{2:3}>(xs: ...Us) -> i64 => keyed(...xs)
+const fn empty_tail<...Us{1}>(xs: ...Us) -> i64 => keyed(...xs)
+const fn bad<...Us{1}>(xs: ...Us) -> i64 requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => some(...xs)
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:52 constraint/requires.unmet GEN-3",
+            "m.hgl:7:104 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7c, GEN-13b, EXPR-5: a receiving mark cannot supply a missing
+/// size proof, including when the caller gives a known shorter list.
+#[test]
+fn list_size_declaration_trials() {
+    for source in [
+        r#"const fn two<const M: list<i64, 2>>() -> bool requires type(M) == list<i64, 2> => true
+const fn relay<const N: list<i64>>() -> bool requires type(N) == list<i64> => two<N>()"#,
+        r#"const fn two<const M: list<i64, 2>?>() -> bool requires type(M) == list<i64, 2>? => true
+const fn known<const N: list<i64>?>() -> bool requires type(N) == list<i64>? && N == [1] => two<N>()"#,
+    ] {
+        let checked = module(source);
+        assert!(checked.rejected, "{source}\n{}", checked.report);
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.at.starts_with("m.hgl:3:")
+                    && matches!(
+                        finding.code.as_str(),
+                        "type/type.mismatch" | "constraint/requires.unmet"
+                    )
+            }),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7c, FN-19b: the witness and the forwarded value type hold together.
+#[test]
+fn value_trials_keep_the_proved_witness() {
+    let checked = module(
+        r#"const fn some<M, ...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == str } && type(M) == str => 1
+const fn guaranteed<N, ...Us{2}>(xs: ...Us) -> i64 requires type(N) == str && each k in arg_keys(Us) { k == 0 || Us[k] == str } => some<N>(...xs)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7c, GEN-13: two ordinary choices fit, but the third needs
+/// another 3 × 2^9 value trials. No choice has refuted the requirement.
+#[test]
+fn value_trials_share_the_ordinary_trial_limit() {
+    let names = (0..10).map(|i| format!("N{i}")).collect::<Vec<_>>();
+    let bounds = names
+        .iter()
+        .skip(1)
+        .map(|name| format!("type({name}) in {{i64, str}}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let values = names.join(", ");
+    let checked = module(&format!(
+        "const fn need<T, {values}>(x: T) -> bool requires T in {{i64, str, f64}} && type(N0) in {{i64, str, f64, bool}} && {bounds} => true\n\
+         const fn relay<T, {values}>(x: T) -> bool requires T in {{i64, str, f64}} && type(N0) in {{i64, str, f64}} && {bounds} => need<T, {values}>(x)"
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked
+            .report
+            .contains("limit on combinations of stated requirements"),
+        "{}",
+        checked.report
+    );
 }

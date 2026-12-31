@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hgl_analyser::hir::{Answer, Argument, Body, Callee, Expectations, ExprKind, PackKey};
+use hgl_analyser::instance_set::TypeKey;
 use hgl_analyser::monomorphise::{Chosen, Monomorphised};
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, Detail, InstanceId, InstanceKey, Program, Role,
@@ -436,10 +437,16 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
                 PackKey::Position(index) => index.to_string(),
                 PackKey::Name(name) => name.clone(),
             };
-            parts.push(format!(
-                "{parameter}[{captured}]:{}",
-                ty.whole().unwrap_or_default()
-            ));
+            // FN-17: a function given whole is named by what it is.
+            let function = match ty {
+                TypeKey::Function(_, function) => function.text(),
+                _ => None,
+            };
+            parts.push(match function {
+                Some((_, true)) => format!("{CONST_FUNCTION_PREFIX}{parameter}[{captured}]]"),
+                Some((target, false)) => format!("function[{parameter}[{captured}]]:{target}"),
+                None => format!("{parameter}[{captured}]:{}", ty.whole().unwrap_or_default()),
+            });
         }
     }
     for (slot, parameter) in signature.parameters.iter().enumerate() {
