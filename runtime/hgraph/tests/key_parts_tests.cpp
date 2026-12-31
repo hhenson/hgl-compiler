@@ -248,11 +248,71 @@ struct Nested {
     static Delta update(const Option& key) { return {{{"x", Scalars::update(key)}}, {}}; }
 };
 
-f64 strike_of(const auto& book) {
+/// The same with a set of such keys as the key (TYPE-1), which has none of its own.
+using Group = hglrt::set<Key>;
+struct Groups {
+    using Schema = hgraph::TSD<Group, hgraph::TS<i64>>;
+    using Value = hglrt::dict<Group, i64>;
+    using Delta = hglrt::dict_delta<Group, i64>;
+    static Value value(const Option& key) { return {{Group{key}, 1}}; }
+    static Delta removal(const Option& key) { return {{}, {Group{key}}}; }
+    static Delta update(const Option& key) { return {{{Group{key}, 1}}, {}}; }
+};
+struct GroupLists {
+    using Schema = hgraph::TSD<Group, hgraph::TSL<hgraph::TS<i64>>>;
+    using Value = hglrt::dict<Group, hglrt::list<i64>>;
+    using Delta = hglrt::dict_delta<Group, hglrt::list<i64>>;
+    static Value value(const Option& key) { return {{Group{key}, hglrt::list<i64>{1}}}; }
+    static Delta removal(const Option& key) { return {{}, {Group{key}}}; }
+    static Delta update(const Option& key) {
+        hglrt::list_delta<hglrt::list<i64>> change;
+        change.updated.emplace(0, 1);
+        Delta made;
+        made.updated.emplace(Group{key}, change);
+        return made;
+    }
+};
+/// A set of such keys, and a dictionary of one.
+struct Members {
+    using Schema = hgraph::TSS<Key>;
+    using Value = Group;
+    using Delta = hglrt::set_delta<Key>;
+    static Value value(const Option& key) { return {key}; }
+    static Delta removal(const Option& key) { return {{}, {key}}; }
+    static Delta update(const Option& key) { return {{key}, {}}; }
+};
+struct Rows {
+    using Schema = hgraph::TSD<str, Members::Schema>;
+    using Value = hglrt::dict<str, Group>;
+    using Delta = hglrt::dict_delta<str, Group>;
+    static Value value(const Option& key) { return {{"x", Members::value(key)}}; }
+    static Delta removal(const Option& key) { return row(Members::removal(key)); }
+    static Delta update(const Option& key) { return row(Members::update(key)); }
+
+  private:
+    static Delta row(const Members::Delta& change) {
+        Delta made;
+        made.updated.emplace(str{"x"}, change);
+        return made;
+    }
+};
+
+f64 strike_of(const Group& group) {
+    f64 total = 0;
+    for (const Key& key : group) {
+        total += key.value.strike;
+    }
+    return total;
+}
+
+template <class K, class V>
+f64 strike_of(const hglrt::dict<K, V>& book) {
     f64 total = 0;
     for (const auto& [key, entry] : book) {
-        if constexpr (hglrt::is_keyed<std::remove_cvref_t<decltype(key)>>::value) {
+        if constexpr (hglrt::is_keyed<K>::value) {
             total += key.value.strike;
+        } else if constexpr (std::is_same_v<K, Group>) {
+            total += strike_of(key);
         } else {
             total += strike_of(entry);
         }
@@ -321,6 +381,13 @@ TEST_CASE("an evaluation that takes a key out and back holds the right value (TY
     using Steps = hglrt::testing::Dense<i64>;
     CHECK(rewritten<Scalars>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
     CHECK(rewritten<Lists>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Groups>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<GroupLists>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Members>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Rows>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    // Also with nothing held before the evaluation.
+    CHECK(rewritten<Groups>(Steps{5}) == std::vector<f64>{4.0});
+    CHECK(rewritten<Members>(Steps{5}) == std::vector<f64>{4.0});
     // The row around the key leaves and comes back too.
     CHECK(rewritten<Nested>(Steps{0, 2, 3, 4, 5}) == std::vector<f64>{1.0, 0.0, 4.0, 0.0, 4.0});
 }

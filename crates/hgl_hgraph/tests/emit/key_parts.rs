@@ -188,3 +188,29 @@ fn a_join_chooses_among_keys_that_hold_selected_keys() {
         assert_eq!(unit.matches(written).count(), count, "{written}\n{unit}");
     }
 }
+
+/// TYPE-1, TYPE-25.5: a dictionary of scalars whose key has a selected key in it,
+/// a set or a struct with one, stages its writes as one whose key names parts
+/// does. One with a plain set as its key writes directly.
+#[test]
+fn a_dictionary_whose_key_holds_selected_keys_stages_its_writes() {
+    for (key, staged) in [
+        ("Bond with key {.id}", true),
+        ("set<Bond with key {.id}>", true),
+        ("Basket", true),
+        ("set<i64>", false),
+    ] {
+        let unit = unit(&format!(
+            "struct Basket {{ id: str\n    items: set<Bond with key {{.id}}> }}\n\
+             fn twice(what: atomic<{plain}>) -> dict<{key}, i64> {{\n    inject out\n    \
+             when {{\n        out = delta<dict<{key}, i64>>(removed: {{what,}})\n        \
+             out = delta<dict<{key}, i64>>(updated: {{what: 1}})\n    }}\n}}\n",
+            plain = key.strip_prefix("Bond").map_or(key, |_| "Bond"),
+        ));
+        assert_eq!(
+            unit.contains("::hglrt::KeyedEvaluation<"),
+            staged,
+            "{key}\n{unit}"
+        );
+    }
+}

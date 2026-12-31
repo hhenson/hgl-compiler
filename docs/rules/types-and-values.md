@@ -1037,9 +1037,9 @@ hgraph: partial
 
 - A key with parts is the whole value, compared and hashed by those parts alone (`hglrt::keyed`, `key_parts.h`). The `==` of the struct does not change. A loop, a callback's key and a client's argument have the plain value.
 - A key with parts that selects an entry of a temporal dictionary, to read or to write it, is asked for an `f64` in those parts before it is looked up, also in an empty dictionary (condition 3).
-- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it (condition 5).
+- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it, and of a key that it did not hold the value that last brought it (condition 5). So it is of a key without parts of its own that has such keys inside, a set of them or a struct with a field `items: set<Option with key {.id}>` (TYPE-1). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
 - A joined map takes the key of a child from the first split argument that has it as the child starts (core's MAP-5). Clients of a `subscribe` share a stream by the parts (SVC-5). Tests: `examples.key_parts`, `examples.key_places` and `demo.selected_keys` of the fixtures, `key_parts_tests.cpp`.
-- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written. A key without parts of its own that has a set or a dictionary with them inside, a struct with a field `items: set<Option with key {.id}>`, is found by them, and an evaluation that brings such a key twice can hold the first value (condition 5).
+- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written. A plain abstract struct as a key, whose actual struct has such keys inside: an evaluation that brings it twice can hold the first value (condition 5).
 
 hgl-rust: partial
 

@@ -633,65 +633,180 @@ struct NormalizeUnsetDictRemovals<hgraph::TSD<K, hgraph::TSD<K2, V2>>> {
     }
 };
 
-/// END-5, TYPE-25.5: `key` has just been added to the dictionary `out`. hgraph
-/// gives a key that left in the cycle its slot back, with the value that it held
-/// then. That is right of a key held before the evaluation, which is no addition
-/// to the members of the cycle. Of any other, the value that brings it now is
-/// held. The entry need not have a value yet.
-template <class O>
-void hold_brought_key(const O& out, const typename O::key_type& key) {
-    using K = typename O::key_type;
-    if constexpr (is_keyed<K>::value) {
-        const auto data = out.base().data_view().as_dict();
-        if (!data.structural_delta_current(out.evaluation_time())) {
-            return;
-        }
-        const hgraph::Value wanted{key};
-        const auto slot = data.find_slot(wanted.view());
-        if (slot == hgraph::TS_DATA_NO_CHILD_ID || !data.membership_slot_added(slot)) {
-            return;
-        }
-        const auto held = data.key_at_slot(slot);
+/// Whether `S` is a set's form.
+template <class S>
+struct is_set_form : std::false_type {};
+template <class K>
+struct is_set_form<hgraph::TSS<K>> : std::true_type {};
+
+/// Whether `S` is the form of a set or of a dictionary.
+template <class S>
+inline constexpr bool is_keyed_form = is_set_form<S>::value || is_dictionary_form<S>::value;
+
+template <class T, class Held>
+bool take_part(const Held& held, const T& wanted);
+
+/// The key at `held`, where hgraph stores it, becomes `wanted`, an equal one.
+/// Gives whether the two differed. hgraph stores a tuple by its positions, a
+/// struct by its fields, and any other key that has parts in it as one value.
+template <class K, class Held>
+bool take_key(const Held& held, const K& wanted) {
+    if constexpr (!detail::holds_key_parts<K>) {
+        return false;
+    } else if constexpr (detail::is_tuple<K>::value) {
+        const auto positions = held.as_tuple();
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            // Each of them, so no `||`.
+            return (static_cast<int>(take_key(positions.at(I), std::get<I>(wanted))) + ... + 0) != 0;
+        }(std::make_index_sequence<std::tuple_size_v<K>>{});
+    } else if constexpr (hgraph::NativeBundleValue<K>) {
+        const auto parts = held.as_bundle();
+        constexpr auto members = fields<K>::members;
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (static_cast<int>(take_part(parts.at(I), wanted.*std::get<I>(members))) + ... + 0) != 0;
+        }(std::make_index_sequence<std::tuple_size_v<std::remove_cvref_t<decltype(members)>>>{});
+    } else {
         static_assert(std::is_lvalue_reference_v<decltype(held.template checked_as<K>())>,
                       "a key with parts is read where hgraph stores it");
-        // `const_cast`: the slot is found by the key's `==` and hash, which the
+        // `const_cast`: hgraph finds the key by its `==` and hash, which the
         // value that takes its place has too, so nothing that finds it changes.
-        const_cast<K&>(held.template checked_as<K>()).value = key.value;
+        auto& stored = const_cast<K&>(held.template checked_as<K>());
+        if (detail::identical<K>(stored, wanted)) {
+            return false;
+        }
+        stored = wanted;
+        return true;
     }
 }
 
-/// The entries that `written` gives a dictionary: a dictionary's own, or those
-/// that its delta updates.
+/// [`take_key`] of the keys in a field of a struct that is a key. hgraph stores
+/// a field by its own parts, as `detail::list_member_element` packs it.
+template <class T, class Held>
+bool take_part(const Held& held, const T& wanted) {
+    if constexpr (!detail::holds_key_parts<T>) {
+        return false;
+    } else if constexpr (detail::list_member<T>) {
+        const auto elements = held.as_list();
+        bool differed = false;
+        for (std::size_t index = 0; index < wanted.size(); ++index) {
+            differed = take_part(elements.at(index), wanted[index]) || differed;
+        }
+        return differed;
+    } else if constexpr (detail::is_tuple<T>::value) {
+        const auto positions = held.as_bundle();
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (static_cast<int>(take_part(positions.at(I), std::get<I>(wanted))) + ... + 0) != 0;
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (detail::is_set<T>::value) {
+        using K = typename T::key_type;
+        bool differed = false;
+        for (const auto member : held.as_set()) {
+            if (const auto found = wanted.find(key_of<K>(member)); found != wanted.end()) {
+                differed = take_key<K>(member, *found) || differed;
+            }
+        }
+        return differed;
+    } else if constexpr (detail::is_dict<T>::value) {
+        using K = typename T::key_type;
+        bool differed = false;
+        for (const auto& [key, entry] : held.as_map()) {
+            if (const auto found = wanted.find(key_of<K>(key)); found != wanted.end()) {
+                differed = take_key<K>(key, found->first) || differed;
+                differed = take_part(entry, found->second) || differed;
+            }
+        }
+        return differed;
+    } else if constexpr (detail::is_optional<T>::value) {
+        const hgraph::OptionalView part = held.as_optional();
+        return part.has_value() && wanted.has_value() && take_part(part.value(), *wanted);
+    } else {
+        return take_key<T>(held, wanted);
+    }
+}
+
+/// END-5, TYPE-25.5: `key` has just been added to the dictionary or the set
+/// `out`. hgraph gives a key that left in the cycle its slot back, with the value
+/// that it held then. That is right of a key held before the evaluation, which is
+/// no addition to the members of the cycle. Of any other, the value that brings
+/// it now is held, also where the key only has such keys in it, as a set of them
+/// does (TYPE-1). A dictionary's entry need not have a value yet.
+template <class O, class K>
+void hold_brought_key(const O& out, const K& key) {
+    if constexpr (detail::holds_key_parts<K>) {
+        const auto now = out.base().evaluation_time();
+        const hgraph::Value wanted{key};
+        if constexpr (is_set_form<schema_of<O>>::value) {
+            const auto data = out.base().data_view().as_set();
+            if (!data.modified(now)) {
+                return;
+            }
+            const auto slot = data.find_slot(wanted.view());
+            if (slot < data.slot_capacity() && data.slot_added(slot)) {
+                static_cast<void>(take_key<K>(data.at_slot(slot), key));
+            }
+        } else {
+            const auto data = out.base().data_view().as_dict();
+            if (!data.structural_delta_current(now)) {
+                return;
+            }
+            const auto slot = data.find_slot(wanted.view());
+            if (slot != hgraph::TS_DATA_NO_CHILD_ID && data.membership_slot_added(slot)) {
+                static_cast<void>(take_key<K>(data.key_at_slot(slot), key));
+            }
+        }
+    }
+}
+
+/// The entries that `written` gives a dictionary, or the members that it gives a
+/// set: a collection's own, or those that its delta updates or adds.
 template <class Written>
 const auto& entries_written(const Written& written) {
     if constexpr (requires { written.updated; }) {
         return written.updated;
+    } else if constexpr (requires { written.added; }) {
+        return written.added;
     } else {
         return written;
     }
 }
 
 /// [`hold_brought_key`] of every key in `written`, at any depth, in the
-/// dictionary `out`, which has just been added to the one around it.
+/// dictionary or the set `out`, which has just been added to the one around it.
 template <class O, class Written>
 void hold_brought_keys(const O& out, const Written& written) {
-    for (const auto& [key, entry] : entries_written(written)) {
-        hold_brought_key(out, key);
-        if constexpr (is_dictionary_form<typename O::value_schema>::value) {
-            hold_brought_keys(out.at(key), entry);
+    if constexpr (is_set_form<schema_of<O>>::value) {
+        for (const auto& key : entries_written(written)) {
+            hold_brought_key(out, key);
+        }
+    } else {
+        for (const auto& [key, entry] : entries_written(written)) {
+            hold_brought_key(out, key);
+            if constexpr (is_keyed_form<typename O::value_schema>) {
+                hold_brought_keys(out.at(key), entry);
+            }
         }
     }
 }
 
 /// What is left to do once hgraph itself has written `written`, a whole value or
-/// a delta that outlives the write, to the dictionary `out`:
+/// a delta that outlives the write, to the dictionary or the set `out`:
 /// [`hold_brought_key`] of each key that `out` has not now, at any depth. A key
 /// that it has stays the one held (TYPE-25.4).
 template <class O, class Written>
 std::vector<std::function<void(const O&)>> brought_keys(const O& out, const Written& written) {
     std::vector<std::function<void(const O&)>> after;
-    if constexpr (detail::holds_key_parts<Written>) {
-        constexpr bool nested = is_dictionary_form<typename O::value_schema>::value;
+    if constexpr (!detail::holds_key_parts<Written>) {
+        return after;
+    } else if constexpr (is_set_form<schema_of<O>>::value) {
+        const bool valid = out.valid();
+        for (const auto& key : entries_written(written)) {
+            const auto* named = std::addressof(key);
+            if (!valid || !out.base().data_view().as_set().contains(hgraph::Value{key}.view())) {
+                after.push_back([named](const O& now) { hold_brought_key(now, *named); });
+            }
+        }
+    } else {
+        constexpr bool nested = is_keyed_form<typename O::value_schema>;
         for (const auto& [key, entry] : entries_written(written)) {
             const auto* named = std::addressof(key);
             const auto* given = std::addressof(entry);
@@ -1190,7 +1305,11 @@ void write_keyed(const E& out, const endpoint_delta_t<E>& delta,
             apply(delta);
         }
     } else {
+        const auto brought = keyed_detail::brought_keys(out, delta);
         hgraph::apply_delta(out.base(), Form::change(delta).view());
+        for (const auto& hold : brought) {
+            hold(out);
+        }
     }
 }
 
@@ -1220,16 +1339,14 @@ void write_keyed(const E& out, const typename keyed_form<schema_of<E>>::type& va
         }
     }
     if constexpr (!keyed_detail::published_by_parts<Schema>::value) {
+        const auto brought = keyed_detail::brought_keys(out, value);
         if constexpr (detail::is_dict<typename keyed_form<Schema>::type>::value) {
-            const auto brought = keyed_detail::brought_keys(out, value);
             keyed_detail::withdraw_left_out(out.base(), value);
-            hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
-            for (const auto& hold : brought) {
-                hold(out);
-            }
-            return;
         }
         hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
+        for (const auto& hold : brought) {
+            hold(out);
+        }
     }
 }
 
@@ -1660,31 +1777,6 @@ struct MapMembers<hgraph::TSD<K, V>> {
         }
     }
 };
-
-/// The key at `held`, where hgraph stores it, becomes `wanted`, an equal one.
-/// Gives whether the two differed. hgraph stores a tuple by its positions.
-template <class K, class Held>
-bool take_key(const Held& held, const K& wanted) {
-    if constexpr (!detail::holds_key_parts<K>) {
-        return false;
-    } else if constexpr (detail::is_tuple<K>::value) {
-        const auto positions = held.as_tuple();
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            // Each of them, so no `||`.
-            return (static_cast<int>(take_key(positions.at(I), std::get<I>(wanted))) + ... + 0) != 0;
-        }(std::make_index_sequence<std::tuple_size_v<K>>{});
-    } else if constexpr (std::is_lvalue_reference_v<decltype(held.template checked_as<K>())>) {
-        // `const_cast`: as in `hold_brought_key`, nothing that finds it changes.
-        auto& stored = const_cast<K&>(held.template checked_as<K>());
-        if (detail::identical<K>(stored, wanted)) {
-            return false;
-        }
-        stored = wanted;
-        return true;
-    } else {
-        return false;
-    }
-}
 
 /// MAP-2, TYPE-25.4: the copy that a split argument's children read has the keys
 /// that the argument holds, at any depth of an entry. A whole write leaves each

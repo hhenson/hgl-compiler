@@ -613,4 +613,108 @@ test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 21 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# TYPE-1, TYPE-25.5: a key that has such keys in it, a set of them or a struct
+# with one, is the value that last brought it too.
+fn regrouped(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        let last: set<Option with key {.id}> = {Option(id: "a", strike: 3.0),}
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+            out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<set<Option with key {.id}>, f64>>(removed: {high,}) }
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+        out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {last: 3.0})
+    }
+}
+fn regrouped_strikes(step: i64) -> f64 => group_strikes(regrouped(step))
+fn rebasketed(step: i64) -> dict<Basket, f64> {
+    inject out
+    when {
+        let low: Basket = Basket(id: "n", items: {Option(id: "a", strike: 1.0),})
+        let high: Basket = Basket(id: "n", items: {Option(id: "a", strike: 2.0),})
+        let last: Basket = Basket(id: "n", items: {Option(id: "a", strike: 3.0),})
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<Basket, f64>>(removed: {low,})
+            out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<Basket, f64>>(removed: {high,}) }
+        out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+        out = delta<dict<Basket, f64>>(removed: {low,})
+        out = delta<dict<Basket, f64>>(updated: {last: 3.0})
+    }
+}
+const fn basket_strikes(book: dict<Basket, f64>) -> f64 {
+    var total = 0.0
+    for what, count in book { total += strikes(what.items) }
+    return total
+}
+fn rebasketed_strikes(step: i64) -> f64 => basket_strikes(rebasketed(step))
+
+test a_key_that_holds_such_keys_is_taken_out_and_back {
+    assert eval regrouped_strikes(step: [3]) == [3.0]
+    assert eval regrouped_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+    assert eval rebasketed_strikes(step: [3]) == [3.0]
+    assert eval rebasketed_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# TIME-7: a read of the whole result between the writes has each written at once.
+fn regrouped_read(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        let last: set<Option with key {.id}> = {Option(id: "a", strike: 3.0),}
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+            if len(out) > 9 { return }
+            out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<set<Option with key {.id}>, f64>>(removed: {high,}) }
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {high: 2.0})
+        if len(out) > 9 { return }
+        out = delta<dict<set<Option with key {.id}>, f64>>(removed: {low,})
+        out = delta<dict<set<Option with key {.id}>, f64>>(updated: {last: 3.0})
+    }
+}
+fn regrouped_read_strikes(step: i64) -> f64 => group_strikes(regrouped_read(step))
+fn rebasketed_read(step: i64) -> dict<Basket, f64> {
+    inject out
+    when {
+        let low: Basket = Basket(id: "n", items: {Option(id: "a", strike: 1.0),})
+        let high: Basket = Basket(id: "n", items: {Option(id: "a", strike: 2.0),})
+        let last: Basket = Basket(id: "n", items: {Option(id: "a", strike: 3.0),})
+        if step == 0 { return {low: 1.0} }
+        if step == 1 {
+            out = delta<dict<Basket, f64>>(removed: {low,})
+            if len(out) > 9 { return }
+            out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+            return
+        }
+        if step == 2 { return delta<dict<Basket, f64>>(removed: {high,}) }
+        out = delta<dict<Basket, f64>>(updated: {high: 2.0})
+        if len(out) > 9 { return }
+        out = delta<dict<Basket, f64>>(removed: {low,})
+        out = delta<dict<Basket, f64>>(updated: {last: 3.0})
+    }
+}
+fn rebasketed_read_strikes(step: i64) -> f64 => basket_strikes(rebasketed_read(step))
+
+test a_read_between_the_writes_keeps_the_same_keys {
+    assert eval regrouped_read_strikes(step: [3]) == [3.0]
+    assert eval regrouped_read_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+    assert eval rebasketed_read_strikes(step: [3]) == [3.0]
+    assert eval rebasketed_read_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
+}
+
+# eval-run: compiler, 23 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)

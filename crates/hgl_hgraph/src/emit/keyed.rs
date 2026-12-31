@@ -322,10 +322,11 @@ impl Family for Keyed {
         // Restoring an empty nested entry can tick (#1070). Sets and atomic
         // dictionaries needed staging up to hgraph 0.9.36 (hgraph#2188,
         // hgraph#2198, hgraph#2199) and keep it.
-        // TYPE-25.5: one whose key has parts is staged, which keeps the value
-        // that last brought a key.
+        // TYPE-25.5: one whose key has parts, or has such a key in it, is
+        // staged, which keeps the value that last brought a key.
         let direct = matches!(ty, Type::Dict { key, value }
-            if matches!(**value, Type::Scalar(_)) && !has_key_parts(key));
+            if matches!(**value, Type::Scalar(_))
+                && !holds_selected_keys(emitter.program, key));
         if direct
             || !staged_shape(ty)
             || context
