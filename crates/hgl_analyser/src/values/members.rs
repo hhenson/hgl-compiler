@@ -395,7 +395,10 @@ impl Typer<'_> {
 
     /// TIME-1: check the child when the projection ends.
     pub(super) fn child_read(&mut self, node: Written<'_>, value: Expr) -> Expr {
-        if !self.reads_children() || self.continues_chain(node, &value.ty) {
+        if !self.reads_children() {
+            return self.checked_again(value);
+        }
+        if self.continues_chain(node, &value.ty) {
             return value;
         }
         let names_fields = self.names_fields(node, &value.ty);
@@ -1131,6 +1134,9 @@ impl<'a> Typer<'a> {
                 None => self.pack_entry(pack, named, index),
             };
             let at = node.at();
+            if matches!(kind, ExprKind::DeferredPackRead) && self.connected_pack(root).is_some() {
+                self.pack_connections.insert(at);
+            }
             let input = self.is_temporal_input(pack);
             let child = self.reads_children()
                 && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
@@ -1660,6 +1666,19 @@ impl<'a> Typer<'a> {
         if !raised && matches!(projection, Projection::Children) {
             return true;
         }
+        self.reject_connection_read(base.at, &given.ty, &base.ty, projection);
+        false
+    }
+
+    /// GEN-19e, GEN-21h: say that a connection of `given` has no `read` to
+    /// project in composition, and that a node can read it.
+    pub(super) fn reject_connection_read(
+        &mut self,
+        at: Location,
+        given: &Type,
+        read: &Type,
+        projection: Projection,
+    ) {
         let (action, rule) = match projection {
             Projection::Element => ("an element is read from", "GEN-19"),
             Projection::Property => ("a property is read from", "GEN-19"),
@@ -1668,15 +1687,14 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
-            base.at,
+            at,
             format!(
                 "this is a connection of `{}`, and {action} a `{}`: \
                  read it in a node, which says what a null or a failure does",
-                given.ty, base.ty
+                given, read
             ),
             rule,
         ));
-        false
     }
 
     /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count
