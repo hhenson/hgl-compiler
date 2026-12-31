@@ -2184,3 +2184,43 @@ test options {
         checked.report
     );
 }
+
+/// TST-3, TST-4, TST-7: notation belongs to one run and its written expectation.
+#[test]
+fn independent_runs_can_use_different_trace_styles() {
+    let checked = module(
+        "test styles {
+    assert eval pass([7]) == eval pass([0s: 7])
+    let timed = eval pass([0s: 7])
+    assert timed == { eval pass([7]) }
+    assert eval pass([7]) == { [0s: 7] }
+}",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:35:32 type/trace.style TST-7"]);
+}
+
+/// TST-5, CTRL-10: only the input can give a whole abstract value.
+#[test]
+fn abstract_expectations_check_block_tails_and_both_arms() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+abstract struct Shape { x: i64 }
+struct Round : Shape {}
+fn pass(s: Shape) -> Shape => s
+test t {
+    let r = Round(x: 1)
+    assert eval pass([r]) == { [r] }
+    assert eval pass([r]) == if true { [r] } else { [r] }
+    assert eval pass([r]) == { [delta<Shape>(x: 1)] }
+}",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:33 type/type.mismatch TST-5",
+            "m.hgl:8:41 type/type.mismatch TST-5",
+            "m.hgl:8:54 type/type.mismatch TST-5",
+        ]
+    );
+}
