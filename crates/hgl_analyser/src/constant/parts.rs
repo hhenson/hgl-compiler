@@ -1878,12 +1878,10 @@ impl ConstantValue {
                     None => Selected::Outside,
                 }
             }
-            (ConstantValue::Dict(entries, origins), key) => {
+            (ConstantValue::Dict(..), key) => {
                 // EXPR-9, GEN-7l: a later local key can still replace a
                 // known entry. Keep the whole read until its inputs settle.
-                if origins.iter().any(|origin| origin.local)
-                    && entries.iter().any(|entry| entry.key().is_none())
-                {
+                if self.pending_local_entries() {
                     return Selected::Untold;
                 }
                 let mut told = true;

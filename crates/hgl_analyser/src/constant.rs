@@ -644,7 +644,7 @@ impl Keyed {
         // late field reads come back here with the resolved entries.
         let (parts, written) = if written.iter().any(|origin| origin.local)
             && parts.len() == written.len()
-            && parts.iter().all(|part| part.key().is_some())
+            && !parts.iter().any(ConstantValue::evaluation_pending)
         {
             // EXPR-9: the stored order is canonical. Visit the last
             // written entry first to keep its value for each key.

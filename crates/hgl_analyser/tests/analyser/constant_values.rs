@@ -3458,6 +3458,36 @@ const fn last(v: Book<D>) -> Book<{1: 9}> => v
     );
 }
 
+/// EXPR-9, UNIT-13: the bytes held by DATA are settled even though
+/// their value has no textual key. The dictionary has one entry.
+#[test]
+fn a_repeated_local_key_with_bytes_keeps_one_entry() {
+    expect(
+        r#"const DATA: bytes = convert<bytes>("PING")
+const fn entries(x: i64) -> dict<i64, bytes> => {x: DATA, 1: DATA}
+const D: dict<i64, bytes> = entries(1)
+struct Book<const V: dict<i64, bytes>> { n: i64 }
+const fn single(v: Book<D>) -> Book<{1: DATA}> => v
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9, TYPE-1: the same pairs in opposite write orders produce
+/// different dictionaries. Neither member repeats the other.
+#[test]
+fn a_set_distinguishes_the_last_writes_of_symbolic_dictionaries() {
+    expect(
+        "const fn f(x: i64) -> dict<i64, i64> => {x: 7, x: 9}
+const fn g(x: i64) -> dict<i64, i64> => {x: 9, x: 7}
+const fn count_books<const S: set<dict<i64, i64>>>() -> i64 => len(S)
+const fn both<const M: i64>() -> i64 => count_books<{f(M), g(M)}>()
+const fn used() -> i64 => both<1>()
+",
+        &[],
+    );
+}
+
 /// EXPR-9, GEN-7l: a parameter is still a parameter when the caller
 /// supplies its value only at instantiation. Both arms can repeat a value.
 #[test]

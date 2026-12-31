@@ -113,6 +113,46 @@ pub fn type_has_instance_query(ty: &Type) -> bool {
 // ---- Comparing ----
 
 impl ConstantValue {
+    /// EXPR-2, ERR-9, GEN-7l: an entry must still be evaluated before
+    /// a later write can discard it. A resolved bytes value already has
+    /// all its octets, even though it has no textual key (UNIT-13).
+    pub fn evaluation_pending(&self) -> bool {
+        use ConstantValue as V;
+        match self {
+            V::List(parts) | V::Tuple(parts) | V::Set(parts, _) | V::Dict(parts, _) => {
+                parts.iter().any(Self::evaluation_pending)
+            }
+            V::Boxed(ty, value, lifted) => {
+                *lifted || ty.identity().is_none() || value.evaluation_pending()
+            }
+            V::Type(ty) => ty.identity().is_none(),
+            V::Temporal(parts) => parts.leaves_out_offset(),
+            V::Named {
+                offset_left_out, ..
+            } => *offset_left_out,
+            V::Octets { .. } => false,
+            V::Unknown
+            | V::Unevaluated
+            | V::InstanceTypeQuery { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_) => true,
+            other => other.symbolic_form(),
+        }
+    }
+
+    /// EXPR-9: a collection with local entries can still lose a member
+    /// or replace a value when the remaining expressions settle.
+    pub fn pending_local_entries(&self) -> bool {
+        match self {
+            Self::Set(parts, origins) | Self::Dict(parts, origins) => {
+                parts.len() > 1
+                    && origins.iter().any(|origin| origin.local)
+                    && parts.iter().any(Self::evaluation_pending)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether two constants are the same constant: `Some(true)` where
     /// they are, `Some(false)` where they are not, `None` where that is
     /// not known. This is what type identity and a target's instances
@@ -163,6 +203,12 @@ impl ConstantValue {
     /// differ in how they compare two `f64`: `floats`.
     fn compared(&self, other: &ConstantValue, floats: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
         use ConstantValue as V;
+        // EXPR-9, TYPE-1: canonical order omits which value was written
+        // last. Neither pairwise nor unordered comparison can establish
+        // identity before local collisions have been resolved.
+        if self.pending_local_entries() || other.pending_local_entries() {
+            return None;
+        }
         // All of two lists of answers: false where one is, true where
         // each is, and otherwise not known.
         let all = |left: &[ConstantValue], right: &[ConstantValue]| {

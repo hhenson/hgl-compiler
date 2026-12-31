@@ -42,6 +42,84 @@ fn a_local_key_keeps_the_last_written_value_after_substitution() {
     }
 }
 
+/// EXPR-7, EXPR-9, UNIT-13: worked-out octets permit both duplicate
+/// resolution and lookup without a textual key for the payload.
+#[test]
+fn a_dictionary_with_octets_settles_and_can_be_read() {
+    use ConstantValue::{Int, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "x 1").unwrap();
+    let origin = |start| EntryOrigin {
+        at: Location::new(file, hgl_source::Span::new(start, start + 1)),
+        local: start == 0,
+    };
+    let data = parts::with_octets(
+        ConstantValue::Named {
+            module: 0,
+            declaration: 0,
+            offset_left_out: false,
+            nullable: false,
+            alias: None,
+        },
+        crate::octets::Octets::of("PING"),
+    );
+    let entry = Tuple(vec![Int(1), data.clone()]);
+    let dict = Keyed::Key.collection(
+        vec![entry.clone(), entry.clone()],
+        vec![origin(0), origin(2)],
+        None,
+    );
+    let expected = ConstantValue::dictionary(vec![entry], Vec::new());
+    assert_eq!(dict.entries().count(), 1);
+    assert_eq!(dict.same(&expected), Some(true));
+    assert!(
+        matches!(dict.entry(&Int(1)), parts::Selected::Value(value) if value.same(&data) == Some(true))
+    );
+}
+
+/// EXPR-9, TYPE-1: unordered comparison must wait for the last write.
+#[test]
+fn opposite_writes_do_not_prove_a_duplicate_set_member() {
+    use ConstantValue::{Int, Parameter, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "M x x").unwrap();
+    let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+    let key = Parameter {
+        name: "M".into(),
+        at: at(0),
+    };
+    let dict = |first, last| {
+        Keyed::Key.collection(
+            vec![
+                Tuple(vec![key.clone(), Int(first)]),
+                Tuple(vec![key.clone(), Int(last)]),
+            ],
+            vec![
+                EntryOrigin {
+                    at: at(2),
+                    local: true,
+                },
+                EntryOrigin {
+                    at: at(4),
+                    local: true,
+                },
+            ],
+            None,
+        )
+    };
+    let left = dict(7, 9);
+    let right = dict(9, 7);
+    assert_eq!(left.same(&right), None);
+    assert_eq!(left.equals(&right), None);
+    let set = Keyed::Member.told_apart(vec![left, right], Vec::new(), None);
+    let placed = set.substituted(&|_| Some(Int(1)));
+    assert!(
+        matches!(placed, ConstantValue::Set(values, _) if values.len() == 2 && values[0].same(&values[1]) == Some(false))
+    );
+}
+
 /// EXPR-9, ERR-9, GEN-8c: braces that repeat a member or a key once a field
 /// in them is read fail the comparison around them, unless `||` skips it.
 #[test]
