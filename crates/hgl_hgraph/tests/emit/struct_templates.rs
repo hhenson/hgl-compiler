@@ -147,7 +147,8 @@ fn named_constants_supply_nullable_generic_values() {
 /// parameter, one declared after the pack among them (#2368). Such a struct
 /// has parents and is one, and passes its pack on inside a parent's own
 /// (TYPE-3, TYPE-4). A second pack, one a layout query goes with, one passed
-/// on past its parent's own pack, or one read other than as a direct tuple position (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
+/// on past its parent's own pack, or one indexed or nested inside a
+/// type argument (`Ts[key]`, `Box<tuple<...Ts>>`) is still reported,
 /// and none is held as a temporal bundle.
 #[test]
 fn a_struct_with_a_type_pack_is_written() {
@@ -157,6 +158,13 @@ fn a_struct_with_a_type_pack_is_written() {
             r#"module demo.pack_struct
 
 struct Row<...Ts> { cells: tuple<str, ...Ts> }
+
+# GEN-10c: a field takes the entire pack in two fixed slots.
+struct Bounds<A, B> {
+    low: A
+    high: B
+}
+struct Span<...Ts> { bounds: Bounds<...Ts> }
 
 struct Mixed<T, ...Ts> {
     head: T
@@ -184,6 +192,8 @@ test inherited {
 }
 
 test concrete {
+    let pending: Span<i64, str>? = null
+    assert pending == null
     let row = Row<str, i64>(cells: ("minor;", "GBP", 250))
     assert row.cells[2] == 250
     let mixed = Mixed<str, i64>(head: "h", cells: ("x", 1))
@@ -211,6 +221,10 @@ test concrete {
     let types = text_of("modules/type-demo-pack_struct.h");
     assert!(
         types.contains("template <class... Ts_p_>\nstruct Row_hgl\n{"),
+        "{types}"
+    );
+    assert!(
+        types.contains("Bounds_hgl<Ts_p_...> bounds_hgl;"),
         "{types}"
     );
     assert!(types.contains("::std::tuple<::hgraph::Str, Ts_p_...> cells_hgl;"));

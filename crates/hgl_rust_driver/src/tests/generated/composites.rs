@@ -107,3 +107,29 @@ test loss {
          eval 10\ncell 0 1\nended\npassed\n"
     );
 }
+
+/// FN-3, CTRL-1, CTRL-10. Both arms and a block-local copy must give the
+/// caller the selected row after the inner scope has ended.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_arguments_outlive_their_scopes() {
+    let source = "module m
+fn first(xs: list<i64, 2>) -> i64 => xs[0]
+fn choose(a: list<i64, 2>, b: list<i64, 2>, const flag: bool) -> i64 {
+    let chosen = first(if flag { a } else { b })
+    return chosen + first({
+        let saved = b
+        saved
+    })
+}
+test rows {
+    assert eval choose([[1, 2]], [[3, 4]], true) == [4]
+    assert eval choose([[1, 2]], [[3, 4]], false) == [6]
+}
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
