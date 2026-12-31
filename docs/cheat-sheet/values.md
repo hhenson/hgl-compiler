@@ -41,6 +41,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
+| `fn all_there<T>(value: T) -> bool requires T in struct` | `all_valid(value)` of a generic input: the `requires` makes `T` a type with children | [TIME-9][time], [GEN-7][gen] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `fn optional_bid(quote: Quote?) -> i64 => quote.bid` | Forward a field of a nullable connection. The field is invalid while the quote holds null. Positions and slices of nullable tuples follow the same rule | [TIME-9][time], [GEN-21][gen] |
 | `quote: atomic<Quote>` | Every tick carries a whole quote. A window in a struct field makes the payload invalid when the window is outside a `delta` argument. | [TYPE-9][types], [TYPE-12][types] |

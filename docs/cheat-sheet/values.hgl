@@ -209,10 +209,15 @@ fn started(quote: Quote) -> bool {
 fn complete(quote: Quote) -> bool {
     when valid([]) { return all_valid(quote) }
 }
+fn all_there<T>(value: T) -> bool requires T in struct {
+    when valid([]) { return all_valid(value) }
+}
+fn quote_there(quote: Quote) -> bool => all_there(quote)
 
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
+    assert eval quote_there(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
 }
 
 fn kept(quote: Quote) -> Quote => quote
