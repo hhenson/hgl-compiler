@@ -620,7 +620,7 @@ impl Script<'_> {
                 let Expr::Path(function) = &*call.func else {
                     return None;
                 };
-                if last_name(&function.path) == "open" {
+                if ends_with(&function.path, "File", "open") {
                     return Some(Value::Opened);
                 }
                 let given = self.value(&call.args[0])?;
@@ -645,8 +645,8 @@ impl Script<'_> {
                     Value::Opened => None,
                 }
             }
-            Expr::MethodCall(call) if plain(&call.method) == "open" && !call.args.is_empty() => {
-                Some(Value::Opened)
+            Expr::MethodCall(call) if plain(&call.method) == "open" => {
+                has_options(&call.receiver).then_some(Value::Opened)
             }
             Expr::MethodCall(call) if KEEPS.contains(&plain(&call.method).as_str()) => {
                 self.value(&call.receiver)
@@ -669,8 +669,9 @@ impl Script<'_> {
         let place = match self.value(made) {
             Some(Value::Text(name)) => joined(self.krate, &name),
             Some(Value::Place(place)) => Some(place),
-            Some(Value::Output | Value::Opened) => return true,
-            None => None,
+            Some(Value::Output) => return true,
+            // No path, so where one is wanted this check has read the script wrongly.
+            Some(Value::Opened) | None => None,
         };
         let Some(place) = place else {
             self.unknown.insert(shown(part));
@@ -678,6 +679,24 @@ impl Script<'_> {
         };
         self.places.insert(place);
         true
+    }
+}
+
+/// Whether a path ends in `owner::name`.
+fn ends_with(path: &syn::Path, owner: &str, name: &str) -> bool {
+    let mut last = path.segments.iter().rev().map(|part| plain(&part.ident));
+    last.next().as_deref() == Some(name) && last.next().as_deref() == Some(owner)
+}
+
+/// Whether an expression is the standard library's options to open a file,
+/// written out from `OpenOptions::new()` or `File::options()` on.
+fn has_options(expression: &Expr) -> bool {
+    match expression {
+        Expr::MethodCall(call) => has_options(&call.receiver),
+        Expr::Call(call) => matches!(&*call.func, Expr::Path(function)
+            if ends_with(&function.path, "OpenOptions", "new")
+                || ends_with(&function.path, "File", "options")),
+        _ => false,
     }
 }
 
@@ -755,6 +774,9 @@ impl<'ast> Visit<'ast> for Script<'_> {
         } else if method == "open" && given.is_some() {
             // `OpenOptions`, which takes the path last.
             self.take(&call.args[0], given);
+        } else if method == "metadata" && matches!(self.value(&call.receiver), Some(Value::Opened))
+        {
+            // Of a file that is open: its path was taken there.
         } else if given.is_none() && READS.contains(&method.as_str()) {
             // A path's own, such as `path.read_dir()`. With an argument, `read`
             // and `read_to_string` fill it from a file that is open already.

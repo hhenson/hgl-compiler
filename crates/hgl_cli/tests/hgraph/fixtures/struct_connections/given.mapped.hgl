@@ -1,0 +1,143 @@
+module given.mapped
+
+# TIME-9a.1, CTRL-7: what core's `map` gives a child graph is selected from every
+# entry, and has the struct that all of them have. What the map gives has the
+# struct that its callback declares.
+
+use given.shapes::{Shape, Round, Square, radius}
+
+const fn area(shape: Shape) -> f64 {
+    if shape is Round { return 3.0 * shape.radius * shape.radius }
+    if shape is Square { return shape.side * shape.side }
+    return 0.0
+}
+
+fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }
+
+fn same(shape: Shape) -> Shape => shape
+
+fn cast_each(a: Round, b: Round) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    return map(radius, book)
+}
+
+fn whole_each(a: Square, b: Square) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    return map(area, book)
+}
+
+fn mixed_names(a: Round, b: Square) -> dict<str, str> {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    return map(name_of, book)
+}
+
+fn mixed_cast(a: Round, b: Square) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    return map(radius, book)
+}
+
+fn unknown_cast(book: dict<str, Shape>) -> dict<str, f64> => map(radius, book)
+
+fn names(book: dict<str, Shape>) -> dict<str, str> => map(name_of, book)
+
+test the_struct_that_every_entry_has {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 3.0)
+    assert eval cast_each(a: [a, _, delta<Round>(radius: 5.0)], b: [_, b, _]) ==
+        [{"x": 2.0}, delta<dict<str, f64>>(updated: {"y": 3.0}), delta<dict<str, f64>>(updated: {"x": 5.0})]
+    let s = Square(name: "s", side: 2.0)
+    assert eval whole_each(a: [s], b: [Square(name: "t", side: 3.0)]) == [{"x": 4.0, "y": 9.0}]
+}
+
+test entries_of_two_structs {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Square(name: "b", side: 3.0)
+    assert eval mixed_names(a: [a], b: [b]) == [{"x": "a", "y": "b"}]
+    assert raises("struct.unknown") { eval mixed_cast(a: [a], b: [b]) }
+}
+
+test entries_that_the_graph_was_not_given {
+    let book: dict<str, Shape> = {"x": Round(name: "a", radius: 2.0)}
+    assert eval names(book: [book]) == [{"x": "a"}]
+    assert raises("struct.unknown") { eval unknown_cast(book: [book]) }
+}
+
+# a list that grows, the callback's own key, and two splits joined
+fn listed(a: Round, b: Round) -> list<f64> {
+    let shapes: list<Shape> = [a, b]
+    return map(radius, shapes)
+}
+
+fn with_key(a: Round, b: Round) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": a, "y": b}
+    return map(fn(key: str, shape: Shape) => radius(shape), book)
+}
+
+fn joined(a: Round, b: Round, c: Square) -> dict<str, f64> {
+    let rounds: dict<str, Shape> = {"x": a, "y": b}
+    let squares: dict<str, Shape> = {"y": c}
+    return map(fn(round: Shape, square: Shape) => radius(round) + area(square), rounds, squares)
+}
+
+test other_splits {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 3.0)
+    assert eval listed(a: [a], b: [b]) == [[2.0, 3.0]]
+    assert eval with_key(a: [a], b: [b]) == [{"x": 2.0, "y": 3.0}]
+    assert eval joined(a: [a], b: [b], c: [Square(name: "c", side: 2.0)]) == [{"y": 7.0}]
+}
+
+# an argument given whole, one captured, and an entry written before the map
+fn scaled(shape: Shape, by: Shape) -> f64 => radius(shape) * radius(by)
+
+fn given_whole(a: Round, by: Round) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": a}
+    let other: Shape = by
+    return map(scaled, book, other)
+}
+
+fn captured(a: i64, by: Round) -> dict<str, f64> {
+    let counts: dict<str, i64> = {"x": a}
+    let shape: Shape = by
+    return map(fn(count: i64) => radius(shape), counts)
+}
+
+fn rewritten(key: str, a: Round, b: Round) -> dict<str, f64> {
+    var book: dict<str, Shape> = {"x": a}
+    book[key] = b
+    return map(radius, book)
+}
+
+fn in_a_branch(side: bool, a: Round) -> dict<str, f64> {
+    let book: dict<str, Shape> = {"x": a}
+    return if side { map(radius, book) } else { {"z": 0.0} }
+}
+
+test other_arguments {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 3.0)
+    assert eval given_whole(a: [a], by: [b]) == [{"x": 6.0}]
+    assert eval captured(a: [1], by: [b]) == [{"x": 3.0}]
+    assert eval rewritten(key: ["y", "x"], a: [a], b: [b]) ==
+        [{"x": 2.0, "y": 3.0}, delta<dict<str, f64>>(updated: {"x": 3.0}, removed: {"y",})]
+    assert eval in_a_branch(side: [true], a: [a]) == [{"x": 2.0}]
+}
+
+# what a map gives, and one with no result
+fn result_name(a: Round) -> str {
+    let book: dict<str, Shape> = {"x": a}
+    return name_of(map(same, book)["x"])
+}
+
+fn result_cast(a: Round) -> f64 {
+    let book: dict<str, Shape> = {"x": a}
+    return radius(map(same, book)["x"])
+}
+
+test the_struct_of_a_result {
+    let a = Round(name: "a", radius: 2.0)
+    assert eval result_name(a: [a]) == ["a"]
+    assert raises("struct.unknown") { eval result_cast(a: [a]) }
+}
+
+# eval-run: compiler, 6 tests: hgraph's child graph of a map, which reads the fields its entry was given beyond the declared ones through captures of the graph around #4055
