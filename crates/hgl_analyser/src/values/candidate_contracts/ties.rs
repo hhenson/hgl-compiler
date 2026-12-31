@@ -31,7 +31,7 @@ use crate::values::fit::{open, whole};
 use crate::values::operands::default_at;
 use crate::values::operands::written_null;
 use crate::values::requests::{from_place, public_inputs};
-use crate::values::requirements::{intersect_results, named_operator};
+use crate::values::requirements::{intersect_results, named_operator, trial_arguments};
 use crate::values::tables::BareReaders;
 use crate::values::unification::infer;
 use crate::values::{Candidate, Typer};
@@ -1459,7 +1459,8 @@ fn record_tied_call<'t>(
         true
     };
     let mut fallbacks = Vec::new();
-    let mut products = Vec::new();
+    let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
+    let mut guarded = Vec::new();
     let mut tried = Vec::new();
     for &(module, index, signature) in candidates {
         let program = typer.env.program;
@@ -1493,18 +1494,32 @@ fn record_tied_call<'t>(
                 optional.push((key, ty, values));
             }
         }
-        // GEN-6e: option names identify the same product even when
-        // two signatures declare their options in different orders.
-        required.sort_by(|left, right| left.0.name().cmp(&right.0.name()));
+        // GEN-6h.2: try a guard's values before a large product
+        // exhausts the budget, including overrides of defaulted options.
+        if (!optional.is_empty() || !product_fits(&required))
+            && let Some(inputs) =
+                guarded_options(typer, operator, candidate, signature, &required, &optional)
+            && !guarded.contains(&inputs)
+        {
+            if !judge(typer, &inputs) {
+                return outcome;
+            }
+            guarded.push(inputs);
+        }
         let mut seeds: Vec<_> = required
             .iter()
             .map(|(key, ty, values)| {
                 generic_input(declaration.at, key.clone(), ty, values[0].clone())
             })
             .collect();
-        // GEN-6h.2: a product can spend the entire budget varying only
-        // its first few options. Try each change to the full seed first.
-        let new_product = required.len() > 1 && !products.contains(&required);
+        // GEN-6e: compare options by name, type and values without
+        // changing which option varies first in the bounded traversal.
+        let new_product = required.len() > 1
+            && !products.iter().any(|prior| {
+                prior.len() == required.len()
+                    && required.iter().all(|option| prior.contains(option))
+            });
+        // GEN-6h.2: try changes to each option before combinations.
         if new_product {
             if !judge(typer, &seeds) {
                 return outcome;
@@ -1549,11 +1564,9 @@ fn record_tied_call<'t>(
     }
     // GEN-6h.2: finish products that fit before spending trials on
     // incomplete calls. Large products still get the remaining budget.
-    let (complete, large): (Vec<_>, Vec<_>) = products.into_iter().partition(|product| {
-        product.iter().fold(1usize, |size, (_, _, values)| {
-            size.saturating_mul(values.len())
-        }) <= MAX_CONFIG_TRIALS
-    });
+    let (complete, large): (Vec<_>, Vec<_>) = products
+        .into_iter()
+        .partition(|product| product_fits(product));
     for product in complete {
         if !remaining_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
             return outcome;
@@ -1583,11 +1596,59 @@ fn record_tied_call<'t>(
     outcome
 }
 
+/// GEN-6e: an option key, its declared type and the values to try.
+type OptionDomain<'a> = (Key, &'a Type, Vec<Constant>);
+
+/// Whether the entire product fits the GEN-6h trial budget.
+fn product_fits(product: &[OptionDomain<'_>]) -> bool {
+    product.iter().fold(1usize, |size, (_, _, values)| {
+        size.saturating_mul(values.len())
+    }) <= MAX_CONFIG_TRIALS
+}
+
+/// GEN-6e.4, GEN-6h.2: use the candidate's guard to suggest one complete
+/// call. Independent domains are hints only. The normal matcher still
+/// checks the whole guard and ranks every candidate.
+fn guarded_options(
+    typer: &Typer<'_>,
+    operator: OperatorRef,
+    candidate: &Declaration,
+    signature: &Signature,
+    required: &[OptionDomain<'_>],
+    optional: &[OptionDomain<'_>],
+) -> Option<Vec<Given>> {
+    let condition = candidate.written_condition(typer.env.program)?;
+    let arguments = trial_arguments(&signature.generics, &vec![None; signature.generics.len()]);
+    let context = DomainContext::new(typer, operator, signature, &arguments)?;
+    let domains = extract_domains(&condition, true, &context)?;
+    let mut inputs = Vec::new();
+    let mut changes = 0;
+    for (index, (key, ty, values)) in required.iter().chain(optional).enumerate() {
+        let domain = &domains[key.generic_parameter(signature)?];
+        let fits = |value: &Constant| domain.matches(&Argument::Constant(value.clone()));
+        // Leave unrestricted defaults to the candidate.
+        if index >= required.len() && values.iter().all(fits) {
+            continue;
+        }
+        let position = values.iter().position(fits)?;
+        changes += usize::from(position != 0);
+        inputs.push(generic_input(
+            typer.env.declaration.at,
+            key.clone(),
+            ty,
+            values[position].clone(),
+        ));
+    }
+    // The regular schedule already covers the seed and single changes.
+    let overrides = inputs.len() > required.len();
+    (overrides || (changes > 1 && !product_fits(required))).then_some(inputs)
+}
+
 /// GEN-6e.4: enumerate combinations without allocating the product.
 /// Skip the seed and single changes already judged. Stop at the shared limit.
 fn remaining_combinations(
     at: Location,
-    product: &[(Key, &Type, Vec<Constant>)],
+    product: &[OptionDomain<'_>],
     mut judge: impl FnMut(&[Given]) -> bool,
 ) -> bool {
     for mut trial in 1..MAX_CONFIG_TRIALS {

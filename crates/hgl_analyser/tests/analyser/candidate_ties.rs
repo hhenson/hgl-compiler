@@ -3956,6 +3956,33 @@ fn a_late_required_option_can_expose_a_tie() {
     );
 }
 
+/// GEN-6e.4, GEN-6h.2. All required-only calls fail the guard.
+/// An explicit option can override the default on a complete call.
+#[test]
+fn a_guard_can_require_overriding_a_default_before_the_product_is_exhausted() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const z: bool = false",
+        " requires z",
+        "a: false, b: false, c: false, d: false, e: false, f: false, g: false, h: false, z: true",
+    );
+}
+
+/// GEN-6h.2. The guard needs two options together, whether i is
+/// first in declaration order or beyond the first 256 combinations.
+#[test]
+fn a_guard_can_require_two_options_in_either_declaration_order() {
+    for options in [
+        "const i: bool, const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool",
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool",
+    ] {
+        check_boolean_tie(
+            options,
+            " requires i && a",
+            "i: true, a: true, b: false, c: false, d: false, e: false, f: false, g: false, h: false",
+        );
+    }
+}
+
 /// GEN-6h.2. Check the warnings before adding the ambiguous call.
 fn check_boolean_tie(options: &str, guard: &str, arguments: &str) {
     let declarations = format!(
