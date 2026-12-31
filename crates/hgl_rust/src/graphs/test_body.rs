@@ -4,18 +4,20 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Cell, Expr};
+use hgl_analyser::hir::{Cell, Expr, Local, Node, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::runs::{
     Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
 };
 use hgl_lower::simple;
+use hgl_lower::statement::statement_at;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed};
 use crate::composites::Shape;
 use crate::names;
+use crate::nodes::Code;
 use crate::program::place;
 
 /// The last instant of the year 9999, in microseconds from the epoch (TYPE-2).
@@ -32,6 +34,17 @@ pub(super) enum TraceUse {
     Expected,
 }
 
+/// The test that is written.
+#[derive(Clone, Copy)]
+struct Test<'a> {
+    /// Its place in the module.
+    index: usize,
+    plan: &'a TestPlan,
+    /// The analyser's, by which the plan finds a statement of an unrolled loop
+    /// (CTRL-12).
+    locals: &'a [Local],
+}
+
 impl Writer<'_> {
     /// TST-3: each statement ends the test early on failure.
     pub(crate) fn test(mut self, index: usize, plan: &TestPlan, function: &str) -> Piece {
@@ -39,8 +52,22 @@ impl Writer<'_> {
             self.piece.text,
             "    pub fn {function}(test: &mut Running<'_>) -> TestResult {{"
         );
-        for (number, &at) in (1..).zip(&plan.statements) {
-            self.action(index, plan, at, number, 2);
+        let program = self.lowered.program;
+        let body = program.modules[self.module].test_bodies[index]
+            .as_ref()
+            .expect("a planned test has a body");
+        self.name_locals(&body.locals);
+        let binds = plan.statements.len() - body.statements.len();
+        for &at in &plan.statements[..binds] {
+            self.decline(at, "a `bind` statement in a test");
+        }
+        let test = Test {
+            index,
+            plan,
+            locals: &body.locals,
+        };
+        for (number, (_, source)) in (binds + 1..).zip(plan.body(body)) {
+            self.action(test, source, number, 2);
         }
         let start = self.piece.text.find('\n').unwrap() + 1;
         self.piece.text.insert_str(start, &self.described);
@@ -50,25 +77,27 @@ impl Writer<'_> {
                 .insert_str(start, &format!("        use super::*;\n{}", self.nodes));
         }
         self.piece.text.push_str("        Ok(())\n    }\n");
+        if self.piece.text.contains("test.reach(") {
+            let lints = "    #[allow(unused_parens, unused_braces)]\n";
+            self.piece.text.insert_str(0, lints);
+        }
         self.piece
     }
 
-    fn action(
-        &mut self,
-        test: usize,
-        plan: &TestPlan,
-        at: Location,
-        statement: usize,
-        depth: usize,
-    ) {
+    /// Write `source`, a statement of the test or one inside it, as part of the
+    /// test's statement numbered `statement`.
+    fn action(&mut self, test: Test<'_>, source: &Stmt, statement: usize, depth: usize) {
         // After an unsupported binding its locals have no Rust names.
         if self.piece.reach.broken.is_some() {
             return;
         }
-        let Some(action) = plan.statement(at) else {
+        let plan = test.plan;
+        let Some(step) = plan.step_for(source, test.locals) else {
+            let at = statement_at(source, test.locals);
             return self.decline(at, "a test statement without a lowered form");
         };
-        let (run, expected) = match action {
+        let at = step.at;
+        let (run, expected) = match step.action {
             TestStatement::Bare => (at, None),
             TestStatement::Compare {
                 left,
@@ -85,33 +114,40 @@ impl Writer<'_> {
                     return self.decline(at, "a trace comparison without one eval and one literal");
                 }
             },
-            TestStatement::Raises { code, body } => {
+            TestStatement::Raises { code, .. } => {
                 let pad = indent(depth);
                 let _ = writeln!(
                     self.piece.text,
                     "{pad}test.raises({statement}, {code:?}, |test| {{"
                 );
-                for &inner in body {
-                    self.action(test, plan, inner, statement, depth + 1);
+                for (_, inner) in step.raised() {
+                    self.action(test, inner, statement, depth + 1);
                 }
                 let _ = writeln!(self.piece.text, "{pad}    Ok(())\n{pad}}})?;");
                 return;
             }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
             TestStatement::Assert { holds } => {
-                let value = crate::nodes::expression(
-                    self.lowered,
-                    self.names,
-                    self.module,
-                    &plan.locals,
-                    holds,
-                );
-                let value = self.piece.expression(value);
+                let code = Code::Condition(holds);
+                let (value, nests) = self.code(test, code, statement, depth);
                 let pad = indent(depth);
-                let _ = writeln!(
-                    self.piece.text,
-                    "{pad}test.check({statement}, || Ok({value}))?;"
-                );
+                let written = if nests {
+                    // TST-11. A failure inside it is no `Fault`, and it uses `test`.
+                    format!(
+                        "{pad}test.reach({statement});\n{pad}let temp0: bool = {value};\n\
+                         {pad}test.check({statement}, || Ok(temp0))?;\n"
+                    )
+                } else {
+                    format!("{pad}test.check({statement}, || Ok({value}))?;\n")
+                };
+                self.piece.text.push_str(&written);
+                return;
+            }
+            TestStatement::Code(block) => {
+                let pad = indent(depth);
+                let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+                let (code, _) = self.code(test, Code::Block(block), statement, depth);
+                self.piece.text.push_str(&code);
                 return;
             }
             TestStatement::Other(reason) => {
@@ -124,11 +160,44 @@ impl Writer<'_> {
                 );
             }
         };
-        match plan.eval(run) {
-            Some(Ok(plan)) => self.eval(test, plan, statement, expected, depth),
+        match plan.eval_in(run, Node::Statement(source)) {
+            Some(Ok(plan)) => self.eval(test.index, plan, statement, expected, depth),
             Some(Err(error)) => self.refuse(error),
             None => self.decline(run, "an `eval` without a run plan"),
         }
+    }
+
+    /// TST-3. Ordinary code, by the writer of value functions. It gives back each
+    /// statement in it that is the test's own, such as an `eval` in a loop. The flag
+    /// says whether there is one.
+    fn code(
+        &mut self,
+        test: Test<'_>,
+        code: Code<'_>,
+        statement: usize,
+        depth: usize,
+    ) -> (String, bool) {
+        let mut nests = false;
+        let (lowered, names, module) = (self.lowered, self.names, self.module);
+        let mut nested = |source: &Stmt, depth: usize| -> String {
+            nests = true;
+            let around = std::mem::take(&mut self.piece.text);
+            self.action(test, source, statement, depth);
+            std::mem::replace(&mut self.piece.text, around)
+        };
+        let locals = (module, test.plan.locals.as_slice());
+        let made = crate::nodes::test_code(lowered, names, locals, code, depth, &mut nested);
+        // The first refusal in the text is the one reported.
+        let start = |piece: &Piece| {
+            let broken = piece.reach.broken.as_ref()?;
+            Some(broken.primary.span.start)
+        };
+        if let (Some(inner), Some(outer)) = (start(&self.piece), start(&made))
+            && outer < inner
+        {
+            self.piece.reach.broken = None;
+        }
+        (self.piece.expression(made), nests)
     }
 
     /// TST-8, CEVAL-1: wire a fresh run and optionally check its output.
@@ -329,7 +398,12 @@ impl Writer<'_> {
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
             }
-            let value = match simple::literal(published) {
+            // TYPE-7. A local of a program's enum has another Rust form than what a
+            // connection of one carries, so it is none that is written here.
+            let ty = &published.ty;
+            let named = simple::local(published)
+                .filter(|_| super::single_type(ty) == super::scalar_type(ty));
+            let value = match simple::literal(published).or(named) {
                 None if let Some(member) = self.member_literal(published) => member,
                 Some(value) => self.value(Some(value), published.at),
                 None => {
@@ -422,9 +496,9 @@ impl Writer<'_> {
         cells.collect::<Vec<_>>().join(", ")
     }
 
-    /// A member, a key or a value in a cell, fitted to its type (EXPR-5).
+    /// A member, a key or a value in a cell, fitted to its type (EXPR-5), or a local.
     pub(super) fn held_literal(&mut self, held: &Expr) -> String {
-        if let Some(value) = simple::fitted_literal(held) {
+        if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
             return self.value(Some(value), held.at);
         }
         let text = simple::scalar_literal(held).and_then(super::scalar_literal);

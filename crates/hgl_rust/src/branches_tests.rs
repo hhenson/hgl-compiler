@@ -283,6 +283,13 @@ fn given(on: bool, x: i64) -> rolling_window<i64, 3> => if on { recent(x) }
 fn book(on: bool, book: dict<str, Quote>) -> dict<str, Quote> => if on { book }
 fn whole(on: bool, quote: atomic<Quote>) -> atomic<Quote> => if on { quote }
 fn node(side: Side) -> i64 { when { return 1 } }
+fn edge(side: Side, x: i64) -> i64 {
+    switch side { case .buy: { return doubled(x) } default: { return x } }
+}
+test cells {
+    let side = Side.sell
+    eval edge([side], [1])
+}
 ",
     );
     assert_eq!(
@@ -294,6 +301,7 @@ fn node(side: Side) -> i64 { when { return 1 } }
             "16: an `if` that gives a connection of `dict<str, Quote>`",
             "17: an `if` that gives a connection of `atomic<Quote>`",
             "18: the type `Side` of the input `side`",
+            "24: a cell of a trace that is no literal",
         ]
     );
 }
