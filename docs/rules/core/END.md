@@ -63,8 +63,8 @@ hgraph: partial
 - Withdrawing a window discards its history (END-3, END-9, #2035).
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
-- `invalidate(out)` clears at once what the output holds and what the evaluation has staged, and
-  marks the evaluation. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
+- `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
