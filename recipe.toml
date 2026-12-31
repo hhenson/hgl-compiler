@@ -266,9 +266,9 @@ needs = ["step:test-programs", "step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph
 # Full runs ignore paths, including nightly and release (#3791).
 # Caps marked #2975 are about 1.3 times the highest peak in v2's records of 117 Linux
 # builds (2026-12-03 to 12-22).
-# The four compile with `-g1`, line tables only, in place of the `-g` of Debug, to compile
-# faster. Whole builds on Linux took 1,703 for 1,984 processor seconds (runtime-plain) and
-# 2,787 for 3,114 (runtime-sanitize); macOS was not measured (#4713).
+# The four use `-g1`, line tables only, not the `-g` of Debug, to compile faster. Whole
+# builds on Linux took 1,703 for 1,984 processor seconds (runtime-plain) and 2,787 for
+# 3,114 (runtime-sanitize); macOS was not measured (#4713).
 [[step]]
 name = "runtime-plain"
 paths = [
