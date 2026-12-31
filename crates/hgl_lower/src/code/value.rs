@@ -554,7 +554,9 @@ impl Values<'_> {
                 }),
                 self.flow(expr, plain(then) && otherwise.as_deref().is_none_or(plain)),
             ),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 let block = self.reads.value_block(statements, self.locals);
                 K::Do(
                     block,

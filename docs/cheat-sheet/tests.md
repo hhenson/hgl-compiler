@@ -1,0 +1,54 @@
+# Tests and source documentation
+
+The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mean.
+
+## Tests
+
+| Write | Get | Rule |
+| --- | --- | --- |
+| `module sheet.tests` | [This manifest](hgl.toml) includes `tests.hgl` through `source = ["."]`. Each `source` or `tests` entry must resolve to a directory within the manifest's tree, even through links. For one file, use `hgl check tests.hgl`. | LIB-6, LIB-12 |
+| `use curves.points::{basis_points, flat, points_of}`, `assert points_of(flat()) == 300` | A module of the [library](curves/hgl.toml) `curves`, which the manifest names by its `path`. A library's modules begin with its name, and a project adds none to those of a library it uses. A file has a `use` only of [libraries its own manifest names](../architecture/cli.md#project-roots). `curves` brings the library [`units`](units/hgl.toml), and `flat` gives a type of it: that needs no entry, and a `use units.rate::{Rate}` here would be `import.undeclared_library`. A build fetches a missing `git` library at its locked commit unless `--offline` is given. [`hgl libraries`](../architecture/cli.md#listing-libraries) lists them | LIB-7, LIB-11, LIB-12, LIB-16 |
+| `test whole { assert 7 // 2 == 3 }` | A test can check values and `eval` a graph. An `assert` outside a test's own statements, in a helper say, is `assert.position`. The [JSON report](../architecture/runner.md#case-results) identifies this case as `whole` in `sheet.tests`. | [TST-3][tst], [TST-15][tst] |
+| `var lots: list<i64> = [1, 2]`<br>`lots[0] += 4`<br>`for size in lots { total += size }` | In a test, `let`, `var`, assignments, `if`, `for`, `while` and `switch` work out values before it compares. On hgraph, and on `hgl-rust` for scalars and lists, sets and dictionaries of them. There an assignment reaches no field and no tuple position | [TST-3][tst], [EXPR-3][expr] |
+| `const fn costed() -> i64 => 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. | [UNIT-12][unit], [TST-2][tst] |
+| `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
+| `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal numeric, Boolean, text and calendar traces | [TST-6][tst] |
+| `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
+| `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
+| `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
+| `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
+| `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
+| `run{length: 500ms} prices()` | Real time, in an `integration_test` only | [TST-17][tst] |
+| `eval beats()` | An application's run, simulated; `run` is in real time | [RUN-3][run] |
+| `eval paced(square, 3)` | An entry may take a function, named or written there. `--arg` replaces its other arguments only | [RUN-1][run], [FN-1][fn] |
+| `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
+| `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
+| `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
+| `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A constructor in a trace takes ordinary field values. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
+
+| Write | Get | In hgraph | Rule |
+| --- | --- | --- | --- |
+| `# expect-error(type, "for.sequence")` | The next line must be refused with this code, and the module still tests | none | [TST-12][tst] |
+| `# expect-error(constraint, "lots.negative")` | The same with the code of an `expect` line, which your `errors` block may declare | none | [TST-12][tst], [FN-20][fn] |
+| `test {` | With no name: functions, types and tests that no program has | none | [TST-2][tst] |
+| `integration_test live {`, `@timeout(5s)` | A real-time test run on request, with a five-second limit. An interrupt of `hgl test --target hgraph` while test executables run stops them all and exits 130 | none | [TST-17][tst] |
+
+## Source documentation
+
+| Write | Get | Rule |
+| --- | --- | --- |
+| `/** Evaluates an entry that takes a function. */` before `application sheet.chosen` | Documents the application file. | [SDOC-1][sdoc] |
+| `Notes for display:` followed by an indented body | A standalone paragraph can introduce an authored heading. A continuation such as `follows:`, a list item such as `- modes:`, and a quote such as `> quote:` keep their Markdown structure. | [SDOC-3][sdoc], [SDOC-7][sdoc] |
+| `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
+| `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |
+| `` /** Uses `double_lots`. */ `` | In HTML documentation, the code span links to both the value and temporal functions named `double_lots`. | [SDOC-8][sdoc], [FN-4][fn] |
+
+[expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
+[fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
+[svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
+[tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
+[unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
+[types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[c718]: https://github.com/hhenson/hgl_core/issues/718
