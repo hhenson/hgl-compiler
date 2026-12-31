@@ -8,8 +8,8 @@
 use crate::declared::{MemberTypes, parents_above};
 use crate::substitution::Specialization;
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
-    GenericParameter, NamedKind, Parameter, Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, NamedKind,
+    Parameter, Scalar, Signature, Type,
 };
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::borrow::Cow;
@@ -1887,18 +1887,6 @@ pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
             )
         }
         (_, _, actual) => actual,
-    }
-}
-
-/// What stands for the argument of `generic` where nothing gives one: a
-/// type not known, or for a generic value parameter a constant not known.
-pub(super) fn unknown_argument(generic: &GenericParameter) -> Argument {
-    match generic.kind {
-        GenericKind::Value(_) => Argument::Constant(Constant {
-            text: "_".to_string(),
-            value: ConstantValue::Unknown,
-        }),
-        _ => Argument::Type(Type::Unknown),
     }
 }
 

@@ -771,13 +771,15 @@ fn open_delta_findings(call: &str) -> Vec<(String, String)> {
          const fn keyed<K, T>(change: dict<K, delta<T>>) -> i64 => 1\n\
          const fn boxed<T>(change: Box<delta<T>>) -> i64 => 1\n\
          const fn whole<T>(change: list<delta<atomic<T>>>) -> i64 => 1\n\
+         const fn twice<T>(change: delta<delta<T>>) -> i64 => 1\n\
+         const fn twices<T>(change: list<delta<delta<T>>>) -> i64 => 1\n\
          const fn own<T>(change: delta<list<T>>) -> i64 => 1\n\
          const fn both<T>(change: list<delta<T>>, whole: T) -> i64 => 1\n\
          const fn pair<U>(pair: tuple<i64, delta<U>>) -> i64 => 1\n\
          const fn wide<U>(pair: tuple<f64, delta<U>?>) -> i64 => 1\n\
          const fn sum<const N: i64, const M: i64>(pair: tuple<i64, list<i64, N + M>>) -> i64 => 1\n\
          const fn sized<const N: i64, const M: i64>(pair: tuple<Sized<N>, Sized<N + M>>) -> i64 => 1\n\
-         const fn caller(n: i64, xs: list<i64>, ms: list<list<i64>?>, d: dict<str, i64>, b: Box<i64>,\n\
+         const fn caller(n: i64, xs: list<i64>, ms: list<list<i64>?>, xss: list<list<i64>>, d: dict<str, i64>, b: Box<i64>,\n\
              t: tuple<i64, list<i64, 3>>, w: tuple<i64, list<str, 3>>,\n\
              s: tuple<Sized<1>, Sized<3>>, p: tuple<i64, i64>, m: i64?) -> i64 => {call}\n"
     ));
@@ -797,6 +799,8 @@ fn a_plain_value_leaves_a_nested_delta_parameter_unresolved() {
         ("opt", "n"),
         ("opt", "m"),
         ("inner", "n"),
+        ("twice", "n"),
+        ("twices", "xs"),
         ("each", "xs"),
         ("keyed", "d"),
         ("boxed", "b"),
@@ -822,6 +826,7 @@ fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
         "opt<i64>(n)",
         "opt<i64>(m)",
         "inner<i64>(n)",
+        "twice<i64>(n)",
         "each<i64>(xs)",
         "keyed<str, i64>(d)",
         "boxed<i64>(b)",
@@ -835,7 +840,7 @@ fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
     }
 }
 
-/// GEN-2b, GEN-31: a value that fits for no T is still the mismatch.
+/// GEN-2b, TYPE-16: a value that fits for no T is still the mismatch.
 #[test]
 fn a_value_that_fits_no_nested_delta_is_a_mismatch() {
     for (function, value) in [
@@ -843,6 +848,9 @@ fn a_value_that_fits_no_nested_delta_is_a_mismatch() {
         ("each", "d"),
         ("own", "n"),
         ("whole", "ms"),
+        ("twice", "xs"),
+        ("twice", "p"),
+        ("twices", "xss"),
         ("pair", "(\"a\", 2)"),
         ("pair", "(1, 2, 3)"),
         ("wide", "p"),

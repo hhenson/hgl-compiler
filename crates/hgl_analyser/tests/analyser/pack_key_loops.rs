@@ -669,12 +669,19 @@ fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
         "({ let q = c > 0\n        true })",
         "({ switch c { default: true } })",
         "(fn() -> bool => c > 0)()",
+        "(fn(a: bool) -> bool => if a { c > 0 } else { true })(true)",
+        "(fn(a: bool) -> bool => if a { true } else { c > 0 })(false)",
+        "(fn(a: i64, b: i64) -> bool => if a > b { c > 0 } else { true })(b: 1, a: 2)",
+        "(s is Round)",
+        "((s as Round) != null)",
     ] {
         let checked = module(&format!(
-            "const fn one(b: i64 = 7) -> i64 => b\n\
-             const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
+            "abstract struct Shape {{ v: i64 }}\n\
+             struct Round : Shape {{ r: i64 }}\n\
+             const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn g<...Ts>(c: i64, s: Shape, xs: ...{{Ts}}) -> i64 =>\n\
                  one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
-             const fn use_g(c: i64) -> i64 => g(c, b: 1)\n"
+             const fn use_g(c: i64, s: Shape) -> i64 => g(c, s, b: 1)\n"
         ));
         let refused: Vec<_> = (checked.findings.iter())
             .filter(|finding| finding.code == "type/type.mismatch")
@@ -688,6 +695,23 @@ fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
             checked.report
         );
     }
+}
+
+/// CTRL-16, FN-19a.3: a runtime key of a membership test is refused once, at
+/// the key.
+#[test]
+fn a_guard_that_tests_a_runtime_key_is_refused_at_the_key() {
+    let checked = module(concat!(
+        "const fn one(b: i64 = 7) -> i64 => b\n",
+        "const fn g<...Ts>(c: str, xs: ...{Ts}) -> i64 =>\n",
+        "    one(...{for k in arg_keys(Ts): if (c in arg_keys(Ts)) { 1 }})\n",
+        "const fn use_g(c: str) -> i64 => g(c, b: 1)\n",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(finding.primary, "c");
 }
 
 /// FN-1, FN-19a.3: a constant expression can call a value function and read

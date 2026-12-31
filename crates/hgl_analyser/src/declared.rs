@@ -3970,6 +3970,79 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
     ty
 }
 
+/// TYPE-16a: whether a part of `actual` fits its open `delta<delta<T>>` in
+/// `expected` for no T. The inner delta is a scalar, a delta of its own or,
+/// by an atomic, a composite whole. The delta of that is the scalar, that
+/// delta or the composite's delta: never a composite whole.
+/// [`with_open_deltas`] keeps no trace of this limit.
+pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
+    let under_null = |ty: &Type| match ty {
+        Type::Nullable(inner) => (**inner).clone(),
+        other => other.clone(),
+    };
+    let all = |expected: &[Type], actual: &[Type]| {
+        expected.len() == actual.len()
+            && (expected.iter().zip(actual)).any(|(left, right)| nested_delta_refuses(left, right))
+    };
+    match (expected, actual) {
+        (Type::Delta(of), _) => {
+            matches!(under_null(of), Type::Delta(_))
+                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && match under_null(actual) {
+                    Type::Tuple(elements) => !elements.is_empty(),
+                    Type::List { .. } | Type::Set(_) | Type::Dict { .. } => true,
+                    Type::Named { kind, .. } => kind == NamedKind::Struct,
+                    _ => false,
+                }
+        }
+        (Type::Nullable(expected), _) => nested_delta_refuses(expected, &under_null(actual)),
+        (Type::Tuple(expected), Type::Tuple(actual)) => all(expected, actual),
+        (
+            Type::List { element, .. },
+            Type::List {
+                element: actual, ..
+            },
+        )
+        | (Type::Set(element), Type::Set(actual)) => nested_delta_refuses(element, actual),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: actual_key,
+                value: actual_value,
+            },
+        ) => nested_delta_refuses(key, actual_key) || nested_delta_refuses(value, actual_value),
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: actual_value,
+                error: actual_error,
+            },
+        ) => nested_delta_refuses(value, actual_value) || nested_delta_refuses(error, actual_error),
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            Type::Named {
+                module: actual_module,
+                declaration: actual_declaration,
+                arguments: actual_arguments,
+                ..
+            },
+        ) => {
+            (module, declaration) == (actual_module, actual_declaration)
+                && arguments.len() == actual_arguments.len()
+                && arguments.iter().zip(actual_arguments).any(|pair| {
+                    matches!(pair, (Argument::Type(left), Argument::Type(right))
+                        if nested_delta_refuses(left, right))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// These forms cannot be judged by outer shape alone. An atomic or a
 /// delta can normalize when its payload is known (TYPE-9, TYPE-16), and
 /// structural equality does not compare an open callback slot on its own.

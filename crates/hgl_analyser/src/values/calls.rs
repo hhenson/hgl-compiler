@@ -29,14 +29,12 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{
-    display_sized_type, no_context, open, placed, unknown_argument, unsized_at_sized_pattern, whole,
-};
+use super::fit::{display_sized_type, no_context, open, placed, unsized_at_sized_pattern, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
-    infer_from_place, known_arguments, may_widen, mentions, pack_bounds, revisit_tuple_inputs,
-    tuple_pack_bindings, widenable_parameter, widening_input,
+    infer_from_place, known_arguments, may_widen, mentions, pack_bounds, partial_bindings,
+    revisit_tuple_inputs, tuple_pack_bindings, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
@@ -47,7 +45,8 @@ use super::unification::{
 };
 use super::{Fact, Read, Typer};
 use crate::declared::{
-    bind_result, names_parameter, substitute_with_packs, substitute_within, with_open_deltas,
+    bind_result, names_parameter, nested_delta_refuses, substitute_with_packs, substitute_within,
+    with_open_deltas,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
@@ -1418,7 +1417,7 @@ impl<'a> Typer<'a> {
         let tuple_rejects = judged
             && !unresolved.is_empty()
             && !requires_rejects
-            && self.report_unfitting_tuple(call, read, packs);
+            && self.report_unfitting_argument(call, read, packs);
         let reports_unresolved = judged && !unresolved.is_empty() && !requires_rejects;
         if reports_unresolved && !tuple_rejects {
             let without: Vec<_> = (0..generics.len())
@@ -1445,23 +1444,19 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2b and GEN-31: a known tuple must fit the shape even where
+    /// GEN-2b and GEN-31: a known tuple, and a value given to a delta of a
+    /// delta (TYPE-16), must fit the shape even where
     /// inference could not decide one of its parameters. Test that shape
     /// with holes for unbound types, without adding any inferred bindings.
-    fn report_unfitting_tuple(
+    fn report_unfitting_argument(
         &mut self,
         call: FunctionCall<'_, 'a>,
         read: &ReadCall<'_>,
         packs: &CallPacks,
     ) -> bool {
         let generics = &call.signature.generics;
-        let unknown: Vec<_> = generics.iter().map(unknown_argument).collect();
-        let map: Vec<_> = generics
-            .iter()
-            .zip(read.read.found.iter().zip(&unknown))
-            .filter(|(generic, _)| !is_pack(generic))
-            .map(|(generic, (found, unknown))| (generic.at, found.as_ref().unwrap_or(unknown)))
-            .collect();
+        let mut map = partial_bindings(generics, &read.read.found);
+        map.retain(|(at, _)| !generics.iter().any(|each| each.at == *at && is_pack(each)));
         let known = |index: usize| {
             packs.by_generic[index]
                 .as_ref()
@@ -1474,6 +1469,10 @@ impl<'a> Typer<'a> {
             };
             let pattern = &read.patterns[slot];
             let actual = self.inferred_from(call.listed, &argument.value, Takes::Parameters);
+            if nested_delta_refuses(&substitute_within(pattern, &map), &actual) {
+                self.report_argument_mismatch(argument.value.at, &actual, pattern);
+                return true;
+            }
             let (Type::Tuple(patterns), Type::Tuple(elements)) = (pattern, &actual) else {
                 continue;
             };
@@ -1495,7 +1494,7 @@ impl<'a> Typer<'a> {
                 TupleSplit::Inferred { index, width } => Some((index, width)),
                 TupleSplit::Ambiguous => continue,
                 TupleSplit::Impossible => {
-                    self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                    self.report_argument_mismatch(argument.value.at, &actual, pattern);
                     return true;
                 }
             };
@@ -1509,19 +1508,21 @@ impl<'a> Typer<'a> {
             let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
             let expected = with_open_deltas(expected);
             if !self.admits_tuple(&expected, &argument.value, &actual) {
-                self.report_tuple_mismatch(argument.value.at, &actual, pattern);
+                self.report_argument_mismatch(argument.value.at, &actual, pattern);
                 return true;
             }
         }
         false
     }
 
-    fn report_tuple_mismatch(&mut self, at: Location, actual: &Type, pattern: &Type) {
+    fn report_argument_mismatch(&mut self, at: Location, actual: &Type, pattern: &Type) {
+        let tuple = matches!(actual, Type::Tuple(_));
+        let what = if tuple { "tuple has" } else { "has" };
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
             at,
-            format!("this tuple has type `{actual}`, which does not fit `{pattern}`"),
+            format!("this {what} type `{actual}`, which does not fit `{pattern}`"),
             "GEN-2b",
         ));
     }
