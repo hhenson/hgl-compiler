@@ -1516,6 +1516,7 @@ runner: planned
 
 hgl-rust: partial
 
+- A start at or after `latest_end` with no end runs startup and shutdown without a cycle.
 - Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
 - A duration window schedules its oldest arrival's exit one microsecond
   past the maximum age, excluding deadlines at or beyond `forever` (#3798).
