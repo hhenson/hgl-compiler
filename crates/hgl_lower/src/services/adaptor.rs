@@ -446,6 +446,7 @@ impl AdaptorBody {
                 kind: LocalKind::Parameter,
                 ty,
                 category,
+                holds: None,
             });
         }
         // In one go, so that each local after them moves once.
@@ -463,6 +464,7 @@ impl AdaptorBody {
                     kind: LocalKind::Parameter,
                     ty: ty.clone(),
                     category: ValueCategory::Connection,
+                    holds: None,
                 });
                 members.push((member, local));
                 ChosenMember { local, of }
@@ -589,6 +591,7 @@ fn bind(body: &mut Body, name: String, ty: Type, statement: usize) -> Option<Loc
         kind: LocalKind::Let,
         ty,
         category: ValueCategory::Connection,
+        holds: None,
     });
     Some(bound)
 }

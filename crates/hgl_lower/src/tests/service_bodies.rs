@@ -3,7 +3,7 @@
 //! golden `service_calls`.
 
 use hgl_analyser::hir::{
-    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, walk_statements,
+    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, ValueCategory, walk_statements,
 };
 use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
@@ -139,6 +139,36 @@ adaptor desk serves scaled {
             _ => None,
         });
     assert_eq!(captures, [bound.expect("a binding of the keys")]);
+}
+
+/// SVC-9, FN-6: a `let` of a lifted call whose function reads `keys` is a
+/// connection, which an output takes as it is (#2760).
+#[test]
+fn an_output_takes_a_let_of_a_call_whose_function_reads_a_member() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+subscribe scaled(key: i64) -> i64
+feed limit() -> i64
+const fn count(keys: set<i64>) -> i64 {
+    var n = 0
+    for key in keys { n += 1 }
+    return n
+}
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn tenfold(keys: set<i64>) -> dict<i64, i64> { when { return {:} } }
+adaptor desk serves limit, scaled {
+    let n = apply(fn(x: i64) => x + count(scaled.keys), 3)
+    limit = n
+    scaled = tenfold(scaled.keys)
+}
+"#,
+    )]);
+    // In a debug build lowering checks its own values, and panics where an
+    // ordinary value stands for a connection.
+    let desk = graph(&program, "desk").expect("a graph");
+    let n = desk.body.locals.iter().find(|local| local.name == "n");
+    assert_eq!(n.expect("the local").category, ValueCategory::Connection);
 }
 
 /// The call of the channel `wire` in `statement`: the place of each

@@ -75,63 +75,119 @@ fn an_annotation_before_documentation_expects_the_declarations_line() {
     assert_eq!(lines, [4, 10, 12, 14, 18, 22, 28, 31]);
 }
 
-/// The entries of the array `list` of `crates/hgl_analyser/tests/example_lists.toml`,
-/// each split at its first two ` | `. An entry that is not on a line of its own, or is
-/// out of order or repeated, fails: in a sorted list two changes seldom meet.
-fn example_list(list: &str) -> Vec<[String; 3]> {
-    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/example_lists.toml");
-    let text = std::fs::read_to_string(&path).expect("the lists of examples");
-    let start = format!("{list} = [");
-    let entries: Vec<&str> = text
-        .lines()
-        .skip_while(|line| *line != start)
-        .skip(1)
-        .take_while(|line| *line != "]")
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            line.strip_prefix('"')
-                .and_then(|line| line.strip_suffix("\","))
-                .filter(|entry| !entry.contains('"'))
-                .unwrap_or_else(|| panic!("{list}: not one entry and a comma: {line}"))
-        })
-        .collect();
-    assert!(!entries.is_empty(), "{list} is missing or empty");
-    if let Some(pair) = entries.windows(2).find(|pair| pair[0] >= pair[1]) {
-        panic!("{list}: out of order or repeated: {pair:?}");
+/// The lists of `crates/hgl_analyser/tests/example_lists.toml`.
+struct ExampleLists {
+    /// The findings the specification states in its prose and not with an
+    /// `expect-error` annotation: each one's module path, its line within
+    /// the example and its `category/code`.
+    stated_in_prose: Vec<(String, usize, String)>,
+    /// Named specification examples that still need pending syntax or
+    /// analysis, each as its document, its module's path and the reason.
+    pending_modules: Vec<[String; 3]>,
+}
+
+impl ExampleLists {
+    /// Reads the checked-in file.
+    fn read() -> Self {
+        let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/example_lists.toml");
+        let text = std::fs::read_to_string(&path).expect("the lists of examples");
+        Self::parse(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
-    entries
-        .into_iter()
-        .map(|entry| {
-            let fields: Vec<String> = entry.splitn(3, " | ").map(str::to_string).collect();
+
+    /// Reads `text`, which holds the two arrays and nothing else.
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut table: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
+        let stated_in_prose = example_list(text, &mut table, "stated_in_prose")?
+            .into_iter()
+            .map(|[module, line, code]| match line.parse::<usize>() {
+                Ok(line) => Ok((module, line, code)),
+                Err(_) => Err(format!("{module}: not a line number: {line}")),
+            })
+            .collect::<Result<_, _>>()?;
+        let pending_modules = example_list(text, &mut table, "pending_modules")?;
+        if let Some(name) = table.keys().next() {
+            return Err(format!("unknown list {name}"));
+        }
+        Ok(Self {
+            stated_in_prose,
+            pending_modules,
+        })
+    }
+}
+
+/// Takes the array `name` out of `table`, the document that `text` holds, with
+/// each entry split at its first two ` | `. An entry that is not on a line of its
+/// own, or is out of order or repeated, is an error: in a sorted list two changes
+/// seldom meet. A list may be empty.
+fn example_list(
+    text: &str,
+    table: &mut toml::Table,
+    name: &str,
+) -> Result<Vec<[String; 3]>, String> {
+    let Some(toml::Value::Array(values)) = table.remove(name) else {
+        return Err(format!("no array {name}"));
+    };
+    let mut entries: Vec<[String; 3]> = Vec::new();
+    let mut previous = None;
+    for value in &values {
+        let entry = value
+            .as_str()
+            .ok_or_else(|| format!("{name}: not a string: {value}"))?;
+        let written = format!("\"{entry}\",");
+        if !text.lines().any(|line| line.trim() == written) {
+            return Err(format!("{name}: not on a line of its own: {entry}"));
+        }
+        if previous >= Some(entry) {
+            return Err(format!("{name}: out of order or repeated: {entry}"));
+        }
+        previous = Some(entry);
+        let fields: Vec<String> = entry.splitn(3, " | ").map(str::to_string).collect();
+        entries.push(
             fields
                 .try_into()
-                .unwrap_or_else(|_| panic!("{list}: not three fields: {entry}"))
-        })
-        .collect()
+                .map_err(|_| format!("{name}: not three fields: {entry}"))?,
+        );
+    }
+    Ok(entries)
 }
 
-/// The examples whose rejection the specification states in its prose and
-/// not with an `expect-error` annotation: each finding's module path, its
-/// line within the example and its `category/code`.
-fn stated_in_prose() -> Vec<(String, usize, String)> {
-    example_list("stated_in_prose")
-        .into_iter()
-        .map(|[module, line, code]| (module, line.parse().expect("a line number"), code))
-        .collect()
-}
-
-/// Named specification examples that still need pending syntax or analysis,
-/// each as its document, its module's path and the reason.
-fn pending_modules() -> Vec<[String; 3]> {
-    example_list("pending_modules")
-}
-
-/// Both lists of examples are sorted, one entry a line, and each entry reads.
+/// The checked-in lists of examples are sorted, one entry a line, and each entry reads.
 #[test]
 fn the_example_lists_are_sorted() {
-    stated_in_prose();
-    pending_modules();
+    ExampleLists::read();
+}
+
+/// A list may be empty. Each fault of the file is an error.
+#[test]
+fn a_fault_in_the_example_lists_is_an_error() {
+    let lists = |stated: &str, pending: &str| {
+        ExampleLists::parse(&format!(
+            "stated_in_prose = [\n{stated}]\npending_modules = [\n{pending}"
+        ))
+    };
+    let read = lists(
+        "\"m | 11 | a/b\",\n\"m | 8 | a/b\",\n",
+        "\"d | m | x || y | z\",\n]",
+    )
+    .unwrap();
+    assert_eq!(read.stated_in_prose[1], ("m".into(), 8, "a/b".into()));
+    assert_eq!(read.pending_modules, [["d", "m", "x || y | z"]]);
+    let empty = ExampleLists::parse("stated_in_prose = []\npending_modules = []\n").unwrap();
+    assert!(empty.stated_in_prose.is_empty() && empty.pending_modules.is_empty());
+    for (stated, pending, fault) in [
+        ("", "", "no closing bracket"),
+        ("", "]\npending_modules = []", "a list given twice"),
+        ("", "]\nothers = []", "an unknown list"),
+        ("", "\"d | m | b\",\n\"d | m | a\",\n]", "out of order"),
+        ("", "\"d | m | a\",\n\"d | m | a\",\n]", "repeated"),
+        ("", "\"d | m | a\", \"d | m | b\",\n]", "two on a line"),
+        ("", "\"d | m | a\"\n]", "no comma"),
+        ("", "\"d | m\",\n]", "two fields"),
+        ("\"m | x | a/b\",\n", "]", "no line number"),
+    ] {
+        assert!(lists(stated, pending).is_err(), "{fault}");
+    }
+    assert!(ExampleLists::parse("stated_in_prose = []\n").is_err());
 }
 
 /// EXPR-34, TIME-9a: check both complete modules in the release suite,
@@ -153,14 +209,15 @@ fn struct_casts_and_graph_shapes_match_the_pinned_examples() {
 fn stated_and_found(
     files: &[(&str, &str)],
     checked: &common::Checked,
+    lists: &ExampleLists,
 ) -> (Vec<String>, Vec<String>) {
-    let in_prose = stated_in_prose();
     let expected = files
         .iter()
         .flat_map(|(name, text)| {
             // The second word of a `module` or an `application` line.
             let path = text.split_whitespace().nth(1);
-            let stated = in_prose
+            let stated = lists
+                .stated_in_prose
                 .iter()
                 .filter(move |(module, _, _)| Some(module.as_str()) == path)
                 .map(|(_, line, code)| (*line, code.clone()));
@@ -193,7 +250,7 @@ fn whole_abstract_keys_match_the_pinned_example() {
         .expect("the example of whole keys");
     let files = [("m.hgl", sample.text.as_str())];
     let checked = check_broken(&files);
-    let (mut expected, mut found) = stated_and_found(&files, &checked);
+    let (mut expected, mut found) = stated_and_found(&files, &checked, &ExampleLists::read());
     expected.sort();
     found.sort();
     assert_eq!(found, expected, "{}", checked.report);
@@ -406,7 +463,8 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         .collect();
     let programs = programs(&samples, &applications);
     let mut failures = Vec::new();
-    let pending = pending_modules();
+    let lists = ExampleLists::read();
+    let pending = &lists.pending_modules;
     let mut met = vec![0; pending.len()];
     let mut assembled = 0;
     let mut rejections = 0;
@@ -417,7 +475,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         // The program is one module and each file shown beside it.
         let modules = 1 + files.len() - parts;
         let checked = check_broken(files);
-        let (mut expected, mut found) = stated_and_found(files, &checked);
+        let (mut expected, mut found) = stated_and_found(files, &checked, &lists);
         // FN-7, FN-17: `examples.function_parameters` is checked except for
         // two rejections not built yet, each the only one its declaration
         // states: the connection a direct call gives a `const` parameter
