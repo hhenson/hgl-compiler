@@ -5,6 +5,9 @@
 //! both sides are known equal, so a failed earlier pack entry cannot leak
 //! its tentative inference into the entry that follows.
 
+mod alternatives;
+pub(super) use alternatives::unresolved_choices;
+
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::RequirementSource;
@@ -98,7 +101,7 @@ pub(super) fn bind(
         return;
     };
     let close = |state: &mut [Option<Argument>]| {
-        bind_type_equalities(program, declaration, generics, packs, &[], state)
+        bind_type_equalities((program, None), declaration, generics, packs, &[], state)
     };
     close(found);
     let search = Witnesses {
@@ -181,7 +184,7 @@ pub(super) fn trial_packs<'a>(
 /// Solves deterministic positive type equalities to a fixed point without
 /// choosing existential `any` witnesses (GEN-3c).
 pub(super) fn bind_type_equalities(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     declaration: &Declaration,
     generics: &[GenericParameter],
     packs: &[TypePackArgument],
@@ -200,7 +203,7 @@ pub(super) fn bind_type_equalities(
         let known = (&types, held);
         for condition in &conjuncts {
             if condition.relation() {
-                equality(program, condition, generics, known, &[], found);
+                equality((program, caller), condition, generics, known, &[], found);
             }
         }
         if found.iter().filter(|argument| argument.is_some()).count() == before {
@@ -471,6 +474,20 @@ impl Witnesses<'_, '_> {
     /// GEN-3c, GEN-10b: visit each independent group with its own
     /// filters. A missing answer does not prove any trial false.
     pub(super) fn settle(
+        &self,
+        condition: &SourceUse,
+        found: &mut [Option<Argument>],
+        close: &dyn Fn(&mut [Option<Argument>]),
+        refutes: &Refutes<'_>,
+    ) -> bool {
+        let rejected = self.settle_anys(condition, found, close, refutes);
+        if !rejected {
+            self.settle_alternatives(condition, found, close, refutes);
+        }
+        rejected
+    }
+
+    fn settle_anys(
         &self,
         condition: &SourceUse,
         found: &mut [Option<Argument>],
@@ -1136,8 +1153,70 @@ pub(super) fn field_subject<'a>(
     }
 }
 
+/// GEN-2b, GEN-3c.1: caller parameters are data. A missing part,
+/// including a size lost while folding an open expression, is not.
+pub(super) fn known_type(ty: &Type) -> bool {
+    !ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
+        crate::constant::contains_unknown(&constant.value)
+    })
+}
+
+/// GEN-3c, GEN-34: read written types with non-pack arguments and
+/// iteration keys in place. An unresolved strip_null supplies no type.
+fn type_reader<'a>(
+    program: &'a Program,
+    generics: &'a [GenericParameter],
+    packs: &'a PackTypes<'_>,
+    keys: &[(Location, &'a Argument)],
+    values: &'a [Option<Argument>],
+) -> impl Fn(&SourceUse) -> Option<Type> + 'a {
+    let mut map: Vec<_> = generics
+        .iter()
+        .zip(values)
+        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+        .collect();
+    map.extend_from_slice(keys);
+    move |node| {
+        let ty = &program.written_of(node.owner, node.used)?.ty;
+        // GEN-3c, GEN-13: N == M can name two value parameters. Projecting
+        // a type leaves a constant's name in place, so type inference would
+        // bind N to the symbolic type M before value inference can copy M.
+        if let Some(slot) = super::unification::bare_parameter(ty, generics)
+            && matches!(generics[slot].kind, GenericKind::Value(_))
+        {
+            return None;
+        }
+        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    }
+}
+
+/// GEN-7a: preserve caller parameters wherever the written shape fits.
+/// Only a failed match needs projections of the caller's exact equalities.
+fn match_shape<T>(
+    caller: Option<&super::Typer<'_>>,
+    actual: &Type,
+    mut try_shape: impl FnMut(&Type) -> Option<T>,
+) -> Option<T> {
+    try_shape(actual).or_else(|| {
+        if !names_parameter(actual) {
+            return None;
+        }
+        caller?
+            .flow
+            .equal_types()?
+            .projections([actual])
+            .find_map(|[shape]| {
+                if shape == *actual || !known_type(&shape) {
+                    return None;
+                }
+                try_shape(&shape)
+            })
+    })
+}
+
 fn equality(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     relation: &SourceUse,
     generics: &[GenericParameter],
     (packs, held): (&PackTypes<'_>, &[Location]),
@@ -1151,26 +1230,14 @@ fn equality(
     let Some((ref left, ref right)) = relation.predicate_pair() else {
         return false;
     };
-    let written = |node: &SourceUse, values: &[Option<Argument>]| -> Option<Type> {
-        let ty = &program.written_of(node.owner, node.used)?.ty;
-        let mut map: Vec<_> = generics
-            .iter()
-            .zip(values)
-            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-            .collect();
-        map.extend_from_slice(keys);
-        // GEN-3: `strip_null(T)` reads the resolved T; an unresolved T
-        // supplies no type, as it does in a membership.
-        super::requirements::strip_null(packs.project(ty, &map).ok()?)
+    let (left, right) = {
+        let read = type_reader(program, generics, packs, keys, found);
+        let (Some(left), Some(right)) = (read(left), read(right)) else {
+            return false;
+        };
+        (left, right)
     };
-    let (Some(left), Some(right)) = (written(left, found), written(right, found)) else {
-        return false;
-    };
-    if same_type(&left, &right) == Some(true) && !names_parameter(&left) && !names_parameter(&right)
-    {
-        return true;
-    }
+
     // GEN-3 permits one unresolved generic, with one side known. It
     // does not solve two simultaneous unknowns or bind a foreign generic.
     let unresolved: Vec<_> = generics
@@ -1182,42 +1249,51 @@ fn equality(
             super::inference::mentions(&left, &[*at]) || super::inference::mentions(&right, &[*at])
         })
         .collect();
+    if unresolved.is_empty() {
+        return known_type(&left) && known_type(&right) && same_type(&left, &right) == Some(true);
+    }
     if unresolved.len() != 1 {
         return false;
     }
-    let mut trial = found.to_vec();
-    // GEN-3: an unresolved const generic inside a type is not known
-    // data either, even though names_parameter only finds type parameters.
-    let known = |ty: &Type| !names_parameter(ty) && !super::inference::mentions(ty, &unresolved);
-    if known(&left) {
-        infer(&right, &left, generics, &mut trial);
+    // GEN-3c.1, GEN-7a: a caller parameter is known. Keep its
+    // identity unless the pattern needs the structure the caller states.
+    let known = |ty: &Type| known_type(ty) && !super::inference::mentions(ty, &unresolved);
+    let (actual, pattern) = if known(&left) {
+        (left, right)
     } else if known(&right) {
-        infer(&left, &right, generics, &mut trial);
+        (right, left)
     } else {
         return false;
-    }
-    let sequences = trial_packs(generics, &[], &trial);
-    if sequences.iter().any(|pack| {
-        !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
-    }) {
-        return false;
-    }
-    let map: Vec<_> = generics
-        .iter()
-        .zip(&trial)
-        .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
-        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-        .collect();
-    let projected = PackTypes::new(generics, &sequences);
-    let (Ok(left), Ok(right)) = (
-        projected.project(&left, &map),
-        projected.project(&right, &map),
-    ) else {
+    };
+    let Some(trial) = match_shape(caller, &actual, |left| {
+        let mut trial = found.to_vec();
+        infer(&pattern, left, generics, &mut trial);
+        let sequences = trial_packs(generics, &[], &trial);
+        if sequences.iter().any(|pack| {
+            !super::unification::tuple_pack_fits(pack, &generics[pack.parameter], &[], program)
+        }) {
+            return None;
+        }
+        let map: Vec<_> = generics
+            .iter()
+            .zip(&trial)
+            .filter(|(g, _)| !matches!(g.kind, GenericKind::Pack { .. }))
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let projected = PackTypes::new(generics, &sequences);
+        let (Ok(left), Ok(right)) = (
+            projected.project(left, &map),
+            projected.project(&pattern, &map),
+        ) else {
+            return None;
+        };
+        if !known(&left) || !known(&right) || same_type(&left, &right) != Some(true) {
+            return None;
+        }
+        Some(trial)
+    }) else {
         return false;
     };
-    if names_parameter(&left) || names_parameter(&right) || same_type(&left, &right) != Some(true) {
-        return false;
-    }
     // One that is held is decided here by no element, a later one included.
     if !held.contains(&unresolved[0]) {
         found.clone_from_slice(&trial);
@@ -1242,7 +1318,7 @@ fn body_offers(
     if relation.predicate() == Some(Predicate::Equal) {
         let mut trial = found.to_vec();
         if equality(
-            program,
+            (program, None),
             &relation,
             generics,
             (packs, held),
@@ -1394,11 +1470,8 @@ fn membership_offers(
                     || super::inference::mentions(&left, &[*at])
             })
             .collect();
-        // GEN-3: an unresolved const generic inside a type is not known
-        // data either, even though names_parameter only finds type
-        // parameters.
-        let known =
-            |ty: &Type| !names_parameter(ty) && !super::inference::mentions(ty, &unresolved);
+        // GEN-3c: only the callee's open slots are missing, including sizes.
+        let known = |ty: &Type| known_type(ty) && !super::inference::mentions(ty, &unresolved);
         if !known(&left) {
             return (offers, false);
         }
@@ -1406,7 +1479,7 @@ fn membership_offers(
             // The alternative is fully resolved: it tests, and binds
             // nothing.
             0 => {
-                if same_type(&left, &alternative) == Some(true) {
+                if known(&alternative) && same_type(&left, &alternative) == Some(true) {
                     offers.push(AnyOffer {
                         element: 0,
                         alternative: index,
@@ -1427,8 +1500,8 @@ fn membership_offers(
                     .collect();
                 let checked_left = crate::declared::substitute_within(&left, &map);
                 let checked = crate::declared::substitute_within(&alternative, &map);
-                if names_parameter(&checked_left)
-                    || names_parameter(&checked)
+                if !known(&checked_left)
+                    || !known(&checked)
                     || same_type(&checked_left, &checked) != Some(true)
                 {
                     continue;

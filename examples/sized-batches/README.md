@@ -13,6 +13,9 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `batch_close` calls `is_closing` for each named reading. With no closing
+  reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
+  [CTRL-16][control]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
 - In `positive_fills`, the callback returns the fill count or null.
@@ -41,6 +44,8 @@ missing or of any length, and are totalled too.
   feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `corrected_batch` applies the same `const` correction to every reading
+  in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
@@ -399,7 +404,8 @@ test a_ratio_check_runs_alongside_raw_fills {
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
 ([GEN-8][generics]). The same calculation inside `ok` supplies a fixed
-result to `usable_size`.
+result to `usable_size`. In `backup_batch`, the original batch gives
+`N` its value and `M == N` sets the backup's size to four ([GEN-3c][generics]).
 
 ```hgl
 /** How many readings a batch holds for so many venues, two from each. */
@@ -410,6 +416,10 @@ const VENUES: i64 = 2
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
+/** Fill a backup batch with one reading per original position (GEN-3c). */
+const fn backup_batch<const N: i64, const M: i64>(original: list<f64, N>, reading: f64) -> list<f64, M>
+    requires M == N => flat_batch<M>(reading)
+
 /** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
 const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
 const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
@@ -418,6 +428,8 @@ test a_batch_size_is_computed_from_the_venues {
     assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+    let backup = backup_batch(quiet, 1.0)
+    assert backup[3] == 1.0
 }
 ```
 

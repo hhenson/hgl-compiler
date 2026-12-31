@@ -372,6 +372,14 @@ pub fn scalar_literal(expr: &Expr) -> Option<&Value> {
     }
 }
 
+/// TYPE-7. The place of the member that `expr` names in its enum, that of its type.
+pub fn enum_member(expr: &Expr) -> Option<usize> {
+    match expr.kind {
+        ExprKind::EnumMember { member, .. } if !expr.widened => Some(member),
+        _ => None,
+    }
+}
+
 /// OPS-3. The member index of a core comparison outcome in an operand or trace.
 pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
     let ExprKind::EnumMember {

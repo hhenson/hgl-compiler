@@ -92,7 +92,7 @@ impl Parser<'_> {
     /// or_expr = and_expr, { "||", [ operator_configuration ], and_expr } ;
     /// ...
     /// comparison_expr = additive_expr,
-    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" ), [ operator_configuration ], additive_expr
+    ///     { ( "<" | "<=" | ">" | ">=" | "<=>" | "in" ), [ operator_configuration ], additive_expr
     ///     | "is", type } ;
     /// ...
     /// multiplicative_expr = unary_expr,
@@ -128,7 +128,14 @@ impl Parser<'_> {
     fn binary_tail(&mut self, mark: Mark, lowest: u8, mut bare_fn: bool, membership: bool) -> bool {
         while self.comparison_end != Some(self.position) {
             let operator = self.current();
-            let Some(tier) = binary_tier(operator) else {
+            // EXPR-21, LEX-10: only after an operand can a name be
+            // the membership operator. As an Ident it still begins a
+            // statement across a logical line break (LEX-5 below).
+            let tier = if self.at_word("in") {
+                COMPARISON
+            } else if let Some(tier) = binary_tier(operator) {
+                tier
+            } else {
                 break;
             };
             // GEN-14: inside generic arguments `>` closes the list.
@@ -142,9 +149,7 @@ impl Parser<'_> {
             {
                 break;
             }
-            // LEX-5, LEX-14: a binary operator at the start of a line
-            // continues the line before, `-` among them. Only a blank
-            // line stops it.
+            // LEX-5, LEX-14: symbols such as `-` continue across one break.
             if self.nl() || self.field_after_default() {
                 break;
             }
@@ -205,7 +210,12 @@ impl Parser<'_> {
             && self.nth_word(1, "in")
             && !self.nl_at(1)
             && !self.cut_at(2)
+            // LEX-10: only the complete single-name form denotes pack keys.
             && self.nth_word(2, "arg_keys")
+            && self.nth(3) == LParen
+            && !self.nl_at(3)
+            && self.nth(4) == Ident
+            && self.nth(5) == RParen
     }
 
     fn pack_key_membership(&mut self) {
@@ -213,20 +223,10 @@ impl Parser<'_> {
         self.leaf(NameExpr);
         self.bump(); // `in`
         self.bump(); // `arg_keys`
-        if self.at(LParen) && !self.nl() {
-            self.attached(Bracket::Call);
-            self.bump();
-            self.nested(Context::PLAIN, |parser| {
-                if parser.at(Ident) {
-                    parser.leaf(NameExpr);
-                } else {
-                    parser.expected("a pack name");
-                }
-                parser.close(RParen);
-            });
-        } else {
-            self.expected("`(`");
-        }
+        self.attached(Bracket::Call);
+        self.bump(); // `(`
+        self.leaf(NameExpr);
+        self.bump(); // `)`
         self.finish();
     }
 

@@ -1092,3 +1092,31 @@ fn composite_and_recursive_atomic_field_constructors_emit() {
         ]
     );
 }
+
+/// TYPE-3, TYPE-6, TYPE-9: a generic list and its inherited specialization
+/// use one whole field even when the element names the enclosing template.
+#[test]
+fn generic_atomic_lists_have_one_endpoint() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Depth<T> { levels: atomic<list<T>> }
+abstract struct Levels<T> { levels: atomic<list<T>> }
+struct Book : Levels<i64> {}
+struct Tree<T> {
+    value: T
+    children: atomic<list<Tree<T>>> = []
+}
+fn echo(d: Depth<i64>) -> Depth<i64> => d
+fn quoted(book: Book) -> Book => book
+fn echo_tree(tree: Tree<i64>) -> Tree<i64> => tree
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"levels\", ::hglrt::whole_value<::hglrt::list<T_p_>>>",
+        "::hgraph::Field<\"levels\", ::hglrt::whole_value<::hglrt::list<::hgraph::Int>>>",
+        "::hgraph::Field<\"levels\", ::hgraph::TS<::hglrt::list<::hgraph::Int>>>",
+        "::hgraph::Field<\"children\", ::hglrt::whole_value<::hglrt::list<::hgl::m_hgl::m_::Tree_hgl<T_p_>>>>",
+    ]);
+}
