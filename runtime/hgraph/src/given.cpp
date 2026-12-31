@@ -502,13 +502,25 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
     return made;
 }
 
+WiringPortRef captured_inside(hgraph::Wiring& child, const WiringPortRef& own) {
+    if (!is_given(own, own.schema)) {
+        return child.capture_outer_source(own);
+    }
+    std::vector<WiringPortRef> children;
+    children.reserve(child_count(own.schema));
+    for (std::size_t at = 0; at < child_count(own.schema); ++at) {
+        children.push_back(captured_inside(child, child_of(own, at)));
+    }
+    return WiringPortRef::structural_source(own.schema, std::move(children));
+}
+
 WiringPortRef within_child(hgraph::Wiring& child, const WiringPortRef& own, const WiringPortRef& boundary,
                            const SchemaMeta* declared) {
     if (!is_given(own, declared)) {
         return boundary;
     }
     if (is_other_struct(own.schema, declared)) {
-        return child.capture_outer_source(own);
+        return captured_inside(child, own);
     }
     std::vector<WiringPortRef> children;
     children.reserve(child_count(declared));
