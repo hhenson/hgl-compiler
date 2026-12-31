@@ -1231,7 +1231,8 @@ const fn wrong_callback() -> f64 => use_callback(choose<bool>)
 
 /// GEN-8, FN-17 (#1854): a reference whose written result does not fit the
 /// receiver is rejected before a candidate is judged. The report has the
-/// result it writes, and not the `f64` that the receiver asks for.
+/// result it writes, and not the `f64` that the receiver asks for, also where
+/// the count of its inputs rejects it first.
 #[test]
 fn mismatched_reference_keeps_written_destination() {
     use hgl_analyser::{Scalar, Type};
@@ -1244,10 +1245,13 @@ impl const fn listed(x: i64) -> list<bool> => [true]
 const fn apply(f: const fn(i64) -> f64) -> f64 => f(1)
 const fn direct() -> f64 => apply(choose<bool, result<bool, error>>)
 const fn nested() -> f64 => apply(listed<i64, bool>)
+const fn empty(f: const fn() -> f64) -> f64 => f()
+const fn counted() -> f64 => empty(choose<bool, result<bool, error>>)
+const fn counted_nested() -> f64 => empty(listed<i64, bool>)
 "#,
-        &[codes::TYPE_MISMATCH, codes::TYPE_MISMATCH],
+        &[codes::TYPE_MISMATCH; 4],
     );
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 4);
     let truth = || Box::new(Type::Scalar(Scalar::Bool));
     let results = [
         Type::Result {
@@ -1259,7 +1263,8 @@ const fn nested() -> f64 => apply(listed<i64, bool>)
             size: None,
         },
     ];
-    for (call, ty) in calls.iter().zip(results) {
+    for (call, ty) in calls.iter().zip(results.iter().chain(&results)) {
+        let ty = ty.clone();
         assert_eq!(call.form, Form::Bare);
         assert!(matches!(call.outcome, Outcome::NotJudged { .. }));
         assert_eq!(call.requested, Some(Requested { ty, written: true }));

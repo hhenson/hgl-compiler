@@ -245,60 +245,68 @@ impl<'a> Typer<'a> {
 
     /// GEN-5, GEN-6: `report`, that no candidate admits the call, with each
     /// candidate that only a setting the call leaves out excludes, by that
-    /// setting's name. One that another step drops is not named.
+    /// setting's name. One that another step drops, or that the call would
+    /// reject once selected, is not named.
     pub(in crate::values) fn with_missing_settings(
-        &mut self,
+        &self,
         mut report: Diagnostic,
         operator: OperatorRef,
         candidates: &[Candidate<'a>],
         (given, wanted): (&[Given], &Wanted),
     ) -> Diagnostic {
-        let program = self.env.program;
-        for candidate in candidates {
-            let (module, declaration, signature) = *candidate;
-            if !(signature.parameters.iter())
-                .any(|parameter| parameter.configuration && !parameter.has_default)
-            {
-                continue;
-            }
-            // Each is judged alone, so that none hides another by its rank,
-            // and spends nothing of what the call may search.
-            let _apart = crate::program::WitnessAllowance::enter(program);
-            let admitted = RefCell::new(HashSet::new());
-            let lacking = RefCell::new(Vec::new());
-            let options = AdmissionOptions {
-                admitted: Some(&admitted),
-                lacking: Some(&lacking),
-                ..AdmissionOptions::default()
-            };
-            let mark = self.mark();
-            self.admit_candidates(
-                operator,
-                std::slice::from_ref(candidate),
-                given,
-                wanted,
-                options,
-            );
-            self.take_back(mark, false);
-            let lacking = lacking.into_inner();
-            if admitted.into_inner().is_empty() || lacking.is_empty() {
-                continue;
-            }
-            let names: Vec<_> = (lacking.iter())
-                .map(|&index| format!("`{}`", signature.parameters[index].name))
-                .collect();
-            report = report.with_related(
-                program.modules[module].declarations[declaration].at,
-                format!(
-                    "this candidate fits but for {} {}, which the call does not give",
-                    if names.len() == 1 {
-                        "its required setting"
-                    } else {
-                        "its required settings"
-                    },
-                    names.join(", ")
-                ),
-            );
+        let requiring: Vec<_> = candidates
+            .iter()
+            .filter(|(_, _, signature)| {
+                (signature.parameters.iter())
+                    .any(|parameter| parameter.configuration && !parameter.has_default)
+            })
+            .collect();
+        if requiring.is_empty() {
+            return report;
+        }
+        let at = report.primary;
+        let lacking = RefCell::default();
+        let options = AdmissionOptions {
+            lacking: Some(&lacking),
+            ..AdmissionOptions::default()
+        };
+        let mut found = Vec::new();
+        self.judge_apart(
+            operator,
+            requiring.into_iter(),
+            (given, wanted),
+            options,
+            |&(module, declaration, signature), ((selected, untold), _)| {
+                // GEN-2d, ERR-15: a default that fails or a reading that is
+                // ambiguous would still reject the call.
+                let [chosen] = selected.as_slice() else {
+                    return;
+                };
+                if *untold
+                    || chosen.lacking.is_empty()
+                    || self.selection_fault(chosen, at).is_some()
+                {
+                    return;
+                }
+                let names: Vec<_> = (chosen.lacking.iter())
+                    .map(|&index| format!("`{}`", signature.parameters[index].name))
+                    .collect();
+                let settings = if names.len() == 1 {
+                    "its required setting"
+                } else {
+                    "its required settings"
+                };
+                found.push((
+                    self.env.program.modules[module].declarations[declaration].at,
+                    format!(
+                        "this candidate fits but for {settings} {}, which the call does not give",
+                        names.join(", ")
+                    ),
+                ));
+            },
+        );
+        for (at, message) in found {
+            report = report.with_related(at, message);
         }
         report
     }

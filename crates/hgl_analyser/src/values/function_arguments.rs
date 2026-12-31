@@ -992,7 +992,10 @@ impl<'a> Typer<'a> {
         let Detail::Callable(public) = &module.details[operator.declaration] else {
             return None;
         };
+        let token = Location::new(self.env.file, name.span);
+        let fixed = &bindings.explicit.fixed;
         if !plain_inputs(public, template) {
+            self.report_fixed_destination(token, (operator, public), fixed);
             self.marked_function(node, public);
             return None;
         }
@@ -1006,6 +1009,7 @@ impl<'a> Typer<'a> {
             || public.result.is_some() != template.result.is_some()
                 && !(public.result.is_none() && template.result_admits_none)
         {
+            self.report_fixed_destination(token, (operator, public), fixed);
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
             return None;
@@ -1052,22 +1056,13 @@ impl<'a> Typer<'a> {
             value: true,
             ..signature.clone()
         };
-        let fixed = &bindings.explicit.fixed;
-        let mut origins = super::reports::ResultOrigins::default();
         if !matches_template(self.env.program, template, &candidate) {
-            // GEN-8: the report keeps the destination that the reference
-            // writes, and not the one its receiver asks for.
-            if self.results.reports().is_some()
-                && let Ok(among) =
-                    self.result_intersection(operator, public, &map, &own, Some(&mut origins))
-                && let Some(written) =
-                    origins.written(public, fixed, signature.result.as_ref(), among.as_deref())
-            {
-                self.report_written_request(Location::new(self.env.file, name.span), written);
-            }
+            let result = signature.result.as_ref();
+            self.report_destination(token, (operator, public), fixed, (&map, result));
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
+        let mut origins = super::reports::ResultOrigins::default();
         let Ok(among) = self.result_intersection(
             operator,
             public,
@@ -1093,6 +1088,49 @@ impl<'a> Typer<'a> {
             defaulted,
             among,
         })
+    }
+
+    /// GEN-8, FN-17: [`Self::report_destination`] of a reference rejected
+    /// before its template resolves the generic arguments it leaves out:
+    /// what it writes alone says the destination.
+    fn report_fixed_destination(
+        &self,
+        at: Location,
+        (operator, public): (OperatorRef, &Signature),
+        fixed: &[Option<Argument>],
+    ) {
+        if self.results.reports().is_none() {
+            return;
+        }
+        let map: Vec<_> = (public.generics.iter().zip(fixed))
+            .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+            .collect();
+        let result = (public.result.as_ref())
+            .map(|result| (self.env.program).normalize_keys(substitute_within(result, &map)));
+        self.report_destination(at, (operator, public), fixed, (&map, result.as_ref()));
+    }
+
+    /// GEN-8, FN-17: the report of the reference at `at`, whose receiver
+    /// rejects its public type, keeps the destination that it writes, and
+    /// not the one its receiver asks for. `result` is the public result with
+    /// the arguments of `map` in place, and `fixed` what the reference writes.
+    fn report_destination(
+        &self,
+        at: Location,
+        (operator, public): (OperatorRef, &Signature),
+        fixed: &[Option<Argument>],
+        (map, result): (&[(Location, &Argument)], Option<&Type>),
+    ) {
+        if self.results.reports().is_none() {
+            return;
+        }
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        let mut origins = super::reports::ResultOrigins::default();
+        if let Ok(among) = self.result_intersection(operator, public, map, &own, Some(&mut origins))
+            && let Some(written) = origins.written(public, fixed, result, among.as_deref())
+        {
+            self.report_written_request(at, written);
+        }
     }
 
     /// Resolve the generic arguments shared by function and operator

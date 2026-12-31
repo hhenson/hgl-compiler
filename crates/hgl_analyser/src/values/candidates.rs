@@ -219,7 +219,8 @@ struct AdmissionOptions<'a> {
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
     // Only to explain a rejection: takes a candidate whose settings the call
-    // leaves out, and is given their positions among its parameters.
+    // leaves out. It holds their positions among the parameters for the
+    // reading being judged, and [`Chosen::lacking`] keeps them.
     lacking: Option<&'a RefCell<Vec<usize>>>,
 }
 
@@ -1213,6 +1214,9 @@ impl<'a> Typer<'a> {
                     let refused =
                         matches!(admits, Admits::No | Admits::Guarded | Admits::PublicRefusal);
                     let (reads, mut chosen) = self.chosen_reading(&reading, &tried, taken, admits);
+                    if let Some(lacking) = options.lacking {
+                        chosen.lacking = lacking.take();
+                    }
                     // GEN-2d.7: even a false condition may have needed a
                     // failing default before reaching its verdict. Keep
                     // only that failure for required_default.
@@ -1789,6 +1793,7 @@ impl<'a> Typer<'a> {
             ambiguous_literal: taken.ambiguous_literal,
             default,
             nullable_result_fallback: taken.nullable_result_fallback,
+            lacking: Vec::new(),
             test: self
                 .solver
                 .candidate_test(reading.options.frame, (tried.module, tried.declaration)),
@@ -4595,6 +4600,9 @@ pub(super) struct Chosen<'s> {
     /// A nullable place supplied an unresolved bare success type for
     /// ranking. A named call cannot use that type to settle the result.
     pub(super) nullable_result_fallback: bool,
+    /// The required settings that the call leaves out, by their positions,
+    /// where the reading overlooks them to explain a rejection.
+    lacking: Vec<usize>,
     /// The call to select again after its generic operand types are known (GEN-7).
     pub(super) selecting: Option<Box<Selecting>>,
     /// Set for a candidate this compiler cannot tell to admit the call,
