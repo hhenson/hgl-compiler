@@ -1070,13 +1070,13 @@ impl<'r> Requested<'r> {
             .map(|generic| generic.at)
             .collect();
         let mut theirs = asked.to_vec();
-        let mut decided = self.completed.clone();
+        let mut settled = self.completed.clone();
         let count = |found: &[Option<Argument>]| found.iter().flatten().count();
         // Each round fills a slot of one of the two or is the last. A value
         // that only a fixed type gives never enters, nor what follows from it.
         loop {
-            let before = count(&theirs) + count(&decided);
-            typer.bind_unheld(operator, &public.generics, (&[], &held), &mut decided);
+            let before = count(&theirs) + count(&settled);
+            typer.bind_unheld(operator, &public.generics, (&[], &held), &mut settled);
             typer.bind_unheld(
                 candidate,
                 &signature.generics,
@@ -1092,24 +1092,24 @@ impl<'r> Requested<'r> {
                 }
                 if let Some(slot) = shared[index] {
                     if theirs[slot].is_none() {
-                        theirs[slot].clone_from(&decided[index]);
-                    } else if decided[index].is_none() {
-                        decided[index].clone_from(&theirs[slot]);
+                        theirs[slot].clone_from(&settled[index]);
+                    } else if settled[index].is_none() {
+                        settled[index].clone_from(&theirs[slot]);
                     }
                 }
                 let follows =
                     |given: &Argument| mentions_any(given, &own) && !mentions_any(given, &open);
-                if decided[index].is_none() && shown[index].as_ref().is_some_and(follows) {
-                    decided[index] = Some(arguments[index].clone());
+                if settled[index].is_none() && shown[index].as_ref().is_some_and(follows) {
+                    settled[index] = Some(arguments[index].clone());
                 }
             }
-            if count(&theirs) + count(&decided) == before {
+            if count(&theirs) + count(&settled) == before {
                 break;
             }
         }
-        (decided.iter().zip(arguments))
-            .map(|(decided, argument)| {
-                (decided.is_some() && is_resolved_argument(argument)).then_some(argument)
+        (settled.iter().zip(arguments))
+            .map(|(settled, argument)| {
+                (settled.is_some() && is_resolved_argument(argument)).then_some(argument)
             })
             .collect()
     }
