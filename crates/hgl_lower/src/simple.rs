@@ -42,9 +42,14 @@ impl Ordinary {
 
 /// `value`, where it is a literal or a local.
 pub(crate) fn simple(value: &Expr) -> Option<Simple> {
+    local(value).or_else(|| literal(value))
+}
+
+/// `value`, where it is a local read as it is declared, with no conversion.
+pub fn local(value: &Expr) -> Option<Simple> {
     match value.kind {
         ExprKind::Local(local) if !value.widened => Some(Simple::Local(local)),
-        _ => literal(value),
+        _ => None,
     }
 }
 

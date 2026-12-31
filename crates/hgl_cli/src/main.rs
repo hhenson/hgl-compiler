@@ -532,13 +532,14 @@ struct NativeArgs {
     #[arg(long, value_name = "LEVEL", value_parser = optimisation_level())]
     optimise: Option<Optimisation>,
 
-    /// Run at most N C++ compiles at once, in all that this command builds;
+    /// Run at most N compiles at once, in all that this command builds;
     /// `test` also runs at most N test executables at once. Without it the
     /// environment or the build tool gives the number.
     #[arg(short, long, value_name = "N", value_parser = jobs)]
     jobs: Option<NonZeroUsize>,
 
     /// Skip building and using the precompiled C++ header for module units.
+    /// It changes nothing for a target that writes no C++.
     #[arg(long, env = "HGL_NO_PCH")]
     no_pch: bool,
 }
@@ -555,8 +556,9 @@ fn jobs(text: &str) -> Result<NonZeroUsize, String> {
 #[derive(Args)]
 struct DenyArgs {
     /// Reject what the check NAME finds, and build and run nothing then.
-    /// `debug-print` finds each call of core's `debug_print`. May be
-    /// repeated.
+    /// `debug-print` finds each call of core's `debug_print`, and
+    /// `missing-docs` each exported declaration, field, enum member and
+    /// native property with no documentation comment. May be repeated.
     #[arg(long = "deny", value_name = "NAME", value_parser = denied_name())]
     denied: Vec<Denied>,
 }

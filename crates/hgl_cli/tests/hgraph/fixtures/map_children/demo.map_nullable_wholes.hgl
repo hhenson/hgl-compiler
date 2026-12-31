@@ -1,0 +1,57 @@
+module demo.map_nullable_wholes
+
+# eval-run: compiler, 6 tests: the Hgraph node of a value function that a fixed-size map gives a whole tuple, struct or list as its nullable #1564
+# MAP-2, TYPE-14 (#1564): a fixed-size `map` gives a whole tuple, struct or
+# fixed list to a value function's parameter of `T?`.
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a
+fn mapped_pair(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_or, xs, pair)
+
+test mapped_pair_whole {
+    assert eval mapped_pair(xs: [[10, 20]], pair: [(1, 2)]) == [[10, 20]]
+}
+
+const fn plus_pair(a: i64, pair: tuple<i64, i64>?) -> i64 =>
+    if pair == null { a } else { a + pair[0] * 10 + pair[1] }
+fn mapped_plus(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(plus_pair, xs, pair)
+
+# TYPE-9: a tick of one position gives the child the whole tuple again.
+test each_child_reads_the_pair {
+    let second: delta<tuple<i64, i64>> = (null, 5)
+    assert eval mapped_plus(xs: [[10, 20], _], pair: [(1, 2), second]) == [[22, 32], [25, 35]]
+}
+
+# FN-11: no part valid gives null. One of two holds the child back.
+test a_pair_in_part_holds_each_child_back {
+    let first: delta<tuple<i64, i64>> = (1, null)
+    let second: delta<tuple<i64, i64>> = (null, 2)
+    assert eval mapped_plus(xs: [[10, 20], _, _], pair: [_, first, second]) == [[10, 20], _, [22, 32]]
+}
+
+# MAP-2: a list of tuples is split for the same parameter.
+fn split_plus(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> =>
+    map(plus_pair, xs, pairs)
+
+test each_child_reads_its_pair {
+    assert eval split_plus(xs: [[10, 20]], pairs: [[(1, 2), (3, 4)]]) == [[22, 54]]
+}
+
+const fn plus_ask(a: i64, quote: Quote?) -> i64 => if quote == null { a } else { a + quote.ask }
+fn mapped_ask(xs: list<i64, 2>, quote: Quote) -> list<i64, 2> => map(plus_ask, xs, quote)
+
+test mapped_struct_whole {
+    assert eval mapped_ask(xs: [[10, 20], _], quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) ==
+        [[12, 22], [13, 23]]
+}
+
+const fn plus_last(a: i64, row: list<i64, 2>?) -> i64 => if row == null { a } else { a + row[1] }
+fn mapped_last(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(plus_last, xs, row)
+
+test mapped_list_whole {
+    assert eval mapped_last(xs: [[10, 20], _], row: [[1, 2], delta<list<i64, 2>>(updated: {1: 3})]) ==
+        [[12, 22], [13, 23]]
+}
