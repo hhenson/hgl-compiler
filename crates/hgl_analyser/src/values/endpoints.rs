@@ -25,6 +25,7 @@ use crate::hir::{
     EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
     walk_statement_nodes,
 };
+use crate::instance_set::walk_nested_calls;
 use crate::program::{Binding, DeclarationKind, Module, Phase, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Signature, Type,
@@ -921,12 +922,13 @@ fn duration_window(ty: &Type) -> bool {
 }
 
 /// Whether a generic node has a read whose admission or result form
-/// depends on an input's shape (GEN-7, TIME-1, ERR-14, TYPE-11). With
-/// the instance signature available, check only the affected shapes.
+/// depends on the shape of an input or of a child of one (GEN-7q, TIME-1,
+/// ERR-14, TYPE-11). With the instance's signature and generic arguments
+/// available, check only the affected shapes.
 pub(crate) fn node_endpoint_reads(
     module: &Module,
     declaration: usize,
-    concrete: Option<&Signature>,
+    concrete: Option<(&Signature, &[Argument])>,
 ) -> bool {
     if module.phases.get(declaration) != Some(&Some(Phase::Node)) {
         return false;
@@ -958,15 +960,30 @@ pub(crate) fn node_endpoint_reads(
                 && matches!(source, Type::RollingWindow { maximum, .. }
                     if maximum.value.names_one_of(&parameters));
         unsettled
-            && concrete.is_none_or(|concrete| {
+            && concrete.is_none_or(|(concrete, _)| {
                 let ty = concrete.parameters[local].ty.omission_removed();
                 if delta {
                     duration_window(ty)
                 } else {
-                    children::read_whole_all_valid(ty)
-                        || matches!(ty, Type::Dict { .. } | Type::List { size: None, .. })
+                    whole_read_depends_on_shape(ty)
                 }
             })
+    };
+    // GEN-7q.1: a child whose type is a type parameter, `d["a"]` of a
+    // `dict<str, T>`. Its shape is the argument the instance gives.
+    let child_depends_on_shape = |ty: &Type| {
+        let Type::Parameter { at, .. } = ty else {
+            return false;
+        };
+        let Some(position) = parameters.iter().position(|parameter| parameter == at) else {
+            return false;
+        };
+        concrete.is_none_or(|(_, arguments)| {
+            matches!(
+                arguments.get(position),
+                Some(Argument::Type(ty)) if whole_read_depends_on_shape(ty)
+            )
+        })
     };
     let mut pending = false;
     walk_statement_nodes(&body.statements, &mut |node| {
@@ -985,7 +1002,37 @@ pub(crate) fn node_endpoint_reads(
             };
         }
     });
-    pending
+    pending || reads_child_where(&body.statements, &child_depends_on_shape)
+}
+
+/// Whether a whole read of a `ty` has an admission or a form that a scalar's
+/// has not: a struct, a tuple or a fixed list needs its `all_valid` (TIME-1),
+/// and a read of a dictionary or an unsized list can fail (ERR-14).
+fn whole_read_depends_on_shape(ty: &Type) -> bool {
+    children::read_whole_all_valid(ty)
+        || matches!(ty, Type::Dict { .. } | Type::List { size: None, .. })
+}
+
+/// Whether `statements` read a child whose type `wanted` holds of, in the
+/// body of an anonymous function they call or pass on too (FN-14). A child
+/// that an endpoint operation or an inferred `let` names is not read there
+/// (TIME-9, ERR-14). A part of an ordinary value counts as well: the
+/// instance then reads its body again, and that read needs no guard.
+fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> bool {
+    // The named children are identified by address. The walk visits what
+    // names a child before the child.
+    let mut named: Vec<*const Expr> = Vec::new();
+    let mut found = false;
+    walk_nested_calls(statements, &mut |value| match &value.kind {
+        ExprKind::ChildEndpoint { child, .. } | ExprKind::ChildEndpointOf(child) => {
+            named.push(&**child);
+        }
+        ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_) => {
+            found |= wanted(&value.ty) && !named.contains(&std::ptr::from_ref(value));
+        }
+        _ => {}
+    });
+    found
 }
 
 /// The shape of an endpoint.
