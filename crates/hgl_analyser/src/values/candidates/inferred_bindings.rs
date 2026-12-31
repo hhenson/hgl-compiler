@@ -499,13 +499,23 @@ pub(super) fn candidate_bindings(
                 tuple_inputs.push((&parameter.ty, actual));
             }
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            let counted = counted_input(&parameter.ty, given, actual);
-            let input = counted.as_ref().unwrap_or(actual);
             // FN-3, TYPE-9: an ordinary value wired into a temporal
             // candidate's `atomic<V>` place says what V is.
             let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
                 .then(|| field_value_type(&parameter.ty));
             let pattern = payload.as_ref().unwrap_or(&parameter.ty);
+            // GEN-5g, TYPE-10: count a wired list at its payload type.
+            // Brackets alone cannot turn into a set or dictionary (EXPR-9).
+            let counted = if payload.is_some() && given.by_place {
+                Some(super::super::inference::counted(
+                    pattern,
+                    &given.value,
+                    actual.clone(),
+                ))
+            } else {
+                counted_input(&parameter.ty, given, actual)
+            };
+            let input = counted.as_ref().unwrap_or(actual);
             infer_key_parts(program, pattern, input, generics, &fixed, &mut found);
             infer(pattern, input, generics, &mut found);
             if packs.iter().any(|&at| mentions(pattern, &[at])) {

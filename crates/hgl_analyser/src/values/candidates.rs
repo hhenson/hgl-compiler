@@ -2289,6 +2289,18 @@ impl Given {
     /// Boxing the whole argument supplies none, so keep the written
     /// context for its siblings in trials and the selected call (EXPR-5).
     pub(super) fn reread_place<'t>(&'t self, candidate: &'t Type) -> &'t Type {
+        // FN-3, TYPE-10: read a literal at the inferred fixed extent
+        // before wiring the resulting list as one constant.
+        if self.by_place
+            && let Type::Atomic(payload) = candidate
+            && matches!(payload.as_ref(), Type::List { size: Some(_), .. })
+            && matches!(
+                self.value.kind,
+                ExprKind::Sequence(_) | ExprKind::ListComprehension { .. }
+            )
+        {
+            return payload;
+        }
         let Some(written) = &self.explicit else {
             return candidate;
         };

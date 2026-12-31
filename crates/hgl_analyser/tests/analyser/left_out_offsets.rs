@@ -494,6 +494,34 @@ fn a_generic_default_that_a_call_decides_is_reported_at_the_call() {
     );
 }
 
+/// GEN-2d.7, GEN-8c, GEN-15b: a required default rejects the use before
+/// a requirement can reject the struct or pass over a candidate.
+#[test]
+fn a_required_default_precedes_the_requirement() {
+    only_without_the_offset(
+        concat!(
+            "struct Shifted<const a: i64 = 1, const size: i64 = a + hour> ",
+            "requires !(size == 3) { x: i64 }\n",
+            "const fn read(s: Shifted) -> i64 => s.x\n",
+        ),
+        &["m.hgl:5:18 type/generic.argument_constant GEN-8"],
+    );
+    for fallback in ["", "impl const fn op<T>(x: T) -> i64 => 0\n"] {
+        only_without_the_offset(
+            &format!(
+                "operator op<T>(x: T) -> i64\n\
+                 impl const fn op<const a: i64, const size: i64 = a + hour>(x: list<i64, a>) -> i64 requires !(size == 3) => size\n\
+                 {fallback}const fn called() -> i64 => op([10])\n"
+            ),
+            &[if fallback.is_empty() {
+                "m.hgl:6:29 type/generic.argument_constant GEN-8"
+            } else {
+                "m.hgl:7:29 type/generic.argument_constant GEN-8"
+            }],
+        );
+    }
+}
+
 /// An operator with two candidates, of which the first has a default that adds
 /// `hour` to what the call gives, and `requires` as its requirement.
 fn wide(hour: &str, requires: &str) -> String {
