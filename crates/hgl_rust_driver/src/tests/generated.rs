@@ -586,6 +586,86 @@ fn scalar_value_functions_and_assertions() {
     assert_eq!(record, expected);
 }
 
+/// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,
+/// among its runs and assertions. EXPR-18: a compound assignment evaluates its place
+/// once, and reads it after the right operand. The test `statements_of_a_test_on_the_sdk` of
+/// `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn statements_of_a_test_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../tests/goldens/statements.hgl"),
+        include_str!("../../tests/goldens/statements.txt"),
+    );
+}
+
+/// TST-3, ERR-17: a failure in an ordinary statement ends its test, and is reported
+/// at that statement. So is a false assertion inside one. TST-11: no `raises` takes
+/// that (`not_caught`). ERR-6: a compound assignment to an absent key fails (`no_key`).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failed_statement_is_reported_at_its_place() {
+    let source = r#"module m
+const fn divided(x: i64) -> i64 => 12 // x
+test fails {
+    let zero = 0
+    let value = divided(zero)
+}
+test unmatched {
+    let n = 3
+    switch n { case 1: divided(1) }
+}
+test false_inside {
+    let n = 3
+    if n > 2 { assert n == 4 }
+}
+test false_in_a_condition {
+    assert ({
+        let n = 1
+        assert n == 2
+        true
+    })
+}
+test not_caught { # TST-11
+    assert raises("numeric.division_by_zero") {
+        assert ({
+            assert false
+            true
+        })
+    }
+}
+test failure_in_a_condition {
+    assert ({
+        assert divided(0) == 1
+        true
+    })
+}
+test no_key { # ERR-6
+    var book: dict<str, i64> = {"a": 1}
+    book["b"] += 1
+}
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let expected = [
+        ("m.hgl:5:9: ", "m.hgl:2: numeric.division_by_zero"),
+        ("m.hgl:9:5: ", "m.hgl:9: switch.unmatched"),
+        ("m.hgl:13:5: ", "the assertion is false"),
+        ("m.hgl:16:5: ", "the assertion is false"),
+        ("m.hgl:23:5: ", "the assertion is false"),
+        ("m.hgl:31:5: ", "m.hgl:2: numeric.division_by_zero"),
+        ("m.hgl:38:5: ", "m.hgl:38: value.missing_key"),
+    ];
+    assert_eq!(outcomes.len(), expected.len());
+    for (outcome, (place, what)) in outcomes.iter().zip(expected) {
+        assert!(matches!(outcome, CaseOutcome::Failed(_)), "{outcome:?}");
+        let said = said(outcome);
+        assert!(said.contains(place) && said.contains(what), "{said}");
+    }
+}
+
 /// UNIT-7, UNIT-8, FN-6, FN-11, OPS-3, OPS-5, NUM-12, ERR-17.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -721,4 +801,97 @@ test bad { eval g([0]) }
         "{failure}"
     );
     assert!(failure.contains("expect x > 0"), "{failure}");
+}
+
+/// FN-3, RUN-4. At opt-level zero the copies of these fixed lists take
+/// at least 256 KiB per call. The stack bound must fire before 64 calls.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn large_graph_frames_stop_before_the_call_limit() {
+    let mut parameters = String::new();
+    let mut arguments = String::new();
+    for i in 0..32 {
+        parameters.push_str(&format!(", row{i}: list<i64, 1024>"));
+        arguments.push_str(&format!(", row{i}"));
+    }
+    let source = format!(
+        "module wide
+export fn again(x: i64{parameters}) -> i64 {{
+    var last = x
+    for i in 0..<1 {{ last = again(last{arguments}) }}
+    return last
+}}
+test linked {{ assert true }}
+"
+    );
+    let directory = scratch();
+    let mut output = Checked::from_source(directory.path(), &source).output;
+    let rows = ", [x; 1024]".repeat(32);
+    let probe = format!(
+        r#"
+fn main() {{
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
+        let mut wiring = hgl_engine::Wiring::new();
+        let x = wiring.replay(vec![(0, 1_i64)]);
+        wide::again(&mut wiring, x{rows});
+        let failure = wiring.failure().unwrap();
+        assert_eq!(failure.code, "graph.depth_limit");
+        assert_eq!(failure.at.line, 4);
+        assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    }}).unwrap().join().unwrap();
+}}
+"#
+    );
+    run_probe(directory.path(), &mut output, &probe);
+}
+
+/// FN-3, CTRL-5, ERR-17. Both paths wire the recursive loop. A failure
+/// in the first copy must end the other copy before it recurses again.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failed_continuation_is_not_wired_twice() {
+    let source = r#"module m
+fn wired(x: i64) -> i64 => x
+export fn copied(n: i64, ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = wired(x)
+        if ended { return x }
+    } else { last = wired(last) }
+    for i in 0..<1 { last = copied(n, ended, last) }
+    return last
+}
+test depth { eval copied([1], [false], [7]) }
+"#;
+    let directory = scratch();
+    let mut output = Checked::from_source(directory.path(), source).output;
+    // Fail promptly if a regression starts exploring both subtrees at each
+    // level. The probe itself makes the outermost call without a guard.
+    let text = &mut emitted(&mut output, "crates/m/src/lib.rs").text;
+    let start = text.find("pub fn copied(").unwrap();
+    let body = start + text[start..].find('{').unwrap() + 1;
+    text.insert_str(
+        body,
+        r#"
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 65);
+    "#,
+    );
+    run_probe(
+        directory.path(),
+        &mut output,
+        r#"
+fn main() {
+    let mut wiring = hgl_engine::Wiring::new();
+    let n = wiring.replay(vec![(0, 1_i64)]);
+    let ended = wiring.replay(vec![(0, false)]);
+    let x = wiring.replay(vec![(0, 7_i64)]);
+    m::copied(&mut wiring, n, ended, x);
+    let failure = wiring.failure().unwrap();
+    assert_eq!(failure.code, "graph.depth_limit");
+    assert_eq!(failure.phase, hgl_engine::Phase::Build);
+}
+"#,
+    );
 }

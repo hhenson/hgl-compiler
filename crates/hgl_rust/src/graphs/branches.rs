@@ -237,7 +237,11 @@ impl Writer<'_> {
         // ERR-17, CTRL-5: the copy of what follows a selection is wired after the
         // work of all its branches, as the source has it.
         if let Some(follows) = block.shared.and_then(|mark| self.follows(mark)) {
-            let _ = writeln!(body, "{tab}    wiring.continues({follows});");
+            let _ = writeln!(
+                body,
+                "{tab}    if !wiring.continues({follows}) {{ {} }}",
+                self.abort
+            );
         }
         body.push_str(&self.statements(&block.body, depth + 1, ends && block.from.is_none()));
         let Some(from) = &block.from else {

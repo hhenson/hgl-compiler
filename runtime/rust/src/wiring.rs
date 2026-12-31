@@ -643,7 +643,7 @@ pub(crate) struct RunResult {
 /// ```
 pub struct Wiring {
     /// FN-3. Active graph calls, shared with child wiring.
-    depth: Rc<Cell<usize>>,
+    depth: Rc<GraphDepth>,
     /// The layout of the graph's frames. It is empty until the plan is made.
     pub(crate) layout: Layout,
     pub(crate) graph: Graph,
@@ -678,19 +678,32 @@ pub struct Wiring {
     pub(crate) fault: Option<crate::Fault>,
     /// How many of the selections around it what is wired now follows (CTRL-5).
     pub(crate) follows: u32,
-    /// The same of what failed.
+    /// CTRL-5. The nearest enclosing selection whose continuation already
+    /// failed in another branch, in the same units as `follows`.
+    skip_from: u32,
+    /// How many selections the first failure follows (CTRL-5).
     pub(crate) late: u32,
 }
 
 /// FN-3. Leave room for unoptimised frames and branch closures.
 const GRAPH_DEPTH_LIMIT: usize = 64;
+/// FN-3. Limit growth between entry checks independently of the call count.
+const GRAPH_STACK_LIMIT: usize = 1024 * 1024;
+
+/// FN-3. Large fixed lists can use the stack long before the count runs out.
+/// Measure from the first active call, including any intervening branch frames.
+#[derive(Default)]
+struct GraphDepth {
+    active: Cell<usize>,
+    base: Cell<usize>,
+}
 
 /// FN-3. Leaving the call block releases its slot on every exit.
-struct GraphCall(Rc<Cell<usize>>);
+struct GraphCall(Rc<GraphDepth>);
 
 impl Drop for GraphCall {
     fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
+        self.0.active.set(self.0.active.get() - 1);
     }
 }
 
@@ -723,19 +736,33 @@ impl Wiring {
             services: Vec::new(),
             fault: None,
             follows: 0,
+            skip_from: u32::MAX,
             late: 0,
         }
     }
 
+    /// FN-3. Reserve space in the generated test host for the test itself,
+    /// the next graph frame and cleanup beyond the wiring stack budget.
+    pub const HOST_STACK_BYTES: usize = 16 * 1024 * 1024;
+
     /// FN-3, RUN-4. Check before taking the next graph's stack frame.
     /// Keep the returned guard until the call finishes.
+    #[inline(never)]
     pub fn enter_graph(&mut self, at: crate::Place) -> Option<impl Drop + use<>> {
-        let active = self.depth.get();
-        if active >= GRAPH_DEPTH_LIMIT {
+        // Keep the probe in its own frame so each call measures the same
+        // point, whichever direction the stack grows. No pointer is dereferenced.
+        let marker = 0_u8;
+        let here = std::ptr::from_ref(&marker).addr();
+        let active = self.depth.active.get();
+        if active == 0 {
+            self.depth.base.set(here);
+        }
+        let used = self.depth.base.get().abs_diff(here);
+        if active >= GRAPH_DEPTH_LIMIT || used >= GRAPH_STACK_LIMIT {
             self.fail(crate::Fault::new("graph.depth_limit", at));
             return None;
         }
-        self.depth.set(active + 1);
+        self.depth.active.set(active + 1);
         // The guard owns a share of the counter so the call can borrow wiring.
         Some(GraphCall(self.depth.clone()))
     }
@@ -1045,5 +1072,5 @@ fn a_child_shares_the_graph_call_bound() {
     assert_eq!(failure.phase, crate::Phase::Build);
     assert_eq!(failure.at, at);
     drop(calls);
-    assert_eq!(root.depth.get(), 0);
+    assert_eq!(root.depth.active.get(), 0);
 }

@@ -153,7 +153,13 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     assert!(!early.contains("continues("), "{early}");
     holds(early, &["let twice = crate::doubled(wiring, x);"]);
     assert_eq!(copied.matches("let twice = ").count(), 2, "{copied}");
-    holds(copied, &["wiring.continues(1);", "wiring.continues(2);"]);
+    holds(
+        copied,
+        &[
+            "if !wiring.continues(1) { return ",
+            "if !wiring.continues(2) { return ",
+        ],
+    );
 }
 
 /// Each form that is not written is named where it stands.

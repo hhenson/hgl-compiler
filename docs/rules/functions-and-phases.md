@@ -112,9 +112,12 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Wiring reports `graph.depth_limit` at the call past 64 active graph calls
-  (RUN-4). Child wiring shares the count. A completed call releases its slot.
-  Tested in `wiring_bounds_active_graph_calls` and `a_child_shares_the_graph_call_bound`.
+- Before each graph call, wiring reports `graph.depth_limit` if 64 calls are
+  active or the stack has grown by 1 MiB from the first active call (RUN-4).
+  Child wiring shares both bounds. A completed call releases its slot.
+  The generated test host reserves a 16 MiB stack. Tested in
+  `wiring_bounds_active_graph_calls`, `large_graph_frames_stop_before_the_call_limit`
+  and `a_child_shares_the_graph_call_bound`.
 - Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
