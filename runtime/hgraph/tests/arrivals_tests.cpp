@@ -146,7 +146,7 @@ TEST_CASE("CSVC-20, item 5: a delta of any other type never joins") {
     // An atomic struct's delta is the struct.
     CHECK(collapsed<TS<t::Pair>>({{1, 2}, {3, 4}}).size() == 2);
     CHECK(collapsed<TS<Optional<i64>>>({i64{1}, {}}).size() == 2);
-    CHECK(collapsed<TS<Optional<t::Pair>>>({PairD{.a = 1}, PairD{.b = 1}}).size() == 2);
+    CHECK(collapsed<MaybePairTS>({PairD{.a = 1}, PairD{.b = 1}}).size() == 2);
     using Tuple = hgraph::UnNamedTSB<Field<"_0", Int>, Field<"_1", Int>>;
     CHECK(collapsed<Tuple>({{{1, std::nullopt}}, {{std::nullopt, 2}}}).size() == 2);
     Arrivals<i64> numbers;
@@ -210,7 +210,7 @@ TEST_CASE("CSVC-11: a key removed and set again with fewer fields is removed fir
 }
 
 TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves what an earlier offer said") {
-    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePair = MaybePairTS;
     using MaybePairD = Change<MaybePair>;
     const MaybePairD null{};
     const MaybePairD nothing{PairD{}};
@@ -219,129 +219,61 @@ TEST_CASE("CSVC-11, TIME-7: a nullable's delta that sets no part of it leaves wh
     CHECK(conflated<MaybePair>({PairD{.a = 1}, nothing}) == std::vector<MaybePairD>{PairD{.a = 1}});
     CHECK(conflated<MaybePair>({nothing, null, PairD{.b = 2}}) == std::vector<MaybePairD>{null, PairD{.b = 2}});
     // So does that of a field within one.
-    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeep = hglrt::null_or<DeepTS>;
     using MaybeDeepD = Change<MaybeDeep>;
     const t::d_::Deep cleared{.pair = PairD{.a = 1}, .maybe = null, .note = std::nullopt};
     const t::d_::Deep empty{.pair = std::nullopt, .maybe = nothing, .note = std::nullopt};
     CHECK(conflated<MaybeDeep>({cleared, empty}) == std::vector<MaybeDeepD>{cleared});
 }
 
-TEST_CASE("CSVC-11, TYPE-16: complementary partial deltas cannot initialize a null payload") {
-    using Schema = TS<Optional<t::Pair>>;
+TEST_CASE("CSVC-11, TYPE-9, TYPE-16: a merged partial delta after a null gives only the fields named") {
+    using Schema = MaybePairTS;
     using D = Change<Schema>;
     const std::vector<D> offers{D{}, PairD{.a = 1}, PairD{.b = 2}};
+    CHECK(conflated<Schema>({offers[0], offers[1]}) == std::vector<D>{D{}, offers[1]});
     const auto changes = conflated<Schema>(offers);
-    REQUIRE(changes == std::vector<D>{D{}, offers[1], PairD{.a = 1, .b = 2}});
-
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{offers[0]}, {offers[1]}, {offers[2]}};
-    merged.given = {{}};
-    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
-
-    in_order = merged = {};
-    in_order.given = {{}};
-    merged.given = {changes};
-    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
+    REQUIRE(changes == std::vector<D>{D{}, PairD{.a = 1, .b = 2}});
+    check_batch<Schema>(D{PairD{.a = 5, .b = 6}}, offers, changes, "(1 2)");
+    check_batch<Schema>(D{PairD{.a = 5, .b = 6}}, {offers[0], offers[1]}, {offers[0], offers[1]}, "(1 _)");
 }
 
-TEST_CASE("CSVC-11, TYPE-16: partial offers keep omitted fields of an initialized nullable") {
-    using Schema = TS<Optional<t::Pair>>;
+TEST_CASE("CSVC-11, TYPE-16: a batch of partial offers to a nullable is one delta of what they name") {
+    using Schema = MaybePairTS;
     using D = Change<Schema>;
-    const D initial{PairD{.a = 1, .b = 2}};
-    const D first{PairD{.a = 3}};
-    const D second{PairD{.a = 4}};
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{initial}, {first}, {second}};
-    const auto changes = conflated<Schema>({initial, first, second});
-    REQUIRE(changes == std::vector<D>{PairD{.a = 4, .b = 2}});
-    merged.given = {{}, {}, changes};
-    run_sides<Schema>();
-    REQUIRE(in_order.held.size() == 3);
-    REQUIRE(merged.held.size() == 3);
-    CHECK(in_order.held.back() == "(4 2)");
-    CHECK(merged.held.back() == in_order.held.back());
-}
-
-TEST_CASE("CSVC-11, TYPE-16: a batch of partial offers to a published nullable stays bounded") {
-    using Schema = TS<Optional<t::Pair>>;
-    using D = Change<Schema>;
-    const D initial{PairD{.a = 1, .b = 2}};
     std::vector<D> offers;
     for (i64 value = 3; value <= 100; ++value) {
         offers.emplace_back(PairD{.a = value});
     }
     const auto changes = conflated<Schema>(offers);
-    REQUIRE(changes == std::vector<D>{PairD{.a = 3}, PairD{.a = 100}});
-
-    check_batch<Schema>(initial, offers, changes, "(100 2)");
+    REQUIRE(changes == std::vector<D>{PairD{.a = 100}});
+    check_batch<Schema>(D{PairD{.a = 1, .b = 2}}, offers, changes, "(100 2)");
 }
 
-TEST_CASE("CSVC-11, TYPE-16: partial offers to a nested nullable stay bounded and still check for a payload") {
-    using Schema = TS<Optional<t::Deep>>;
+TEST_CASE("CSVC-11, TYPE-16: partial offers to a nullable within a nullable are one delta") {
+    using Schema = hglrt::null_or<DeepTS>;
     using D = Change<Schema>;
-    using PairChange = Change<TS<Optional<t::Pair>>>;
-    const auto initial = [](const PairChange& maybe) {
-        return D{t::d_::Deep{
-            .pair = PairD{.a = 10, .b = 20}, .maybe = maybe, .note = Change<TS<Optional<i64>>>{}}};
-    };
-    const auto partial = [](i64 value) {
-        return D{t::d_::Deep{.maybe = PairD{.a = value}}};
-    };
+    const D initial{t::d_::Deep{.pair = PairD{.a = 10, .b = 20},
+                                .maybe = PairD{.a = 1, .b = 2},
+                                .note = Change<TS<Optional<i64>>>{}}};
+    const auto partial = [](i64 value) { return D{t::d_::Deep{.maybe = PairD{.a = value}}}; };
     std::vector<D> offers;
     for (i64 value = 3; value <= 100; ++value) {
         offers.push_back(partial(value));
     }
     const auto changes = conflated<Schema>(offers);
-    REQUIRE(changes == std::vector<D>{partial(3), partial(100)});
-
-    check_batch<Schema>(initial(PairD{.a = 1, .b = 2}), offers, changes, "10 20 100 2 _");
-
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{}};
-    merged.given = {{initial(PairChange{})},
-                    conflated<Schema>({partial(3), D{t::d_::Deep{.maybe = PairD{.b = 4}}}})};
-    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
+    REQUIRE(changes == std::vector<D>{partial(100)});
+    check_batch<Schema>(initial, offers, changes, "((10 20) (100 2) null)");
 }
 
-TEST_CASE("CSVC-11, TYPE-16: alternating partial offers retain the checks for both nested fields") {
-    using Schema = TS<Optional<t::Sides>>;
-    using D = Change<Schema>;
-    using PairChange = Change<TS<Optional<t::Pair>>>;
-    const PairChange pair{PairD{.a = 1, .b = 2}};
-    const D initial{t::d_::Sides{.left = pair, .right = pair}};
-    std::vector<D> offers;
-    for (i64 value = 3; value <= 100; ++value) {
-        offers.emplace_back(t::d_::Sides{.left = PairD{.a = value}});
-        offers.emplace_back(t::d_::Sides{.right = PairD{.a = value + 1}});
-    }
-    const auto changes = conflated<Schema>(offers);
-    REQUIRE(changes == std::vector<D>{
-                           t::d_::Sides{.left = PairD{.a = 3}, .right = PairD{.a = 4}},
-                           t::d_::Sides{.left = PairD{.a = 100}, .right = PairD{.a = 101}}});
-
-    check_batch<Schema>(initial, offers, changes, "100 2 / 101 2");
-
-    auto& [in_order, merged] = sides<Schema>;
-    in_order = merged = {};
-    in_order.given = {{}};
-    merged.given = {{D{t::d_::Sides{.left = pair, .right = PairChange{}}}},
-                    conflated<Schema>({offers[0], offers[1], D{t::d_::Sides{.right = PairD{.b = 5}}}})};
-    CHECK_THROWS_WITH(run_sides<Schema>(), doctest::Contains("some parts of an absent nullable value"));
-}
-
-TEST_CASE("CSVC-11, TYPE-16: nulls between partial offers keep the checks and add no step") {
-    using MaybePair = TS<Optional<t::Pair>>;
-    using PairChange = Change<MaybePair>;
+TEST_CASE("CSVC-11, TYPE-16: a null keeps nothing of the offers before it") {
+    using PairChange = Change<MaybePairTS>;
     const PairChange null{};
     const PairChange first{PairD{.a = 1}};
     const PairChange pair{PairD{.a = 5, .b = 6}};
-    CHECK(conflated<MaybePair>({first, null}) == std::vector<PairChange>{first, null});
-    CHECK(conflated<MaybePair>({first, null, pair}) == std::vector<PairChange>{first, pair});
+    CHECK(conflated<MaybePairTS>({first, null}) == std::vector<PairChange>{null});
+    CHECK(conflated<MaybePairTS>({first, null, pair}) == std::vector<PairChange>{null, pair});
 
-    using Schema = TS<Optional<t::Sides>>;
+    using Schema = hglrt::null_or<SidesTS>;
     using D = Change<Schema>;
     std::vector<D> offers;
     for (int turn = 0; turn < 50; ++turn) {
@@ -353,117 +285,38 @@ TEST_CASE("CSVC-11, TYPE-16: nulls between partial offers keep the checks and ad
         }
     }
     const auto changes = conflated<Schema>(offers);
-    REQUIRE(changes == std::vector<D>{t::d_::Sides{.left = first, .right = first},
+    REQUIRE(changes == std::vector<D>{t::d_::Sides{.left = null, .right = null},
                                       t::d_::Sides{.left = pair, .right = pair}});
-
-    const D initial{t::d_::Sides{.left = pair, .right = pair}};
-    check_batch<Schema>(initial, offers, changes, "5 6 / 5 6");
-
-    // A null of the enclosing value keeps the check of a nested field too.
-    CHECK(conflated<Schema>({offers[0], offers[3], D{}}) ==
-          std::vector<D>{t::d_::Sides{.left = first, .right = first}, D{}});
+    check_batch<Schema>(D{t::d_::Sides{.left = pair, .right = pair}}, offers, changes, "((5 6) (5 6))");
+    CHECK(conflated<Schema>({offers[0], offers[3], D{}}) == std::vector<D>{D{}});
 }
 
-TEST_CASE("CSVC-11, TYPE-16: partial offers after a key's removal do not make a whole value") {
-    using Keyed = TSD<i64, TS<Optional<t::Pair>>>;
+TEST_CASE("CSVC-11, TYPE-16: partial offers after a key's removal give the fields they name") {
+    using Keyed = TSD<i64, MaybePairTS>;
     using KeyedD = Change<Keyed>;
     const KeyedD removal{{}, {1}};
-    const auto given = [](const PairD& pair) { return KeyedD{{{1, Change<TS<Optional<t::Pair>>>{pair}}}, {}}; };
-    const KeyedD first = given({.a = 1});
-    const KeyedD second = given({.b = 2});
+    const auto given = [](const PairD& pair) { return KeyedD{{{1, Change<MaybePairTS>{pair}}}, {}}; };
     const KeyedD whole = given({.a = 1, .b = 2});
-    CHECK(conflated<Keyed>({removal, first, second}) == std::vector<KeyedD>{removal, first, whole});
-    CHECK(conflated<Keyed>({removal, whole, first}) == std::vector<KeyedD>{removal, whole});
+    CHECK(conflated<Keyed>({removal, given({.a = 1}), given({.b = 2})}) == std::vector<KeyedD>{removal, whole});
+    CHECK(conflated<Keyed>({removal, given({.b = 2})}) == std::vector<KeyedD>{removal, given({.b = 2})});
 }
 
-TEST_CASE("CSVC-11, TYPE-16: a complete nested initialization replaces a nested null in one offer") {
-    using MaybeDeep = TS<Optional<t::Deep>>;
-    using DeepD = Change<MaybeDeep>;
-    using PairChange = Change<TS<Optional<t::Pair>>>;
-    const auto offer = [](const PairChange& maybe) {
-        return DeepD{t::d_::Deep{
-            .pair = PairD{.a = 1, .b = 2},
-            .maybe = maybe,
-            .note = Change<TS<Optional<i64>>>{}}};
-    };
-    const DeepD with_null = offer(PairChange{});
-    const DeepD with_value = offer(PairChange{PairD{.a = 3, .b = 4}});
-    CHECK(conflated<MaybeDeep>({with_null, with_value}) == std::vector<DeepD>{with_value});
-    CHECK(conflated<MaybeDeep>({DeepD{}, with_null, with_value}) == std::vector<DeepD>{DeepD{}, with_value});
-}
-
-TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that has a value is a step of its own, which fails") {
-    using MaybePair = TS<Optional<t::Pair>>;
-    using MaybePairD = Change<MaybePair>;
-    const MaybePairD null{};
-    const MaybePairD given{PairD{.a = 1, .b = 2}};
-    const MaybePairD removal{PairD{.removed_ = {str{"a"}}}};
-    CHECK(conflated<MaybePair>({given, removal}) == std::vector<MaybePairD>{given, removal});
-    CHECK(conflated<MaybePair>({null, given, removal}) == std::vector<MaybePairD>{null, given, removal});
-    // Whether it had one is not known, so the removal comes first.
-    CHECK(conflated<MaybePair>({removal, given}) == std::vector<MaybePairD>{removal, given});
+TEST_CASE("CSVC-11, TYPE-16i: a removal from a nullable that an offer set is a step of its own") {
+    using D = Change<MaybePairTS>;
+    const D null{};
+    const D given{PairD{.a = 1, .b = 2}};
+    const D one{PairD{.a = 1}};
+    const D removal{PairD{.removed_ = {str{"a"}}}};
+    CHECK(conflated<MaybePairTS>({given, removal}) == std::vector<D>{given, removal});
+    CHECK(conflated<MaybePairTS>({removal, given}) == std::vector<D>{removal, given});
+    CHECK(conflated<MaybePairTS>({given, removal, null}) == std::vector<D>{given, null});
     // A null has nothing to lose (TYPE-16h).
-    CHECK(conflated<MaybePair>({null, removal}) == std::vector<MaybePairD>{null});
-    using MaybeDeep = TS<Optional<t::Deep>>;
-    using MaybeDeepD = Change<MaybeDeep>;
-    const MaybeDeepD cleared{t::d_::Deep{.pair = PairD{.a = 1}, .maybe = null}};
-    const MaybeDeepD of_null{t::d_::Deep{.maybe = removal}};
-    const MaybeDeepD of_pair{t::d_::Deep{.pair = *removal.value}};
-    CHECK(conflated<MaybeDeep>({cleared, of_null}) == std::vector<MaybeDeepD>{cleared});
-    CHECK(conflated<MaybeDeep>({cleared, of_pair}) == std::vector<MaybeDeepD>{cleared, of_pair});
-}
-
-TEST_CASE("CSVC-11, TYPE-16i: nothing later hides a removal from a nullable that may have a value") {
-    using MaybePair = TS<Optional<t::Pair>>;
-    using MaybePairD = Change<MaybePair>;
-    const MaybePairD null{};
-    const MaybePairD given{PairD{.a = 1, .b = 2}};
-    const MaybePairD removal{PairD{.removed_ = {str{"a"}}}};
-    CHECK(conflated<MaybePair>({given, removal, null}) == std::vector<MaybePairD>{given, removal, null});
-    CHECK(conflated<MaybePair>({removal, null}) == std::vector<MaybePairD>{removal, null});
-    CHECK(conflated<MaybePair>({removal, null, given}) == std::vector<MaybePairD>{removal, null, given});
-    CHECK(conflated<MaybePair>({null, removal, null}) == std::vector<MaybePairD>{null});
-    // A field within one.
-    using MaybeDeep = TS<Optional<t::Deep>>;
-    using MaybeDeepD = Change<MaybeDeep>;
-    const MaybeDeepD none{};
-    const MaybeDeepD deep{t::d_::Deep{.pair = PairD{.a = 1, .b = 2}, .maybe = given}};
-    const MaybeDeepD of_maybe{t::d_::Deep{.maybe = removal}};
-    const MaybeDeepD cleared{t::d_::Deep{.maybe = null}};
-    for (const MaybeDeepD& later : {cleared, none}) {
-        CHECK(conflated<MaybeDeep>({deep, of_maybe, later}) == std::vector<MaybeDeepD>{deep, of_maybe, later});
-        CHECK(conflated<MaybeDeep>({of_maybe, later}) == std::vector<MaybeDeepD>{of_maybe, later});
-    }
-    CHECK(conflated<MaybeDeep>({none, of_maybe, cleared}).front() == none);
-}
-
-TEST_CASE("CSVC-11, TYPE-16i: a whole tuple does not hide a removal from a nullable one") {
-    using Tuple = std::tuple<i64, std::optional<t::Pair>>;
-    using MaybeTuple = TS<Optional<Tuple>>;
-    using MaybeTupleD = Change<MaybeTuple>;
-    using TupleD = typename MaybeTupleD::delta_type;
-    const auto made = [](std::optional<i64> first, std::optional<nullable_delta<t::Pair, PairD>> second,
-                         const std::vector<i64>& removed) {
-        TupleD change;
-        change.updated = {first, std::move(second)};
-        change.removed.insert(removed.begin(), removed.end());
-        return MaybeTupleD{std::move(change)};
-    };
-    const PairD pair{.a = 1, .b = 2};
-    const MaybeTupleD null{};
-    const MaybeTupleD given = made(1, pair, {});
-    const MaybeTupleD whole = made(2, pair, {});
-    const MaybeTupleD removal = made(std::nullopt, std::nullopt, {0});
-    const MaybeTupleD within = made(3, PairD{.removed_ = {str{"a"}}}, {});
-    CHECK(conflated<MaybeTuple>({given, whole}) == std::vector<MaybeTupleD>{whole});
-    for (const MaybeTupleD& later : {whole, null}) {
-        for (const MaybeTupleD& loses : {removal, within}) {
-            CHECK(conflated<MaybeTuple>({loses, later}) == std::vector<MaybeTupleD>{loses, later});
-            CHECK(conflated<MaybeTuple>({given, loses, later}) == std::vector<MaybeTupleD>{given, loses, later});
-        }
-        CHECK(conflated<MaybeTuple>({null, within, later}) == std::vector<MaybeTupleD>{null, within, later});
-    }
-    CHECK(conflated<MaybeTuple>({null, removal}) == std::vector<MaybeTupleD>{null});
+    CHECK(conflated<MaybePairTS>({null, removal}) == std::vector<D>{null});
+    // Its only field gone, it has no value, and is no null.
+    const auto changes = conflated<MaybePairTS>({null, one, removal});
+    CHECK(changes == std::vector<D>{null, one, removal});
+    check_batch<MaybePairTS>(given, {null, one, removal}, changes, "(_ _)");
+    check_batch<MaybePairTS>(null, {one, removal}, conflated<MaybePairTS>({one, removal}), "(_ _)");
 }
 
 TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publication to report") {
@@ -494,46 +347,25 @@ TEST_CASE("CSVC-11, TYPE-16i.4–5: invalid removals survive conflation for publ
           std::vector<NestedD>{update_child, bad_child, update_child});
     CHECK(conflated<hgraph::UnNamedTSB<>>({{}, {}}) == std::vector<std::tuple<>>{{}});
 
-    using MaybePair = TS<Optional<t::Pair>>;
+    using MaybePair = MaybePairTS;
     using MaybePairD = Change<MaybePair>;
     const MaybePairD null_pair{};
     const MaybePairD remove_field{bad_field};
     CHECK(conflated<MaybePair>({null_pair, remove_field}) == std::vector<MaybePairD>{null_pair, remove_field});
 
-    using MaybeDeep = TS<Optional<t::Deep>>;
+    using MaybeDeep = hglrt::null_or<DeepTS>;
     using MaybeDeepD = Change<MaybeDeep>;
     const MaybeDeepD null_deep{};
     const MaybeDeepD remove_nested_field{t::d_::Deep{.pair = bad_field}};
     CHECK(conflated<MaybeDeep>({null_deep, remove_nested_field}) ==
           std::vector<MaybeDeepD>{null_deep, remove_nested_field});
 
-    using MaybeTuple = TS<Optional<std::tuple<i64, i64>>>;
+    using MaybeTuple = hglrt::null_or<hgraph::UnNamedTSB<Field<"0", Int>, Field<"1", Int>>>;
     using MaybeTupleD = Change<MaybeTuple>;
     const MaybeTupleD null_tuple{};
     const MaybeTupleD remove_position{MaybeTupleD::delta_type{{}, {2}}};
     CHECK(conflated<MaybeTuple>({null_tuple, remove_position}) ==
           std::vector<MaybeTupleD>{null_tuple, remove_position});
-}
-
-TEST_CASE("CSVC-11, TYPE-16i: the removal of what holds a nullable does not hide a removal from it") {
-    using MaybePair = TS<Optional<t::Pair>>;
-    const Change<MaybePair> removal{PairD{.removed_ = {str{"a"}}}};
-    using Keyed = TSD<i64, MaybePair>;
-    using KeyedD = Change<Keyed>;
-    const KeyedD of_key{{{1, removal}}, {}};
-    const KeyedD key{{}, {1}};
-    CHECK(conflated<Keyed>({of_key, key}) == std::vector<KeyedD>{of_key, key});
-    using DeepTS = hgraph::NativeTSB<t::Deep>;
-    using DeepD = Change<DeepTS>;
-    const DeepD of_field{.maybe = removal};
-    const DeepD field{.removed_ = {str{"maybe"}}};
-    CHECK(conflated<DeepTS>({of_field, field}) == std::vector<DeepD>{of_field, field});
-    using Listed = Growing<MaybePair>;
-    using ListedD = Change<Listed>;
-    const ListedD of_position{.updated = {{0, removal}}};
-    for (const ListedD& later : {ListedD{.removed = {0}}, ListedD{.size_modified = 0}}) {
-        CHECK(conflated<Listed>({of_position, later}) == std::vector<ListedD>{of_position, later});
-    }
 }
 
 TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the offers") {

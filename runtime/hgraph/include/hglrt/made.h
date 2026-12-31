@@ -229,21 +229,18 @@ hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_s
     return hgraph::Port<S>{wiring, found->second(wiring, value.held_->struct_())};
 }
 
-/// The node of `cast_port`: the struct `S` as its nullable, `Form`, which one
-/// endpoint holds whole (nullables.h). TYPE-9 has a `Round?` valid with some of
-/// its fields alone, which that endpoint cannot hold: such a struct fails here,
-/// as a delta that gives some parts of an absent nullable does (structs.h).
+/// The node of `cast_port` for a plain abstract struct, whose whole values are
+/// `S`: its nullable, `Form`, is one endpoint of the whole optional, as `S?`
+/// names no struct whose children it could have (TIME-9a). `whole_port` gives
+/// `fields`, and withholds a struct that is valid with some of its fields alone.
+/// One that is no longer whole takes the value with it.
 template <class S, class Form>
 struct NullableStruct {
     static constexpr auto name = "hgl.nullable_struct";
 
-    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
-                     hgraph::Scalar<"hgl.caller", Caller> caller, hgraph::Out<Form> out) {
-        if (detail::admits_whole(fields)) {
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<Form> out) {
+        if (fn_valid(fields)) {
             hglrt::publish(out, std::optional<schema_value_t<S>>{detail::value_of(fields)});
-        } else if (fn_valid(fields)) {
-            fail_uncoded("a cast connection of a struct that is valid and not all valid is not written yet",
-                         caller.value().where);
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -251,7 +248,10 @@ struct NullableStruct {
 };
 
 /// The cast `cast` as a connection of `S?`, `Form` (EXPR-34, condition 9): "`x`
-/// itself where its struct is an S, and else one that holds a null".
+/// itself where its struct is an S, and else one that holds a null". The struct's
+/// own children are the nullable's (`null_or`), beside a null mark that is never
+/// valid, so no node is made of them and some may be valid alone (TYPE-9). An
+/// abstract struct's nullable is held whole (`NullableStruct`).
 template <class Form, class R>
 hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
                              std::source_location where = std::source_location::current()) {
@@ -260,10 +260,10 @@ hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
         if (cast.present()) {
             if constexpr (detail::plain_abstract<R>) {
                 using Whole = hgraph::TS<detail::struct_of_schema_t<R>>;
-                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(
-                    wiring, whole_port(wiring, cast.value(), where), Caller{where});
+                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(wiring,
+                                                                         whole_port(wiring, cast.value(), where));
             } else {
-                return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+                return made<Form>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), cast.value());
             }
         }
     }

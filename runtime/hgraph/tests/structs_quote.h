@@ -37,8 +37,8 @@ namespace d_ {
 
 /// `delta<Quote>`.
 struct Quote {
-    std::optional<i64> bid;
-    std::optional<i64> ask;
+    std::optional<i64> bid{};
+    std::optional<i64> ask{};
     hglrt::set<hglrt::str> removed_{};
 
     friend bool operator==(const Quote&, const Quote&) = default;
