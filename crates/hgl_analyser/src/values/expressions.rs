@@ -1544,6 +1544,9 @@ impl<'a> Typer<'a> {
             .filter(|item| item.direct() && item.view().pair())
             .filter_map(|pair| {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
+                if !whole(key_type) {
+                    self.retain_entry(&key);
+                }
                 if !whole(value_type) {
                     self.retain_entry(&value);
                 }
