@@ -115,6 +115,7 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
+            "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
@@ -125,6 +126,7 @@ const STATIC: &[Check] = &[
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
+            "test_pack::order::every_listed_program_has_its_source",
             "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
             "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
@@ -193,6 +195,11 @@ const STATIC: &[Check] = &[
         krate: "hgl_format",
         program: Program::Test("dependencies"),
         tests: &["the_formatter_uses_only_the_crates_below_it"],
+    },
+    Check {
+        krate: "hgl_hgraph",
+        program: Program::Test("emit"),
+        tests: &["file_order::every_sdk_folder_has_a_file_order_test"],
     },
     Check {
         krate: "hgl_hgraph",
@@ -554,6 +561,12 @@ fn passed_name(line: &str) -> Option<&str> {
 /// Run every check in its own packed harness, also after one has failed.
 fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
+    for check in checks {
+        let program = packed_name(check);
+        if !directory.join(&program).is_file() {
+            return Err(format!("Test pack is missing program {program}.").into());
+        }
+    }
     let mut passed = true;
     for check in checks {
         let program = packed_name(check);
@@ -621,16 +634,21 @@ fn long_steps_need_the_list_checks() {
         let name = step["name"].as_str().unwrap();
         let minutes = step["time"].as_str().unwrap().strip_suffix('m');
         let minutes: u32 = minutes.expect("a limit in minutes").parse().unwrap();
-        if name == "check-lists" {
+        if matches!(name, "check-lists" | "pr-check-lists") {
             assert!(minutes <= 20, "{name} is a long step itself");
             continue;
         }
         let lists_passed = step["run"].as_str().unwrap().contains("--lists-passed");
         if minutes > 20 || lists_passed {
             let needs = step["needs"].as_array().unwrap();
+            let required = if name.starts_with("pr-") {
+                "step:pr-check-lists"
+            } else {
+                "step:check-lists"
+            };
             assert!(
-                needs.iter().any(|n| n.as_str() == Some("step:check-lists")),
-                "{name} does not need step:check-lists"
+                needs.iter().any(|n| n.as_str() == Some(required)),
+                "{name} does not need {required}"
             );
         }
         // Only the same programs, built with the same features, have passed.
@@ -641,8 +659,106 @@ fn long_steps_need_the_list_checks() {
         long += u32::from(minutes > 20);
     }
     assert!(long > 0, "no long step");
-    for filter in ["on", "paths", "platforms"] {
+    for filter in ["paths", "platforms"] {
         assert!(lists.get(filter).is_none(), "check-lists has `{filter}`");
+    }
+    // It runs on each occasion of the test programs, which it needs.
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let programs = build["step"].as_array().unwrap().iter();
+    let mut programs = programs.filter(|s| s["name"].as_str() == Some("test-programs"));
+    assert_eq!(
+        lists.get("on"),
+        programs.next().unwrap().get("on"),
+        "check-lists"
+    );
+}
+
+/// #4900: the two producers have disjoint triggers. Each ordinary PR check
+/// must unpack its own producer and depend only on checks of that pack.
+#[test]
+fn pull_request_steps_use_their_own_pack() {
+    // #4928 pauses the PR blocks. Check the exact recipes that removing
+    // the line prefixes will enable, and catch a one-sided activation.
+    let recipe = include_str!("../../../recipe.toml");
+    let tests = include_str!("../../../tests.toml");
+    assert_eq!(
+        recipe.contains("\n#pr [[step]]"),
+        tests.contains("\n#pr [[step]]")
+    );
+    let read = |text: &str| {
+        let table: toml::Value = toml::from_str(&text.replace("\n#pr ", "\n")).unwrap();
+        table["step"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| (step["name"].as_str().unwrap().to_owned(), step.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let build = read(recipe);
+    let steps = read(tests);
+    let pr = &build["pr-test-programs"];
+    assert_eq!(
+        pr["on"].as_array().unwrap(),
+        &[toml::Value::from("pull-request")]
+    );
+    assert_eq!(
+        pr["artifacts"][0].as_str(),
+        Some("$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz")
+    );
+    let normal = |run: &str| {
+        run.replace("pr-test-programs", "test-programs")
+            .replace(" --pull-request", "")
+    };
+    let full = &build["test-programs"];
+    assert_eq!(
+        normal(pr["run"].as_str().unwrap()),
+        full["run"].as_str().unwrap()
+    );
+    assert!(
+        pr["run"]
+            .as_str()
+            .unwrap()
+            .contains("pack-tests --pull-request ")
+    );
+    for trigger in ["main", "train", "workflow-dispatch", "nightly", "release"] {
+        assert!(
+            full["on"]
+                .as_array()
+                .unwrap()
+                .contains(&toml::Value::from(trigger))
+        );
+    }
+    assert!(
+        !full["on"]
+            .as_array()
+            .unwrap()
+            .contains(&toml::Value::from("pull-request"))
+    );
+    for name in [
+        "check-lists",
+        "check-lists-pins",
+        "check-analyser-layers",
+        "test-changed",
+        "check-changed-fixtures",
+        "run-changed-fixtures",
+        "macos-run-changed-fixtures",
+    ] {
+        let step = &steps[&format!("pr-{name}")];
+        let original = &steps[name];
+        assert_eq!(step["on"], pr["on"], "{name}");
+        for key in ["paths", "platforms", "env"] {
+            assert_eq!(step.get(key), original.get(key), "{name}: {key}");
+        }
+        let run = step["run"].as_str().unwrap();
+        assert!(run.contains("artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request "), "{name}");
+        assert_eq!(normal(run), original["run"].as_str().unwrap(), "{name}");
+        let expected: Vec<_> = original["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|need| toml::Value::from(need.as_str().unwrap().replace("step:", "step:pr-")))
+            .collect();
+        assert_eq!(step["needs"].as_array().unwrap(), &expected, "{name}");
     }
 }
 
@@ -696,6 +812,7 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
     // Presence of inert makes the planner run everything on an unknown path.
     assert!(build["inert"].is_array());
     let mut inputs = None;
+    let mut occasions = None;
     for host in ["linux", "macos"] {
         let prefix = if host == "linux" { "" } else { "macos-" };
         for mode in ["plain", "sanitize"] {
@@ -711,7 +828,8 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
                     step["platforms"].as_array().unwrap(),
                     &[toml::Value::from(host)]
                 );
-                assert!(step.get("on").is_none(), "{name}");
+                let on = step["on"].as_array().unwrap();
+                assert_eq!(occasions.get_or_insert(on), &on, "{name}");
                 let paths = step["paths"].as_array().unwrap();
                 assert_eq!(inputs.get_or_insert(paths), &paths, "{name}");
                 for required in [
@@ -721,7 +839,7 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
                     "HGRAPH_SOURCE_TREE",
                     "crates/hgl_build_tool/check-sdk-stamp",
                     "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-                    "crates/hgl_build_tool/src/sdk_stamp.rs",
+                    "crates/hgl_stamp_and_path/src/**",
                 ] {
                     assert!(
                         paths.iter().any(|p| p.as_str() == Some(required)),

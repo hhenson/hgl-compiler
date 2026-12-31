@@ -304,18 +304,25 @@ mod tests {
                     .collect(),
             }
         };
+        let manifest: toml::Value = toml::from_str(&fs::read_to_string(
+            source.join("crates/hgl_analyser/Cargo.toml"),
+        )?)?;
+        let roots: Vec<_> = manifest["test"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|test| test["path"].as_str().unwrap())
+            .collect();
+        let analyser = package("hgl_analyser", &roots);
+        let mut expected: BTreeSet<_> = analyser
+            .targets
+            .iter()
+            .filter(|target| target.src_path.parent().unwrap().ends_with("analyser"))
+            .map(|target| format!("hgl_analyser-test-{}", target.name))
+            .collect();
+        expected.insert("hgl_driver-test-shared_core".into());
         let workspace = Metadata {
-            packages: vec![
-                package(
-                    "hgl_analyser",
-                    &[
-                        "tests/analyser/analyser_calls.rs",
-                        "tests/analyser/analyser_items.rs",
-                        "tests/layers.rs",
-                    ],
-                ),
-                package("hgl_driver", &["tests/shared_core.rs"]),
-            ],
+            packages: vec![analyser, package("hgl_driver", &["tests/shared_core.rs"])],
         };
         for path in ["mod.rs", "groups.rs"] {
             let files = changed_sources(
@@ -323,14 +330,7 @@ mod tests {
                 &format!("crates/hgl_analyser/tests/analyser/common/{path}\0"),
             )?;
             let plan = workspace.select(&source, &files, BTreeSet::new())?;
-            assert_eq!(
-                plan.expected,
-                BTreeSet::from([
-                    "hgl_analyser-test-analyser_calls".into(),
-                    "hgl_analyser-test-analyser_items".into(),
-                    "hgl_driver-test-shared_core".into(),
-                ])
-            );
+            assert_eq!(plan.expected, expected);
         }
         let files = changed_sources(
             &source,

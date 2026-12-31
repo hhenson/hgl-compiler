@@ -16,7 +16,6 @@ mod list_checks;
 mod packed;
 mod records;
 mod release;
-mod sdk_stamp;
 #[cfg(unix)]
 mod test_pack;
 
@@ -60,7 +59,7 @@ enum Mode {
     #[cfg(unix)]
     PackTests {
         archive: PathBuf,
-        /// Only for automatic pull requests with no additional requested suites.
+        /// Select the programs used by the pull-request checks.
         #[arg(long)]
         pull_request: bool,
         #[arg(last = true)]
@@ -69,6 +68,9 @@ enum Mode {
     /// Relocate an unpacked test archive and run a command from it.
     #[cfg(unix)]
     Packed {
+        /// Accept a reduced archive for a pull-request check.
+        #[arg(long)]
+        pull_request: bool,
         #[command(subcommand)]
         command: test_pack::PackCommand,
     },
@@ -233,7 +235,10 @@ fn run(mode: Mode) -> Result<u8> {
             cargo_options,
         } => test_pack::create(&archive, &cargo_options, pull_request)?,
         #[cfg(unix)]
-        Mode::Packed { command } => return test_pack::run(command),
+        Mode::Packed {
+            command,
+            pull_request,
+        } => return test_pack::run(command, pull_request),
         #[cfg(unix)]
         Mode::PackedCompile { command } => return packed::objects::compile(&command),
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),

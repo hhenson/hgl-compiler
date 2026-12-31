@@ -101,11 +101,15 @@ parser = "cargo"
 
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
-# They start Cargo themselves, one at a time by RUST_TEST_THREADS, each with the step's
-# CARGO_BUILD_JOBS. `paths` has every crate of the workspace that hgl_rust_driver is built
-# from or carries.
+# They start Cargo themselves. As many tests run at once as the step has jobs, each with one
+# job for its own Cargo, and they share one build of the runtime crates (#4768). The two that
+# use all the jobs run alone. `paths` has every crate of the workspace that hgl_rust_driver is
+# built from or carries.
 [[step]]
 name = "hgl-rust-cargo"
+# Not for a single change: this step and the runtime steps run once for each landing group
+# (owner, 31 December 2026).
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**", "runtime/rust/**",
     "runtime/hgraph/tests/*_cases.inc",
@@ -116,15 +120,25 @@ paths = [
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
 # does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
-env = { RUST_TEST_THREADS = "1", CARGO_PROFILE_DEV_STRIP = "none" }
+env = { CARGO_PROFILE_DEV_STRIP = "none" }
 # The first build in a new Cargo home has nothing to read offline. On macOS the builder has
 # fetched already, and Cargo needs no network to see that.
-run = "cargo fetch --locked && cargo test --locked --offline -p hgl_rust_driver --lib --message-format=json -- --ignored"
+# The analyser checks core three times here, five times as fast at level 1. An option and not a
+# variable says so: the tests' own Cargo would read the variable too.
+run = '''
+set -eu
+jobs=${CARGO_BUILD_JOBS:-1}
+cargo fetch --locked
+set -- --config profile.dev.opt-level=1 --locked --offline -p hgl_rust_driver --lib --message-format=json
+cargo test "$@" --no-run
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
+'''
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 3072
-memcap_gb = 4
+# On macOS six compilers held 4.9 GiB together, on Linux 3.1.
+memcap_gb = 6
 time = "20m"
 parser = "cargo"
 needs = ["tool:cargo"]
@@ -159,13 +173,14 @@ needs = ["tool:git"]
 # What the steps pack or start stands in scripts/pack and not here as a here-document: the
 # shell of a Mac writes each of those to a shared temporary directory, which the builder's
 # sandbox does not allow.
-# It serves steps with different `on` and `paths`, so it has neither and always runs. On
-# macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
+# On macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.
+# Keep the workspace pack on every occasion except pull requests (#4900).
 [[step]]
 name = "test-programs"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 # Include the path list against the same base as the pull-request build.
 # Packs without a comparison base can still serve the workspace suites.
 # HGL_CHANGED_TEST_LIST_SECONDS sets the per-program listing limit (default 20).
@@ -188,6 +203,30 @@ memcap_gb = 12
 time = "60m"
 parser = "cargo"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
+
+# #4900, paused under #4928. When single changes run tests again, remove
+# the "#pr " prefix here and in tests.toml together. Keep the full producer above.
+#pr [[step]]
+#pr name = "pr-test-programs"
+#pr on = ["pull-request"]
+#pr env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+#pr run = '''
+#pr set -eu
+#pr export CARGO_PROFILE_DEV_OPT_LEVEL=1
+#pr export CARGO_PROFILE_DEV_STRIP=symbols
+#pr set --
+#pr if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
+#pr cargo "$@" run --locked -p hgl_build_tool -- pack-tests --pull-request "$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz" -- "$@"
+#pr '''
+#pr artifacts = ["$HGL_AI_BUILD_DIR/pr-test-programs.tar.gz"]
+#pr cargo_group = "test-programs"
+#pr parallel_safe = true
+#pr memory_per_job_mib = 448
+#pr job_budget_mib = 5376
+#pr memcap_gb = 12
+#pr time = "60m"
+#pr parser = "cargo"
+#pr needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # `test` ignores the slow tests; the feature `nightly` runs them too.
 [[step]]
@@ -262,6 +301,7 @@ needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 # `cxx_cache`: `hgl` takes compiler launchers out of the environment of its CMake.
 [[step]]
 name = "kept-runtime"
+on = ["main", "train", "nightly", "release", "workflow-dispatch"]
 run = "sh scripts/pack/keep-runtime"
 platforms = ["linux"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -286,10 +326,11 @@ needs = ["step:test-programs", "step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph
 # 3,114 (runtime-sanitize); macOS was not measured (#4713).
 [[step]]
 name = "runtime-plain"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "plain" }
@@ -317,10 +358,11 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 
 [[step]]
 name = "runtime-sanitize"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
@@ -349,10 +391,11 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "tool:g++-15",
 
 [[step]]
 name = "macos-runtime-plain"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "plain" }
@@ -380,10 +423,11 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 
 [[step]]
 name = "macos-runtime-sanitize"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }

@@ -81,6 +81,14 @@ fn train_refuses_a_pull_request_pack() -> std::io::Result<()> {
     fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
     for args in [
         &["packed", "all", "--lists-passed"][..],
+        &[
+            "packed",
+            "run",
+            "target/debug/hgl_build_tool",
+            "check-lists",
+            "--no-pins",
+        ],
+        &["packed", "--pull-request", "all"],
         &["packed", "sdk-fixtures", "--landing"],
         &["packed", "sdk", "integration"],
         &[
@@ -99,5 +107,20 @@ fn train_refuses_a_pull_request_pack() -> std::io::Result<()> {
         );
         assert!(debug.exists());
     }
+    // #4900: an explicitly requested check can need an omitted program.
+    let output = Command::new(&launcher)
+        .args([
+            "packed",
+            "--pull-request",
+            "sdk-fixtures",
+            "--sdk",
+            "absent.tar",
+        ])
+        .output()?;
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("missing program hgl_cli-test-hgraph"),
+        "{output:?}"
+    );
     Ok(())
 }

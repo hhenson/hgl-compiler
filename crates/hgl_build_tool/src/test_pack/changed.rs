@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
@@ -201,6 +202,30 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
             self.starts.insert(item.sig.ident.span().start().line);
         }
         visit::visit_item_fn(self, item);
+    }
+
+    // A macro's tokens are not parsed. Where it makes a test of a name that
+    // it is given, libtest reports the name's place among these tokens.
+    fn visit_macro(&mut self, item: &'ast syn::Macro) {
+        self.names(item.tokens.clone());
+    }
+}
+
+impl EditedFunctions<'_> {
+    /// Take the changed lines on which a name stands in a macro's tokens.
+    fn names(&mut self, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => self.names(group.stream()),
+                TokenTree::Ident(name) => {
+                    let line = name.span().start().line;
+                    if self.lines.iter().any(|range| range.contains(&line)) {
+                        self.starts.insert(line);
+                    }
+                }
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
     }
 }
 
@@ -589,6 +614,26 @@ mod tests {
         next.args(["-c", "printf listed"]);
         let deadline = Instant::now() + Duration::from_secs(5);
         assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        Ok(())
+    }
+
+    /// #4677: one row of a list from which a macro makes the tests.
+    #[test]
+    fn a_changed_row_of_a_macro_is_an_edited_test() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "macro_rules! rows {\n    ($row:ident) => {\n        $row!(one, \"one\");\n        \
+             $row!(two, \"two\");\n    };\n}\nsuite!(three, \"three\");\nsuite!(four, \"four\");\n",
+        )?;
+        let file = ChangedFile {
+            lines: vec![4..=4, 7..=7],
+            ..ChangedFile::default()
+        };
+        for (line, edited) in [(3, false), (4, true), (7, true), (8, false)] {
+            assert_eq!(file.edits_function(&path, line)?, edited, "line {line}");
+        }
         Ok(())
     }
 
