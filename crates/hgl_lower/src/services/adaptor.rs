@@ -314,6 +314,9 @@ pub struct AdaptorBody {
     pub serves: Vec<ServedBody>,
     /// Each channel it calls, in the order of [`Sites::channels`].
     pub calls: Vec<CalledBody>,
+    /// SVC-16: the instance name parameter and limit of each skipped
+    /// burst, in the order of the graph's burst checks.
+    pub burst_checks: Vec<(LocalId, Expr)>,
     /// Each member it reads of a channel that it calls at several places.
     pub chosen: Vec<ChosenMember>,
 }
@@ -420,6 +423,15 @@ impl AdaptorBody {
                 received: call.received.clone(),
             });
         }
+        // SVC-16: a skipped call needs only a name for the bound check.
+        // No wake, status or receiving form is attached to it.
+        let mut burst_checks = Vec::new();
+        for call in &sites.skipped_bursts {
+            if let Received::Burst(Some(limit)) = &call.received {
+                burst_checks.push((options + given.len(), (**limit).clone()));
+                given.push(("burst_instance".into(), Type::Scalar(Scalar::Str), true));
+            }
+        }
         let mut signature = signature.clone();
         let mut body = body.clone();
         super::ordinary::select(program, &mut body);
@@ -524,6 +536,7 @@ impl AdaptorBody {
             body,
             serves,
             calls,
+            burst_checks,
             chosen,
         })
     }

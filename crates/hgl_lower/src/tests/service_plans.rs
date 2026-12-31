@@ -823,6 +823,23 @@ fn a_burst_above_what_may_be_pending_fails() {
     );
 }
 
+/// SVC-16 item 4: the skipped call still checks a written queue limit
+/// even when the live call of the same channel has no burst limit.
+#[test]
+fn a_skipped_burst_checks_the_bound_servers_limit() {
+    let market = with(
+        MARKET,
+        "    let msgs = burst(",
+        "    while false { let unused = burst{max_burst: 20_000}(fix_channel(outbound(place.requests, quotes.keys))) }\n    let msgs = burst(",
+    );
+    let failed = failures(&[(market.0, &market.1), LIVE]);
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(
+        failed[0].starts_with("admission.max_burst SVC-16 `20_000`"),
+        "{failed:#?}"
+    );
+}
+
 /// SVC-13 item 4: "An instance of a channel has at most one caller", two
 /// bindings of one adaptor among them.
 #[test]
@@ -1073,6 +1090,66 @@ test t {
         let body = declared(lowered.program, "m", "idle");
         assert!(lowered.services.sites(body).unwrap().channels.is_empty());
     });
+}
+
+/// CTRL-10, CTRL-15, SVC-11 item 7: a false guard may still call a
+/// channel. Its body needs no binding.
+#[test]
+fn a_false_guard_keeps_its_own_channel_call() {
+    let text = r#"module m
+channel wire(send: i64) -> i64
+channel sink(send: i64)
+feed heard() -> i64
+adaptor idle serves heard {
+    while ({
+        let first = wire(1)
+        false
+    }) { sink(1) }
+    heard = 5
+}
+adaptor echo serves wire { wire = wire.send }
+test t {
+    bind idle
+    bind echo
+    let seen = eval heard()
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let plan = only(lowered);
+        assert_eq!(plan.sends.len(), 1);
+        assert_eq!(instances(lowered)[plan.sends[0].instance], "wire");
+    });
+}
+
+/// SVC-16 items 2 and 3: an option must give a positive bound even
+/// when no pass of the loop calls the channel.
+#[test]
+fn skipped_calls_still_check_the_written_burst_bound() {
+    for skipped in [
+        "while false { let unused = TAKE }",
+        "for i in 0..<0 { let unused = TAKE }",
+        "let unused = [for i in 0..<0: TAKE]",
+    ] {
+        let text = r#"module m
+channel ticks() -> i64
+feed heard() -> i64
+adaptor idle{most: i64} serves heard {
+    SKIPPED
+    heard = 5
+}
+test t {
+    bind idle{most: 0}
+    let seen = eval heard()
+}
+"#
+        .replace("SKIPPED", skipped)
+        .replace("TAKE", "burst{max_burst: most}(ticks())");
+        assert_eq!(
+            failures(&[("m.hgl", &text)]),
+            ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"],
+            "{skipped}"
+        );
+    }
 }
 
 /// SVC-13 item 2, SVC-40 item 1: a call in a loop that the source does not

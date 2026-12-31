@@ -73,16 +73,18 @@ test a_skipped_call_does_not_choose_the_receiving_form {
 }
 
 # SVC-11 item 7, SVC-13 items 2 and 4: no server or caller for zero passes.
-adaptor idle serves heard {
-    for i in 0..<0 { let skipped = burst(ticks()) }
-    heard = 5
+feed steady() -> i64
+adaptor idle{most: i64 = 2} serves steady {
+    # SVC-16. Check most without setting a receiving form on ticks.
+    for i in 0..<0 { let skipped = burst{max_burst: most}(ticks()) }
+    steady = 5
 }
 test an_empty_range_needs_no_server {
     bind idle
-    assert eval hears() == [5]
+    assert eval steady() == [5]
 }
 test an_empty_range_adds_no_caller {
-    bind idle at "idle"
+    bind idle
     bind counter
     bind plain
     assert eval hears() == [_, 1, 2, 3]
@@ -415,6 +417,17 @@ test a_reset_still_runs_its_producer {
     assert raises("numeric.division_by_zero") { eval hears() }
 }
 
+# SVC-17, SVC-40. Preserve the existing bound member when no pass calls sink.
+adaptor skipped_sender serves link_state {
+    while false { sink(1) }
+    link_state = seen(sink.status)
+}
+test a_bound_member_after_a_skipped_call {
+    bind skipped_sender
+    bind drains
+    assert eval sees() == ["connected"]
+}
+
 # ---- Paths, and an instance that nothing calls (SVC-12, CSVC-39) ------------------------
 
 const fn plus(value: i64, more: i64) -> i64 => value + more
@@ -675,4 +688,4 @@ test a_call_in_one_pass_of_a_loop_that_an_ordinary_value_chooses {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-# eval-run: compiler, 54 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
+# eval-run: compiler, 55 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

@@ -224,7 +224,7 @@ analyser: partial
 lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
-- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7).
+- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). Existing member inputs remain when only skipped calls name the channel, pending clarification (#4862).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial
@@ -266,14 +266,14 @@ analyser: partial
 
 lowering: done
 
-- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`.
+- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`. A zero-pass loop still checks its written limit without requiring a caller or server.
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
 - Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
 hgraph: done
 
 - Takes one arrival, a `burst` or a `conflate` in a cycle, each published as the deltas it holds. `burst`'s list is one endpoint, `TS<list<D>>` (TYPE-9).
-- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands.
+- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands. A skipped call checks its limit without setting a receiving form.
 
 ## SVC-17
 

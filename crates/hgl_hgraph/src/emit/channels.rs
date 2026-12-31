@@ -114,6 +114,14 @@ impl Emitter<'_> {
         let mut scope = Scope::with_names(self.program, &adaptor.body, names.clone());
         // What is said of the calls of one channel, by the first of them.
         let mut groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        // SVC-16: validate a skipped call without choosing how to receive.
+        for (local, limit) in &adaptor.burst_checks {
+            self.piece.channels = true;
+            let name = names.local(&adaptor.body.locals, *local);
+            let most = self.expression(&mut scope, limit);
+            lines.append(&mut scope.before);
+            lines.push(format!("{LIBRARY}::check_burst({name}, {most});"));
+        }
         for called in &adaptor.calls {
             self.piece.channels = true;
             let name = names.local(&adaptor.body.locals, called.name);
@@ -278,6 +286,12 @@ impl Emitter<'_> {
                     given.push(format!("{channel}.{}", member.as_str()));
                 }
             }
+        }
+        for bound in &plan.graphs[graph].burst_checks {
+            let name = bound
+                .map(|id| services.name(self.program, id))
+                .unwrap_or_default();
+            given.push(names::string(&name));
         }
         Some(given)
     }

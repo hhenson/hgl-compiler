@@ -315,6 +315,10 @@ namespace detail {
 [[nodiscard]] bool served_in_hgl(std::string_view name);
 } // namespace detail
 
+/// SVC-16: check a limit without registering a call. An empty name
+/// means no instance is bound, so only positivity needs checking.
+void check_burst(std::string_view name, i64 max_burst);
+
 /// Says how the call of the channel `name` in the graph being composed
 /// receives (SVC-16), whether or not that call is then composed: `max_burst`
 /// is judged before the run wherever the call stands.

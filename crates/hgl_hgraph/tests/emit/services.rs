@@ -560,6 +560,26 @@ test t {{
     }
 }
 
+/// SVC-16 items 2 to 4: check an option at startup even without a server.
+/// An empty loop selects no receiving form.
+#[test]
+fn an_empty_loop_checks_the_limit_without_receiving() {
+    let text = written(&format!(
+        "{CHANNELS}channel spare(send: i64) -> i64
+adaptor calls{{most: i64}} serves market::heard {{
+    for i in 0..<0 {{ let skipped = burst{{max_burst: most}}(spare(i)) }}
+    market::heard = 5
+}}
+test t {{
+    bind calls{{most: 1}}
+    assert eval read() == [5]
+}}
+"
+    ));
+    assert!(text.contains("::hglrt::channels::check_burst("));
+    assert!(!text.contains("::hglrt::channels::receives(spare_called_hgl"));
+}
+
 /// SVC-14 to SVC-16, SVC-47: an absent end has no schema. Only the
 /// call given a reset has a reset input.
 #[test]

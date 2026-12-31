@@ -562,6 +562,14 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
 
 } // namespace detail
 
+void check_burst(std::string_view name, i64 max_burst) {
+    if (name.empty() || detail::served_in_hgl(name)) {
+        services::detail::check_max_burst(max_burst);
+    } else {
+        detail::site_of(name).instance->judge(max_burst);
+    }
+}
+
 void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
     if (detail::served_in_hgl(name)) {
         if (max_burst.has_value()) {

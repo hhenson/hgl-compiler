@@ -515,6 +515,7 @@ impl Step<'_, '_, '_> {
             path,
             applied,
             serves,
+            burst_checks: Vec::new(),
         });
     }
 
@@ -1024,66 +1025,102 @@ impl Step<'_, '_, '_> {
     /// channel writes (SVC-16 item 4). "A binding that writes no
     /// `max_pending` ... gives this item nothing to compare."
     fn compare_bursts(&mut self) {
+        let bodies = self.shared.sites;
         for index in 0..self.state.plan.sends.len() {
             let send = self.state.plan.sends[index];
-            let graph = &self.state.plan.graphs[send.graph];
-            let Some(channel) = graph
+            let Some(sites) = self.state.plan.graphs[send.graph]
                 .body
-                .and_then(|body| self.shared.sites.get(&body))
-                .map(|sites| &sites.channels[send.call])
+                .and_then(|body| bodies.get(&body))
             else {
                 continue;
             };
-            let Received::Burst(Some(max_burst)) = &channel.received else {
+            self.state.plan.sends[index].compared_at_start = self.check_burst(
+                send.graph,
+                Some(send.instance),
+                &sites.channels[send.call].received,
+            );
+        }
+        // SVC-16 items 2 to 4: a written limit still has to be positive
+        // in an empty loop. Compare with a server only if one is bound.
+        for graph in 0..self.state.plan.graphs.len() {
+            let Some(sites) = self.state.plan.graphs[graph]
+                .body
+                .and_then(|body| bodies.get(&body))
+            else {
                 continue;
             };
-            let options = self.options(send.graph);
-            let taken = self.shared.bodies.program.range_bound(max_burst, &options);
-            let binding = self.state.plan.bindings[graph.binding];
-            if let Some(taken) = taken.filter(|taken| *taken <= 0) {
-                // SVC-16 item 2: analysis judges one that reads no option.
-                self.fail(
-                    failure(
-                        hgl_analyser::codes::local::CHANNEL_RECEIVING,
-                        max_burst.at,
-                        format!("`max_burst` is more than zero, and this is {taken}"),
-                        "SVC-16",
-                    )
-                    .with_related(binding.at, "the `bind` that gives its options"),
+            for channel in &sites.skipped_bursts {
+                let path = channel
+                    .path
+                    .clone()
+                    .or_else(|| self.state.plan.graphs[graph].path.clone());
+                let instance = self.shared.table.find(
+                    self.shared.bodies.program,
+                    channel.channel,
+                    (&channel.generics, &channel.type_packs),
+                    path,
                 );
-                continue;
-            }
-            let Some(serving) = self.state.plan.serving.get(&send.instance) else {
-                continue;
-            };
-            let server = self.state.plan.graphs[serving.graph].binding;
-            let Some(max_pending) = self
-                .written(server)
-                .and_then(|bind| bind.max_pending.as_ref())
-            else {
-                continue;
-            };
-            let pending = self.shared.bodies.program.range_bound(max_pending, &[]);
-            let (Some(taken), Some(pending)) = (taken, pending) else {
-                self.state.plan.sends[index].compared_at_start = true;
-                continue;
-            };
-            if taken > pending {
-                let report = failure(
-                    codes::local::BURST_ABOVE_PENDING,
-                    max_burst.at,
-                    format!(
-                        "`max_burst` is {taken}, above the `max_pending` of {pending} that {} is \
-                         bound with",
-                        self.describe(send.instance)
-                    ),
-                    "SVC-16",
-                )
-                .with_related(max_pending.at, "`max_pending` is written here")
-                .with_related(binding.at, "the `bind` of the adaptor that calls it");
-                self.fail(report);
+                let bound = instance.filter(|id| self.state.plan.serving.contains_key(id));
+                self.check_burst(graph, bound, &channel.received);
+                self.state.plan.graphs[graph].burst_checks.push(bound);
             }
         }
+    }
+
+    /// True if the comparison must wait for the options at startup.
+    fn check_burst(&mut self, graph: usize, instance: Option<usize>, received: &Received) -> bool {
+        let Received::Burst(Some(max_burst)) = received else {
+            return false;
+        };
+        let options = self.options(graph);
+        let taken = self.shared.bodies.program.range_bound(max_burst, &options);
+        let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+        if let Some(taken) = taken.filter(|taken| *taken <= 0) {
+            // SVC-16 item 2: analysis judges one that reads no option.
+            self.fail(
+                failure(
+                    hgl_analyser::codes::local::CHANNEL_RECEIVING,
+                    max_burst.at,
+                    format!("`max_burst` is more than zero, and this is {taken}"),
+                    "SVC-16",
+                )
+                .with_related(binding.at, "the `bind` that gives its options"),
+            );
+            return false;
+        }
+        let Some(instance) = instance else {
+            return false;
+        };
+        let Some(serving) = self.state.plan.serving.get(&instance) else {
+            return false;
+        };
+        let server = self.state.plan.graphs[serving.graph].binding;
+        let Some(max_pending) = self
+            .written(server)
+            .and_then(|bind| bind.max_pending.as_ref())
+        else {
+            return false;
+        };
+        let pending = self.shared.bodies.program.range_bound(max_pending, &[]);
+        let (Some(taken), Some(pending)) = (taken, pending) else {
+            return true;
+        };
+        if taken > pending {
+            let report = failure(
+                codes::local::BURST_ABOVE_PENDING,
+                max_burst.at,
+                format!(
+                    "`max_burst` is {taken}, above the `max_pending` of {pending} that {} is \
+                         bound with",
+                    self.describe(instance)
+                ),
+                "SVC-16",
+            )
+            .with_related(max_pending.at, "`max_pending` is written here")
+            .with_related(binding.at, "the `bind` of the adaptor that calls it");
+            self.fail(report);
+        }
+        false
     }
 
     /// The options of the graph at `graph` whose values are known, each
