@@ -124,3 +124,46 @@ fn other(span: duration) -> str => format(\"{} {}\", span, 1)
     }
     assert_eq!(keys[0], keys[4]);
 }
+
+/// EXPR-18. Append after the right operand is complete, without concatenating
+/// another copy of the growing prefix.
+#[test]
+fn a_text_loop_grows_one_buffer() {
+    let (text, said) = module(
+        r#"module m
+const fn listed(n: i64) -> str {
+    var text = ""
+    for i in 0..<n { text += "x" }
+    return text
+}
+"#,
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains("text.push_str(&temp0)"), "{text}");
+    assert!(!text.contains(".concat()"));
+}
+
+/// EXPR-3, EXPR-18. A text variable without appends keeps shared reads
+/// even when another variable in the same loop grows.
+#[test]
+fn only_append_targets_need_text_buffers() {
+    let (text, said) = module(
+        r#"module m
+const fn repeated(source: str, n: i64) -> str {
+    var held = source
+    var text = ""
+    for i in 0..<n {
+        if held != "" { text += "x" }
+    }
+    return text
+}
+"#,
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(
+        text.contains("let mut held: ::hgl_engine::types::Str"),
+        "{text}"
+    );
+    assert!(text.contains("held.clone()"), "{text}");
+    assert!(text.contains("text.push_str(&temp0)"), "{text}");
+}
