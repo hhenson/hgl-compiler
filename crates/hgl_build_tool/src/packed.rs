@@ -419,12 +419,14 @@ fn the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own() {
         ("workspace-tests", &["test", "test-full"][..]),
         ("pins", &["check-lists-pins"]),
     ] {
-        let found: Vec<_> = steps
+        let mut found: Vec<_> = steps
             .0
             .iter()
             .filter(|step| step.get("cargo_group").and_then(toml::Value::as_str) == Some(group))
             .filter_map(|step| step["name"].as_str())
             .collect();
+        // Sorted, so the order in the file is free and a duplicate still fails.
+        found.sort_unstable();
         assert_eq!(found, members, "{group}");
     }
 }
