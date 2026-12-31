@@ -20,7 +20,7 @@ use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
-use hgl_lower::pieces::{Found, Used, blocked};
+use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
@@ -66,6 +66,24 @@ impl Pieces {
             .flat_map(|(declared, instances)| std::iter::once(declared).chain(instances.values()))
     }
 
+    /// Every piece: the functions, and then the tests.
+    fn each(&self) -> impl Iterator<Item = &Piece> {
+        self.functions()
+            .chain(self.tests.iter().map(|test| &test.piece))
+    }
+
+    /// The same, in the same order.
+    fn each_mut(&mut self) -> impl Iterator<Item = &mut Piece> {
+        let instances = self.instances.iter_mut();
+        self.declarations
+            .iter_mut()
+            .zip(instances)
+            .flat_map(|(declared, instances)| {
+                std::iter::once(declared).chain(instances.values_mut())
+            })
+            .chain(self.tests.iter_mut().map(|test| &mut test.piece))
+    }
+
     fn function(&self, declaration: usize, suffix: Option<&str>) -> Option<&Piece> {
         match suffix {
             Some(suffix) => self.instances.get(declaration)?.get(suffix),
@@ -89,20 +107,15 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     let program = lowered.program;
     let core = program.core();
     let names = ProgramNames::of(lowered);
-    let written: Vec<Pieces> = (0..program.modules.len())
+    let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();
+    decline_cycles(&mut written);
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
     };
-    let reached = |used: &Used| {
-        function(used)
-            .map(|piece| &piece.reach)
-            .into_iter()
-            .collect()
-    };
     let mut found = Found::new();
-    let mut blocked = |piece: &Piece| blocked(reached, &mut found, &piece.reach);
+    let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
 
     let mut output = Output::default();
     let mut runs = Vec::new();
@@ -174,6 +187,104 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         output.crates.push(made);
     }
     output
+}
+
+/// What is said of a call that would make two crates use each other.
+const BACK: &str = "a specialization that calls back into a crate that uses its own";
+
+/// The first form that `reach` needs and that is not written, of the pieces `written`.
+fn blocked_by(written: &[Pieces], found: &mut Found, reach: &Reach) -> Option<Diagnostic> {
+    let reached = |(module, declaration, suffix): &Used| {
+        let piece = written[*module].function(*declaration, suffix.as_deref());
+        piece.map(|piece| &piece.reach).into_iter().collect()
+    };
+    blocked(reached, found, reach)
+}
+
+/// Declines each piece with a call that would make two crates use each other, which Cargo
+/// does not take. Only the calls to modules that are not imported can
+/// ([`Piece::unimported`]).
+///
+/// Each piece with one is held back at first, and then they are admitted in turn, those
+/// first that call no other held back. One stays declined where the crates of what can then
+/// be written use each other. So a piece that is left out, for this or for any other
+/// reason, counts for nothing, and the order is the same each time.
+fn decline_cycles(written: &mut [Pieces]) {
+    let mut waiting = Vec::new();
+    for (module, made) in written.iter_mut().enumerate() {
+        for (nth, piece) in made.each_mut().enumerate() {
+            if piece.reach.broken.is_none()
+                && let Some((_, at)) = piece.unimported.first()
+            {
+                piece.reach.broken = Some(unsupported(*at, BACK));
+                waiting.push((module, nth));
+            }
+        }
+    }
+    while !waiting.is_empty() {
+        let mut found = Found::new();
+        let ready = waiting.iter().position(|&(module, nth)| {
+            let uses = written[module]
+                .each()
+                .nth(nth)
+                .map(|piece| &piece.reach.uses);
+            let reach = Reach {
+                broken: None,
+                uses: uses.cloned().unwrap_or_default(),
+            };
+            blocked_by(written, &mut found, &reach).is_none()
+        });
+        // None is ready where some call each other, or a form that is not written.
+        let (module, nth) = waiting.remove(ready.unwrap_or(0));
+        let admitted = |written: &mut [Pieces], broken| {
+            let piece = written[module].each_mut().nth(nth);
+            piece.expect("a piece held back").reach.broken = broken;
+        };
+        admitted(written, None);
+        if let Some(uses) = circle(written) {
+            let piece = written[module].each().nth(nth);
+            let mut calls = piece.into_iter().flat_map(|piece| &piece.unimported);
+            let first = calls.clone().next();
+            let back = calls.find(|(of, _)| leads(&uses, *of, module)).or(first);
+            let (_, at) = back.expect("a piece held back has such a call");
+            admitted(written, Some(unsupported(*at, BACK)));
+        }
+    }
+}
+
+/// The crates that each crate uses, by the pieces that can be written, where two of them
+/// use each other by a call to a module that is not imported.
+fn circle(written: &[Pieces]) -> Option<Vec<BTreeSet<usize>>> {
+    let mut found = Found::new();
+    let mut uses = vec![BTreeSet::new(); written.len()];
+    let mut calls = Vec::new();
+    for (module, made) in written.iter().enumerate() {
+        for piece in made.each() {
+            if blocked_by(written, &mut found, &piece.reach).is_some() {
+                continue;
+            }
+            let used = piece.reach.uses.iter().map(|(used, _, _)| *used);
+            uses[module].extend(used.filter(|used| *used != module));
+            calls.extend(piece.unimported.iter().map(|(of, _)| (*of, module)));
+        }
+    }
+    let circular = calls.iter().any(|&(of, module)| leads(&uses, of, module));
+    circular.then_some(uses)
+}
+
+/// Whether the crate `from` uses the crate `to`, itself or through others.
+fn leads(uses: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut waiting = vec![from];
+    while let Some(next) = waiting.pop() {
+        if next == to {
+            return true;
+        }
+        if seen.insert(next) {
+            waiting.extend(&uses[next]);
+        }
+    }
+    false
 }
 
 /// `test` of `module` for the driver.
@@ -273,6 +384,12 @@ fn declared(
             return Piece::default();
         }
         return named("value function");
+    }
+    // UNIT-13. The value of a computed constant is that of a function.
+    if written.kind == DeclarationKind::Constant
+        && let Some(constant) = lowered.constants.get((module, declaration), None)
+    {
+        return nodes::constant(lowered, names, constant);
     }
     let phase = match (written.kind, unit.phases[declaration]) {
         (DeclarationKind::Function(Role::Temporal), Some(phase @ (Phase::Node | Phase::Graph))) => {
@@ -494,6 +611,14 @@ pub(crate) fn krate(
         let _ = write!(text, "\n{}", piece.text);
     }
     if !tests.is_empty() {
+        // TST-4. An assertion is an expression in a closure, with no function of its own
+        // to carry this.
+        if tests
+            .iter()
+            .any(|test| test.piece.text.contains("test.check("))
+        {
+            text.push_str("\n#[allow(unused_parens, unused_braces)]");
+        }
         text.push_str("\npub mod tests {\n    use hgl_test_host::{Running, TestResult};\n");
         for test in tests {
             let _ = write!(text, "\n{}", test.piece.text);

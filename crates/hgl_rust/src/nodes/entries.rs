@@ -20,7 +20,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::code::{Changes, Collection, Make, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
-use super::values::Repr;
+use super::repr::Repr;
 use super::{Writer, indent};
 use crate::collections::{Entries, PATH as COLLECTIONS};
 use crate::composites::{PATH, Shape, member, together};
@@ -104,7 +104,7 @@ impl Writer<'_> {
     ) -> String {
         let tab = indent(depth + 1);
         let site = place(self.lowered, self.module, at);
-        let key = self.fitted(key, Some(Repr::Scalar(entries.key)), depth + 1);
+        let key = self.fitted(key, Some(&Repr::Scalar(entries.key)), depth + 1);
         let mut text = format!("{tab}let temp2: {} = {key};\n", entries.key);
         let mut shape = entries.shape.clone();
         let mut path = String::new();
@@ -154,7 +154,7 @@ impl Writer<'_> {
     fn entry_change(&mut self, shape: &Shape, value: &Value, depth: usize) -> String {
         let parts = shape.entry_parts();
         if let Shape::Leaf(ty) = shape {
-            let from = self.fitted(value, Some(Repr::Scalar(ty)), depth);
+            let from = self.fitted(value, Some(&Repr::Scalar(ty)), depth);
             return format!("{parts}::given({from})");
         }
         if let Type::Delta(of) = &value.ty {
@@ -184,7 +184,7 @@ impl Writer<'_> {
                 None => String::new(),
             };
         }
-        let from = self.fitted(value, Some(Repr::Composite), depth);
+        let from = self.fitted(value, Some(&Repr::Composite), depth);
         format!("{parts}::given({from})")
     }
 
@@ -201,7 +201,11 @@ impl Writer<'_> {
                 return self.missing(part.at, "this part of a value");
             };
             let from = if let Shape::Leaf(ty) = shape {
-                let given = self.fitted(part, Some(Repr::Optional(ty)), depth);
+                let given = self.fitted(
+                    part,
+                    Some(&Repr::Optional(Box::new(Repr::Scalar(ty)))),
+                    depth,
+                );
                 format!("{PATH}::Moved::<{ty}>::from({given})")
             } else {
                 self.entry_change(shape, part, depth)
@@ -224,13 +228,16 @@ impl Writer<'_> {
         depth: usize,
     ) -> Option<String> {
         match (of, &value.ty) {
-            (Collection::Dict(written), ty) if let Some(entries) = self.entries(ty) => {
+            (Collection::Dict(written), ty)
+                if self.node.is_some()
+                    && let Some(entries) = self.entries(ty) =>
+            {
                 let key_ty = entries.key;
                 let written = written.iter().map(|(key, held)| {
-                    let key = self.fitted(key, Some(Repr::Scalar(key_ty)), depth);
+                    let key = self.fitted(key, Some(&Repr::Scalar(key_ty)), depth);
                     // An entry of a dictionary written out is a value, never an input
                     // passed on.
-                    let held = self.fitted(held, Some(Repr::Composite), depth);
+                    let held = self.fitted(held, Some(&Repr::Composite), depth);
                     format!("({key}, {held})")
                 });
                 let written: Vec<_> = written.collect();
@@ -272,7 +279,7 @@ impl Writer<'_> {
                         return self.unheld_entry(from);
                     };
                     let updated = updated.iter().map(|(key, change)| {
-                        let key = self.fitted(key, Some(Repr::Scalar(key_ty)), depth);
+                        let key = self.fitted(key, Some(&Repr::Scalar(key_ty)), depth);
                         let change = self.entry_change(&entries.shape, change, depth);
                         format!("({key}, {change})")
                     });
@@ -284,7 +291,11 @@ impl Writer<'_> {
                     (0, "temp3", format!("({key_ty}, {change_ty})"), from)
                 }
                 Changes::Removed => {
-                    let from = self.fitted(from, Some(Repr::Elements(key_ty)), depth);
+                    let from = self.fitted(
+                        from,
+                        Some(&Repr::Elements(Box::new(Repr::Scalar(key_ty)))),
+                        depth,
+                    );
                     (1, "temp4", key_ty.to_owned(), from)
                 }
             };

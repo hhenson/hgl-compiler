@@ -142,9 +142,10 @@ struct PartPresent {
         const auto key = moving ? hgraph::Port<Key>{wiring, moving->key}
                                 : constant<K, Key>(wiring, name.template checked_as<K>());
         const auto keys = list_schema<S>::value ? collection : key_sets_detail::dictionary_keys(collection);
-        return hgraph::wire<PartPresent>(wiring, hgraph::Port<S>{wiring, collection},
-                                          hgraph::Port<S>{wiring, moving ? moving->parent : collection}, key,
-                                          hgraph::Port<void>{wiring, keys}, moving ? moving->site : Caller{}).erased();
+        return ::hglrt::shared_node<PartPresent>(wiring, hgraph::Port<S>{wiring, collection},
+                                                 hgraph::Port<S>{wiring, moving ? moving->parent : collection}, key,
+                                                 hgraph::Port<void>{wiring, keys}, moving ? moving->site : Caller{})
+            .erased();
     }
 };
 
@@ -523,9 +524,10 @@ hgraph::WiringPortRef active_write(const MovingPart& part, const hgraph::Port<S>
     auto& wiring = parent.checked_wiring();
     using Flag = hgraph::TS<hgraph::Bool>;
     const hgraph::Port<Flag> prior{wiring, part.active};
-    return hgraph::wire<ActiveWrite<S, Key, Read>>(wiring, hgraph::Port<S>{wiring, part.parent},
-                                                  hgraph::Port<Key>{wiring, part.key}, parent, key, prior,
-                                                  part.site, next_site).erased();
+    return ::hglrt::shared_node<ActiveWrite<S, Key, Read>>(wiring, hgraph::Port<S>{wiring, part.parent},
+                                                          hgraph::Port<Key>{wiring, part.key}, parent, key, prior,
+                                                          part.site, next_site)
+        .erased();
 }
 
 /// TIME-9a.1: carry the concrete fields through a live selection. A
@@ -645,7 +647,7 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
         const hgraph::Port<S> parent{wiring, reach ? reach(old.source) : old.source};
         const hgraph::Port<Key> key_port{wiring, reach ? reach(index) : index};
         const auto here =
-            hgraph::wire<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted}, site);
+            ::hglrt::shared_node<SelectsPart<S, Key, true>>(wiring, parent, key_port, configured<K>{wanted}, site);
         const auto next = incoming();
         const auto choice = key_ticks::watch_choice<V>(wiring, {here.erased(), std::nullopt},
                                                       prior ? &prior->source : nullptr, &next.source);
@@ -689,7 +691,8 @@ template <class Reader, class S, class Key>
 hgraph::Port<detail::part_schema_t<S>> indexed_child(const hgraph::Port<S>& original, const hgraph::Port<Key>& key,
                                                    const schema_value_t<Key>* ordinary, IndexSource source) {
     const auto read = [&] {
-        return hgraph::wire<Reader>(original.checked_wiring(), original, key).template as<detail::part_schema_t<S>>();
+        return ::hglrt::shared_node<Reader>(original.checked_wiring(), original, key)
+            .template as<detail::part_schema_t<S>>();
     };
     if constexpr (!detail::holds_abstract<S>) {
         return read();

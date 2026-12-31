@@ -159,7 +159,8 @@ lowering: partial
 lowering: partial
 
 - Hook values identify a named constant by its module and declaration (#3556).
-- Left: initializers are still typed. The target supplies storage and evaluates the initializer on first use.
+- A constant that is computed is a function of no parameter, for a target that reads no typed tree (`Lowered::constants`, #4683).
+- Left: the hgraph target still reads the typed initializer. The target supplies storage and evaluates it on first use.
 
 parser: done
 
@@ -190,6 +191,11 @@ hgraph: partial
 
 - Emits one module constant value and reuses it at its reads.
 - A checked statement-block initializer runs in its own cold scope while the constant's one stored value is initialized (EXPR-5). Defensive reports remain for a constant without a typed value or whose emitted evaluation needs failure-handling statements.
+
+hgl-rust: partial
+
+- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683).
+- Left: a computed constant in a graph, and one of a type that value code does not hold.
 
 ## UNIT-14
 
