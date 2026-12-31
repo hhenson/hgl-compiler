@@ -2,7 +2,11 @@ module given.boundaries
 
 use given.shapes::{Shape, Round, Square, radius}
 
-struct Pair { left: Shape, right: Shape }
+# LEX-5: a line break separates the fields.
+struct Pair {
+    left: Shape
+    right: Shape
+}
 
 # TIME-9a.1, CTRL-14: each output has its own common struct and sample.
 fn swap(side: bool, a: Round, b: Round) -> f64 {
@@ -93,9 +97,10 @@ fn empty_fold(a: Round) -> f64 {
     let row: list<Shape> = []
     return radius(reduce(keep_total, row, seed))
 }
+# TIME-1: assigning either struct to out reads the whole value.
 fn available(active: bool, value: Round) -> Round {
     inject out
-    when {
+    when all_valid(value) {
         if active { out = value }
         else { invalidate(out) }
     }
@@ -128,10 +133,10 @@ fn tag_count(s: Shape) -> i64 {
 fn count_caught(s: Shape) -> i64 => capture(tag_count, s).value
 fn tagged_count(item: TaggedShape) -> i64 => count_caught(item)
 
-# RED-5, SET-1: a packet of dictionary keys does not make a member valid.
+# TIME-1, RED-5, SET-1: a packet of dictionary keys does not make a member valid.
 fn available_tags(active: bool, value: TaggedShape) -> TaggedShape {
     inject out
-    when {
+    when all_valid(value) {
         if active { out = value }
         else { invalidate(out) }
     }
