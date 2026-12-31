@@ -997,11 +997,14 @@ pub(in crate::values) fn read_requirement(
     let program = typer.env.program;
     let operator = named_operator(program, call)?;
     let temporal = asks_as_graph(program, owner);
-    // GEN-10e keeps the declared type for reflection. GEN-16b tests the
-    // operation a value body can call on the field. As in a field read,
-    // TYPE-12 gives children: atomic<list<Tree>> the value list<Tree>.
-    let read = |part: &SourceUse| {
-        let ty = written(part)?;
+    let mut operands = Vec::new();
+    for part in call.requirement_operands() {
+        if !part.source_type() && !part.index_operand() {
+            return None;
+        }
+        let mut ty = written(&part)?;
+        // GEN-10e, GEN-16b, TYPE-12. A direct field operand in a value
+        // comparison contributes the payload of an atomic field.
         if !temporal
             && part.named_type()
             && let Some(Binding::Local { at, .. }) = program.binding_of(part.owner, part.used)
@@ -1012,20 +1015,13 @@ pub(in crate::values) fn read_requirement(
                         .is_some_and(|name| Location::new(node.at().file, name.span) == *at)
             })
         {
-            return Some(crate::values::held::ordinary_place(program, &ty).into_owned());
+            ty = crate::values::held::ordinary_place(program, &ty).into_owned();
         }
-        Some(ty)
-    };
-    let mut operands = Vec::new();
-    for part in call.requirement_operands() {
-        if !part.source_type() && !part.index_operand() {
-            return None;
-        }
-        let ty = read(&part)?;
         operands.push((part, ty));
     }
-    let result = call.requirement_result(read)?;
-    let asking = typer.asking((temporal, operator), call, &read, None, scope)?;
+    // GEN-16c.3, GEN-16h.2. Result arrows and options keep the written type.
+    let result = call.requirement_result(written)?;
+    let asking = typer.asking((temporal, operator), call, written, None, scope)?;
     Some((operator, operands, result, asking))
 }
 

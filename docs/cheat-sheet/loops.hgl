@@ -296,7 +296,18 @@ test a_range_and_a_field { assert eval bid_at_zero(row: [Quote(bid: 3)], x: [5])
 # GEN-10, GEN-16, TYPE-12. Compare the values held by the fields.
 struct Fees { amounts: atomic<list<i64>> }
 
-const fn comparable_fields<S>(row: S) -> bool
-    requires each T in field_types(S) { compare_(T, T) -> CmpResult } => true
+const fn compare_fields<S>(lhs: S, rhs: S) -> CmpResult
+    requires S in struct && each T in field_types(S) { compare_(T, T) -> CmpResult }
+{
+    for name in lhs {
+        let outcome = getattr_(lhs, name) <=> getattr_(rhs, name)
+        if outcome != .equivalent { return outcome }
+    }
+    return .equivalent
+}
 
-test fee_fields { assert comparable_fields(Fees(amounts: [10, 20])) }
+test fee_fields {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert compare_fields(before, after) == .less
+}

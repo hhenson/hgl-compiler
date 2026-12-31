@@ -3,6 +3,30 @@
 
 use super::*;
 
+/// GEN-10e, GEN-16c.3. A field named only in the result arrow asks
+/// for its declared type, even when the field holds an ordinary list.
+#[test]
+fn a_field_result_arrow_keeps_its_atomic_type() {
+    let checked = module(
+        r#"struct Plain { items: list<i64> }
+struct Whole { items: atomic<list<i64>> }
+operator make<A, B>(value: A) -> B
+impl const fn make(value: i64) -> list<i64> => [value]
+@suppress_warning("requires.unused")
+const fn can_make<S>(row: S) -> bool
+    requires each T in field_types(S) { make(i64) -> T } => true
+const fn accepted(row: Plain) -> bool => can_make(row)
+const fn rejected(row: Whole) -> bool => can_make(row)
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:42 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-5: "Match candidates against the requested output before
 /// inputs". Two requirements may name one operator with the same types
 /// and different results (GEN-16: "A result arrow constrains that
