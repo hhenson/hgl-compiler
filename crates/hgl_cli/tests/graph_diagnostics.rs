@@ -529,20 +529,26 @@ fn refused_callbacks_keep_parent_diagnostics() {
 
 /// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
 /// declaration's temporal type to check. Diagnostics follow source order.
+/// MAP-2: a map that gives its child a function is itself written, and leaves
+/// its result's type and its child's call to report theirs.
 #[test]
 fn refused_maps_keep_the_declaration_diagnostic() {
-    for (file, declaration, initializer, reason) in [
+    let temporal = "a temporal value of `dict<i64, any>`";
+    for (file, expected) in [
         (
             "demo.map_nullable_keys.hgl",
-            "6:9",
-            "6:43",
-            "a keyed map with a nullable keys connection",
+            &[
+                ("6:9", temporal),
+                ("6:43", "a keyed map with a nullable keys connection"),
+            ][..],
         ),
         (
             "demo.map_function_argument.hgl",
-            "5:9",
-            "5:54",
-            "a keyed map passing a function argument to its child",
+            &[
+                ("5:9", temporal),
+                ("5:33", temporal),
+                ("5:37", "this call of connections"),
+            ][..],
         ),
     ] {
         let out = scratch("map_declaration").join("out");
@@ -550,10 +556,7 @@ fn refused_maps_keep_the_declaration_diagnostic() {
         let errors = text(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{errors}");
         let mut messages = errors.split("error[build/target.unsupported]").skip(1);
-        for (place, reason) in [
-            (declaration, "a temporal value of `dict<i64, any>`"),
-            (initializer, reason),
-        ] {
+        for (place, reason) in expected {
             let message = messages.next().expect(&errors);
             assert!(
                 message.contains(&format!("{file}:{place}")) && message.contains(reason),
