@@ -408,6 +408,7 @@ dependencies = [
  "hgl_engine",
  "hgl_release_notes",
  "hgl_runner",
+ "hgl_stamp_and_path",
  "hgl_test_host",
  "hgl_test_paths",
  "proc-macro2",
@@ -475,6 +476,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "unicase",
 ]
 
 [[package]]
@@ -559,6 +561,7 @@ dependencies = [
  "hgl_lower",
  "hgl_runner",
  "hgl_source",
+ "hgl_stamp_and_path",
  "nix",
  "object 0.41.0",
  "rustix",
@@ -738,6 +741,10 @@ dependencies = [
 
 [[package]]
 name = "hgl_source"
+version = "2026.12.18"
+
+[[package]]
+name = "hgl_stamp_and_path"
 version = "2026.12.18"
 
 [[package]]

@@ -58,6 +58,7 @@ Rules for every stage:
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
+| `hgl_stamp_and_path` | Reads an SDK's `hgl-sdk.txt` and resolves the links of a path. `hgl_hgraph_driver` and `hgl_build_tool` share it. It has no dependency, so that `crates/hgl_build_tool/check-sdk-stamp` can build it with `rustc` alone | implemented |
 | `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: tables of `eval` are not aligned. See [Formatting](architecture/cli.md#formatting) |
@@ -243,6 +244,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the run paths of CMake's link flags, and a checked document's `$ hgl ...` line, split into arguments as a POSIX shell splits them |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
