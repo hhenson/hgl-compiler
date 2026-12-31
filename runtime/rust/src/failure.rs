@@ -60,6 +60,8 @@ impl fmt::Display for Path {
 pub struct Failure {
     /// The execution code, or [`PANIC`](Self::PANIC).
     pub code: &'static str,
+    /// FN-20. The failed expectation as written, when there is one.
+    pub message: Option<&'static &'static str>,
     /// The operation that failed. After a panic it is the node's own place.
     pub at: Place,
     /// The node. Where the clock of the run panicked outside any, it is named `clock`.
@@ -79,10 +81,10 @@ impl Failure {
     pub const PANIC: &'static str = "engine.panic";
 
     pub(crate) fn new(fault: Fault, node: &'static NodeDesc, phase: Phase) -> Self {
-        let Fault { code, at } = fault;
         Failure {
-            code,
-            at,
+            code: fault.code,
+            at: fault.at,
+            message: fault.message,
             node,
             phase,
             path: Path::default(),
@@ -124,6 +126,9 @@ impl fmt::Display for Failure {
         )?;
         if !self.path.steps.is_empty() {
             write!(f, " in {}", self.path)?;
+        }
+        if let Some(message) = self.message {
+            write!(f, ": {message}")?;
         }
         self.panic.iter().try_for_each(|said| write!(f, ": {said}"))
     }

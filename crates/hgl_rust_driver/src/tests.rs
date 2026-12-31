@@ -721,9 +721,10 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     }
     assert!(checked.place(0).ends_with("scalar.hgl:24:17"));
 
+    // FN-3, RUN-4. Stop after the complete statement so its graph guard has dropped.
     let stops = |at: &str| checked.with(SCALAR, at, &format!("{at} std::process::exit(7);"));
     let (_, ran) = checked
-        .run(&stops("let temp0 = crate::chain(wiring, 1000, 10);"))
+        .run(&stops("let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(24)) else { return; }; crate::chain(wiring, 1000, 10) };"))
         .unwrap();
     assert!(
         ran.iter()
@@ -734,7 +735,7 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
 
     let (_, ran) = checked
-        .run(&stops("let temp0 = crate::chain_out(wiring, 1000, 10);"))
+        .run(&stops("let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(25)) else { return; }; crate::chain_out(wiring, 1000, 10) };"))
         .unwrap();
     assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
 }
