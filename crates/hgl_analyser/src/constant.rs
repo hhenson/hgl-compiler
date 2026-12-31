@@ -4640,7 +4640,8 @@ fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
 
 /// The order of numbers, temporal values, strings and bools
 /// (OPS-2). `None` for two values of any other type.
-fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
+/// The order of supported native scalar operands (NUM-2, OPS-2).
+pub(crate) fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
     match (left, right) {
         (ConstantValue::Int(left), ConstantValue::Int(right))
         | (ConstantValue::Duration(left), ConstantValue::Duration(right)) => Some(left.cmp(right)),

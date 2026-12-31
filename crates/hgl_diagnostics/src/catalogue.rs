@@ -208,6 +208,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "call.not_callable"),
     (Category::Name, "member.unknown"),
     (Category::Operator, "operator.no_candidate"),
+    (Category::Operator, "operator.unordered"),
     (Category::Operator, "operator.ambiguous"),
     (Category::Type, "default.order"),
     (Category::Type, "list.index"),

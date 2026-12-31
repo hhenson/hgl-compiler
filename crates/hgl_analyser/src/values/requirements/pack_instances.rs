@@ -42,6 +42,23 @@ struct Source {
     length: u64,
 }
 
+/// GEN-10a: expand named packs for type views and written spreads.
+/// Their keys remain symbolic even in the same Boolean expression.
+fn reads_types(program: &Program, condition: &SourceUse, at: Location) -> bool {
+    condition.operations().any(|node| {
+        if let Some(read) = program.written_of(node.owner, node.used)
+            && read.ty.any_part(&|part| crate::declared::spreads(part, at), &|_| false)
+        {
+            return true;
+        }
+        let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
+            return false;
+        };
+        view.bare_name() == Some("types")
+            && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at: source, .. }) if *source == at)
+    })
+}
+
 /// What `judge` makes of `condition` with each length that an instance gives
 /// the packs of the body in it. `None` where the general reader is to be
 /// asked; `Some(None)` where the condition is not known to hold.
@@ -54,22 +71,6 @@ pub(super) fn judged(
     judge: &dyn Fn(&Told) -> Option<bool>,
 ) -> Option<Option<bool>> {
     let named: Vec<_> = condition.generic_reads(program).collect();
-    // GEN-10a: expand named packs for type views and written spreads.
-    // Their keys remain symbolic even in the same Boolean expression.
-    let reads_types = |at: Location| {
-        condition.operations().any(|node| {
-            if let Some(read) = program.written_of(node.owner, node.used)
-                && read.ty.any_part(&|part| crate::declared::spreads(part, at), &|_| false)
-            {
-                return true;
-            }
-            let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
-                return false;
-            };
-            view.bare_name() == Some("types")
-                && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at: source, .. }) if *source == at)
-        })
-    };
     let mut varied: Vec<usize> = Vec::new();
     let mut sources: Vec<Location> = Vec::new();
     let mut names = false;
@@ -85,7 +86,9 @@ pub(super) fn judged(
             continue;
         }
         if (signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack))
-            && (pack.key_source.is_none() || !pack.holds_its_source() || !reads_types(at))
+            && (pack.key_source.is_none()
+                || !pack.holds_its_source()
+                || !reads_types(program, condition, at))
         {
             names = true;
             continue;
