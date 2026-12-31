@@ -2785,7 +2785,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-8 and EXPR-5: a written generic argument fixes the public
     /// parameter types it determines. Fit those arguments before trying
-    /// candidates, without changing the readings used to choose one.
+    /// candidates. A bare null takes its written nullable type here.
     /// GEN-2b: an input mismatch rules out every candidate.
     fn written_operator_inputs_fit(
         &mut self,
@@ -2841,6 +2841,17 @@ impl<'a> Typer<'a> {
                 ty
             };
             if !whole(&ty) || open(&ty) {
+                continue;
+            }
+            // GEN-1c, GEN-5, TYPE-14: the written type gives null its
+            // place before a candidate can supply a different one.
+            if argument.by_place
+                && matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
+                && matches!(ty, Type::Nullable(_))
+            {
+                argument.value.ty = ty.clone();
+                argument.explicit = Some(ty);
+                argument.by_place = false;
                 continue;
             }
             // GEN-8: the explicit pattern alone does not prove that the

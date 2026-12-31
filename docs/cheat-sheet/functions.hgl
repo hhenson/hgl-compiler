@@ -39,6 +39,15 @@ const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, arg
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+# GEN-1c, GEN-5, TYPE-14: the written type fixes the null's place.
+operator mark_missing<T>(value: T?) -> i64
+impl const fn mark_missing<T>(value: T?) -> i64 => 0
+impl const fn mark_missing(value: i64?) -> i64 => 1
+
+test a_written_type_gives_null_its_place {
+    assert mark_missing<str>(null) == 0
+}
+
 # FN-7, FN-17: a local holds no anonymous function, with `let` or with `var`.
 const fn held_in_a_local(lots: i64) -> i64 {
     # expect-error(type, "function.value")

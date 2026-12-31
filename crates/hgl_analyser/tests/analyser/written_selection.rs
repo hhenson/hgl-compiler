@@ -231,6 +231,37 @@ const fn unwritten() -> i64 => pick(7)",
     assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
 }
 
+/// GEN-1c, GEN-5, TYPE-14: a written type gives null its place before
+/// selection among production candidates.
+#[test]
+fn a_written_generic_types_null_before_selection() {
+    let checked = accepted(
+        "operator mk<T>(value: T?) -> i64
+impl const fn mk<T>(value: T?) -> i64 => 0
+impl const fn mk(value: i64?) -> i64 => 1
+const fn chosen() -> i64 => mk<str>(null)",
+    );
+    assert_eq!(selected(&checked, "chosen"), ["mk(T?)"]);
+    let ExprKind::Call { callee, .. } = &returned(&checked, "chosen").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(callee.generics().len(), 1);
+    assert_eq!(callee.generics()[0].to_string(), "str");
+}
+
+/// GEN-1c, GEN-5, TYPE-14: a candidate for a different nullable type
+/// cannot supply a second place for a null whose type is written.
+#[test]
+fn a_written_null_excludes_an_incompatible_candidate() {
+    assert_eq!(
+        codes(
+            "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: i64?) -> i64 => 1\n",
+            "const fn rejected() -> i64 => mk<str>(null)",
+        ),
+        ["operator.no_candidate"],
+    );
+}
+
 /// ERR-12, GEN-5k, GEN-8: when no candidate takes the nullable
 /// operand whole, its written type still permits a payload read.
 #[test]
