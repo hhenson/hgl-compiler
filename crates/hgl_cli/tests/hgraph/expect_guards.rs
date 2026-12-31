@@ -134,7 +134,8 @@ test unlisted { assert eval unlisted_code(x: ["private.x"]) == ["private.x"] }
     );
     assert!(
         stdout.contains("FAILED   executable  audit.error_codes::wrong\n")
-            && stdout.contains("the block raised numeric.division_by_zero"),
+            && stdout.contains("the block raised numeric.division_by_zero")
+            && stdout.contains(r"and `numeric.division_by_zero\u{0}x` was expected"),
         "{stdout}"
     );
     for name in ["full_code", "full", "result_code", "unlisted"] {
