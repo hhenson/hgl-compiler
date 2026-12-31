@@ -352,6 +352,9 @@ const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hal
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
 ```
 
+A test can select one of two recorded averages with an `if` and compare
+the selected recording ([TST-4][tests], [CTRL-10][control]).
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:

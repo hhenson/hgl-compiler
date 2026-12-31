@@ -79,7 +79,8 @@ hgraph: partial
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
   deltas even when they hold different types (TYPE-16, TST-16).
-- Left: a side that an `if` gives, in a block or not, is `target.unsupported` (CTRL-10, #4763).
+- Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
+- Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
 runner: planned
 
@@ -130,6 +131,8 @@ hgraph: partial
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
+- An eval can replay a recording selected by an `if` and bound to a local
+  (CTRL-10, CEVAL-2, #4763). Tests: `demo.delta_results`.
 - Missing native replay or recording support is reported under CEVAL-1. The
   test with the unsupported input is omitted (TST-14).
 - A dictionary, a list, a fixed list or a tuple that holds a window names its

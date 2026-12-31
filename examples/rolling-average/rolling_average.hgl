@@ -184,6 +184,14 @@ test a_steady_sensor_averages_its_reading {
     assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
 }
 
+# TST-4, CTRL-10: compare the recording for the chosen readings.
+test the_selected_readings_set_the_average {
+    let rising = eval moving_average(reading: [1.0, 2.0, 3.0])
+    let steady = eval moving_average(reading: [2.0, 2.0, 2.0])
+    let use_rising = false
+    assert (if use_rising { rising } else { steady }) == [_, 2.0, 2.0]
+}
+
 test a_full_window_drops_its_oldest {
     # TST-16. The trace shows arrivals, even before the average is ready.
     assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
