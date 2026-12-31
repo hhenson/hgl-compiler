@@ -1215,9 +1215,10 @@ impl FiniteDomains {
             .collect()
     }
 
-    /// GEN-7d, GEN-10: share each argument across the conversion trials
-    /// that select it. The trials outlive these temporary finite domains.
-    pub(super) fn conversion_memberships(&self) -> Vec<(Location, Vec<Rc<Argument>>)> {
+    /// GEN-3e, GEN-7d, GEN-10: share each argument across the struct
+    /// and conversion trials that select it. Conversion trials can
+    /// outlive these temporary finite domains.
+    pub(super) fn shared_memberships(&self) -> Vec<(Location, Vec<Rc<Argument>>)> {
         let mut memberships = Vec::new();
         for domain in &self.groups {
             let Some(choices) = &domain.choices else {
@@ -1348,7 +1349,8 @@ impl FiniteDomains {
 
     /// Joint bindings of ordinary arguments consistent with the equalities.
     /// Borrow lets the same checks read owned call arguments and the
-    /// shared arguments of conversion trials. Cloning an Rc copies a handle.
+    /// shared arguments of struct and conversion trials. Cloning an Rc
+    /// copies a handle.
     pub(in crate::values) fn ordinary_trials<V: Clone + Borrow<Argument>>(
         &self,
         choices: &[(Location, Vec<V>)],
@@ -1589,7 +1591,7 @@ fn finite_choices_share_storage_across_trials_and_alternatives() {
     );
     assert!(domains.written_choices(&tuple, &[t, p]).is_none());
     // Both inputs still reach admission, sharing the single Tag.
-    let trials = domains.ordinary_trials(&domains.conversion_memberships());
+    let trials = domains.ordinary_trials(&domains.shared_memberships());
     assert_eq!(trials.len(), 2);
     let tag = |i: usize| &trials[i].iter().find(|(at, _)| *at == p).unwrap().1;
     assert!(Rc::ptr_eq(tag(0), tag(1)));
@@ -1602,4 +1604,30 @@ fn finite_choices_share_storage_across_trials_and_alternatives() {
         let distinct = [written, TypeAlternative::Parameter(p)];
         assert!(single.expand_alternatives(&distinct).is_none());
     }
+}
+
+/// GEN-3e, GEN-7d, GEN-10: the struct proof inspects the same allocation
+/// for every choice of an unrelated parameter (#4989).
+#[test]
+fn struct_trials_borrow_one_type_across_choices() {
+    use hgl_source::{SourceMap, Span};
+
+    let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+    let at = |i| Location::new(file, Span::new(i, i + 1));
+    let mut domains = FiniteDomains::default();
+    domains.restrict(
+        FiniteSlot::Parameter(at(0)),
+        vec![Argument::Type(crate::values::equal_types::text_tag(40_000))],
+    );
+    let choices = [Scalar::I64, Scalar::Str].map(|kind| Argument::Type(Type::Scalar(kind)));
+    domains.restrict(FiniteSlot::Parameter(at(1)), choices.into());
+    let members = domains.shared_memberships();
+    let Argument::Type(tag) = members[0].1[0].as_ref() else {
+        unreachable!("P is the struct");
+    };
+    let trials = domains.ordinary_trials(&members);
+    assert_eq!(trials.len(), 2);
+    assert!(Typer::every_trial_type(&trials, at(0), |ty| std::ptr::eq(
+        ty, tag
+    )));
 }

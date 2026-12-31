@@ -310,6 +310,8 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 include(CTest)
 if(BUILD_TESTING)
+    # Count positions examined by the runtime for the sparse map copy test.
+    target_compile_definitions(hglrt PUBLIC HGLRT_COUNT_COPY_VISITS)
     set_source_files_properties(src/services.cpp tests/services_tests.cpp
         PROPERTIES COMPILE_DEFINITIONS HGLRT_COUNT_WITHDRAWALS)
     # The macOS runtime CTest jobs run this case with CMake 3.27 or newer,

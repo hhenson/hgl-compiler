@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
                         .flow
                         .stated_structs()
                         .iter()
-                        .any(|(of, _)| Self::stated_subject(of, part, None));
+                        .any(|(of, _)| self.stated_subject(of, part, None));
                     let finite = match part {
                         Type::Parameter { at, .. } if own.contains(at) => {
                             condition.as_ref().is_some_and(|condition| {
@@ -1134,14 +1134,15 @@ impl<'a> Typer<'a> {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });
         self.flow.stated_structs().iter().any(|(of, stated)| {
-            Self::stated_subject(of, ty, over)
+            self.stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
         })
     }
 
     /// Match a retained struct fact to its subject, including a pack
-    /// element whose position is guaranteed by the minimum (GEN-10).
-    fn stated_subject(of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
+    /// element whose position is guaranteed by the minimum (GEN-10), or
+    /// that the operator being read is given (GEN-17).
+    fn stated_subject(&self, of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
         match (of, over, ty) {
             (StatedOf::Type(of), None, Type::Parameter { .. } | Type::PackMember { .. }) => {
                 same_type(of, ty) == Some(true)
@@ -1151,6 +1152,13 @@ impl<'a> Typer<'a> {
                 Some(Type::Parameter { at: over, .. }),
                 Type::Parameter { .. } | Type::PackMember { .. },
             ) => at == over,
+            (
+                StatedOf::PackElements { pack, .. },
+                None,
+                Type::PackMember {
+                    pack: read, key, ..
+                },
+            ) if pack == read && self.env.program.gives_entry(*pack, &key.value) => true,
             (
                 StatedOf::PackElements {
                     pack,
@@ -2437,8 +2445,8 @@ fn fit_float_arms(program: &Program, float: &mut Expr, integer: &mut Expr) -> Op
     Some(ty)
 }
 
-/// EXPR-5: true when every value `branch` gives is an integer literal, so
-/// that it is an `f64` where one is expected.
+/// EXPR-5, TYPE-14: every non-null tail must be an integer literal.
+/// An explicit null keeps the same path as an omitted else.
 ///
 /// It looks at the value tails alone and copies nothing: the returns of an
 /// anonymous function are each compared with the ones before.
@@ -2460,6 +2468,7 @@ pub(super) fn may_be_float(branch: &Expr) -> bool {
                 && (*inference == IfInference::Then
                     || otherwise.as_deref().is_none_or(may_be_float))
         }
+        ExprKind::Literal(Value::Null) => true,
         _ => is_integer_literal(branch),
     }
 }
@@ -2512,6 +2521,7 @@ fn widened_branch(program: &Program, branch: &Expr) -> Expr {
             },
             inference: *inference,
         },
+        ExprKind::Literal(Value::Null) => ExprKind::Literal(Value::Null),
         _ => ExprKind::Widen(Box::new(branch.clone())),
     };
     Expr {

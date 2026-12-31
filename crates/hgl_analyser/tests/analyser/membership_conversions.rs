@@ -463,3 +463,16 @@ const fn accept<P, T>(x: i64) -> T requires {linked} && T != str => x
 "
     ));
 }
+
+/// GEN-3e, GEN-7d: independent finite choices leave the same struct
+/// and field available when its arguments name a long text (#4989).
+#[test]
+fn a_struct_with_repeated_text_keeps_its_field_across_trials() {
+    let text = "x".repeat(40_000);
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Quad<const A: str, const B: str, const C: str, const D: str> {{ value: i64 }}
+const fn read_value<P, T, U>(x: P) -> i64 requires P == Quad<big, big, big, big> && T in {{i64, str}} && U in {{i64, str}} => x.value
+"
+    ));
+}

@@ -17,7 +17,8 @@ test ordinary_pack_entries {
 }
 
 const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)
-const fn captured<...As>(args: ...As) -> i64 => apply(fn(x) => x + args[0])
+const fn captured<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => apply(fn(x) => x + args[0])
 
 test captured_pack_entry {
     assert captured(4) == 5
