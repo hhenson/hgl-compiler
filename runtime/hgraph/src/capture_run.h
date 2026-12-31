@@ -21,8 +21,10 @@
 
 namespace hglrt::detail {
 
-/// Exclude the recorded raise once a capture contains it (ERR-8).
-void contain_evaluation_failure() noexcept;
+/// A capture has ended its part, whose evaluation began when
+/// `failures_interrupting_evaluation()` was `before`. Nothing outside the part
+/// was cut short, whichever raise it was, so the count is that again (ERR-8).
+void exclude_captured_evaluation(std::uint64_t before) noexcept;
 
 struct CaptureRun final : hgraph::LifecycleObserver {
     // ERR-17: preserve the first escaping exception across enclosing
@@ -49,9 +51,6 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         std::size_t alive = 1;
         // Not zero once it left the code that raised it: when, in order.
         std::uint64_t left = 0;
-        // Whether a capture has taken it. It was counted once, however often
-        // native code throws it again.
-        bool contained = false;
     };
     // Those not yet handled, and those that native code holds and can throw
     // again, in a later evaluation or cycle too. The SDK returns an error
@@ -154,34 +153,18 @@ struct CaptureRun final : hgraph::LifecycleObserver {
                 continue;
             }
             unclear = unclear || (held && !same_place(held->failure.place, event.failure.place));
-            // Contain one of them at most (`contain`): the others may never
-            // have been thrown again.
-            if (!held || event.contained) {
-                held = &event;
-            }
+            held = &event;
         }
         const bool of_sdk = counted && fits(*counted);
         if (!ended && !held) {
             return of_sdk ? counted : std::nullopt;
         }
         unclear = unclear || of_sdk || (ended && held && !same_place(ended->failure.place, held->failure.place));
-        // Which one to contain is a question of its own, also where the place
-        // is unknown. One that ended cannot fail anything again. A counted one
-        // can still be held, so a held one goes first: where that was contained
-        // before, the counted one stays counted, which errs safely (ERR-8).
         auto given = ended ? *ended : *held;
         if (unclear) {
             given.failure.place = {.where = unknown_site()};
         }
         return given;
-    }
-
-    /// A capture has taken `event`, which `raise_of` gave.
-    void contain(const Raised& event) noexcept {
-        const auto kept = std::ranges::find(raised, event.sequence, &Raised::sequence);
-        if (kept == raised.end() || !std::exchange(kept->contained, true)) {
-            contain_evaluation_failure();
-        }
     }
 
     /// Forgets the handled raises that `chosen` picks. One that is still held

@@ -29,8 +29,8 @@ std::uint64_t failures_interrupting_evaluation() noexcept {
     return raised - contained;
 }
 
-void detail::contain_evaluation_failure() noexcept {
-    ++contained;
+void detail::exclude_captured_evaluation(std::uint64_t before) noexcept {
+    contained = raised - before;
 }
 
 void discard_handled_failure(std::uint64_t before) noexcept {

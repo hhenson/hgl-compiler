@@ -188,9 +188,6 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         if (run) {
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
-            if (event) {
-                run->contain(*event);
-            }
             run->forget_raises();
         }
         try {
@@ -690,6 +687,7 @@ static bool evaluate_part(const void*, const hgraph::NodeView& view, hgraph::Dat
         return true;
     }
     const auto nested = view.as<hgraph::SingleNestedGraphNodeView>();
+    const auto interrupting = failures_interrupting_evaluation();
     bool completed = true;
     try {
         completed = hgraph::single_nested_graph_evaluate(view, now);
@@ -710,6 +708,7 @@ static bool evaluate_part(const void*, const hgraph::NodeView& view, hgraph::Dat
         const hgraph::ValueView published{target.value().binding(), &failure};
         static_cast<void>(target.begin_mutation(now).copy_value_from(published));
         nested.child_graph().finish_failed_evaluation();
+        exclude_captured_evaluation(interrupting);
     }
     hgraph::single_nested_graph_propagate_schedule(nested);
     return completed;

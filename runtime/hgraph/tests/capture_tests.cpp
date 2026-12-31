@@ -1000,20 +1000,14 @@ TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)
         CHECK(errors[0].place.where.line() == 41);
     }
     SUBCASE("without one, the place is said not to be known") {
-        // Only the first is thrown again, so the second stays counted.
-        const auto interrupting = hglrt::failures_interrupting_evaluation();
         while_held({fail_first, fail_second}, [] { run_captured<CapturedHeld>({0, 0}); });
-        CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
         REQUIRE(errors.size() == 2);
         for (const auto& failure : errors) {
             check_unknown_place(failure);
         }
     }
     SUBCASE("nor where a new one is thrown while an equal one is held") {
-        // The held one was captured before. Three captures took two raises.
-        const auto interrupting = hglrt::failures_interrupting_evaluation();
         while_held({fail_first}, [] { run_captured<CapturedHeld>({0, 0, -1}); });
-        CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
         REQUIRE(errors.size() == 3);
         CHECK(errors[0].place.where.line() == 41);
         CHECK(errors[1].place.where.line() == 41);
@@ -1031,14 +1025,26 @@ TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)
         REQUIRE(errors.size() == 1);
         check_unknown_place(errors[0]);
     }
-    SUBCASE("nor where hgraph's is held too, which stays counted") {
-        // Both captures took the first. The other was never thrown again.
-        const auto interrupting = hglrt::failures_interrupting_evaluation();
+    SUBCASE("nor where hgraph's is held too") {
         while_held({fail_first}, [] { run_captured<CapturedHeld>({0, -4}); });
-        CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
         REQUIRE(errors.size() == 2);
         CHECK(errors[0].place.where.line() == 41);
         check_unknown_place(errors[1]);
+    }
+}
+
+TEST_CASE("a capture leaves the count of interrupting failures as it was (ERR-8)") {
+    // Whichever of the equal ones it was that left the part, and whether the
+    // others are held, were captured before or are hgraph's own.
+    const std::vector<Dense<i64>> runs{
+        {0, 0}, {0, 0, -1}, {-1, 0}, {-2}, {0, -2}, {0, -2, 0}, {-3}, {0, -4}, {0, -4, 1}, {10}};
+    for (const auto& inputs : runs) {
+        for (const auto& raises : std::vector<std::vector<void (*)()>>{{fail_first}, {fail_first, fail_second}}) {
+            const auto interrupting = hglrt::failures_interrupting_evaluation();
+            while_held(raises, [&] { run_captured<CapturedHeld>(inputs); });
+            CHECK(errors.size() == inputs.size());
+            CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+        }
     }
 }
 
