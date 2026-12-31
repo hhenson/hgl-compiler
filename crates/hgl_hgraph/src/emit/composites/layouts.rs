@@ -859,7 +859,7 @@ fn type_tag(
     if let ConstantValue::Type(ty) = value
         && let Some(identity) = ty.identity()
     {
-        let spelling = ty.canonical_spelling();
+        let spelling = ty.reflected_spelling(program);
         if spelling == identity {
             return Some(format!(
                 "::{}::type_tag{{{}}}",
@@ -893,7 +893,7 @@ fn type_tag(
 fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
     let identity = hgl_analyser::canonical::canonical_value(program, value)?;
     let spelling = value
-        .canonical_spelling()
+        .reflected_spelling(program)
         .unwrap_or_else(|| identity.clone());
     Some(format!(
         "::{}::type_tag{{{}, {}}}",
