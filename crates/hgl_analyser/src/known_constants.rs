@@ -4,23 +4,24 @@
 //! helpers and configured labels. `const_inputs`, the pattern reader and
 //! the typer ask it.
 
-use crate::constant::{ConstantLiterals, ConstantSubstitution};
+mod evaluation;
+
+pub(crate) use evaluation::{Evaluated, INPUT_BUDGET, INPUT_DEPTH, Reader, ValueCalls};
+
+use crate::constant::ConstantLiterals;
 use easy_ext::ext;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, Form, LocalId,
-    Stmt, UnaryOperator, Value, ValueCategory, selected_case,
+    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt,
+    UnaryOperator, Value, ValueCategory,
 };
-use crate::instance_set::Instance;
 use crate::program_tables::ConstInputFault;
-use crate::types::Parameter;
 use crate::{
     Argument as GenericArgument, Binding, ConstantValue, Detail, Program, Role, Scalar, Signature,
     Type,
@@ -28,11 +29,6 @@ use crate::{
 
 /// A declaration: its module and its place there.
 pub(crate) type Declaration = (usize, usize);
-
-/// Match the size bound used for a growing generic value argument (GEN-13).
-pub(crate) const INPUT_BUDGET: usize = 1 << 16;
-/// The most expressions one inside another that a read follows.
-pub(crate) const INPUT_DEPTH: usize = 64;
 
 /// Read a string for a source check when the expression's owner is known.
 pub(crate) fn known_store_key_in(
@@ -107,34 +103,6 @@ impl Program {
     }
 }
 
-/// Parameters and locals of the running function. A declaration without an
-/// initializer has a slot but no expression until assigned (CTRL-11).
-type Frame = Vec<(LocalId, Option<Rc<Expr>>)>;
-
-/// FN-17: the functions that the parameters of one declaration hold, by slot.
-/// `Rc` lets each lambda written there share them.
-type Functions = Rc<Vec<(LocalId, Supplied)>>;
-
-/// A function given for a parameter.
-#[derive(Clone)]
-struct Supplied {
-    /// The [`ExprKind::StaticCallable`], which names no parameter itself.
-    function: Rc<Expr>,
-    /// FN-14: what the function parameters named in a lambda's body are,
-    /// which are those of the declaration it is written in.
-    lexical: Functions,
-}
-
-impl Supplied {
-    /// `function`, written where no function parameter can be named.
-    fn closed(function: Rc<Expr>) -> Self {
-        Self {
-            function,
-            lexical: Functions::default(),
-        }
-    }
-}
-
 /// CTRL-6, TYPE-5: the label reader supplies a way to read unpublished defaults.
 type LabelDefault = fn(&Program, crate::types::FieldRef, &Type) -> Option<crate::hir::DefaultExpr>;
 
@@ -148,46 +116,6 @@ struct LabelRead {
 /// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
 /// on demand, including in a helper body reached during evaluation.
 pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
-
-/// One bounded read of a known value.
-pub(crate) struct Reader<'a> {
-    program: &'a Program,
-    /// Known values in a reached expression or a bounded helper body.
-    locals: Option<&'a [(LocalId, Rc<Expr>)]>,
-    /// The expressions this read may still visit.
-    pub(crate) steps_left: usize,
-    /// The bytes of text this read may still copy.
-    pub(crate) text_left: usize,
-    reading: Vec<(Declaration, Option<usize>)>,
-    /// The value functions a condition's read is running, the innermost
-    /// last, each with the instance run where it is generic.
-    running: Vec<(Declaration, Option<Arc<Instance>>)>,
-    /// Completed proofs share this read's budget, never another read's.
-    proven_helpers: HashSet<Declaration>,
-    /// Successful bounded helper reads, shared across lexical frames.
-    pub(crate) helper_reads: usize,
-    /// False where a call of a string helper stays unread.
-    pub(crate) read_string_helpers: bool,
-    /// Only a switch label may follow configured implementations.
-    label: Option<LabelRead>,
-    /// Selected ordinary results in the HIR currently being walked (SVC-13).
-    /// This read may keep collections with unread entries for projection.
-    composed: Option<&'a HashMap<*const Expr, Expr>>,
-    /// FN-20: the parameters and locals of the value code being run, each
-    /// with its value. Some only where [`condition_value`] or
-    /// [`constant_argument`] reads: value functions are then run too.
-    frame: Option<Frame>,
-    /// The function parameters that the code being run can name. Apart from
-    /// the frame, as a lambda numbers its own inputs from the first slot.
-    functions: Functions,
-    /// What says of the calls such a read runs what only the call decides.
-    value_calls: Option<&'a dyn ValueCalls>,
-    defaults: Option<&'a ResolveDefaults<'a>>,
-    /// Set where the read stopped at what has no value whoever evaluates it:
-    /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
-    /// Unset, it stopped at what this reader does not run.
-    no_value: bool,
-}
 
 /// FN-18: only a callback with configuration has different template
 /// and declaration slots.
@@ -243,71 +171,6 @@ pub(crate) fn callback_arguments<'a>(
     Cow::Owned(placed)
 }
 
-/// What a call run while a condition is read has that its callee's
-/// declaration alone does not say. The passes above this reader answer it.
-pub(crate) trait ValueCalls {
-    /// TYPE-1: whether a box's concrete payload type is stable as a key.
-    fn stable_key(&self, ty: &Type) -> Option<bool>;
-    /// TYPE-4: the field types of a concrete struct used in a key.
-    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>>;
-    /// The instance `call` makes, where its callee is generic or read in a
-    /// test's view and the call says all of its arguments (GEN-7, TST-1).
-    /// During typing only the declared body is available.
-    fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
-        None
-    }
-    /// What `callee` gives `parameter`, at `slot`, where the call leaves it
-    /// out (UNIT-8): a default its operator owns, and one read for this
-    /// call's generic arguments, among them.
-    fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr>;
-}
-
-/// What evaluating an expression where the call is compiled comes to.
-pub(crate) enum Evaluated<T> {
-    /// Its value.
-    Value(T),
-    /// It has none there: it reads what is no constant, it fails (ERR-9), or
-    /// a provider is asked (NATIVE-7, LEX-12).
-    None,
-    /// This reader does not say: a form it does not run, or its bounds.
-    Unsupported,
-}
-
-/// FN-20: what the condition of an `expect` line comes to with `values`
-/// for the parameters it reads, as a constant's expression is evaluated
-/// (UNIT-13), the value functions it calls included.
-pub(crate) fn condition_value(
-    program: &Program,
-    calls: &dyn ValueCalls,
-    condition: &Expr,
-    generics: &[(Location, &GenericArgument)],
-    values: Vec<(LocalId, Rc<Expr>)>,
-) -> Evaluated<bool> {
-    let mut reader = Reader::new(program);
-    reader.read_string_helpers = false;
-    // What a call gives as a constant names no parameter of its caller.
-    let functions = values
-        .iter()
-        .filter(|(_, value)| matches!(value.kind, ExprKind::StaticCallable(_)))
-        .map(|(slot, value)| {
-            let supplied = Supplied::closed(Rc::clone(value));
-            (*slot, supplied)
-        });
-    reader.functions = Rc::new(functions.collect());
-    reader.frame = Some(
-        values
-            .into_iter()
-            .map(|(id, value)| (id, Some(value)))
-            .collect(),
-    );
-    reader.value_calls = Some(calls);
-    match reader.scalar(condition, INPUT_DEPTH, generics) {
-        Ok(ConstantValue::Bool(value)) => Evaluated::Value(value),
-        Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
-        _ => Evaluated::Unsupported,
-    }
-}
-
 /// FN-20, GEN-8: the compile-time constant a call gives a parameter, where
 /// `argument` is one: what [`written_constant`] admits. That a value can be
 /// worked out does not make it one: `if false { x } else { 0 }` reads `x`
@@ -323,17 +186,11 @@ pub(crate) fn constant_argument(
         Evaluated::Value(()) => {}
         Evaluated::None => return Evaluated::None,
         Evaluated::Unsupported => return Evaluated::Unsupported,
+        Evaluated::ReaderLimit => return Evaluated::ReaderLimit,
     }
     let mut reader = Reader::new(program);
-    reader.read_string_helpers = false;
-    reader.frame = Some(Vec::new());
-    reader.value_calls = Some(calls);
     reader.defaults = defaults;
-    match reader.read(argument, INPUT_DEPTH, &[]) {
-        Ok(value) => Evaluated::Value(value),
-        Err(ConstInputFault::Unread) if reader.no_value => Evaluated::None,
-        Err(_) => Evaluated::Unsupported,
-    }
+    reader.evaluate(calls, argument, &[], Vec::new())
 }
 
 /// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:
@@ -514,27 +371,6 @@ fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(program: &'a Program) -> Self {
-        Self {
-            program,
-            locals: None,
-            steps_left: INPUT_BUDGET,
-            text_left: INPUT_BUDGET,
-            reading: Vec::new(),
-            running: Vec::new(),
-            functions: Functions::default(),
-            proven_helpers: HashSet::new(),
-            helper_reads: 0,
-            read_string_helpers: true,
-            label: None,
-            composed: None,
-            frame: None,
-            value_calls: None,
-            defaults: None,
-            no_value: false,
-        }
-    }
-
     /// Check the whole input that used a helper, not only the root
     /// visited by that helper (UNIT-13). Independent inputs retain
     /// their own helper-use test while sharing the existing budgets.
@@ -602,10 +438,7 @@ impl<'a> Reader<'a> {
             else {
                 return Ok((declaration, value));
             };
-            self.steps_left = self
-                .steps_left
-                .checked_sub(1)
-                .ok_or(ConstInputFault::ReaderLimit)?;
+            self.step()?;
             declaration = (*module, *next);
         }
     }
@@ -639,6 +472,7 @@ impl<'a> Reader<'a> {
         read
     }
 
+    /// Read one expression under the remaining depth and shared budget (UNIT-13).
     pub(crate) fn read(
         &mut self,
         expression: &Expr,
@@ -648,7 +482,7 @@ impl<'a> Reader<'a> {
         use ConstInputFault::{ReaderLimit, TextLimit, Unread};
 
         let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-        self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+        self.step()?;
         // Node identity distinguishes equal-span expressions in this walk.
         // No pointer is dereferenced or retained after the read.
         let expression = self
@@ -1282,7 +1116,7 @@ impl<'a> Reader<'a> {
         self.reading.push(((module, declaration), None));
         let read = (|| {
             for statement in statements {
-                self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+                self.step()?;
                 let Stmt::Declare {
                     local,
                     value: Some(value),
@@ -1327,7 +1161,7 @@ impl<'a> Reader<'a> {
                 return Err(Unread);
             }
             let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-            self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+            self.step()?;
             let dependencies = self.helper_edges(declaration)?;
             pending.push((declaration, depth, true));
             pending.extend(dependencies.into_iter().map(|dep| (dep, next, false)));
@@ -1341,7 +1175,7 @@ impl<'a> Reader<'a> {
         &mut self,
         (module, declaration): Declaration,
     ) -> Result<Vec<Declaration>, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
+        use ConstInputFault::Unread;
         let program = self.program;
         let owner = &program.modules[module];
         let declared = &owner.declarations[declaration];
@@ -1397,11 +1231,10 @@ impl<'a> Reader<'a> {
         let mut dependencies = Vec::new();
         let mut fault = None;
         let mut visit = |value: &Expr| {
-            let Some(remaining) = self.steps_left.checked_sub(1) else {
-                fault = Some(ReaderLimit);
+            if let Err(limit) = self.step() {
+                fault = Some(limit);
                 return;
-            };
-            self.steps_left = remaining;
+            }
             if opaque_type(&value.ty) {
                 fault = Some(Unread);
             }
@@ -1442,7 +1275,7 @@ impl<'a> Reader<'a> {
             if id != declared.typing_owner() {
                 continue;
             }
-            self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+            self.step()?;
             if let Binding::Declarations {
                 module,
                 declarations,
@@ -1458,39 +1291,6 @@ impl<'a> Reader<'a> {
         dependencies.sort_unstable();
         dependencies.dedup();
         Ok(dependencies)
-    }
-
-    /// Borrow one lexical frame without resetting the shared reader budgets.
-    fn in_local_scope(
-        &mut self,
-        expression: &Expr,
-        depth: usize,
-        locals: &[(LocalId, Rc<Expr>)],
-    ) -> Result<Expr, ConstInputFault> {
-        let mut scope = Reader {
-            program: self.program,
-            locals: Some(locals),
-            steps_left: self.steps_left,
-            text_left: self.text_left,
-            reading: self.reading.clone(),
-            running: Vec::new(),
-            functions: Functions::default(),
-            proven_helpers: self.proven_helpers.clone(),
-            helper_reads: self.helper_reads,
-            read_string_helpers: self.read_string_helpers,
-            label: self.label,
-            composed: None,
-            frame: None,
-            value_calls: None,
-            defaults: None,
-            no_value: false,
-        };
-        let read = scope.read(expression, depth, &[]);
-        self.steps_left = scope.steps_left;
-        self.text_left = scope.text_left;
-        self.proven_helpers = scope.proven_helpers;
-        self.helper_reads = scope.helper_reads;
-        read
     }
 
     fn scalar(
@@ -1708,10 +1508,7 @@ impl<'a> Reader<'a> {
                 && builtin_operation(self.program, piece)
                 && let Some((BinaryOperator::Add, left, right)) = piece.kind.binary()
             {
-                self.steps_left = self
-                    .steps_left
-                    .checked_sub(1)
-                    .ok_or(ConstInputFault::ReaderLimit)?;
+                self.step()?;
                 pending.extend([right, left]);
             } else {
                 let ConstantValue::Str(piece) = self.scalar(piece, depth, generics)? else {
@@ -1722,544 +1519,6 @@ impl<'a> Reader<'a> {
         }
         Ok(text)
     }
-
-    /// The function that the parameter at `slot` holds, where the code being
-    /// run can name it.
-    fn supplied(&self, slot: LocalId) -> Option<Supplied> {
-        let (_, supplied) = self.functions.iter().find(|(id, _)| *id == slot)?;
-        Some(supplied.clone())
-    }
-
-    /// Binds `local` in the frame being run, in place of what it held.
-    fn bind(&mut self, local: LocalId, value: Option<Expr>) {
-        let value = value.map(Rc::new);
-        let Some(frame) = &mut self.frame else { return };
-        match frame.iter_mut().find(|(id, _)| *id == local) {
-            Some((_, held)) => *held = value,
-            None => frame.push((local, value)),
-        }
-    }
-
-    /// UNIT-13, FN-20: what a call of a value function or of an operator
-    /// gives: core's own operation, or the body of one written in HGL, run
-    /// with its arguments. Any other, a native one among them, is unread.
-    fn call_value(
-        &mut self,
-        expression: &Expr,
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::Unread;
-
-        if builtin_operation(self.program, expression) {
-            return self.operation(expression, depth, generics);
-        }
-        // GEN-2d: instance lookup and the frame's generic bindings must
-        // see the same call. Copy only a call whose arguments changed.
-        let mut resolved;
-        let expression = if let Some(resolve) = self.defaults
-            && let ExprKind::Call { callee, .. } = &expression.kind
-            && let Some(arguments) = resolve(callee)
-        {
-            resolved = expression.clone();
-            let ExprKind::Call {
-                callee: Callee::Function { generics, .. } | Callee::Candidate { generics, .. },
-                ..
-            } = &mut resolved.kind
-            else {
-                return Err(Unread);
-            };
-            *generics = arguments;
-            &resolved
-        } else {
-            expression
-        };
-        self.resolved_call_value(expression, depth, generics)
-    }
-
-    /// FN-17, FN-20: evaluate a non-builtin call with its GEN-2d defaults in place.
-    fn resolved_call_value(
-        &mut self,
-        expression: &Expr,
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::Unread;
-
-        let ExprKind::Call {
-            callee, arguments, ..
-        } = &expression.kind
-        else {
-            return Err(Unread);
-        };
-        // FN-14, FN-19a.3: a direct anonymous call in a constant
-        // guard can close over constants already substituted by the typer.
-        if let Callee::Anonymous(function) = callee
-            && function.captures.is_empty()
-        {
-            let (frame, functions) = self.argument_values(arguments, depth, generics)?;
-            let caller = self.frame.replace(frame);
-            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
-            let result = self.body_value(&[], &function.body, depth, generics);
-            self.functions = outer;
-            self.frame = caller;
-            return result;
-        }
-        // FN-17, FN-20: evaluate the outer condition with the function
-        // given, keeping the arguments written at the parameter call.
-        let supplied;
-        let placed_arguments;
-        let (reference, callee, arguments) = if let Callee::Parameter { parameter, .. } = callee {
-            supplied = self.supplied(*parameter).ok_or(Unread)?;
-            let ExprKind::StaticCallable(target) = &supplied.function.kind else {
-                return Err(Unread);
-            };
-            // FN-14: a closed lambda numbers its own inputs first, and
-            // names the function parameters of where it is written.
-            if let Callee::Anonymous(function) = target.as_ref() {
-                if !function.captures.is_empty() {
-                    return Err(Unread);
-                }
-                let (frame, _) = self.argument_values(arguments, depth, generics)?;
-                let caller = self.frame.replace(frame);
-                let lexical = Rc::clone(&supplied.lexical);
-                let outer = std::mem::replace(&mut self.functions, lexical);
-                let result = self.body_value(&[], &function.body, depth, &[]);
-                self.functions = outer;
-                self.frame = caller;
-                return result;
-            }
-            placed_arguments = callback_arguments(self.program, target, arguments);
-            (
-                supplied.function.as_ref(),
-                target.as_ref(),
-                placed_arguments.as_ref(),
-            )
-        } else {
-            (expression, callee, arguments.as_slice())
-        };
-        let (module, declaration) = callee.declaration().ok_or(Unread)?;
-        let id = (module, declaration);
-        let program = self.program;
-        let unit = &program.modules[module];
-        if is_core_length(program, callee) {
-            return self.length(expression, arguments, depth, generics);
-        }
-        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-            return Err(Unread);
-        };
-        if !matches!(
-            unit.declarations[declaration].kind,
-            crate::DeclarationKind::Function(Role::Value)
-                | crate::DeclarationKind::Implementation(Role::Value, _)
-        ) || signature
-            .parameters
-            .iter()
-            .any(|parameter| parameter.var || parameter.reference || parameter.pack.is_some())
-        {
-            return Err(Unread);
-        }
-        // GEN-7: a generic function is run as its instance has it. Where the
-        // call leaves an argument open, the declaration's own reading serves
-        // but for what each instance selects.
-        let instance = self.value_calls.and_then(|calls| calls.instance(reference));
-        // UNIT-13: a recursion runs until it ends or the read's depth or
-        // steps do. GEN-13: one that asks for another instance of itself
-        // may never stop making them, and is not followed.
-        let key = instance.as_deref().map(Instance::key);
-        let another = |(running, made): &(Declaration, Option<Arc<Instance>>)| {
-            *running == id && made.as_deref().map(Instance::key) != key
-        };
-        if self.running.iter().any(another) {
-            return Err(Unread);
-        }
-        let none: &[Expectation] = &[];
-        let stated = unit.expectations.get(declaration);
-        let stated = stated.map_or(none, |stated| &stated.lines);
-        let (body, lines, parameters) = match &instance {
-            Some(instance) => {
-                let lines = match instance.expectations() {
-                    Some(lines) => &lines.lines[..],
-                    None if stated.is_empty() => none,
-                    None => return Err(Unread),
-                };
-                (instance.body(), lines, &instance.signature().parameters)
-            }
-            None => {
-                let selects = [&unit.selecting, &unit.expect_selecting]
-                    .into_iter()
-                    .filter_map(|selecting| selecting.get(declaration))
-                    .any(|calls| !calls.is_empty());
-                let body = unit.bodies.get(declaration).and_then(Option::as_ref);
-                match body {
-                    Some(body) if !selects => (body, stated, &signature.parameters),
-                    _ => return Err(Unread),
-                }
-            }
-        };
-        let placed = placed_generics(signature, callee, generics);
-        let own: Vec<_> = placed.iter().map(|(at, given)| (*at, given)).collect();
-        let (mut frame, mut functions) = self.argument_values(arguments, depth, generics)?;
-        for (slot, parameter) in parameters.iter().enumerate() {
-            if slot < signature.parameters.len() && !frame.iter().any(|(given, _)| *given == slot) {
-                let default = self
-                    .value_calls
-                    .and_then(|calls| calls.omitted(callee, slot, parameter))
-                    .ok_or(Unread)?;
-                let value = self.read_declaration(id, Some(slot), &default, depth, &own)?;
-                let value = Rc::new(value);
-                if matches!(value.kind, ExprKind::StaticCallable(_)) {
-                    functions.push((slot, Supplied::closed(Rc::clone(&value))));
-                }
-                frame.push((slot, Some(value)));
-            }
-        }
-        let caller = self.frame.replace(frame);
-        let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
-        self.running.push((id, instance.clone()));
-        let result = self.body_value(lines, body, depth, &own);
-        self.running.pop();
-        self.functions = outer;
-        self.frame = caller;
-        result
-    }
-
-    /// FN-17: named and anonymous functions read arguments in the caller.
-    /// The functions among them are given apart too: a lambda with those the
-    /// caller can name, and one that the caller only hands on as it got it.
-    fn argument_values(
-        &mut self,
-        arguments: &[Argument],
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<(Frame, Vec<(LocalId, Supplied)>), ConstInputFault> {
-        // EXPR-2: "in the order written", which a block that assigns can
-        // tell from the order of the parameters.
-        let mut frame = Vec::with_capacity(arguments.len());
-        let mut functions = Vec::new();
-        for argument in arguments {
-            let slot = argument.parameter.ok_or(ConstInputFault::Unread)?;
-            let value = Rc::new(self.read(&argument.value, depth, generics)?);
-            if let ExprKind::StaticCallable(given) = &argument.value.kind {
-                let supplied = match given.as_ref() {
-                    Callee::Parameter { parameter, .. } => {
-                        self.supplied(*parameter).ok_or(ConstInputFault::Unread)?
-                    }
-                    _ => Supplied {
-                        function: Rc::clone(&value),
-                        lexical: Rc::clone(&self.functions),
-                    },
-                };
-                functions.push((slot, supplied));
-            }
-            frame.push((slot, Some(value)));
-        }
-        Ok((frame, functions))
-    }
-
-    /// The result of a value function's `body`, its frame in place. Its own
-    /// `expect` `lines` are checked before it (FN-20): the call fails where
-    /// one is false.
-    fn body_value(
-        &mut self,
-        lines: &[Expectation],
-        body: &Body,
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        for line in lines {
-            // A condition numbers its own locals from the parameters on, as
-            // the body does: they are taken back after it.
-            let parameters = self.frame.clone();
-            let holds = self.scalar(&line.condition, depth, generics);
-            self.frame = parameters;
-            match holds? {
-                ConstantValue::Bool(true) => {}
-                ConstantValue::Bool(false) => return Err(self.fails()),
-                _ => return Err(ConstInputFault::Unread),
-            }
-        }
-        self.run(&body.statements, depth, generics)?
-            .ok_or(ConstInputFault::Unread)
-    }
-
-    /// Runs the statements of value code in the frame (UNIT-13): what a
-    /// `return` among them gives, or `None` where they run to their end.
-    /// Every pass and statement spends a step, which bounds a loop.
-    fn run(
-        &mut self,
-        statements: &[Stmt],
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Option<Expr>, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
-
-        let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-        for statement in statements {
-            self.step()?;
-            let returned = match statement {
-                // CTRL-11: reset the slot on every entry, including in loops.
-                Stmt::Declare { local, value: None } => {
-                    self.bind(*local, None);
-                    None
-                }
-                Stmt::Declare {
-                    local,
-                    value: Some(value),
-                }
-                // A compound assignment's value holds its operator.
-                | Stmt::Assign { local, value, .. } => {
-                    let value = self.read(value, next, generics)?;
-                    self.bind(*local, Some(value));
-                    None
-                }
-                Stmt::Return {
-                    value: Some(value), ..
-                } => Some(self.read(value, next, generics)?),
-                Stmt::Expr(value) => self.run_expression(value, next, generics)?,
-                Stmt::For {
-                    names,
-                    sequence,
-                    body,
-                    ..
-                } => self.run_for(names, sequence, body, next, generics)?,
-                Stmt::While {
-                    condition: Some(condition),
-                    body,
-                    ..
-                } => {
-                    let mut returned = None;
-                    while returned.is_none() {
-                        self.step()?;
-                        match self.scalar(condition, next, generics)? {
-                            ConstantValue::Bool(true) => {
-                                returned = self.run(body, next, generics)?;
-                            }
-                            ConstantValue::Bool(false) => break,
-                            _ => return Err(Unread),
-                        }
-                    }
-                    returned
-                }
-                Stmt::Switch {
-                    selector,
-                    cases,
-                    default,
-                    ..
-                } => {
-                    let selector = self.read(selector, next, generics)?;
-                    let selected = selected_case(&selector, cases).ok_or(Unread)?;
-                    let body = selected.map(|position| &cases[position].body);
-                    match body.or(default.as_ref()) {
-                        Some(body) => self.run(body, next, generics)?,
-                        // CTRL-6: `switch.unmatched`.
-                        None => return Err(self.fails()),
-                    }
-                }
-                _ => return Err(Unread),
-            };
-            if returned.is_some() {
-                return Ok(returned);
-            }
-        }
-        Ok(None)
-    }
-
-    /// Spends one step of the read's budget.
-    fn step(&mut self) -> Result<(), ConstInputFault> {
-        self.steps_left = self
-            .steps_left
-            .checked_sub(1)
-            .ok_or(ConstInputFault::ReaderLimit)?;
-        Ok(())
-    }
-
-    /// An expression run as a statement: an `if` or a block may `return`.
-    /// Any other is evaluated for its failure alone.
-    fn run_expression(
-        &mut self,
-        expression: &Expr,
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Option<Expr>, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
-
-        let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-        self.step()?;
-        match &expression.kind {
-            ExprKind::If {
-                condition,
-                then,
-                otherwise,
-                ..
-            } => match (self.scalar(condition, next, generics)?, otherwise) {
-                (ConstantValue::Bool(true), _) => self.run_expression(then, next, generics),
-                (ConstantValue::Bool(false), Some(branch)) => {
-                    self.run_expression(branch, next, generics)
-                }
-                (ConstantValue::Bool(false), None) => Ok(None),
-                _ => Err(Unread),
-            },
-            ExprKind::Block {
-                statements, value, ..
-            } => match (self.run(statements, next, generics)?, value) {
-                (None, Some(value)) => self.run_expression(value, next, generics),
-                (returned, _) => Ok(returned),
-            },
-            _ => self.read(expression, next, generics).map(|_| None),
-        }
-    }
-
-    /// CTRL-12, CTRL-17, EXPR-16: read the iterable once before the body
-    /// can rebind it. A dictionary supplies both locals on every pass.
-    fn run_for(
-        &mut self,
-        names: &[LocalId],
-        sequence: &Expr,
-        body: &[Stmt],
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Option<Expr>, ConstInputFault> {
-        use ConstInputFault::Unread;
-
-        if let ExprKind::Range { lower, upper } = &sequence.kind {
-            let &[name] = names else {
-                return Err(Unread);
-            };
-            let (ConstantValue::Int(from), ConstantValue::Int(to)) = (
-                self.scalar(lower, depth, generics)?,
-                self.scalar(upper, depth, generics)?,
-            ) else {
-                return Err(Unread);
-            };
-            for position in from..to {
-                self.step()?;
-                let value = Expr::unsettled(
-                    ExprKind::Literal(Value::Int(position)),
-                    Type::Scalar(Scalar::I64),
-                    sequence.at,
-                );
-                self.bind(name, Some(value));
-                if let Some(returned) = self.run(body, depth, generics)? {
-                    return Ok(Some(returned));
-                }
-            }
-            return Ok(None);
-        }
-        let read = self.read(sequence, depth, generics)?;
-        match (names, collection_entries(read)?) {
-            (&[name], ExprKind::Sequence(entries)) => {
-                for entry in entries {
-                    self.step()?;
-                    self.bind(name, Some(entry));
-                    if let Some(returned) = self.run(body, depth, generics)? {
-                        return Ok(Some(returned));
-                    }
-                }
-            }
-            (&[key, value], ExprKind::Pairs(entries)) => {
-                for (k, v) in entries {
-                    self.step()?;
-                    self.bind(key, Some(k));
-                    self.bind(value, Some(v));
-                    if let Some(returned) = self.run(body, depth, generics)? {
-                        return Ok(Some(returned));
-                    }
-                }
-            }
-            _ => return Err(Unread),
-        }
-        Ok(None)
-    }
-
-    /// COLL-1: count the entries a loop would visit, or characters of a string.
-    fn length(
-        &mut self,
-        expression: &Expr,
-        arguments: &[Argument],
-        depth: usize,
-        generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::Unread;
-
-        let [argument] = arguments else {
-            return Err(Unread);
-        };
-        let read = self.read(&argument.value, depth, generics)?;
-        let count = if let ExprKind::Literal(Value::Str(text)) = &read.kind {
-            text.chars().count()
-        } else {
-            match collection_entries(read)? {
-                ExprKind::Sequence(entries) => entries.len(),
-                ExprKind::Pairs(entries) => entries.len(),
-                _ => return Err(Unread),
-            }
-        };
-        let count = i64::try_from(count).map_err(|_| Unread)?;
-        Ok(Expr::unsettled(
-            ExprKind::Literal(Value::Int(count)),
-            expression.ty.clone(),
-            expression.at,
-        ))
-    }
-}
-
-/// EXPR-9, CTRL-12: evaluate every entry before merging keys that coincide
-/// only at the call. A set or dictionary promises no iteration order.
-fn collection_entries(read: Expr) -> Result<ExprKind, ConstInputFault> {
-    use ConstInputFault::Unread;
-
-    match (read.kind, &read.ty) {
-        (sequence @ ExprKind::Sequence(_), Type::List { .. }) => Ok(sequence),
-        (ExprKind::Sequence(entries), Type::Set(_)) => {
-            let mut held = BTreeMap::new();
-            for entry in entries {
-                let mut key = String::new();
-                key_value(&entry, &mut key)?;
-                held.entry(key).or_insert(entry);
-            }
-            Ok(ExprKind::Sequence(held.into_values().collect()))
-        }
-        (ExprKind::Pairs(entries), Type::Dict { .. }) => {
-            let mut held = BTreeMap::new();
-            for (key, value) in entries {
-                let mut text = String::new();
-                key_value(&key, &mut text)?;
-                held.insert(text, (key, value));
-            }
-            Ok(ExprKind::Pairs(held.into_values().collect()))
-        }
-        _ => Err(Unread),
-    }
-}
-
-/// GEN-13: the generic arguments that a call of `callee` gives, each with its
-/// parameter's place and with the caller's own values, `generics`, in it.
-fn placed_generics(
-    signature: &Signature,
-    callee: &Callee,
-    generics: &[(Location, &GenericArgument)],
-) -> Vec<(Location, GenericArgument)> {
-    let given = |at: Location| {
-        generics.iter().find_map(|(own, argument)| match argument {
-            GenericArgument::Constant(constant) if *own == at => Some(constant.value.clone()),
-            _ => None,
-        })
-    };
-    signature
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .zip(callee.generics().iter().map(|argument| match argument {
-            GenericArgument::Constant(constant) => {
-                GenericArgument::Constant(crate::types::Constant {
-                    text: constant.text.clone(),
-                    value: constant.value.substituted(&given),
-                })
-            }
-            other => other.clone(),
-        }))
-        .collect()
 }
 
 /// `null` of the type `ty`.
