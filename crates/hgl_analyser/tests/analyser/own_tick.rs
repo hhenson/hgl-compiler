@@ -163,10 +163,10 @@ fn a_ref_results_delta_is_ref_read() {
 /// code alone.
 #[test]
 fn a_tick_read_in_start_is_the_lifecycle_error_alone() {
-    let in_start = |result: &str, read: &str| {
+    let in_start = |result: &str, binding: &str| {
         module(&format!(
             "\nfn node(step: i64, ref low: Quote) -> {result} {{ inject out\n start {{\n\
-             let x = {read}\n}}\n when {{ return low }} }}\n\
+             {binding}\n}}\n when {{ return low }} }}\n\
              struct Quote {{\n bid: i64\n prices: rolling_window<i64, 3s>\n}}\n"
         ))
         .summary()
@@ -178,12 +178,17 @@ fn a_tick_read_in_start_is_the_lifecycle_error_alone() {
         "delta_value(out.bid)",
         "removed_value(out.prices)",
     ] {
-        let found = in_start("ref Quote", read);
+        let found = in_start("ref Quote", &format!("let x = {read}"));
         assert!(
             matches!(found.as_slice(), [only] if only.ends_with("phase/out.lifecycle TIME-7")),
             "{read}: {found:?}"
         );
     }
+    let typed = in_start("ref Quote", "let n: i64 = modified(out)");
+    assert!(
+        matches!(typed.as_slice(), [only] if only.ends_with("phase/out.lifecycle TIME-7")),
+        "{typed:?}"
+    );
     let checked = module(concat!(
         "fn node(step: i64) -> rolling_window<i64, 3s> {\n",
         "    inject out\n",
@@ -201,7 +206,7 @@ fn a_tick_read_in_start_is_the_lifecycle_error_alone() {
         "delta_value(low.bid)",
         "removed_value(low.prices)",
     ] {
-        let found = in_start("ref Quote", read);
+        let found = in_start("ref Quote", &format!("let x = {read}"));
         assert!(
             matches!(found.as_slice(), [only] if only.ends_with("phase/input.lifecycle TIME-5")),
             "{read}: {found:?}"

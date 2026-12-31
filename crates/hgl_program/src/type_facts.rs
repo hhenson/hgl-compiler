@@ -82,6 +82,10 @@ pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) ->
         ConstantValue::Boxed(ty, value, _) => {
             nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
         }
+        ConstantValue::Struct(ty, fields) => {
+            fields.iter().any(|(_, value)| nested(value))
+                || ty.any_part(&|_| false, &|c| nested(&c.value))
+        }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
@@ -332,6 +336,24 @@ impl ConstantValue {
                         _ => true,
                     },
             ),
+            // UNIT-13: field constants retain signed zero and symbolic values.
+            (V::Struct(a, left), V::Struct(b, right)) => {
+                if left.len() != right.len() || (a != b && a.identity()? != b.identity()?) {
+                    return Some(false);
+                }
+                let mut same = Some(true);
+                for ((name, x), (other, y)) in left.iter().zip(right) {
+                    if name != other {
+                        return Some(false);
+                    }
+                    match x.compared(y, floats) {
+                        Some(false) => return Some(false),
+                        None => same = None,
+                        Some(true) => {}
+                    }
+                }
+                same
+            }
             (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
             (V::Set(left, _), V::Set(right, _)) | (V::Dict(left, _), V::Dict(right, _)) => {
                 all(left, right)
@@ -405,6 +427,12 @@ fn unordered(
 /// True when `value` names a generic value parameter, at any depth.
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Struct(ty, fields) => {
+            fields.iter().any(|(_, value)| symbolic(value))
+                || ty.any_part(&|part| matches!(part, Type::Parameter { .. }), &|c| {
+                    symbolic(&c.value)
+                })
+        }
         ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
@@ -655,6 +683,13 @@ impl ConstantValue {
                 Some(EnumOf { written, .. }) => format!("{written}.{}", member.name),
                 None => format!(".{}", member.name),
             },
+            V::Struct(ty, fields) => {
+                let entries = fields
+                    .iter()
+                    .map(|(name, value)| Some(format!("{name}: {}", value.key()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                format!("{}({})", ty.identity()?, entries.join(", "))
+            }
             V::List(values) => format!("[{}]", all(values)?),
             V::StringSet(values) if values.is_empty() => "set[]".to_string(),
             V::StringSet(values) => {
@@ -854,6 +889,10 @@ impl ConstantValue {
                 left.names_where(named) || right.names_where(named)
             }
             ConstantValue::Choice(parts) => parts.iter().any(|value| value.names_where(named)),
+            ConstantValue::Struct(ty, fields) => {
+                mentions_where(ty, named)
+                    || fields.iter().any(|(_, value)| value.names_where(named))
+            }
             ConstantValue::List(values)
             | ConstantValue::Tuple(values)
             | ConstantValue::Set(values, _)
@@ -962,6 +1001,13 @@ fn value_spelling<'a>(
     let one = |value: &'a ConstantValue| value_spelling(value, alias, program);
     Some(match value {
         ConstantValue::Boxed(_, value, _) => one(value)?,
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, value)| Some(format!("{name}: {}", one(value)?)))
+                .collect::<Option<Vec<_>>>()?;
+            format!("{}({})", ty.with_aliases(alias), entries.join(", "))
+        }
         // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
         // An unassigned local is one of any type. LEX-5: the line break ends
         // its declaration.

@@ -629,6 +629,19 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             declared_text(program, of)?,
             declared_text(program, key)?
         )),
+        // GEN-13, UNIT-13: a field can name a module constant, just
+        // like a collection element. Qualify both the type and the names.
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, field)| Some(format!("{name}: {}", declared_text(program, field)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "{}({})",
+                canonical(program, ty)?,
+                entries.join(", ")
+            ))
+        }
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),

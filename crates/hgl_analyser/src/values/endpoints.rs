@@ -416,10 +416,16 @@ if only.sequence() && only.view().entries().next().is_none());
             && inputs.contains(&out)
         {
             match self.modes.hook() {
-                Some(Hook::Start) => self.out_lifecycle(
-                    at,
-                    "`out` is neither read nor written in `start`".to_string(),
-                ),
+                Some(Hook::Start) => {
+                    self.out_lifecycle(
+                        at,
+                        "`out` is neither read nor written in `start`".to_string(),
+                    );
+                    // TIME-7: a rejected tick read has no value to fit.
+                    if operation == EndpointOperation::Modified {
+                        return (ExprKind::Unread, Type::Unknown);
+                    }
+                }
                 Some(Hook::Stop) if writes => {
                     self.out_lifecycle(at, "`out` is read in `stop`, and not written".to_string());
                 }

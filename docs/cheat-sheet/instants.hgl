@@ -365,3 +365,12 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         out[0] = price
     }
 }
+
+# END-4, END-11. A repeated clear wakes no reader.
+fn ask_available(price: f64) -> bool {
+    let q = one_side(price)
+    return known(q.ask)
+}
+test clears_one_field_once {
+    assert eval ask_available([2.0, 1.0, 1.0, 3.0]) == [true, false, _, true]
+}

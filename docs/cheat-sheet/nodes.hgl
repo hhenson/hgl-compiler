@@ -11,7 +11,8 @@ fn amount_with_fee(price: i64, lots: i64) -> i64 {
     when { return price * lots + 1 }
 }
 
-# TIME-9, END-6: the window's previous timestamp controls the guard.
+# TIME-4, TIME-9, END-6: reading must be valid by default. The guard uses
+# the window's previous timestamp.
 fn first_reading(reading: i64) -> rolling_window<i64, 2> {
     inject out
     when last_modified(out) == null { out = reading }
@@ -489,6 +490,38 @@ fn ordered(n: i64) -> i64 {
 
 test output_guard_order {
     assert raises("numeric.division_by_zero") { eval ordered([0]) }
+}
+
+# TIME-7, TIME-3. Only a write to the ask wakes its reader.
+fn bid_first(price: f64) -> Level {
+    inject out
+    when {
+        out.bid = price
+        if price > 2.0 { out.ask = out.bid + 1.0 }
+    }
+}
+fn ask_seen(price: f64) -> f64 {
+    let q = bid_first(price)
+    return q.ask
+}
+test writes_one_field {
+    assert eval ask_seen([1.0, 5.0, 1.0, 3.0]) == [_, 6.0, _, 4.0]
+}
+
+# TIME-1, TIME-7. A snapshot needs both prices. Forwarding needs only a change.
+fn saved_level(q: Level) -> Level {
+    when all_valid(q) {
+        var saved = q
+        return saved
+    }
+}
+fn forwarded_level(q: Level) -> Level { when { return q } }
+fn snapshot(price: f64) -> Level => saved_level(bid_first(price))
+fn changes_only(price: f64) -> Level => forwarded_level(bid_first(price))
+
+test a_snapshot_and_a_forwarded_change {
+    assert eval snapshot([1.0, 5.0, 2.0]) == [_, Level(bid: 5.0, ask: 6.0), delta<Level>(bid: 2.0, ask: 6.0)]
+    assert eval changes_only([1.0, 5.0, 2.0]) == [delta<Level>(bid: 1.0), Level(bid: 5.0, ask: 6.0), delta<Level>(bid: 2.0)]
 }
 
 # TYPE-14, TIME-9a.3. An omitted list never publishes a length.
