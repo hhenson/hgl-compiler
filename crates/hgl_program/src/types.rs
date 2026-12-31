@@ -687,6 +687,25 @@ impl Type {
         self.any_part_within(test, constant, &|_| true)
     }
 
+    /// True when `test` holds of a declaration, by its module and position, that
+    /// this type names at any depth: a struct's or an enum's, in a type argument
+    /// or a constant that is a type too, and the enum of a constant member.
+    pub fn names_declaration(&self, test: &dyn Fn((usize, usize)) -> bool) -> bool {
+        self.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if test((*module, *declaration)))
+            },
+            &|constant| match &constant.value {
+                ConstantValue::Type(ty) => ty.names_declaration(test),
+                ConstantValue::Member(member) => {
+                    member.of.as_ref().is_some_and(|of| test(of.declared))
+                }
+                _ => false,
+            },
+        )
+    }
+
     /// [`Type::any_part`] that looks inside a part only where `enter`
     /// says so. A part it does not enter is tested itself.
     pub fn any_part_within(

@@ -7,7 +7,7 @@
 //! of the modules and that application.
 
 use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program, Role};
-use crate::types::{ConstantValue, Type};
+use crate::types::Type;
 
 /// The view a body is read in, where it is not the ordinary one: a
 /// module's testing run, one application, or the modules alone.
@@ -63,20 +63,21 @@ impl TestCandidateScope {
                 view: View::Tests,
             });
         }
-        // The ordinary view differs from this module's own only by the
-        // candidates of the first application and of this one, and by their
-        // types where a comparison can meet one (OPS-14).
-        let first = first_application(program)?;
-        let first = &program.modules[first];
-        if std::ptr::eq(first, module) {
-            return None;
-        }
-        let either = |declares: &dyn Fn(&Module) -> bool| {
-            declares(first) || module.application && declares(module)
+        // The ordinary view differs from this module's own by the candidates of
+        // the first application and of this one.
+        let first = &program.modules[first_application(program)?];
+        let ordinary = std::ptr::eq(first, module);
+        let candidates = !ordinary
+            && (declares_candidates(first) || module.application && declares_candidates(module));
+        // OPS-14: a comparison can meet the types of the application, which
+        // the modules' own code has not, and no other application has.
+        let types = || {
+            module.application
+                && declares_types(module, false)
+                && (!ordinary || declares_modules(program))
+                && compares_held_types(program)
         };
-        if !either(&declares_candidates)
-            && !(either(&|unit| declares_types(unit, false)) && compares_held_types(program))
-        {
+        if !candidates && !types() {
             return None;
         }
         Some(Self {
@@ -99,12 +100,14 @@ impl TestCandidateScope {
         })
     }
 
-    /// The views of the program's applications but the ordinary one.
+    /// The views of the program's applications but the first, whose candidates
+    /// the ordinary view has.
     pub fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {
         program
             .modules
             .iter()
             .filter(|module| module.application)
+            .skip(1)
             .filter_map(|module| Self::of(program, module, false))
     }
 
@@ -152,7 +155,9 @@ impl TestCandidateScope {
 
     /// Whether the view `scope` has each type that `ty` names, at any depth: a
     /// test's in its module's tests alone (TST-1), and an application's in that
-    /// application alone (UNIT-14).
+    /// application alone (UNIT-14). The ordinary view, which the modules' own
+    /// code is read in, has the first application's only where that application
+    /// has no view of its own.
     pub fn sees_type(program: &Program, scope: Option<Self>, ty: &Type) -> bool {
         let unseen = |(module, declaration): (usize, usize)| {
             let tests = Self {
@@ -163,21 +168,11 @@ impl TestCandidateScope {
                 scope != Some(tests)
             } else {
                 !Self::sees_module(program, scope, module)
+                    || scope.is_none()
+                        && Self::of(program, &program.modules[module], false).is_some()
             }
         };
-        !ty.any_part(
-            &|part| {
-                matches!(part, Type::Named { module, declaration, .. }
-                    if unseen((*module, *declaration)))
-            },
-            &|constant| match &constant.value {
-                ConstantValue::Type(ty) => !Self::sees_type(program, scope, ty),
-                ConstantValue::Member(member) => {
-                    member.of.as_ref().is_some_and(|of| unseen(of.declared))
-                }
-                _ => false,
-            },
-        )
+        !ty.names_declaration(&unseen)
     }
 
     /// The position of the testing module or application in
@@ -248,6 +243,14 @@ fn declares_types(module: &Module, test: bool) -> bool {
                 DeclarationKind::Struct | DeclarationKind::Enum
             )
     })
+}
+
+/// Whether the program has a module beside its applications and core, whose code
+/// the applications share.
+fn declares_modules(program: &Program) -> bool {
+    let core = program.core();
+    (program.modules.iter().enumerate())
+        .any(|(index, module)| !module.application && Some(index) != core)
 }
 
 /// Whether the program declares an abstract struct, and a candidate that can

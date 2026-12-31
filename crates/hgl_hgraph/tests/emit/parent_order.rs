@@ -228,6 +228,11 @@ fn the_order_of_fields_does_not_decide_what_compares_a_part() {
 /// Two applications, `p` and `q`, that each compare two values of the `Leg` of
 /// one module, and declare the types that `private` gives for each.
 fn applications(private: impl Fn(&str) -> &'static str) -> Emitted {
+    applications_comparing(&["p", "q"], private)
+}
+
+/// [`applications`] of which only `comparing` compare two values.
+fn applications_comparing(comparing: &[&str], private: impl Fn(&str) -> &'static str) -> Emitted {
     let library = format!(
         "module lib\nexport {}export struct Crate<T> {{ value: T }}\n\
          impl const fn compare_<T>(lhs: Crate<T>, rhs: Crate<T>) -> CmpResult => CmpResult.less\n\
@@ -236,9 +241,14 @@ fn applications(private: impl Fn(&str) -> &'static str) -> Emitted {
         TIED
     );
     let application = |name: &str| {
+        let compared = if comparing.contains(&name) {
+            "order(made(), made())"
+        } else {
+            "CmpResult.less"
+        };
         format!(
             "application {name}\nuse lib::{{Crate, Leg, Pair, order}}\n{}\n\
-             const fn same() -> CmpResult => order(made(), made())\n\
+             const fn same() -> CmpResult => {compared}\n\
              fn run_it() -> CmpResult => same()\neval run_it()\n",
             private(name)
         )
@@ -299,13 +309,33 @@ fn a_tie_in_one_application_does_not_reject_another() {
             }
         })
         .reported;
-        // Each call that reaches the comparison is told (GEN-7).
-        let other = if tied == "p" { "q.hgl" } else { "p.hgl" };
+        // Each call that reaches the comparison is told (GEN-7), and the
+        // module that both share is not.
         assert!(!reported.is_empty(), "{tied}");
         for report in &reported {
             assert!(report.contains("`Pair<i64, i64>`"), "{tied}: {reported:#?}");
-            assert!(!report.starts_with(other), "{tied}: {reported:#?}");
+            assert!(
+                report.starts_with(&format!("{tied}.hgl:")),
+                "{tied}: {reported:#?}"
+            );
         }
+    }
+}
+
+/// UNIT-14: an application that compares nothing rejects no comparison of a
+/// module by a struct of its own, whichever application is first.
+#[test]
+fn a_private_struct_does_not_reject_a_shared_definition() {
+    for (tied, comparing) in [("p", "q"), ("q", "p")] {
+        let emitted = applications_comparing(&[comparing], |name| {
+            if name == tied {
+                "struct Own : Leg { held: Pair<i64, i64> }\n\
+                 const fn made() -> Leg => Own(held: Pair<i64, i64>(a: 1, b: 2))"
+            } else {
+                "struct Own : Leg { held: i64 }\nconst fn made() -> Leg => Own(held: 1)"
+            }
+        });
+        assert_eq!(emitted.reported, [] as [&str; 0], "{tied}");
     }
 }
 
@@ -329,4 +359,37 @@ fn each_comparison_of_a_tied_part_is_reported() {
         .collect();
     lines.sort_unstable();
     assert_eq!(lines, ["12", "13", "14"], "{reported:#?}");
+}
+
+/// GEN-7, OPS-14: what a field's candidate rejects is reported at each
+/// comparison that calls it, though they share what orders their parts.
+#[test]
+fn each_comparison_is_told_what_a_field_candidate_rejects() {
+    let text = format!(
+        "module m\n{TIED}abstract struct Arm {{}}\n\
+         struct Bent : Arm {{ held: Pair<i64, i64> }}\n\
+         struct Crate<T> {{\n    value: T\n    arm: Arm\n}}\n\
+         impl const fn compare_<T>(lhs: Crate<T>, rhs: Crate<T>) -> CmpResult => lhs.arm <=> rhs.arm\n\
+         abstract struct Leg {{}}\nstruct Trade : Leg {{ held: Crate<i64> }}\n\
+         const fn first<T>(a: Leg, b: Leg, by: T) -> CmpResult => a <=> b\n\
+         const fn second<T>(a: Leg, b: Leg, by: T) -> CmpResult => a <=> b\n\
+         const fn one(a: Leg, b: Leg) -> CmpResult => first(a, b, 1)\n\
+         const fn two(a: Leg, b: Leg) -> CmpResult => second(a, b, 1)\n\
+         const fn own(a: Leg, b: Leg) -> CmpResult => a <=> b\n"
+    );
+    let reported = emit_with(&[("m.hgl", &text)], &hgl_hgraph::runtime::provides).reported;
+    let mut lines: Vec<usize> = reported
+        .iter()
+        .map(|report| report.split(':').nth(1).unwrap().parse().unwrap())
+        .collect();
+    lines.sort_unstable();
+    let written = |name: &str| {
+        let starts = |line: &str| line.starts_with(&format!("const fn {name}("));
+        text.lines().position(starts).unwrap() + 1
+    };
+    assert_eq!(
+        lines,
+        [written("one"), written("two"), written("own")],
+        "{reported:#?}"
+    );
 }

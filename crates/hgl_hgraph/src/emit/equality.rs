@@ -330,20 +330,7 @@ impl<'a> Boxes<'a> {
     /// TST-1, GEN-13: a nested type argument or an enum member can
     /// name a private declaration even when the leaf itself is public.
     fn visible_type(&self, ty: &Type, view: View<'_>) -> bool {
-        !ty.any_part(
-            &|part| {
-                matches!(part, Type::Named { module, declaration, .. }
-                if !self.visible_name((*module, *declaration), view))
-            },
-            &|constant| match &constant.value {
-                hgl_analyser::ConstantValue::Type(ty) => !self.visible_type(ty, view),
-                hgl_analyser::ConstantValue::Member(member) => member
-                    .of
-                    .as_ref()
-                    .is_some_and(|of| !self.visible_name(of.declared, view)),
-                _ => false,
-            },
-        )
+        !ty.names_declaration(&|declared| !self.visible_name(declared, view))
     }
 
     /// TYPE-3: infer through every ancestor. Also include applications

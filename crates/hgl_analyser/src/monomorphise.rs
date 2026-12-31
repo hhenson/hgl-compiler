@@ -164,8 +164,6 @@ struct ComparedParent {
     parent: Type,
     scope: Option<crate::TestCandidateScope>,
     at: Location,
-    /// The position of that call in [`Monomorphised::comparisons`].
-    first: usize,
 }
 
 /// A call that a use of a generic binding makes of its adaptor, which no
@@ -237,6 +235,8 @@ pub fn monomorphise_with(
     // made, as its request is: the root, the chain and the instance.
     let mut comparing = Vec::new();
     set.compared_roots(&mut comparing, &mut roots);
+    // How many of them have asked for what orders their parts.
+    let mut ordering = 0;
     let mut structs = ConcreteStructs::default();
     loop {
         let Some((next, root, parent, from)) = waiting.pop_front() else {
@@ -245,13 +245,18 @@ pub fn monomorphise_with(
             // search has nothing left to do, and again after each instance
             // that asking makes.
             if set.order_parents(program, &mut structs) {
-                set.compared_roots(&mut comparing, &mut roots);
-                for index in 0..set.orders.len() {
-                    let (root, parent, from) = comparing[set.parents.borrow()[index].first];
+                ordering = 0;
+            }
+            set.compared_roots(&mut comparing, &mut roots);
+            if ordering < comparing.len() {
+                // Each comparison makes the instances that its plan calls, so
+                // each is told of what one of them rejects.
+                for (index, &(root, parent, from)) in comparing.iter().enumerate().skip(ordering) {
                     for asked in set.order_requests(program, &mut layouts, index) {
                         waiting.push_back((asked, root, parent, from));
                     }
                 }
+                ordering = comparing.len();
                 continue;
             }
             let more = more(&set);
@@ -474,19 +479,24 @@ impl Monomorphised {
         }
     }
 
-    /// The instances that what orders the parts of the comparison at `index`
-    /// asks for.
+    /// The instances that what orders the parts of the comparison at `index` of
+    /// `comparisons` asks for, each asked where that comparison is written.
     fn order_requests(
         &self,
         program: &Program,
         layouts: &mut LayoutApplications<'_>,
         index: usize,
     ) -> Vec<Asked> {
-        let ComparedParent { scope, at, .. } = self.parents.borrow()[index];
+        let (plan, at) = self.comparisons.borrow()[index];
+        let scope = self.parents.borrow()[plan].scope;
         let mut found = Vec::new();
-        for part in &self.orders[index].declared {
+        for part in &self.orders[plan].declared {
             let calls = match &part.by {
-                PartOrdering::Compared(call) => vec![(**call).clone()],
+                PartOrdering::Compared(call) => {
+                    let mut call = (**call).clone();
+                    call.at = at;
+                    vec![call]
+                }
                 PartOrdering::Equal => {
                     // The type's own `==`, where the program declares it, or
                     // those its parts reach.
@@ -523,7 +533,6 @@ impl Monomorphised {
                     parent: parent.clone(),
                     scope,
                     at: value.at,
-                    first: comparisons.len(),
                 });
                 parents.len() - 1
             });
