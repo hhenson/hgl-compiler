@@ -363,6 +363,8 @@ hgraph: partial
   boxed `Type` values work with `any::text()`.
 - `by_value` excludes `any`; `configuration::direct` excludes `any`;
   `nodes::holds_f64` treats `any` as potentially holding `f64`.
+- Lists and tuples of abstract structs can be boxed when core compares the
+  held values. Typed comparisons still call core's comparison (OPS-14, #5123).
 - Boxing refuses a value when its type or a part selects a program's
   `eq_` or `compare_`, or equality selection fails. This includes collection
   keys, concrete descendants of an abstract struct, hoisted branch results

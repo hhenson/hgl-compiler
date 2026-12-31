@@ -126,6 +126,7 @@ test divisions {
     assert a / b == a /{zero: .ieee} b
     assert raises("numeric.division_by_zero") { let bad = a /{zero: .fail} b }
     assert raises("numeric.division_by_zero") { let bad = a /{zero: policy()} b }
+    assert raises("numeric.division_by_zero") { let bad = div_(a, b, zero: policy()) }
     assert div_(a, 2.0, zero: policy()) == 0.5
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3

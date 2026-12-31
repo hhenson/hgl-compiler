@@ -334,11 +334,8 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
 "
         );
         let program = program(&[("m.hgl", &source)]);
-        let y = body(&program, "m", "pick")
-            .locals
-            .iter()
-            .position(|local| local.name == "y")
-            .unwrap();
+        let locals = &body(&program, "m", "pick").locals;
+        let y = locals.iter().position(|local| local.name == "y").unwrap();
         let expected = vec![Output::Var(y); expected_outputs];
         let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
         let body = &graph(&lowered, "pick")
@@ -356,7 +353,21 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
         };
         assert_eq!(inner.gives, expected);
         let default = inner.branches.last().unwrap();
-        assert_eq!(default.body.body.len(), 2 + expected_outputs);
+        // CTRL-10: the braces form one block. Silent outputs follow it (CTRL-3).
+        assert_eq!(default.body.body.len(), 1 + expected_outputs);
+        let [Step::Block(block)] = default.body.body[0].steps.as_slice() else {
+            panic!("expected the default block");
+        };
+        assert_eq!(block.body.len(), 2);
+        for (statement, name) in block.body.iter().zip(["y", "z"]) {
+            let Some(Step::Wire(wire)) = statement.steps.last() else {
+                panic!("expected an assignment to {name}");
+            };
+            let [Output::Var(local)] = wire.gives.as_slice() else {
+                panic!("expected a variable write");
+            };
+            assert_eq!(locals[*local].name, name);
+        }
     }
 }
 

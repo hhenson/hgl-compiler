@@ -62,6 +62,8 @@ hgraph: partial
   list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
 - Boxing into `any` refuses a declared or ambiguous equality on the whole
   value or any part, including concrete descendants of an abstract struct.
+  A core comparison of abstract list or tuple members leaves the descendant
+  checks to the boxing walk (OPS-14, #5123).
   Shared definitions are checked with module candidates alone. Each
   application and test checks the constants and helper instances it uses
   with its own candidates and visible descendants. A replaced body cannot
