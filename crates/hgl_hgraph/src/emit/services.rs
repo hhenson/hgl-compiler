@@ -415,11 +415,15 @@ impl<'a> Emitter<'a> {
         // SVC-30: the native adaptors start in the order bound (core's
         // CSVC-18).
         let mut channels = BTreeMap::new();
-        for (number, binding) in plan.bindings.iter().enumerate() {
-            for (graph, composed) in plan.graphs.iter().enumerate() {
-                if composed.binding != number {
-                    continue;
-                }
+        // Generic graphs may come after later bindings (SVC-3b). Keep
+        // their plan order within each binding and visit each graph once.
+        let mut by_binding = vec![Vec::new(); plan.bindings.len()];
+        for (graph, composed) in plan.graphs.iter().enumerate() {
+            by_binding[composed.binding].push(graph);
+        }
+        for (binding, graphs) in plan.bindings.iter().zip(by_binding) {
+            for graph in graphs {
+                let composed = &plan.graphs[graph];
                 let bind = match &composed.applied {
                     Some(applied) => applied,
                     None => services.bind(program, self.module, binding)?,

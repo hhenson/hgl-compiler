@@ -108,10 +108,14 @@ void RequestBook::withdraw(const Outstanding& request, datetime now, Change& int
     if (!request.entered || request.due <= now) {
         return;
     }
-    // One sent in this very cycle, whose client then goes, never joins.
-    if (std::erase_if(into.added, [&](const Added& added) { return added.key == request.key; }) == 0) {
-        into.removed.push_back(request.key);
+    // CSVC-14, CSVC-36: only a direct send can already have entered
+    // while still in this cycle's additions. Feedback additions get new
+    // ids and close filters cancellations before marking them entered.
+    if (!feedbacks_.request &&
+        std::erase_if(into.added, [&](const Added& added) { return added.key == request.key; }) != 0) {
+        return;
     }
+    into.removed.push_back(request.key);
 }
 
 void RequestBook::leave(requestor_id client, datetime now) {

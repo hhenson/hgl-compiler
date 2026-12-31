@@ -293,7 +293,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers channel arrivals in arrival order in cycles starting after they become pending. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
+- Delivers channel arrivals in arrival order in cycles starting after they become pending. Native instances share one cycle boundary. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
 
 ## SVC-20
 

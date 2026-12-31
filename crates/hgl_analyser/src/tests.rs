@@ -75,6 +75,33 @@ pub(crate) fn analyse_files_with_selections(
     crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
 }
 
+/// SVC-17, SVC-48: checking more members of the same channel does not
+/// repeat the walk that finds its call, even when the call comes last.
+#[test]
+fn channel_member_reads_share_the_search_for_calls() {
+    let scans = [1, 64].map(|count| {
+        let reads: String = (0..count)
+            .map(|i| format!("    let s{i} = wire.status\n"))
+            .collect();
+        let text = format!(
+            "module m\nfeed heard() -> i64\nchannel wire(send: i64) -> i64\n\
+             adaptor listener serves heard {{\n{reads}    heard = wire(1)\n}}\n"
+        );
+        let mut sources = SourceMap::new();
+        let mut files = vec![sources.add("m.hgl", &text).unwrap()];
+        for (name, text) in crate::CORE_FILES {
+            files.push(sources.add_supplied(name, text).unwrap());
+        }
+        let mut diagnostics = Diagnostics::new();
+        crate::values::CHANNEL_SCANS.set(0);
+        analyse_files(&sources, &files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        crate::values::CHANNEL_SCANS.get()
+    });
+    assert!(scans[0] > 0);
+    assert_eq!(scans[0], scans[1]);
+}
+
 /// TST-13, SDOC-9: restoring one item must produce the complete diagnostics
 /// of a fresh analysis, including examples attached to that declaration.
 #[test]
