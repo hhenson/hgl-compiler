@@ -135,6 +135,16 @@ fn made<...As>(x: i64, args: ...As) -> i64 => k(add(x, ...{for a in arg_keys(As)
 fn composed(f: fn(i64) -> i64, rest: ...i64) -> i64 => k(f(...rest)) #! phase/connection.as_constant FN-3
 fn fixed(const x: i64, rest: ...i64) -> i64 => k(add(x, ...rest))
 fn left(const x: i64, rest: ...i64) -> i64 => k(add(-x, ...rest))
+const LIMIT: i64 = 4
+fn literal(rest: ...i64) -> i64 => k(add(1, ...rest)) + k(add((-1), ...rest)) + k(add(LIMIT, ...rest))
+fn local(x: i64, rest: ...i64{1:*}) -> i64 {
+    let plain = 2
+    let live = x + 1
+    let head = rest[0]
+    let accepted = k(add(plain, ...rest[1:]))
+    let one = k(add(live, ...rest[1:])) #! phase/connection.as_constant FN-3
+    return k(add(head, ...rest[1:])) #! phase/connection.as_constant FN-3
+}
 "#,
     )]);
 }
@@ -222,10 +232,11 @@ fn ordinary(rest: ...i64{2}) -> i64 {
 }
 
 /// CTRL-14, FN-19: a `var` whose first value is a pack entry is a connection
-/// from there, and takes no ordinary value later. It is told once, in the
+/// from there, and takes no ordinary value later, nor one that holds an
+/// ordinary value a pack entry. It is told once, in the
 /// declaration and not again for a call (ERR-9).
 #[test]
-fn a_var_that_holds_a_pack_entry_takes_no_ordinary_value() {
+fn a_var_keeps_the_category_of_its_first_value_beside_a_pack() {
     marked(&[(
         "m.hgl",
         r#"module m
@@ -246,7 +257,17 @@ fn kept(rest: ...i64{2}) -> i64 {
     held = held + 1
     return held
 }
-fn called(a: i64, b: i64) -> i64 => initialized(a, b) + assigned(a, b) + kept(a, b)
+fn replaced(rest: ...i64{2}) -> i64 {
+    var plain = 1
+    plain = rest[0] #! type/binding.category CTRL-14
+    return plain
+}
+fn looped(rest: ...i64) -> i64 {
+    var plain = 1
+    for item in rest { plain = item } #! type/binding.category CTRL-14
+    return plain
+}
+fn called(a: i64, b: i64) -> i64 => initialized(a, b) + assigned(a, b) + kept(a, b) + replaced(a, b) + looped(a, b)
 "#,
     )]);
 }

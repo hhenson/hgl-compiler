@@ -31,7 +31,7 @@ use crate::hir::{
     BinaryOperator, Callee, Expr, ExprKind, Form, Local, PACK_ENTRY_LOCAL_PREFIX, PackInput, Stmt,
     ValueCategory,
 };
-use crate::program::{Binding, LocalKind, Role};
+use crate::program::{Binding, DeclarationKind, LocalKind, Role};
 use crate::types::{Argument, Constant, ConstantValue, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
 
@@ -282,6 +282,9 @@ impl<'a> Typer<'a> {
         }
         let program = self.env.program;
         self.call_entries(list).into_iter().any(|(_, _, value)| {
+            if let Some(connects) = self.known_connects(&value) {
+                return connects;
+            }
             let mark = self.mark();
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
@@ -295,6 +298,44 @@ impl<'a> Typer<'a> {
             self.keep_rejected(rejected);
             (self.rereads, self.spent) = allowance;
             connects
+        })
+    }
+
+    /// Whether `value` is a connection, where that is known with no reading,
+    /// and so with no copy of the locals to take one back: a literal and a
+    /// module's constant are none, and a local is what it was declared as.
+    fn known_connects(&self, value: &SourceUse) -> Option<bool> {
+        let node = value.ungrouped();
+        let signed = |node: &SourceUse| {
+            matches!(
+                node.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::Unary(_)),
+                    ..
+                }
+            ) && (node.operand(Operand::Sole)).is_some_and(|part| part.ungrouped().literal())
+        };
+        if node.literal() || signed(&node) {
+            return Some(false);
+        }
+        if !node.is_name() {
+            return None;
+        }
+        let Some(local) = self.source_local(&node) else {
+            let (module, declarations) = self.named_declarations(&node)?;
+            let unit = &self.env.program.modules[module];
+            return (declarations.iter())
+                .all(|&index| unit.declarations[index].kind == DeclarationKind::Constant)
+                .then_some(false);
+        };
+        let read = &self.flow.locals()[local];
+        if self.names_pack(local) || matches!(read.ty, Type::Function(_)) {
+            return None;
+        }
+        Some(match read.category {
+            ValueCategory::Connection => true,
+            ValueCategory::Unsettled => self.pack_connections.contains(&read.at),
+            ValueCategory::Value => false,
         })
     }
 
