@@ -183,6 +183,11 @@ impl Emitter<'_> {
                             ));
                             continue;
                         }
+                        // MAP-6, TIME-10: a selected list can acquire positions
+                        // on a change of designation without a value tick.
+                        if map.positional && !preserved {
+                            port = format!("::hglrt::map_list_split<{schema}>({WIRING}, {port})");
+                        }
                         // The dictionary of a set's members is a node's own.
                         if !map.positional && members.is_none() {
                             port = if holds_dictionary(self.program, ty) {

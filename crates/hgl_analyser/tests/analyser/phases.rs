@@ -394,7 +394,10 @@ fn a_nodes_body_is_its_declarations_and_then_its_hooks() {
             "m.hgl:29:9 phase/node.nested TIME-5",
             "m.hgl:33:9 phase/node.nested TIME-3",
             "m.hgl:37:12 injectable/inject.out_without_result TIME-7",
+            // FN-17: a local holds no function.
+            "m.hgl:42:22 type/function.value FN-17",
             "m.hgl:42:29 phase/node.in_value_function FN-9",
+            "m.hgl:43:22 type/function.value FN-17",
             "m.hgl:43:29 phase/node.in_value_function FN-3",
         ]
     );

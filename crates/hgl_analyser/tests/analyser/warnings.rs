@@ -910,25 +910,15 @@ const LIMIT: i64 = 1
 const fn named() {
     let helper = helper #! type/function.value FN-17
 }
+const fn literal() {
+    let helper = fn(y: i64) -> i64 => y #! type/function.value FN-17
+}
 const fn missing() {
     let helper = unknown_symbol #! name/name.unknown UNIT-10
     let LIMIT = unknown_limit #! name/name.unknown UNIT-10
     let named = 1 #! warning/name.hides_declaration UNIT-12
 }
 "#,
-    );
-    // FN-17: the missing function.value on an unannotated anonymous
-    // initializer is #2445. Check only for the spurious UNIT-12 warning.
-    let literal = module(
-        "const fn helper(x: i64) -> i64 => x\nconst fn literal() { let helper = fn(y: i64) -> i64 => y }\n",
-    );
-    assert!(
-        !literal
-            .findings
-            .iter()
-            .any(|finding| finding.code == "warning/name.hides_declaration"),
-        "{}",
-        literal.report
     );
 }
 

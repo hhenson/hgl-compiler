@@ -426,7 +426,9 @@ impl Builder<'_, '_> {
             // is last, and is no input.
             let first = given.len();
             for (position, argument) in arguments.iter().enumerate().skip(first) {
-                if names_path(site.program, callee, argument) {
+                if names_path(site.program, callee, argument)
+                    || matches!(argument.value.kind, ExprKind::StaticCallable(_))
+                {
                     continue;
                 }
                 let value = &argument.value;
