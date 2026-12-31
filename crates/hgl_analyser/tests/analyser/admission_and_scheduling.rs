@@ -46,6 +46,20 @@ fn header_reads_are_judged_after(count: usize) {
     );
 }
 
+/// TIME-3, EXPR-3: earlier handler locals survive subsequent header probes.
+#[test]
+fn handlers_keep_their_own_bindings() {
+    let mut source = String::from("fn many(x: i64) -> i64 {\n");
+    for index in 0..500 {
+        source.push_str(&format!(
+            "    when x == {index} {{ let y{index} = x + 1\n        return y{index} }}\n"
+        ));
+    }
+    source.push_str("}\n");
+    let checked = module(&source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// See [`header_reads_are_judged_after`]: 1,000 handlers.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
