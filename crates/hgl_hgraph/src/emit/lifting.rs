@@ -208,7 +208,9 @@ impl Emitter<'_> {
     /// publishes what that read gave (`whole_if_held`).
     ///
     /// Where the read is `shared`, two of these nodes with one input and the
-    /// same schemas are one, wherever each is written (FN-3).
+    /// same schemas are one, wherever each is written (FN-3). Where the call
+    /// that gives the result publishes its nullable too, the read is that
+    /// connection, and this node is only for a result from elsewhere.
     fn read_node(
         &mut self,
         form: &Read,
@@ -255,6 +257,22 @@ impl Emitter<'_> {
         } else {
             ("", String::new())
         };
+        let mut published = Vec::new();
+        if shared {
+            // A declared node or a source has one bundle, a lifted call another.
+            let forms = [
+                ResultForms::of(self, &form.input),
+                ResultForms::of_lifted(self, &form.input),
+            ];
+            published.extend(
+                forms
+                    .iter()
+                    .flatten()
+                    .filter_map(ResultForms::with_nullable)
+                    .map(str::to_owned),
+            );
+            published.dedup();
+        }
         let (wire, specialization) = if shared {
             let key = format!("nullable of a result {input_schema} {output_schema}");
             let next = self.lifts.len();
@@ -276,6 +294,12 @@ impl Emitter<'_> {
             return self.missing_reason(form.at, &reasons::READ_OUTSIDE);
         };
         context.lifted.push(text);
+        if !published.is_empty() {
+            return format!(
+                "::{library}::result_nullable<{name}, ::std::tuple<{}>>({WIRING}, {port})",
+                published.join(", ")
+            );
+        }
         format!("{wire}<{name}>({WIRING}, {port})")
     }
 
