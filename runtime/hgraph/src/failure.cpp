@@ -34,23 +34,15 @@ void detail::contain_evaluation_failure() noexcept {
     ++contained;
 }
 
-static void record_failure(bool propagated, Place place) noexcept {
-    ++raised;
-    propagated_origin = propagated;
-    if (auto* run = detail::CaptureRun::active; run && !run->pending && !run->escaping &&
-        std::uncaught_exceptions() == run->in_flight) {
-        run->pending = detail::CaptureRun::Raised{raised, run->current, propagated, place};
-    }
-}
-
 void discard_handled_failure(std::uint64_t before) noexcept {
-    if (auto* run = detail::CaptureRun::active; run && run->pending && run->pending->sequence > before) {
-        run->pending.reset();
+    if (auto* run = detail::CaptureRun::active; run) {
+        std::erase_if(run->raised, [before](const auto& event) { return event.sequence > before; });
     }
 }
 
 void count_failure(bool propagated) noexcept {
-    record_failure(propagated, {});
+    ++raised;
+    propagated_origin = propagated;
 }
 
 bool propagated_failure() noexcept {
@@ -62,7 +54,12 @@ Failure::Failure(hglrt::error failure, std::source_location where)
     if (!place_.where.line()) {
         place_.where = CallSite::current.line() ? CallSite::current : where;
     }
-    record_failure(error().context.has_value(), place_);
+    const bool propagated = error().context.has_value();
+    count_failure(propagated);
+    if (auto* run = detail::CaptureRun::active;
+        run && !run->escaping && std::uncaught_exceptions() == run->in_flight) {
+        run->record({raised, run->current, propagated, hglrt::error::from_sdk(error(), place_)});
+    }
 }
 
 void failed_expect(std::string_view code, std::string message, std::source_location call,

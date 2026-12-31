@@ -185,7 +185,8 @@ class Failure : public hgraph::ExecutionFailure {
 void discard_handled_failure(std::uint64_t before) noexcept;
 
 /// Counts a failure that is raised as hgraph's own exception and not as a
-/// `Failure`, which counts itself.
+/// `Failure`, which counts itself. A capture takes such a failure for HGL's by
+/// its code: with none, it is taken for an exception of the host (ERR-1).
 void count_failure(bool propagated = false) noexcept;
 
 /// ERR-4: did the most recent HGL failure already carry its origin when

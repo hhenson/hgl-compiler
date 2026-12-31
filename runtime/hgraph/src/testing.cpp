@@ -470,12 +470,12 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
             // ERR-8, ERR-17: the SDK replaces evaluation failures and
             // some hook failures with canonical exceptions. Preserve its
             // node, phase and time while restoring the first HGL location.
-            if (captures.pending && captures.pending->place.where.line() != 0 && !raised_at(escaped)) {
-                auto carried = carried_error(escaped);
-                if (carried) {
-                    carried->place = captures.pending->place;
-                    std::throw_with_nested(Failure{std::move(*carried), captures.pending->place.where});
-                }
+            const auto carried = raised_at(escaped) ? std::nullopt : carried_error(escaped);
+            const auto event = carried ? captures.raise_of(*carried) : std::nullopt;
+            if (event && event->failure.place.where.line() != 0) {
+                auto located = *carried;
+                located.place = event->failure.place;
+                std::throw_with_nested(Failure{std::move(located), event->failure.place.where});
             }
         } catch (...) {
         }

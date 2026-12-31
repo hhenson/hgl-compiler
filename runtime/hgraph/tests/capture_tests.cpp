@@ -21,6 +21,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -492,8 +493,10 @@ void compete(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<i64>>& input,
     hglrt::keep(wiring, other);
 }
 
-template <class Graph>
-void check_hook_escape(const Dense<i64>& values, bool competing = false) {
+/// Runs `Graph` under a capture that has to let an exception out, and gives
+/// that exception to `check`. `errors` keeps what the capture took before.
+template <class Graph, class Check>
+void check_escape(const Dense<i64>& values, Check check, bool competing = false) {
     errors.clear();
     try {
         (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
@@ -504,8 +507,16 @@ void check_hook_escape(const Dense<i64>& values, bool competing = false) {
             }
             hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
         });
-        FAIL("the hook failure did not escape");
     } catch (const std::exception& failure) {
+        check(failure);
+        return;
+    }
+    FAIL("the exception did not escape");
+}
+
+template <class Graph>
+void check_hook_escape(const Dense<i64>& values, bool competing = false) {
+    check_escape<Graph>(values, [](const std::exception& failure) {
         const auto escaped = hglrt::carried_error(failure);
         REQUIRE(escaped.has_value());
         CHECK(escaped->code == "numeric.division_by_zero");
@@ -513,7 +524,7 @@ void check_hook_escape(const Dense<i64>& values, bool competing = false) {
         REQUIRE(site.has_value());
         CHECK(site->line() == 17);
         CHECK(hglrt::describe(failure).find("raised at audit/hooks.hgl:17") != std::string::npos);
-    }
+    }, competing);
 }
 
 TEST_CASE("a failed stop ends the run and the rest of the part still stops (ERR-8, ERR-17)") {
@@ -633,20 +644,28 @@ TEST_CASE("a restart failure keeps its raise site across captures (ERR-8, ERR-17
     }
 }
 
-/// -1 fails as HGL does, -2 and -3 as only the host can.
+/// -1 fails as HGL does, -2 and -3 as only the host can. -4 and -5 catch an
+/// HGL failure themselves before they fail as the host and as HGL do.
 struct HostThrow {
     static constexpr auto name = "test::host_throw";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
-        switch (value.value()) {
-        case -1:
-            hglrt::fail_uncoded("an HGL failure");
-        case -2:
-            throw std::length_error("too much text");
-        case -3:
-            throw 3;
-        default:
-            out.set(value.value());
+        const i64 given = value.value();
+        if (given == -4 || given == -5) {
+            try {
+                hglrt::fail_uncoded("handled here");
+            } catch (const hglrt::Failure&) {
+            }
         }
+        if (given == -1 || given == -5) {
+            hglrt::fail_uncoded("an HGL failure");
+        }
+        if (given == -2 || given == -4) {
+            throw std::length_error("too much text");
+        }
+        if (given == -3) {
+            throw 3;
+        }
+        out.set(given);
     }
 };
 
@@ -656,49 +675,43 @@ struct CapturedHostThrow {
     }
 };
 
-/// Runs `Graph` under a capture that has to let an exception out, and gives it
-/// as a person reads it, with the HGL error it carries.
 template <class Graph>
-std::pair<std::string, std::optional<hglrt::error>> escaped_from(const Dense<i64>& values) {
-    errors.clear();
-    try {
-        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
-            const auto boundary = hglrt::capture<Graph>(wiring, replayed(wiring, values));
-            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-        });
-    } catch (const std::exception& failure) {
-        return {hglrt::describe(failure), hglrt::carried_error(failure)};
-    }
-    FAIL("the exception did not escape");
-    return {};
+void check_host_escape(const Dense<i64>& values, std::string_view message = "too much text") {
+    check_escape<Graph>(values, [message](const std::exception& failure) {
+        CHECK_FALSE(hglrt::carried_error(failure).has_value());
+        const auto text = hglrt::describe(failure);
+        CHECK(text.find(message) != std::string::npos);
+        CHECK(text.find("test::host_throw") != std::string::npos);
+        CHECK(text.find("evaluate") != std::string::npos);
+    });
 }
 
 TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR-1, ERR-8)") {
-    std::pair<std::string, std::optional<hglrt::error>> escaped;
-    std::string message = "too much text";
     SUBCASE("in the first part") {
-        escaped = escaped_from<CapturedHostThrow>({-2, 4});
+        check_host_escape<CapturedHostThrow>({-2, 4});
         CHECK(errors.empty());
     }
     SUBCASE("one that is no std::exception") {
-        message = "unknown error";
-        escaped = escaped_from<CapturedHostThrow>({-3, 4});
+        check_host_escape<CapturedHostThrow>({-3, 4}, "unknown error");
         CHECK(errors.empty());
     }
     SUBCASE("inside an enclosing capture") {
-        escaped = escaped_from<NestedCapture<CapturedHostThrow>>({-2, 4});
+        check_host_escape<NestedCapture<CapturedHostThrow>>({-2, 4});
         CHECK(errors.empty());
     }
-    SUBCASE("in a later part, after an HGL failure that the capture takes") {
-        escaped = escaped_from<CapturedHostThrow>({-1, 4, -2, 5});
-        // An HGL failure with no code is still captured.
-        REQUIRE(errors.size() == 1);
-        CHECK(errors.front().message == "an HGL failure");
+    SUBCASE("after an HGL failure that the same evaluation caught") {
+        check_host_escape<CapturedHostThrow>({-4, 4});
+        CHECK(errors.empty());
     }
-    CHECK_FALSE(escaped.second.has_value());
-    CHECK(escaped.first.find(message) != std::string::npos);
-    CHECK(escaped.first.find("test::host_throw") != std::string::npos);
-    CHECK(escaped.first.find("evaluate") != std::string::npos);
+    SUBCASE("in a later part, after HGL failures that the capture takes") {
+        check_host_escape<CapturedHostThrow>({-1, -5, 4, -2, 5});
+        // An HGL failure with no code is still captured, at its own place.
+        REQUIRE(errors.size() == 2);
+        CHECK(errors[0].message == "an HGL failure");
+        CHECK(errors[1].message == "an HGL failure");
+        CHECK(errors[0].place.where.line() != 0);
+        CHECK(errors[1].place.where.line() == errors[0].place.where.line());
+    }
 }
 
 /// Throws the host's exception from the `start` of a second part, or from the
@@ -727,31 +740,33 @@ struct CapturedHostHook {
     }
 };
 
+template <class Graph>
+void check_host_hook_escape(std::string_view phase) {
+    check_escape<Graph>({-1, 2}, [phase](const std::exception& failure) {
+        CHECK(hglrt::describe(failure).find("too much text") != std::string::npos);
+        const auto escaped = hglrt::carried_error(failure);
+        REQUIRE(escaped.has_value());
+        CHECK_FALSE(escaped->code.has_value());
+        REQUIRE(escaped->context.has_value());
+        CHECK(escaped->context->phase == phase);
+    });
+}
+
 TEST_CASE("an exception of the host in a child's start or stop escapes a capture (ERR-8, RUN-4)") {
-    std::pair<std::string, std::optional<hglrt::error>> escaped;
-    std::string phase;
     SUBCASE("start") {
-        phase = "start";
-        escaped = escaped_from<CapturedHostHook<false>>({-1, 2});
+        check_host_hook_escape<CapturedHostHook<false>>("start");
         // The failure that ended the first part.
         REQUIRE(errors.size() == 1);
         CHECK(errors.front().code == "numeric.out_of_range");
     }
     SUBCASE("stop") {
-        phase = "stop";
-        escaped = escaped_from<CapturedHostHook<true>>({-1, 2});
+        check_host_hook_escape<CapturedHostHook<true>>("stop");
         CHECK(errors.empty());
     }
     SUBCASE("start, inside an enclosing capture") {
-        phase = "start";
-        escaped = escaped_from<NestedCapture<CapturedHostHook<false>>>({-1, 2});
+        check_host_hook_escape<NestedCapture<CapturedHostHook<false>>>("start");
         CHECK(errors.empty());
     }
-    CHECK(escaped.first.find("too much text") != std::string::npos);
-    REQUIRE(escaped.second.has_value());
-    CHECK_FALSE(escaped.second->code.has_value());
-    REQUIRE(escaped.second->context.has_value());
-    CHECK(escaped.second->context->phase == phase);
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;

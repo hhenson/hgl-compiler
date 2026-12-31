@@ -282,6 +282,8 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation keeps its text, node
   and time, and not its C++ type, which hgraph's boundary drops.
+- Left: under an SDK executor driven directly, and not by `libhglrt`'s host, a
+  capture still takes an exception of the host from evaluation.
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits

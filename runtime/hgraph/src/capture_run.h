@@ -8,6 +8,7 @@
 #include <hgraph/runtime/lifecycle_observer.h>
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -37,15 +38,36 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     CaptureRun* previous = std::exchange(active, this);
     bool needed = false;
     Operation current;
-    // ERR-17.6: cleanup can raise again before the SDK returns the
-    // original error. Record its operation and location as one event.
+    // The SDK returns an error without its exception. Record each raise with
+    // its operation and location, to be found again by what it says.
     struct Raised {
         std::uint64_t sequence;
         Operation operation;
         bool propagated;
-        Place place;
+        error failure;
     };
-    std::optional<Raised> pending;
+    std::vector<Raised> raised;
+
+    void record(Raised event) {
+        // Native code can catch any number of failures, and a run with no
+        // capture has no observer to forget them. The one that escapes and
+        // those of its cleanup are the last few.
+        constexpr std::size_t most = 64;
+        if (raised.size() == most) {
+            raised.erase(raised.begin());
+        }
+        raised.push_back(std::move(event));
+    }
+
+    /// ERR-1: the raise of `failure`, an error that the SDK returned, or none
+    /// where HGL raised no such failure. One that native code caught does not
+    /// stand for a later exception. ERR-17.6: cleanup can raise an equal error
+    /// before the SDK returns the original, so the first one counts.
+    [[nodiscard]] std::optional<Raised> raise_of(const error& failure) const {
+        const auto found = std::ranges::find(raised, failure, &Raised::failure);
+        return found == raised.end() ? std::nullopt : std::optional{*found};
+    }
+
     const int in_flight = std::uncaught_exceptions();
 
     // A stopped try child must be switched out before its host can run
@@ -58,6 +80,10 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     }
 
     void on_before_graph_evaluation(const hgraph::GraphView& graph) override {
+        // No failure outlives its cycle: what is left was handled.
+        if (!graph.is_nested()) {
+            raised.clear();
+        }
         if (retiring.empty() || graph.node_count() == 0) {
             return;
         }

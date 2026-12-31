@@ -155,22 +155,22 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
     if (run && run->escaping) {
         std::rethrow_exception(run->escaping);
     }
-    const auto event = run ? run->pending : std::nullopt;
-    // ERR-1, ERR-8: a capture takes HGL failures alone. Raising one records it
-    // in the run, and the SDK turns any other exception into an error with no
-    // code. An error with a code is HGL's even where nothing recorded it.
+    const auto event = run ? run->raise_of(raised) : std::nullopt;
+    // ERR-1, ERR-8: a capture takes HGL failures alone. The SDK turns any other
+    // exception into an error with no code, which is none that HGL raised. An
+    // error with a code is HGL's even where nothing recorded it.
     if (run && !event && !raised.code) {
         run->escaping = host_exception(raised);
         std::rethrow_exception(run->escaping);
     }
     if (event) {
-        raised.place = event->place;
+        raised.place = event->failure.place;
     }
     const bool propagated = event ? event->propagated : !run && propagated_failure();
     if ((event && event->operation.hook) ||
         (!propagated && raised.context && raised.context->phase != "evaluate")) {
         if (run) {
-            const auto where = event ? event->place.where : std::source_location{};
+            const auto where = event ? event->failure.place.where : std::source_location{};
             run->escaping = std::make_exception_ptr(Failure{raised, where});
             std::rethrow_exception(run->escaping);
         }
@@ -217,7 +217,7 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             if (event) {
                 contain_evaluation_failure();
             }
-            run->pending.reset();
+            run->raised.clear();
         }
         try {
             part->view().stop();
