@@ -1280,23 +1280,28 @@ impl<'a> Scan<'a> {
 mod tests {
     use super::*;
     use crate::tests::analyse_files;
-    use hgl_source::SourceMap;
+    use hgl_source::{FileId, SourceMap};
 
-    /// FN-20, UNIT-13: a local read spends a step on its bound value too.
-    #[test]
-    fn condition_exhaustion_is_distinct_from_an_unsupported_expression() {
+    /// Analyse the module and keep the source of the typed FLAG initializer.
+    fn flag_initializer(source: &str) -> (Program, Expr, SourceMap, FileId) {
         let mut sources = SourceMap::new();
-        let file = sources
-            .add("m.hgl", "module m\nconst FLAG: bool = false\n")
-            .unwrap();
+        let file = sources.add("m.hgl", source).unwrap();
         let mut diagnostics = Diagnostics::new();
         let program = analyse_files(&sources, &[file], &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         let unit = &program.modules[0];
-        let flag = &unit.constants[unit.scope["FLAG"][0]]
+        let flag = unit.constants[unit.scope["FLAG"][0]]
             .as_ref()
             .unwrap()
-            .value;
+            .value
+            .clone();
+        (program, flag, sources, file)
+    }
+
+    /// FN-20, UNIT-13: a local read spends a step on its bound value too.
+    #[test]
+    fn condition_exhaustion_is_distinct_from_an_unsupported_expression() {
+        let (program, flag, _, _) = flag_initializer("module m\nconst FLAG: bool = false\n");
         let local = Expr::unsettled(ExprKind::Local(0), flag.ty.clone(), flag.at);
         let read = |steps| {
             let mut reader = Reader::new(&program);
@@ -1320,29 +1325,15 @@ mod tests {
     /// shared root, including the returned expression's source location.
     #[test]
     fn a_default_keeps_its_value_and_place() {
-        let mut sources = SourceMap::new();
-        let file = sources
-            .add(
-                "m.hgl",
-                concat!(
-                    "module m\n",
-                    "const fn flag(value: bool = false) -> bool => value\n",
-                    "const FLAG: bool = flag()\n",
-                ),
-            )
-            .unwrap();
-        let mut diagnostics = Diagnostics::new();
-        let program = analyse_files(&sources, &[file], &mut diagnostics);
-        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        let unit = &program.modules[0];
-        let expression = &unit.constants[unit.scope["FLAG"][0]]
-            .as_ref()
-            .unwrap()
-            .value;
+        let (program, expression, sources, file) = flag_initializer(concat!(
+            "module m\n",
+            "const fn flag(value: bool = false) -> bool => value\n",
+            "const FLAG: bool = flag()\n",
+        ));
         let previous = Reader::new(&program)
-            .direct_argument(&Calls(&program), expression)
+            .direct_argument(&Calls(&program), &expression)
             .unwrap();
-        let Evaluated::Value(current) = evaluated_argument(&program, expression) else {
+        let Evaluated::Value(current) = evaluated_argument(&program, &expression) else {
             panic!("the default is constant");
         };
         assert_eq!(current, previous);
