@@ -1,4 +1,4 @@
-//! The function a call gives to a function parameter (FN-17, layer 11): a
+//! The function a call gives to a function parameter (FN-17, layer 12): a
 //! lambda, whose body is read here, or what a name or a reference stands
 //! for, which [`super::function_arguments`] checks. Part of the typing pass
 //! ([`super`]).
