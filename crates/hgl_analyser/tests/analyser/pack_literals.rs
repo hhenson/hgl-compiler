@@ -1070,3 +1070,23 @@ fn reflected_literals_keep_the_other_witness_constraints() {
         "}\n",
     ));
 }
+
+/// GEN-17: independent reflected literals each have one possible reading.
+#[test]
+fn wide_singleton_pack() {
+    for count in [64, 128] {
+        let parameters = (0..count).map(|i| format!("p{i}: i64")).collect::<Vec<_>>();
+        let arguments = (0..count).map(|i| format!("p{i}: [3]")).collect::<Vec<_>>();
+        let source = format!(
+            "module m
+fn wide({}) -> i64 => p0
+operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
+    requires each k in arg_keys(As) {{ As[k] in {{list<i64>}} }} => 1
+fn call() -> i64 => chain(wide, {})",
+            parameters.join(", "),
+            arguments.join(", ")
+        );
+        assert_eq!(codes(&source), Vec::<String>::new());
+    }
+}

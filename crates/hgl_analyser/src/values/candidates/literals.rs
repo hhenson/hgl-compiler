@@ -640,10 +640,37 @@ impl<'a> Typer<'a> {
     /// `selected` is the tied candidates, and is left as it is where
     /// they differ in anything else, or no one of them widens every
     /// literal.
-    pub(super) fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
+    pub(super) fn prefer_widened(
+        &self,
+        public: &Signature,
+        selected: &mut Vec<Chosen<'a>>,
+        given: &[Given],
+    ) {
         if selected
             .iter()
             .any(|chosen| chosen.taken.result != selected[0].taken.result)
+        {
+            return;
+        }
+        // GEN-5h.4, GEN-6g: omitted public slots have no literal to
+        // distinguish them. Configuration parameters map by name.
+        fn omitted<'s>(public: &Signature, chosen: &'s Chosen<'_>) -> Vec<Option<&'s Type>> {
+            let mut supplied = vec![false; chosen.taken.parameters.len()];
+            for slot in chosen.bound.iter().filter_map(|place| place.parameter()) {
+                supplied[slot] = true;
+            }
+            public
+                .candidate_parameters(&chosen.taken)
+                .map(|slot| {
+                    let slot = slot?;
+                    (!supplied[slot]).then_some(&chosen.taken.parameters[slot].ty)
+                })
+                .collect()
+        }
+        let first = omitted(public, &selected[0]);
+        if selected[1..]
+            .iter()
+            .any(|chosen| omitted(public, chosen) != first)
         {
             return;
         }

@@ -153,6 +153,7 @@ hgraph: done
 
 analyser: partial
 
+- R5 counts a nullable fixed list at a nullable unsized parameter as exact (GEN-5d, GEN-5l). R7 requires agreement on the types of omitted public parameters (GEN-5h.4, GEN-6g). Tests cover both in `fixed_list_candidates` and `aggregate_candidates` (#4821).
 - A call that no candidate admits names, for each candidate that only a required setting it leaves out excludes, that setting (GEN-6, #2902). Left: a required generic option.
 - A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
@@ -587,6 +588,7 @@ parser: partial
 
 analyser: partial
 
+- Independent reflected literals with one reading settle together. A set that depends on another member waits for it or branches on the known alternatives (`pack_literals`, #4821).
 - Reflects the selected callback's fixed suffix and its supplied positional and named pack entries. A dependent pack keeps the callback parameter keys and the types written at the call.
 - For a positional pack `Ts` and `t: tuple<...Ts>`, `t[k]` has type `Ts[k]`. A fixed length lets the analyser equate positions counted from opposite ends. Generic struct fields use the selected member for key stability and delta checks, and omitted defaults use the specialized tuple length to resolve negative positions (EXPR-7, GEN-10, GEN-17a, TYPE-1, TYPE-16, UNIT-8, #3191).
 - A guard on `items[-1]` covers the last entry. It covers `items[0]` only when the two positions coincide. A fixed entry shared with a deferred guard is checked again at fitting (TIME-1, TIME-4, #3191).
@@ -877,6 +879,7 @@ hgl-rust: planned
 
 analyser: done
 
+- Every argument in a pack can supply a struct inside a tuple or collection. An empty list in one argument leaves the others available for R6 (`aggregate_candidates`, #4821).
 - At R6, prefer the nearer parent when both candidates take the supplied struct as a parent, including an atomic payload and parents with bound generic arguments. R5 exactness takes priority, including crossed widenings within written tuples and their nested collections. A fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
 - A candidate that outranks every other candidate wins even if the defeated candidates' preferences cycle. With no such winner, the three-way cycle of hgl_spec#671 reports `operator.ambiguous` in every declaration order. Test: `atomic_parents`.
 

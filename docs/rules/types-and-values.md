@@ -524,7 +524,8 @@ analyser: partial
   a fixed-size list at an unsized `list<T>` parameter when the element type
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
-  a parameter's default (GEN-5d, #2376).
+  a parameter's default (GEN-5d, #2376). A nullable fixed list fits a nullable
+  unsized parameter whole, without widening (GEN-5d, #4821).
 - A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
   a node, a graph or a lifted value function, and at a `T` or `T?` that the
   call writes, its place expects, or a function type gives as such a list. An
@@ -545,6 +546,7 @@ analyser: partial
 
 lowering: partial
 
+- Left to lower and emit is the conversion of a nullable fixed list to a nullable unsized list when present (#2467).
 - A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 

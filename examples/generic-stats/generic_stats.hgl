@@ -194,6 +194,9 @@ test totals_of_nonempty_batches {
     assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
 }
 
+# GEN-5d, TYPE-10: the nullable candidate takes a missing pair whole.
+const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
+
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0

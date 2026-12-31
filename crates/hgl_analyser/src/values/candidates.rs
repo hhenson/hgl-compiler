@@ -117,7 +117,7 @@ use super::dependent_packs::{
 };
 use super::fit::{
     accepts_float, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, matches_template, not_null, operator_callback_type,
+    fixed_list_widening, is_integer_literal, matches_template, not_null, operator_callback_type,
     placed, whole,
 };
 use super::forms::Taken;
@@ -2158,8 +2158,8 @@ impl<'a> Typer<'a> {
     }
 
     /// One step of [`Typer::fit_pack_literals`]. A literal no set
-    /// constrains keeps its own reading. Otherwise the first literal whose
-    /// types are all known is read each way it may be. Where every unread
+    /// constrains keeps its own reading. Independent single choices are
+    /// taken together before branching on a known set. Where every unread
     /// literal waits on another, each is tried in turn with the types it
     /// already has: a cycle of members that only name one another has no
     /// finite reading, so some member of it takes a known type. `branched`
@@ -2178,11 +2178,10 @@ impl<'a> Typer<'a> {
         }
         // Members read in another order can reach a partial reading the
         // search has already followed: it is not followed again.
-        let partial: Vec<_> = reading
-            .iter()
-            .enumerate()
-            .map(|(index, ty)| (!unread.contains(&index)).then_some(ty))
-            .collect();
+        let mut partial: Vec<_> = reading.iter().map(Some).collect();
+        for &index in unread.iter() {
+            partial[index] = None;
+        }
         if !found.visited.insert(format!("{partial:?}")) {
             return;
         }
@@ -2196,43 +2195,69 @@ impl<'a> Typer<'a> {
             }
             return;
         }
-        let mut free = Vec::new();
+        // GEN-17: all sets at this level see the same unread members.
+        let markers: Vec<_> = unread
+            .iter()
+            .map(|&other| search.given[search.literals[other].position].value.at)
+            .collect();
+        for (&other, &at) in unread.iter().zip(&markers) {
+            let literal = &search.literals[other];
+            type_packs[literal.slot].types[literal.entry] = Type::Parameter {
+                name: String::new(),
+                at,
+            };
+        }
+        let mut settled = Vec::new();
+        let mut remaining = Vec::new();
         let mut known = None;
         let mut waiting = Vec::new();
         for &index in unread.iter() {
-            match self.pack_literal_types(search, type_packs, (index, unread), found) {
-                LiteralTypes::Free => free.push(index),
-                LiteralTypes::Known(types) if types.is_empty() => return,
+            match self.pack_literal_types(search, type_packs, (index, &markers), found) {
+                LiteralTypes::Free => settled.push((index, search.own_readings[index].clone())),
+                LiteralTypes::Known(types) if types.is_empty() => {
+                    known = Some((index, types));
+                    break;
+                }
+                LiteralTypes::Known(mut types) if types.len() == 1 => {
+                    settled.push((index, types.remove(0)));
+                }
                 LiteralTypes::Known(types) => {
+                    remaining.push(index);
                     known.get_or_insert((index, types));
                 }
-                LiteralTypes::Waiting(types) => waiting.push((index, types)),
+                LiteralTypes::Waiting(types) => {
+                    remaining.push(index);
+                    waiting.push((index, types));
+                }
             }
         }
-        if !free.is_empty() {
-            unread.retain(|index| !free.contains(index));
-            for &index in &free {
+        for &index in unread.iter() {
+            let literal = &search.literals[index];
+            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
+        }
+        if known.as_ref().is_some_and(|(_, types)| types.is_empty()) {
+            return;
+        }
+        if !settled.is_empty() {
+            for (index, ty) in settled {
                 let literal = &search.literals[index];
-                let own = &search.own_readings[index];
-                type_packs[literal.slot].types[literal.entry] = own.clone();
-                reading[index] = own.clone();
+                type_packs[literal.slot].types[literal.entry] = ty.clone();
+                reading[index] = ty;
             }
-            self.search_pack_literals(search, type_packs, (unread, reading), branched, found);
-            for &index in &free {
+            self.search_pack_literals(
+                search,
+                type_packs,
+                (&mut remaining, reading),
+                branched,
+                found,
+            );
+            for &index in unread.iter() {
                 let literal = &search.literals[index];
                 type_packs[literal.slot].types[literal.entry] = Type::Unknown;
             }
-            unread.extend(free);
-            unread.sort_unstable();
             return;
         }
-        let (choices, branching) = match known {
-            Some((index, types)) => {
-                let branching = types.len() > 1;
-                (vec![(index, types)], branching)
-            }
-            None => (waiting, true),
-        };
+        let choices = known.map_or(waiting, |choice| vec![choice]);
         for (index, types) in choices {
             let literal = &search.literals[index];
             let at = unread.iter().position(|&other| other == index);
@@ -2242,16 +2267,10 @@ impl<'a> Typer<'a> {
             for ty in types {
                 type_packs[literal.slot].types[literal.entry] = ty.clone();
                 reading[index] = ty;
-                if branching && !self.reading_holds(search, type_packs, found) {
+                if !self.reading_holds(search, type_packs, found) {
                     continue;
                 }
-                self.search_pack_literals(
-                    search,
-                    type_packs,
-                    (unread, reading),
-                    branched || branching,
-                    found,
-                );
+                self.search_pack_literals(search, type_packs, (unread, reading), true, found);
                 if search.ended(found) {
                     break;
                 }
@@ -2306,27 +2325,12 @@ impl<'a> Typer<'a> {
     fn pack_literal_types(
         &mut self,
         search: &PackLiteralSearch<'_>,
-        type_packs: &mut [hir::TypePackArgument],
-        (index, unread): (usize, &[usize]),
+        type_packs: &[hir::TypePackArgument],
+        (index, markers): (usize, &[Location]),
         found: &mut Found,
     ) -> LiteralTypes {
-        let markers: Vec<_> = unread
-            .iter()
-            .map(|&other| search.given[search.literals[other].position].value.at)
-            .collect();
-        for (&other, &at) in unread.iter().zip(&markers) {
-            let literal = &search.literals[other];
-            type_packs[literal.slot].types[literal.entry] = Type::Parameter {
-                name: String::new(),
-                at,
-            };
-        }
         let own = search.given[search.literals[index].position].value.at;
-        let stated = stated_member_types(search, type_packs, index, own, &markers);
-        for &other in unread {
-            let literal = &search.literals[other];
-            type_packs[literal.slot].types[literal.entry] = Type::Unknown;
-        }
+        let stated = stated_member_types(search, type_packs, index, own, markers);
         let Some(stated) = stated else {
             return LiteralTypes::Free;
         };
@@ -2434,13 +2438,14 @@ impl<'a> Typer<'a> {
                 public,
                 &|supplied, left, right| parent_order(program, supplied, left, right),
                 |left_index, right_index| {
-                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
-                        |((argument, left_place), right_place)| {
-                            (left_place.parameter() == Some(left_index)
-                                && right_place.parameter() == Some(right_index))
-                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
-                            .flatten()
-                        },
+                    selection::Supplied::of(
+                        given.iter().zip(&left.bound).zip(&right.bound).filter_map(
+                            |((argument, left_place), right_place)| {
+                                (left_place.parameter() == Some(left_index)
+                                    && right_place.parameter() == Some(right_index))
+                                .then_some((argument.ty(), &argument.value))
+                            },
+                        ),
                     )
                 },
             )
@@ -2456,7 +2461,7 @@ impl<'a> Typer<'a> {
         let untold = admitted.untold || !pending.is_empty();
         let unjudged = pending.into_iter().find_map(|chosen| chosen.unjudged);
         if widening && selected.len() > 1 {
-            self.prefer_widened(&mut selected, given);
+            self.prefer_widened(public, &mut selected, given);
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).

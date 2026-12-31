@@ -988,3 +988,34 @@ const fn used() -> i64 => forward([1, 2, 3])
     assert_eq!(call_generics(&checked, "forward", "width").concat(), ["M"]);
     assert_eq!(call_generics(&checked, "used", "forward").concat(), ["3"]);
 }
+
+/// GEN-5d, GEN-5l, TYPE-10: null passes whole and costs no widening.
+#[test]
+fn nullable_fixed_list_keeps_its_null() {
+    for fallback in ["impl const fn pick(x: any) -> i64 => 2", ""] {
+        let checked = module(&format!(
+            "operator pick<T>(x: T) -> i64
+impl const fn pick(x: list<i64>?) -> i64 => 1
+{fallback}
+const fn probe(x: list<i64, 2>?) -> i64 => pick(x)
+const fn direct(x: list<i64>?) -> i64 => 1
+const fn pass(x: list<i64, 2>?) -> i64 => direct(x)
+const fn calls() -> i64 => probe(null) + pass(null)"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert_eq!(selected(&checked, "probe"), ["pick(list<i64>?)"]);
+    }
+    let checked = module(
+        "const fn rows(x: list<list<i64>>?) -> i64 => 1
+const fn pass(x: list<list<i64, 2>, 3>?) -> i64 => rows(x)",
+    );
+    assert_eq!(
+        checked
+            .judging()
+            .map(|d| d.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/type.mismatch"],
+        "{}",
+        checked.report
+    );
+}

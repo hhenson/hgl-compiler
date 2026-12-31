@@ -516,8 +516,12 @@ struct Witness<'a> {
 impl<'a> Supplied<'a> {
     /// GEN-41: a written null or empty collection supplies no struct to
     /// widen, even when the call gives the literal a complete type.
-    pub(super) fn of(ty: &'a Type, value: &'a Expr) -> Option<Self> {
-        Some(Self(vec![Witness::of(Some(ty), value)?]))
+    /// Keep every pack entry until descent reveals which ones supply a struct.
+    pub(super) fn of(entries: impl Iterator<Item = (&'a Type, &'a Expr)>) -> Option<Self> {
+        let witnesses: Vec<_> = entries
+            .filter_map(|(ty, value)| Witness::of(Some(ty), value))
+            .collect();
+        (!witnesses.is_empty()).then_some(Self(witnesses))
     }
 
     /// The type and any original expression at a component of the

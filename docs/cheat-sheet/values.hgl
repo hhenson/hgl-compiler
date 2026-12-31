@@ -340,6 +340,10 @@ fn from_a_value() -> str => selected_letter<i64>()
 # expect-error(type, "type.mismatch")
 fn from_a_connection() -> str => selected_letter<f64>()
 
+# GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
+const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
 const fn after(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
 const fn turned(row: tuple<i64, str, f64>) -> tuple<f64, str, i64> => row[::-1]
 const fn first_of_pair(pair: list<i64, 2>) -> list<i64, 1> => pair[:1]
