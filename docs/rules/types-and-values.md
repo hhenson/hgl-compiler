@@ -426,7 +426,8 @@ hgraph: partial
   a connection too (#4542). `S` may be a leaf that only its abstract parent holds. Left: such a field of any other struct, whose bundle
   has it as one opaque value, and an optional or a collection atomic (#2871).
 - Holds a delta that a generic struct's type argument gives, `Box<delta<set<str>>>`,
-  as the one value its endpoint has (TYPE-16b, #4388).
+  or that a field takes of its parameter, `change: delta<T>`, as the one value its
+  endpoint has (TYPE-16b, #4388).
 - Reports a set's element or a dictionary's key that is a struct with a `result`
   at any depth, alone and in a struct's field: hgraph has no hash of one
   (TYPE-1, #2873).

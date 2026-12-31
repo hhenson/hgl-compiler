@@ -34,7 +34,8 @@
 //! use the selected binding in the same way.
 //! So does core's `compare_<S>` of two values typed as one abstract
 //! struct (OPS-14): `compare__S_S<Leg>`, which compares at run time the
-//! structs the two hold.
+//! structs the two hold, given the `compare_` that the program declares for
+//! each type it reaches (`equality`).
 //! Core's `write` uses the ordinary native function binding, with its
 //! stream and flush arguments (OUT-1, OUT-2).
 //!
@@ -241,7 +242,21 @@ impl Emitter<'_> {
                         Written::Refused => return None,
                     }
                 }
-                self.native_candidate((module, declaration), signature, operator, generics, at)
+                let name = self.native_candidate(
+                    (module, declaration),
+                    signature,
+                    operator,
+                    generics,
+                    at,
+                )?;
+                // OPS-14: core's comparison of two values of an abstract
+                // struct is given what the program declares for their parts.
+                match generics {
+                    [GenericArgument::Type(parent)] => {
+                        self.parent_order(name, parent, call.tests, at)
+                    }
+                    _ => Some(name),
+                }
             }
             // NATIVE-7: a native of the program's own is called in its
             // module's provider.
