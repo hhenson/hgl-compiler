@@ -18,8 +18,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked. A default can test one too, `round: bool = T is Round` | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
-| `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>`. On hgraph a plain cast that is returned or given on fails while only some of its fields are valid ([4746][i4746]); one held by a `let` and tested against `null` does not | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
+| `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
+| `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one | [GEN-8][gen], [GEN-2][gen] |
@@ -41,6 +43,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `passes(filled<i64, str>, (3, "east"))` | An operator as a callback with the types of its pack written. They stand where its input spreads the pack, here `cells: tuple<...Ts>` | [FN-17][fn], [GEN-8][gen], [GEN-10][gen] |
 | `let adjusted = transform(fn(n) => n + 1, lots)` | The body supplies the open result type. A `return null` beside an `i64` return gives `i64?`. A part that still needs a type, such as `[]` in `fn(n) => ([], n)`, is rejected where written | [FN-17c][fn], [CTRL-10][ctrl], [GEN-2b][gen] |
 | `enum Side { buy, sell }` | `Side.buy`, or `.buy` where a `Side` is expected | [TYPE-7][types] |
+| `enum Code { first = 6 //{zero: policy} 2 }` | Integer division defaults to `.fail`. A named `ZeroPolicy` constant equal to `.nan` gives `operator.no_candidate` even when the divisor is nonzero | [TYPE-7][types], [NUM-12][num], [OPS-1][ops] |
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `fn all_there<T>(value: T) -> bool requires T in struct` | `all_valid(value)` of a generic input: the `requires` makes `T` a type with children | [TIME-9][time], [GEN-7][gen] |
@@ -57,6 +60,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
+| `const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]`<br>`const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code` | A part of a generic value, which each type that the `requires` lists has | [GEN-7b][gen], [GEN-19][gen] |
+| `const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>}`<br>`var next = xs`, `next[0] = lot` | A part of a generic value assigned. Each type that the `requires` lists has to take the assignment: with a `str` listed it rejects, as an element of one is read-only | [GEN-7b][gen], [GEN-20][gen] |
 | `word[0]`, `word[-1]`, `data[0]`, `held<GREETING[0]>()` | A character of a `str`, as a `str`, or an octet of a `bytes`, as an `i64`. Read-only. An index outside raises `value.index_out_of_range`. One of a constant may be a generic value argument. There the checker rejects one outside that it can work out, of a `convert<bytes>` of a text and of `+` of such constants too. Of a constant that a function such as `paired()` makes, it raises when the program runs ([1041][i1041]). In a graph the index may be a connection. An unguarded nullable or `result` connection rejects, including when a generic instance determines that it is a connection | [EXPR-7][expr], [GEN-7][gen], [GEN-19][gen] |
 | `data.is_contiguous`<br>`eval single_block(GREETING + GREETING)` | Whether the octets of a `bytes` are in one block. True for a constant and for a constant expression that reads no parameter and supplies a `const` argument, including a default | [TYPE-24][types], [FN-1][fn] |
 | `requires T in {bytes, Packed}`<br>`=> getattr_(x, "is_contiguous")` | The same read by name, where the types listed are `bytes` and structs that have the field | [GEN-19][gen], [TYPE-24][types] |
@@ -146,4 +151,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
+[i4746]: https://github.com/hhenson/hgl-compiler/issues/4746
 [i4747]: https://github.com/hhenson/hgl-compiler/issues/4747

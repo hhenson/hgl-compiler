@@ -20,7 +20,8 @@ hgraph: done
 
 analyser: done
 
-- Imports precede declarations, including a test context or named test, and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
+- The analyser indexes imports per file and keeps written order for diagnostics. Test `selective_imports_keep_their_first_binding_and_written_order`.
+- Imports precede declarations, including a test context or named test, and bind in their file. They and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 hgraph: done
 
@@ -134,6 +135,12 @@ analyser: done
 - `hgl` supplies the pinned core's module to a program whose source roots hold none. An incomplete path such as `module core .` leaves the bundled core available.
 - A name neither the program nor core binds is UNIT-10's to reject
 
+hgl-rust: partial
+
+- A core function is emitted only when reached. A rejected core instance blocks
+  emission at the user call (#4830).
+- Left: temporal instances with collection type arguments.
+
 ## UNIT-12
 
 analyser: done
@@ -195,7 +202,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683).
+- A constant that is a literal stands where it is read. One that is computed is worked out where it is first read and kept, for every module that reads it (#4683). Indexing a computed list borrows the stored value (EXPR-7, #4830).
 - Left: a computed constant in a graph, and one of a type that value code does not hold.
 
 ## UNIT-14

@@ -15,8 +15,8 @@ mod structs;
 pub use deltas::{DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties};
 pub use keys::{KeyBy, has_key_parts, key_by, plain_arguments};
 pub use structs::{
-    ancestors, holds_itself, inherited, inherits, parent_structs, recursive_struct, structs_in,
-    visit_applied_structs, visit_structs,
+    ancestors, applied_ancestors, holds_itself, inherited, inherits, parent_structs,
+    recursive_struct, structs_in, visit_applied_structs, visit_structs,
 };
 
 /// The field at `member` among those a struct has, for a value of the

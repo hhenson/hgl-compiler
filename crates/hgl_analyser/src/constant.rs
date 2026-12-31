@@ -66,10 +66,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
-use hgl_lexer::literal::{
-    MAX_INTEGER_MAGNITUDE, decode_duration, decode_float, decode_integer, decode_string,
-    decode_tenor,
-};
+use hgl_lexer::literal::{decode_duration, decode_float, decode_string, decode_tenor};
 use hgl_source::FileId;
 use hgl_value_rules as rules;
 
@@ -78,7 +75,7 @@ use crate::body::terms::{
     Role, TermId, TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
-use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
@@ -95,7 +92,7 @@ mod computed;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, fails_in_part};
+pub(crate) use computed::{computed, computed_default, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -1518,48 +1515,7 @@ fn written_inputs<'b>(at: At<'b>) -> Vec<&'b Input> {
 
 /// The input of the application `at` in operand slot `slot`.
 fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
-    match at.term() {
-        Term::Apply { inputs, .. } => inputs
-            .iter()
-            .find(|input| input.role == Role::Operand(slot)),
-        _ => None,
-    }
-}
-
-/// The symbol of an operation, for configuration and diagnostics (EXPR-10).
-fn operator_token(at: At<'_>) -> Option<&TokenSite> {
-    at.origin()
-        .tokens
-        .iter()
-        .find(|(role, _)| *role == TokenRole::Operator)
-        .map(|(_, token)| token)
-}
-
-/// True when the unary or binary operation `at` is given configuration,
-/// `-{twice: true} x`: an option may change what it computes.
-/// An empty `{}` is configuration too: its written
-/// node stands among the operation's own, before its last operand.
-fn configured(at: At) -> bool {
-    let Term::Apply { inputs, .. } = at.term() else {
-        return false;
-    };
-    if inputs
-        .iter()
-        .any(|input| matches!(input.role, Role::Configuration(_)))
-    {
-        return true;
-    }
-    // The configuration stands after the operator and before the
-    // operand it comes before.
-    let Some(operator) = operator_token(at) else {
-        return false;
-    };
-    let Some(after) = inputs.last() else {
-        return false;
-    };
-    let before = at.body.origin(after.at).span.start;
-    walk::written_within(at.body, at.used, operator.span.end, before)
-        .any(|origin| origin.form == WrittenForm::OperatorConfig)
+    at.term().operand(slot)
 }
 
 /// A literal's value and type (TYPE-1, TYPE-2, LEX-11), read as the
@@ -1567,10 +1523,7 @@ fn configured(at: At) -> bool {
 /// a literal the lexer has reported.
 pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
     match atom {
-        Literal::Integer(text) => decode_integer(text)
-            .ok()
-            .and_then(|value| i64::try_from(value).ok())
-            .map(|value| (Value::Int(value), Scalar::I64)),
+        Literal::Integer(_) => walk::integer(atom).map(|value| (Value::Int(value), Scalar::I64)),
         Literal::Float(text) => decode_float(text)
             .ok()
             .map(|value| (Value::Float(value), Scalar::F64)),
@@ -3191,6 +3144,25 @@ fn integer_zero_policy<'b>(
     // through parentheses. The base, if written, must bind to Core's
     // enum (UNIT-11). Its member numbers are not yet available here.
     let policy = at.to(option.value);
+    // UNIT-13, NUM-12: after numbering, a named policy also has a member.
+    if names_constant_of(policy, scope).is_some() {
+        let ConstantValue::Member(member) = name(policy, scope).ok()?.value else {
+            return None;
+        };
+        let (module, declaration) = member.of?.declared;
+        if Some(module) != scope.program.core()
+            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
+        {
+            return None;
+        }
+        return match member.name.as_str() {
+            "fail" => Some("fail"),
+            "error" => Some("error"),
+            "nan" => Some("nan"),
+            "ieee" => Some("ieee"),
+            _ => None,
+        };
+    }
     let Term::Apply {
         head: Head::Identity(CoreName::GetAttr),
         ..
@@ -3257,13 +3229,13 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         .map(|input| at.to(input.value))
         .filter(|operand| !operand.missing())
         .ok_or(Fault::Reported)?;
-    let configured = configured(at);
+    let configured = walk::configured(at.body, at.used);
     // LEX-7: "Minus is an operator, not part of a numeric literal", and
     // the least `i64` is written as a minus before 2^63, which is itself
     // no `i64`.
     if operator == UnaryOperator::Negate
         && !configured
-        && is_least_magnitude(operand.body, operand.used)
+        && walk::is_least_magnitude(operand.body, operand.used)
     {
         return Ok(match expected.filter(|expected| is_float(expected)) {
             Some(_) => Typed::scalar(ConstantValue::Float(i64::MIN as f64), Scalar::F64),
@@ -3318,19 +3290,6 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     })
 }
 
-/// True when `used`, written in `body`, is the integer literal 2^63.
-/// LEX-7: "Minus is an operator, not part of a numeric literal", and the
-/// least `i64` is written as a minus before 2^63, the one magnitude
-/// that is an integer only there.
-pub(crate) fn is_least_magnitude(body: &OwnerBody, used: Use) -> bool {
-    let used = own(body, used);
-    // A literal the lexer rejected has been reported there.
-    body.origin(used.at).form == WrittenForm::Integer
-        && matches!(
-            body.term(used.term),
-            Term::Atom(Literal::Integer(text)) if decode_integer(text) == Ok(MAX_INTEGER_MAGNITUDE)
-        )
-}
 /// The operand's expected type, for a symbol whose result is of its
 /// operands' type: an `f64` makes the integer literals under it `f64`
 /// (EXPR-5). Nothing else is passed down, since `5m * 2` is a
@@ -3430,6 +3389,17 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
+    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
+    // default from supplying a value to an equality before operator checks.
+    if skipped
+        && scope
+            .constants
+            .followed
+            .as_ref()
+            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+    {
+        return Ok(left);
+    }
     let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, operand_hint(operator, expected), scope) {
         // EXPR-6, GEN-2d: the call's type can be known without running it.
@@ -3443,7 +3413,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right.value = left.value.clone();
         right.failed = false;
     }
-    if configured(at) {
+    if walk::configured(at.body, at.used) {
         match integer_zero_policy(at, operator, &left, &right, scope) {
             // NUM-12: the explicit default uses the same checked
             // arithmetic below. The other policy gives a tagged result.
@@ -3462,7 +3432,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
                 });
             }
             Some("nan" | "ieee") => {
-                let symbol = operator_token(at).ok_or(Fault::Reported)?;
+                let symbol = walk::operator_token(at.body, at.used).ok_or(Fault::Reported)?;
                 let location = Location::new(scope.file, symbol.span);
                 return Err(Fault::IntegerZeroPolicy(location));
             }

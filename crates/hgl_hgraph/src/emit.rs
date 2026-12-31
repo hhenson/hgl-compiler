@@ -90,6 +90,7 @@ mod services;
 mod sources;
 mod statements;
 mod store;
+mod struct_constants;
 mod structs;
 mod tests;
 mod types;
@@ -100,6 +101,7 @@ mod windows;
 pub(crate) use apps::APPLICATION;
 pub(crate) use composites::{Layout, specialized_leaf};
 pub(crate) use names::{module_namespace, string, test_identifier, test_namespace, testing};
+pub(crate) use struct_constants::register as register_struct_constants;
 pub(crate) use windows::add_window_overloads;
 
 /// What writing a module gave.
@@ -160,6 +162,8 @@ pub(crate) struct Piece {
     /// TYPE-3, TYPE-8: generic descendants constructed by this definition,
     /// including helpers and defaults written inline.
     pub(crate) constructed_leaves: std::collections::BTreeMap<String, hgl_analyser::Type>,
+    /// TIME-9a.1: the structs it makes and the abstract structs it wires.
+    pub(crate) constants: struct_constants::Constants,
     /// For a test, where each of its statements starts: the line of
     /// its text, counted from 0, and the place in the source.
     pub(crate) statements: Vec<(usize, Location)>,
@@ -252,7 +256,7 @@ pub(crate) fn module(
         control: control::State::default(),
     };
     let declared = &program.modules[index];
-    let declarations = (0..declared.declarations.len())
+    let mut declarations: Vec<Piece> = (0..declared.declarations.len())
         .map(|declaration| {
             emitter.candidate_scope = TestCandidateScope::of(
                 program,
@@ -263,7 +267,7 @@ pub(crate) fn module(
             emitter.close()
         })
         .collect();
-    let tests = (0..declared.tests.len())
+    let mut tests: Vec<Piece> = (0..declared.tests.len())
         .map(|test| {
             emitter.candidate_scope = TestCandidateScope::of(program, declared, true);
             emitter.view = Some((index, Some(test)));
@@ -275,7 +279,7 @@ pub(crate) fn module(
         .collect();
     // UNIT-14: "It holds what a module holds, and one run statement".
     emitter.candidate_scope = TestCandidateScope::of(program, declared, false);
-    let application = declared.application.then(|| {
+    let mut application = declared.application.then(|| {
         emitter.view = Some((index, None));
         emitter.application();
         emitter.close()
@@ -293,12 +297,22 @@ pub(crate) fn module(
             Some(root)
         })
         .collect();
+    let mut instanced = std::mem::take(&mut emitter.instanced);
+    // Last, so that the aliases of large schemas keep their numbers.
+    for piece in declarations
+        .iter_mut()
+        .chain(&mut tests)
+        .chain(&mut application)
+        .chain(instanced.iter_mut().map(|(_, _, piece)| piece))
+    {
+        emitter.struct_constant_forms(piece);
+    }
     Written {
         window_readers: emitter.window_readers,
         declarations,
         tests,
         application,
-        instances: emitter.instanced,
+        instances: instanced,
         requests,
     }
 }

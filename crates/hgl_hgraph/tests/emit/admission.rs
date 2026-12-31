@@ -359,3 +359,19 @@ fn a_followed_result_preserves_written_validity_order() {
         "{pick}"
     );
 }
+
+/// TIME-3, EXPR-6: on the first tick an invalid output cannot hide a
+/// division by zero to its left. A mixed selector still admits both first.
+#[test]
+fn output_validity_is_checked_in_condition_order() {
+    for (guard, first) in [("valid(out)", false), ("valid(out, n)", true)] {
+        let source = format!(
+            "module m\nexport fn f(n: i64) -> i64 {{\n    inject out\n    when 12 // n > 0 && {guard} {{ return 1 }}\n    when {{ return 7 }}\n}}\n"
+        );
+        let unit = keyed_unit(&source, guard);
+        let handler = unit.split("// when, ").nth(1).unwrap();
+        let valid = handler.find("::fn_valid(out_)").unwrap();
+        let division = handler.find("::floordiv__i64_i64").unwrap();
+        assert_eq!(valid < division, first, "{handler}");
+    }
+}

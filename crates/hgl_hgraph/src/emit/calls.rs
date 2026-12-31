@@ -855,7 +855,7 @@ impl Emitter<'_> {
     }
 
     /// What `write` writes of a default at `at` whose scope is `body`.
-    fn alone(
+    pub(super) fn alone(
         &mut self,
         body: &Body,
         at: Location,

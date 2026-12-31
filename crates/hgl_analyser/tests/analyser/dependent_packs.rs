@@ -822,7 +822,7 @@ fn a_pack_entry_given_to_another_pack_waits_for_the_instance() {
     let declared = r#"const fn named<...Bs>(b: ...{Bs}) -> i64 => b["n"]
 const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
 const fn whole<...As>(args: ...{As}) -> i64 => named(n: args["n"])
-const fn less<...As>(args: ...{As}) -> i64 => named(n: args["n"] - 1)
+const fn less<...As>(args: ...{As}) -> i64 requires each A in types(As) { A == i64 } => named(n: args["n"] - 1)
 const fn placed<...As>(args: ...{As}) -> i64 => first(args["n"])
 const fn bound<...As>(args: ...{As}) -> i64 {
     let x = args["n"]

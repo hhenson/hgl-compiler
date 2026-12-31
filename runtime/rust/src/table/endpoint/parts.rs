@@ -228,6 +228,44 @@ mod tests {
         assert_eq!(seen, Some((vec![(7, bid(8))], vec![])));
     }
 
+    /// END-5, CTRL-13, TIME-7. The key was absent at the start of the
+    /// second walk. Its delta must still remove an ask held before the cycle.
+    #[test]
+    fn a_recreated_entry_keeps_the_cycle_loss() {
+        for whole_write in [false, true] {
+            for held in [false, true] {
+                let mut place = Stamped::never(Book::default());
+                cycle(&mut place, 1, |out| {
+                    if held {
+                        whole(out, 7, (1, 3))
+                    } else {
+                        out.change_entry(7, bid(1), AT)
+                    }
+                });
+                let removed = cycle(&mut place, 2, |out| {
+                    out.remove(7);
+                    Ok(())
+                });
+                assert_eq!(removed, Some((vec![], vec![7])));
+                let seen = cycle(&mut place, 2, |out| {
+                    if whole_write {
+                        whole(out, 7, (1, 9))?;
+                    } else {
+                        out.change_entry(7, bid(1), AT)?;
+                        out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)?;
+                    }
+                    out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+                });
+                let ask = if held { Moved::Lost } else { Moved::Kept };
+                let expected = change(Moved::Given(1), ask);
+                assert_eq!(seen, Some((vec![(7, expected)], vec![])));
+                let parts = In::new(&place, 2).parts(7);
+                assert_eq!(parts.rest.first.lost(), held);
+                assert!(!parts.rest.first.valid());
+            }
+        }
+    }
+
     /// TIME-7, TYPE-16h, END-5: a change that names nothing makes no entry and no tick
     /// of a dictionary that has a value. A part that comes and goes with its entry in
     /// one evaluation has not happened.
@@ -253,6 +291,97 @@ mod tests {
             )
         });
         assert_eq!(seen, None);
+    }
+
+    /// END-5, TIME-7. A temporary ask leaves the bid and entry stamps alone.
+    /// An equal bid written before the cancellation still counts.
+    #[test]
+    fn a_temporary_part_leaves_no_change() {
+        let mut place = Stamped::never(Book::default());
+        cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
+        let cancel = |out: &mut Out<'_, Book>| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)?;
+            out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+        };
+        assert_eq!(cycle(&mut place, 2, cancel), None);
+        let view = In::new(&place, 2);
+        assert_eq!(view.last_modified(), Some(1));
+        assert_eq!(view.child(7).last_modified(), Some(1));
+        let parts = view.parts(7);
+        assert_eq!(parts.first.value(), Some(&1));
+        assert!(!parts.rest.first.lost());
+        assert!(!crate::composite::modified(&parts));
+        let seen = cycle(&mut place, 3, |out| {
+            out.change_entry(7, bid(1), AT)?;
+            cancel(out)
+        });
+        assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
+
+        // CTRL-13. The earlier walk's bid is no write of this walk.
+        let mut out = Evaluation::new(&mut place, 3);
+        cancel(&mut out).unwrap();
+        assert!(!out.changed());
+        assert!(!out.parts(&7).rest.first.lost());
+    }
+
+    /// CTRL-13, END-5. A later walk loses the ask seen by the preceding
+    /// walk. Only a surviving bid write updates the entry for the cycle.
+    #[test]
+    fn a_loss_can_count_for_the_walk_alone() {
+        for write_whole in [false, true] {
+            loss_on_rewalk(write_whole);
+        }
+    }
+
+    fn loss_on_rewalk(write_whole: bool) {
+        let mut place = Stamped::never(Book::default());
+        cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
+        cycle(&mut place, 2, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)
+        });
+        let seen = cycle(&mut place, 2, |out| {
+            if write_whole {
+                whole(out, 7, (1, 9))?;
+            }
+            out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)?;
+            assert!(out.changed());
+            Ok(())
+        });
+        // TIME-7. The equal bid in a whole write still publishes.
+        let updated = if write_whole {
+            vec![(7, bid(1))]
+        } else {
+            vec![]
+        };
+        assert_eq!(seen, Some((updated, vec![])));
+        let parts = In::new(&place, 2).parts(7);
+        assert!(parts.rest.first.lost());
+        assert!(crate::composite::modified(&parts));
+
+        // Cancelling a temporary ask on a third walk preserves that loss.
+        let mut out = Evaluation::new(&mut place, 2);
+        out.change_entry(7, change(Moved::Kept, Moved::Given(9)), AT)
+            .unwrap();
+        out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+            .unwrap();
+        assert!(!out.changed());
+        assert!(out.parts(&7).rest.first.lost());
+    }
+
+    /// CTRL-13, END-5. Whole writes must keep the walk's initial absence,
+    /// even after a part edit. Only the bid survives.
+    #[test]
+    fn whole_writes_keep_the_first_part_baseline() {
+        let mut place = Stamped::never(Book::default());
+        cycle(&mut place, 1, |out| out.change_entry(7, bid(1), AT));
+        let seen = cycle(&mut place, 1, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(8)), AT)?;
+            whole(out, 7, (1, 9))?;
+            whole(out, 7, (1, 10))?;
+            out.change_entry(7, change(Moved::Kept, Moved::Lost), AT)
+        });
+        assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
+        assert!(!In::new(&place, 1).parts(7).rest.first.lost());
     }
 
     /// CTRL-13: a second walk at one time reports against what was held before the
