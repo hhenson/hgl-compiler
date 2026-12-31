@@ -9,7 +9,7 @@ use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::LIMITS;
-use super::{PASSES, body, declaration, program};
+use super::{PASSES, body, declaration, on_sized_stack, program};
 use crate::selection::Step;
 use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
 use crate::statement::Statement;
@@ -654,10 +654,14 @@ fn many_channels_of_an_adaptor_are_named_in_one_pass() {
             sum.join(" + ")
         )
     };
+    // The sum nests a call for each channel, so its analysis needs the sized
+    // stack. The work is counted on that thread too.
     let units = |work: Work| {
-        [32, 64].map(|channels| {
-            let program = program(&[("m.hgl", &source(channels))]);
-            counted(work, || graph(&program, "all").expect("a graph")).1
+        on_sized_stack(|| {
+            [32, 64].map(|channels| {
+                let program = program(&[("m.hgl", &source(channels))]);
+                counted(work, || graph(&program, "all").expect("a graph")).1
+            })
         })
     };
     assert_eq!(units(Work::Alternative), [0, 0]);
