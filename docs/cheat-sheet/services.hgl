@@ -124,6 +124,8 @@ const fn size(arrivals: list<delta<i64>>) -> i64 {
 # SVC-13, CTRL-1. Call wire in the adaptor body itself. The ordinary
 # option chooses one call as the graph is built.
 adaptor chosen{fast: bool} serves seen {
+    # CTRL-15, SVC-13. No pass calls wire here.
+    while false { let skipped = wire("skip") }
     seen = if fast { wire("go") } else { wire("slow") }
 }
 # SVC-40. Both arms of a temporal choice count. Only one may call wire.

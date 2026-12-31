@@ -218,11 +218,13 @@ analyser: partial
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
 - For an unknown choice the analyser checks each possible branch and carries forward only calls common to all. Choices that depend on adaptor configuration, mutable locals or expressions beyond the reader can leave a second call to graph construction (RUN-4).
 - A site in a loop counts once for each pass where the source writes the number of passes, a literal range or a list of a written size.
+- A `while` counts the first test and, when that is known true, the first pass. Construction counts uncertain or repeated passes (CTRL-15).
 - A loop whose passes a generic argument of the adaptor gives is counted in the instance.
 
 lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
+- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial
@@ -562,7 +564,7 @@ analyser: done
 hgraph: done
 
 - Each tick of `reset` starts a native adaptor that a terminal `failed` ended, and does nothing at any other time.
-- Item 2: a reset of a channel that an HGL adaptor serves does nothing.
+- Item 2: a reset of a channel that an HGL adaptor serves does nothing. A passive reader keeps its producer running (FN-3 item 4).
 
 ## SVC-48
 

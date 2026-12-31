@@ -1050,6 +1050,31 @@ fn first() -> i64 => latest<i64>()",
     }
 }
 
+/// SVC-11 item 7, SVC-13 item 2, CTRL-15: only the source of a
+/// zero-pass loop is composed. No call here needs a server.
+#[test]
+fn empty_loops_need_no_channel_binding() {
+    let text = r#"module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+adaptor idle serves heard {
+    let off = false
+    while off { let skipped = wire(1) }
+    for i in 3..<2 { let skipped = wire(i) }
+    let empty = [for i in 0..<0: wire(i)]
+    heard = 5
+}
+test t {
+    bind idle
+    let seen = eval heard()
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let body = declared(lowered.program, "m", "idle");
+        assert!(lowered.services.sites(body).unwrap().channels.is_empty());
+    });
+}
+
 /// SVC-13 item 2, SVC-40 item 1: a call in a loop that the source does not
 /// count is left to the building of the graph, and one in a temporal child
 /// is one call. A loop that a generic argument counts is counted here.

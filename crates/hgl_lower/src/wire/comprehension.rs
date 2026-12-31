@@ -11,7 +11,7 @@ use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, ValueCategory};
 use hgl_analyser::{ConstantValue, Type};
 
 /// TYPE-10: distinguish an ordinary growing list from an unresolved size.
-fn extent(ty: &Type) -> Option<(&Type, Option<i64>)> {
+pub(crate) fn extent(ty: &Type) -> Option<(&Type, Option<i64>)> {
     let Type::List { element, size } = ty else {
         return None;
     };

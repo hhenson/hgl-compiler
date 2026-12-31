@@ -21,6 +21,7 @@
 
 #include <hglrt/channels.h>
 #include <hglrt/collections.h>
+#include <hglrt/control.h>
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
@@ -397,7 +398,11 @@ struct Call {
         const std::string_view name = std::get<sizeof...(Inputs) - 2>(given);
         const hgraph::Port<hgraph::TS<i64>>& wake = std::get<sizeof...(Inputs) - 1>(given);
         if (detail::served_in_hgl(name)) {
-            // Its `reset` starts nothing again (SVC-47).
+            // SVC-47 item 2, FN-3 item 4: reset starts nothing again,
+            // but the graph that produces it still runs.
+            if constexpr (Resets) {
+                hglrt::keep(wiring, std::get<Sends>(given));
+            }
             const auto& instances = services::detail::composing()->instances;
             const services::detail::CallSite* chosen = services::detail::site_of(name, site);
             const services::Channel<F, S, R, Sends> call{

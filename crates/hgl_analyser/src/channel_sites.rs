@@ -255,6 +255,19 @@ impl Count<'_> {
                 self.passes(sequence, body, None, sites);
                 false
             }
+            Node::Statement(Stmt::While {
+                condition: Some(condition),
+                body,
+                ..
+            }) => {
+                // CTRL-15, SVC-13 item 2: the first test always runs.
+                // Only a known true test guarantees a first pass. Further
+                // passes are counted when the graph is built.
+                if self.evaluated(condition, sites).as_ref().and_then(boolean) == Some(true) {
+                    self.block(body, None, sites);
+                }
+                false
+            }
             Node::Statement(_) => true,
         }
     }

@@ -8,6 +8,8 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::{ConstInputs, LocalKind, Program};
 
+use crate::references::passes::{PassCount, pass_count};
+
 /// CTRL-1, CTRL-15 and SVC-11 item 7: keep the code that wiring composes.
 /// A selector known only when wiring runs still keeps its choices here.
 pub(crate) fn select(program: &Program, body: &mut Body) -> bool {
@@ -66,6 +68,29 @@ fn select_pass(program: &Program, body: &mut Body, mut known: Vec<(LocalId, Rc<E
                     })
                     .collect();
                 changed |= select_with(program, &mut function.body, &captures);
+            }
+        }
+        // CTRL-15, CTRL-17, SVC-11 item 7: remove only the uncomposed
+        // body. The range bounds, iterable or first test still run.
+        NodeMut::Statement(Stmt::For { sequence, body, .. }) if !body.is_empty() => {
+            let bound = |end: &Expr| program.range_bound(end, &known);
+            // Distinct keys only matter for a nonempty collection.
+            if pass_count(sequence, &bound, &|_| None) == Some(PassCount::exact(0)) {
+                body.clear();
+                changed = true;
+            }
+        }
+        NodeMut::Statement(Stmt::While {
+            condition: Some(condition),
+            body,
+            ..
+        }) if !body.is_empty() => {
+            if matches!(
+                program.known_value(condition, &known).map(|test| test.kind),
+                Some(ExprKind::Literal(Value::Bool(false)))
+            ) {
+                body.clear();
+                changed = true;
             }
         }
         NodeMut::Statement(Stmt::Switch {

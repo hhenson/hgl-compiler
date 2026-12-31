@@ -883,6 +883,19 @@ impl<'a, 't> Walk<'a, 't> {
                 self.counted(|walk| walk.block(body, None));
                 false
             }
+            // CTRL-15, SVC-13 item 2: both the test and the body
+            // can be repeated during construction.
+            Node::Statement(Stmt::While {
+                condition, body, ..
+            }) => {
+                self.counted(|walk| {
+                    if let Some(condition) = condition {
+                        walk.expression(condition);
+                    }
+                    walk.block(body, None);
+                });
+                false
+            }
             Node::Statement(_) => true,
         }
     }
@@ -924,7 +937,13 @@ impl<'a, 't> Walk<'a, 't> {
                 sequence, entry, ..
             } => {
                 self.expression(sequence);
-                self.counted(|walk| walk.expression(entry));
+                // EXPR-17: wiring omits the entry at zero extent.
+                if !matches!(
+                    crate::wire::comprehension_extent(&value.ty),
+                    Some((_, Some(0)))
+                ) {
+                    self.counted(|walk| walk.expression(entry));
+                }
                 false
             }
             ExprKind::Capture {
