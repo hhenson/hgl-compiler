@@ -83,8 +83,8 @@ use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::{contains_query, from_civil_parts};
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
 use crate::types::{
-    Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
-    Type,
+    Argument, ConstantValue, Detail, EntryOrigin, EnumOf, GenericKind, MemberOf, NamedKind, Scalar,
+    Signature, Type,
 };
 use crate::written_use::OperandUses;
 
@@ -302,7 +302,7 @@ pub(crate) struct Typed {
     pub(crate) parts: Vec<Typed>,
     /// Of a member or an entry of braces: where it, or its key, is
     /// written, for the report of one that repeats it (EXPR-9).
-    place: Option<Location>,
+    place: Option<EntryOrigin>,
     /// True where its evaluation fails ([`fails`]): it has no value, and
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
@@ -610,9 +610,14 @@ impl Keyed {
     }
 
     /// The first of `parts` that repeats one before it, after that one.
-    fn repeated(self, parts: &[ConstantValue]) -> Option<(usize, usize)> {
+    fn repeated(self, parts: &[ConstantValue], origins: &[EntryOrigin]) -> Option<(usize, usize)> {
         let mut written = Written::default();
-        let mut parts = parts.iter().enumerate();
+        // EXPR-9: only written constants can conflict. A local entry
+        // between two constants does not hide their duplicate.
+        let mut parts = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| origins.get(*i).is_none_or(|origin| !origin.local));
         parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
@@ -620,30 +625,48 @@ impl Keyed {
     fn told_apart(
         self,
         parts: Vec<ConstantValue>,
-        written: Vec<Location>,
+        written: Vec<EntryOrigin>,
         of: Option<&Type>,
     ) -> ConstantValue {
-        if self.repeated(&parts).is_some() {
+        if self.repeated(&parts, &written).is_some() {
             return ConstantValue::Unevaluated;
         }
         self.collection(parts, written, of)
     }
 
-    /// The collection of `parts`, no two the same in what [`Self::of`]
-    /// gives, each written at the place in `written` beside it. A set whose
-    /// members are of type `of`, `str`, is one of strings if it is empty too.
+    /// The collection of `parts`, each paired with its origin in
+    /// `written`. The element type identifies even an empty string set.
     fn collection(
         self,
         parts: Vec<ConstantValue>,
-        written: Vec<Location>,
+        written: Vec<EntryOrigin>,
         of: Option<&Type>,
     ) -> ConstantValue {
+        // EXPR-2, ERR-9, GEN-7l: retain every pending evaluation,
+        // even when a later key already shadows it. Substitution and
+        // late field reads come back here with the resolved entries.
+        let (parts, written) = if written.iter().any(|origin| origin.local)
+            && parts.len() == written.len()
+            && !parts.iter().any(ConstantValue::evaluation_pending)
+        {
+            // EXPR-9: the stored order is canonical. Visit the last
+            // written entry first to keep its value for each key.
+            let mut entries: Vec<_> = parts.into_iter().zip(written).collect();
+            entries.sort_by_key(|(_, origin)| std::cmp::Reverse(origin.at.span.start));
+            let mut seen = Written::default();
+            entries
+                .into_iter()
+                .filter(|(part, _)| seen.repeats(None, self.of(part), ()).is_none())
+                .unzip()
+        } else {
+            (parts, written)
+        };
         match self {
-            Self::Key => ConstantValue::dictionary(parts, written),
+            Self::Key => ConstantValue::dictionary_with_origins(parts, written),
             Self::Member if parts.is_empty() && of == Some(&Type::Scalar(Scalar::Str)) => {
                 ConstantValue::StringSet(BTreeSet::new())
             }
-            Self::Member => ConstantValue::set(parts, written),
+            Self::Member => ConstantValue::set_with_origins(parts, written),
         }
     }
 }
@@ -1100,8 +1123,14 @@ pub(crate) fn refitted(
         let place = part.place;
         let value = fit(part, Some(of), program)?;
         if let Some(again) = place {
-            if let Some(first) = written.repeats(None, kind.of(&value), again) {
-                repeated.get_or_insert(Fault::Duplicate { kind, first, again });
+            if !again.local
+                && let Some(first) = written.repeats(None, kind.of(&value), again.at)
+            {
+                repeated.get_or_insert(Fault::Duplicate {
+                    kind,
+                    first,
+                    again: again.at,
+                });
             }
             places.push(again);
         }
@@ -3056,6 +3085,21 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     })
 }
 
+/// EXPR-9, UNIT-13: following a call gives an ordinary parameter or
+/// local a value, but does not make a read of it a written constant.
+fn reads_local(at: At, scope: &Scope) -> bool {
+    scope.constants.followed.is_some()
+        && walk::references(at.body, at.used).any(|used| {
+            matches!(
+                scope.program.binding_of(at.owner, used),
+                Some(Binding::Local {
+                    kind: LocalKind::Parameter | LocalKind::Let | LocalKind::Var,
+                    ..
+                })
+            )
+        })
+}
+
 /// EXPR-9: the set `{1, 2}` or the dictionary `{"a": 1}`, as `kind` says,
 /// with each entry read as a value of what `expected` says of it. Every
 /// entry is read: what is wrong with the first that is not right is the
@@ -3110,13 +3154,15 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                 Ok((contained, side)) => {
                     let span = at.body.origin(at.to(used).own().used.at).span;
                     let again = Location::new(scope.file, span);
+                    let local = index == 0 && reads_local(at.to(used), scope);
                     if index == 0
+                        && !local
                         && let Some(first) = written.repeats(contained, &side.value, again)
                     {
                         fault.get_or_insert(Fault::Duplicate { kind, first, again });
                     }
                     read.push(Typed {
-                        place: Some(again),
+                        place: Some(EntryOrigin { at: again, local }),
                         ..side
                     });
                 }
@@ -5234,11 +5280,11 @@ pub(crate) fn repeated_when_given(
     let placed = read.iter().map(|part| part.substituted(&|_| None));
     // The parts stand in one order however they are written: the first that
     // repeats another is told in the order of the source.
-    let mut placed: Vec<_> = places.iter().zip(placed).collect();
-    placed.sort_by_key(|(place, _)| place.span.start);
-    let (places, placed): (Vec<Location>, Vec<ConstantValue>) = placed.into_iter().unzip();
-    let (first, again) = kind.repeated(&placed)?;
-    let places = (*places.get(first)?, *places.get(again)?);
+    let mut placed: Vec<_> = places.iter().copied().zip(placed).collect();
+    placed.sort_by_key(|(origin, _)| origin.at.span.start);
+    let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed.into_iter().unzip();
+    let (first, again) = kind.repeated(&placed, &origins)?;
+    let places = (origins.get(first)?.at, origins.get(again)?.at);
     Some(Repeated { kind, places })
 }
 
@@ -5329,14 +5375,16 @@ pub(crate) fn fails_when_given(
             values.iter().any(|value| fails_when_given(value, given))
         }
         // EXPR-9: so do braces in which two members or keys are then the same.
-        ConstantValue::Set(values, _) | ConstantValue::Dict(values, _) => {
+        ConstantValue::Set(values, origins) | ConstantValue::Dict(values, origins) => {
             let kind = match value {
                 ConstantValue::Set(..) => Keyed::Member,
                 _ => Keyed::Key,
             };
             let placed = || values.iter().map(|value| value.substituted(given));
             values.iter().any(|value| fails_when_given(value, given))
-                || kind.repeated(&placed().collect::<Vec<_>>()).is_some()
+                || kind
+                    .repeated(&placed().collect::<Vec<_>>(), origins)
+                    .is_some()
         }
         _ => false,
     }
@@ -5392,7 +5440,7 @@ impl ConstantValue {
 pub(crate) fn distinct(
     kind: Keyed,
     parts: Vec<ConstantValue>,
-    written: &[Location],
+    written: &[EntryOrigin],
 ) -> ConstantValue {
     kind.told_apart(parts, written.to_vec(), None)
 }
@@ -5462,8 +5510,8 @@ impl ConstantValue {
         let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
         // EXPR-9: braces that repeat a member or a key fail, and where `held`
         // only once they are evaluated.
-        let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[Location]| {
-            if held && kind.repeated(&parts).is_some() {
+        let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[EntryOrigin]| {
+            if held && kind.repeated(&parts, written).is_some() {
                 return computed::failing();
             }
             distinct(kind, parts, written)

@@ -774,21 +774,23 @@ const fn relay<...Us{1}>(xs: tuple<...Us>) -> bool => take<("wrong", "x"), ...Us
     );
 }
 
+/// TYPE-1, TYPE-7: an enum is a stable key with an implied spelling.
 /// EXPR-5, EXPR-9, GEN-10: fitting the keys can reveal a duplicate
 /// while the caller's pack still determines the dictionary values.
 #[test]
 fn dictionary_keys_are_compared_after_fitting_beside_an_open_pack() {
     let checked = module(
-        r#"const fn take<const M: dict<f64, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
-const fn good<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 2.0: ("y",)})
-const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 1.0: ("y",)})
+        r#"enum Key { a, b }
+const fn take<const M: dict<Key, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn good<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {.a: ("x",), Key.b: ("y",)})
+const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {.a: ("x",), Key.a: ("y",)})
 "#,
     );
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let duplicate = &checked.findings[0];
     assert_eq!(duplicate.code, "type/dict.duplicate_key");
-    assert_eq!(duplicate.primary, "1.0");
-    assert!(duplicate.at.starts_with("m.hgl:4:"), "{}", checked.report);
+    assert_eq!(duplicate.primary, "Key.a");
+    assert!(duplicate.at.starts_with("m.hgl:5:"), "{}", checked.report);
 }
 
 /// GEN-7, GEN-10, GEN-13a, EXPR-9: a fixed dictionary destination
@@ -831,18 +833,19 @@ const fn relay<const K: i64, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: 
     );
 }
 
-/// EXPR-5, EXPR-9: a key waiting on a pack leaves the other keys
+/// TYPE-1, TYPE-7, EXPR-9: a key waiting on a pack leaves the other keys
 /// subject to the same duplicate check after conversion.
 #[test]
 fn an_open_dictionary_key_does_not_hide_settled_duplicates() {
     let checked = module(
-        "const fn take<const M: dict<tuple<f64>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
-const fn relay<const K: tuple<...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {(1,): K, K: K, (1.0,): K})
+        "enum Key { a, b }
+const fn take<const M: dict<tuple<Key>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: tuple<...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {(.a,): K, K: K, (Key.a,): K})
 ",
     );
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(checked.findings[0].code, "type/dict.duplicate_key");
-    assert_eq!(checked.findings[0].primary, "(1.0,)");
+    assert_eq!(checked.findings[0].primary, "(Key.a,)");
 }
 
 /// GEN-10, EXPR-5, TYPE-7, TYPE-10, TYPE-14: keep each literal entry

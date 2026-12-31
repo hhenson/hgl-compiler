@@ -500,7 +500,7 @@ fn tuple_growth_in_a_generic_call_reports_the_instance_limit() {
 /// another requirement by `&&`, for a membership of one type, and for
 /// two type parameters each with a membership, where every combination
 /// needs a candidate: `(f64, bool)` has none. A symbol is held alike:
-/// core's `<` takes no `list<i64>`. A call of the function with a type
+/// core's `<` (OPS-14) takes no `list<i64?>`. A call of the function with a type
 /// outside the membership is `requires.unmet` (GEN-3).
 #[test]
 fn a_membership_authorises_what_each_member_has_a_candidate_for() {
@@ -518,7 +518,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
         "impl const fn pair_of(a: i64, b: bool) -> i64 => 3\n",
         "const fn pairs<A, B>(a: A, b: B) -> i64 requires A in {i64, f64} && B in {str} => pair_of(a, b)\n",
         "const fn gaps<A, B>(a: A, b: B) -> i64 requires A in {i64, f64} && B in {str, bool} => pair_of(a, b)\n",
-        "const fn ordered<T>(a: T, b: T) -> bool requires T in {i64, list<i64>} => a < b\n",
+        "const fn ordered<T>(a: T, b: T) -> bool requires T in {i64, list<i64?>} => a < b\n",
         "const fn c1() -> i64 => both(5)\n",
         "const fn c2() -> i64 => both(1.5)\n",
         "const fn c3() -> i64 => one(2.5)\n",
@@ -531,7 +531,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
         [
             "m.hgl:6:66 operator/operator.no_candidate GEN-5",
             "m.hgl:14:88 operator/operator.no_candidate GEN-5",
-            "m.hgl:15:77 operator/operator.no_candidate OPS-2",
+            "m.hgl:15:78 operator/operator.no_candidate OPS-2",
             "m.hgl:21:25 constraint/requires.unmet GEN-3",
         ],
         "{}",
@@ -540,7 +540,7 @@ fn a_membership_authorises_what_each_member_has_a_candidate_for() {
     for named in [
         "for `T` = `str`",
         "for `A` = `f64` and `B` = `bool`",
-        "for `T` = `list<i64>`",
+        "for `T` = `list<i64?>`",
     ] {
         assert!(
             checked.report.contains(named),

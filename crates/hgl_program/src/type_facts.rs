@@ -15,7 +15,8 @@ use hgl_diagnostics::Location;
 use crate::Program;
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type, TypeAlias,
+    Argument, Constant, ConstantValue, EntryOrigin, EnumOf, NamedKind, Scalar, ScalarProperty,
+    Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -116,6 +117,50 @@ pub fn type_has_instance_query(ty: &Type) -> bool {
 // ---- Comparing ----
 
 impl ConstantValue {
+    /// EXPR-2, ERR-9, GEN-7l: an entry must still be evaluated before
+    /// a later write can discard it. A resolved bytes value already has
+    /// all its octets, even though it has no textual key (UNIT-13).
+    pub fn evaluation_pending(&self) -> bool {
+        use ConstantValue as V;
+        match self {
+            V::List(parts) | V::Tuple(parts) | V::Set(parts, _) | V::Dict(parts, _) => {
+                parts.iter().any(Self::evaluation_pending)
+            }
+            V::Struct(ty, fields) => {
+                ty.identity().is_none()
+                    || fields.iter().any(|(_, value)| value.evaluation_pending())
+            }
+            V::Boxed(ty, value, lifted) => {
+                *lifted || ty.identity().is_none() || value.evaluation_pending()
+            }
+            V::Type(ty) => ty.identity().is_none(),
+            V::Temporal(parts) => parts.leaves_out_offset(),
+            V::Named {
+                offset_left_out, ..
+            } => *offset_left_out,
+            V::Octets { .. } => false,
+            V::Unknown
+            | V::Unevaluated
+            | V::InstanceTypeQuery { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_) => true,
+            other => other.symbolic_form(),
+        }
+    }
+
+    /// EXPR-9: a collection with local entries can still lose a member
+    /// or replace a value when the remaining expressions settle.
+    pub fn pending_local_entries(&self) -> bool {
+        match self {
+            Self::Set(parts, origins) | Self::Dict(parts, origins) => {
+                parts.len() > 1
+                    && origins.iter().any(|origin| origin.local)
+                    && parts.iter().any(Self::evaluation_pending)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether two constants are the same constant: `Some(true)` where
     /// they are, `Some(false)` where they are not, `None` where that is
     /// not known. This is what type identity and a target's instances
@@ -166,6 +211,26 @@ impl ConstantValue {
     /// differ in how they compare two `f64`: `floats`.
     fn compared(&self, other: &ConstantValue, floats: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
         use ConstantValue as V;
+        // EXPR-9, UNIT-13, GEN-7a: a pending set can match in any
+        // order. A mismatch may disappear when members coincide.
+        if self.pending_local_entries() || other.pending_local_entries() {
+            if let (V::Set(left, _), V::Set(right, _)) = (self, other) {
+                return unordered(left, right, floats).filter(|same| *same);
+            }
+            // Only dictionary writes can replace earlier values.
+            // Matching writes in source order have the same effect.
+            let (V::Dict(left, here), V::Dict(right, there)) = (self, other) else {
+                return None;
+            };
+            if left.len() != right.len() {
+                return None;
+            }
+            return source_entries(left, here)?
+                .into_iter()
+                .zip(source_entries(right, there)?)
+                .all(|((_, a), (_, b))| a.compared(b, floats) == Some(true))
+                .then_some(true);
+        }
         // All of two lists of answers: false where one is, true where
         // each is, and otherwise not known.
         let all = |left: &[ConstantValue], right: &[ConstantValue]| {
@@ -387,6 +452,20 @@ impl ConstantValue {
     }
 }
 
+/// EXPR-9: undo canonical sorting for comparison. Collections without
+/// a source position for every entry cannot establish write order.
+fn source_entries<'a>(
+    parts: &'a [ConstantValue],
+    origins: &'a [EntryOrigin],
+) -> Option<Vec<(&'a EntryOrigin, &'a ConstantValue)>> {
+    if parts.len() != origins.len() {
+        return None;
+    }
+    let mut entries: Vec<_> = origins.iter().zip(parts).collect();
+    entries.sort_by_key(|(origin, _)| origin.at.span.start);
+    Some(entries)
+}
+
 /// Whether two sets, or the entries of two dictionaries, hold the same, in
 /// any order (EXPR-9). [`ConstantValue::set`] gives one order to known
 /// members, and one that waits for a parameter may stand elsewhere in the
@@ -568,6 +647,17 @@ impl ConstantValue {
     /// at the place in `written` beside it. A set of known strings is a
     /// [`ConstantValue::StringSet`].
     pub fn set(members: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::set_with_origins(
+            members,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of set members read in a value call.
+    pub fn set_with_origins(
+        members: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
         let name = |member: &ConstantValue| match member {
             ConstantValue::Str(name) => Some(name.clone()),
             _ => None,
@@ -585,6 +675,17 @@ impl ConstantValue {
     /// two of the keys the same constant, each key written at the place in
     /// `written` beside its entry.
     pub fn dictionary(entries: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::dictionary_with_origins(
+            entries,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of dictionary entries read in a value call.
+    pub fn dictionary_with_origins(
+        entries: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
         let (entries, written) = ordered(entries, written);
         ConstantValue::Dict(entries, written)
     }
@@ -726,8 +827,8 @@ impl ConstantValue {
 /// `written` keep to their parts.
 fn ordered(
     parts: Vec<ConstantValue>,
-    written: Vec<Location>,
-) -> (Vec<ConstantValue>, Vec<Location>) {
+    written: Vec<EntryOrigin>,
+) -> (Vec<ConstantValue>, Vec<EntryOrigin>) {
     let places = written.into_iter().map(Some).chain(std::iter::repeat(None));
     let mut parts: Vec<_> = parts.into_iter().zip(places).collect();
     parts.sort_by_cached_key(|(part, _)| match part {
@@ -735,7 +836,7 @@ fn ordered(
         ConstantValue::Tuple(sides) => (sides.first().and_then(ConstantValue::key), part.key()),
         part => (part.key(), None),
     });
-    let (parts, written): (_, Vec<Option<Location>>) = parts.into_iter().unzip();
+    let (parts, written): (_, Vec<Option<EntryOrigin>>) = parts.into_iter().unzip();
     (parts, written.into_iter().flatten().collect())
 }
 

@@ -3511,6 +3511,127 @@ fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
     }
 }
 
+/// EXPR-9, UNIT-13: a local or parameter can equal a written constant
+/// during evaluation. Check the resulting values by their type identity.
+#[test]
+fn evaluated_entries_keep_one_member_and_the_last_value() {
+    expect(
+        "const fn members(x: i64) -> set<i64> => {x, 1}
+const fn entries(x: i64) -> dict<i64, i64> {
+    let k = x
+    return {k: 7, 1: 9}
+}
+const S: set<i64> = members(1)
+const D: dict<i64, i64> = entries(1)
+struct Bag<const V: set<i64>> { n: i64 }
+struct Book<const V: dict<i64, i64>> { n: i64 }
+const fn single(v: Bag<S>) -> Bag<{1,}> => v
+const fn last(v: Book<D>) -> Book<{1: 9}> => v
+",
+        &[],
+    );
+}
+
+/// EXPR-9, UNIT-13: the bytes held by DATA are settled even though
+/// their value has no textual key. The dictionary has one entry.
+#[test]
+fn a_repeated_local_key_with_bytes_keeps_one_entry() {
+    expect(
+        r#"const DATA: bytes = convert<bytes>("PING")
+const fn entries(x: i64) -> dict<i64, bytes> => {x: DATA, 1: DATA}
+const D: dict<i64, bytes> = entries(1)
+struct Book<const V: dict<i64, bytes>> { n: i64 }
+const fn single(v: Book<D>) -> Book<{1: DATA}> => v
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9, TYPE-1: the same pairs in opposite write orders produce
+/// different dictionaries. Neither member repeats the other.
+/// UNIT-13, GEN-7a, GEN-8c: make and take agree on the same writes.
+#[test]
+fn a_set_distinguishes_the_last_writes_of_symbolic_dictionaries() {
+    expect(
+        "const fn f(x: i64) -> dict<i64, i64> => {x: 7, x: 9}
+const fn g(x: i64) -> dict<i64, i64> => {x: 9, x: 7}
+struct Book<const V: dict<i64, i64>> { n: i64 }
+const fn make<const V: dict<i64, i64>>() -> Book<V> => Book<V>(n: 1)
+const fn take<const V: dict<i64, i64>>(v: Book<V>) -> i64 => v.n
+const fn keep<const M: i64>() -> i64 => take<f(M)>(make<f(M)>())
+const fn count_books<const S: set<dict<i64, i64>>>() -> i64 => len(S)
+const fn both<const M: i64>() -> i64 => count_books<{f(M), g(M)}>()
+const fn used() -> i64 => both<1>() + keep<1>()
+",
+        &[],
+    );
+}
+
+/// EXPR-9, UNIT-13, GEN-7a, GEN-8c: member order cannot change a set,
+/// whether the instance makes the two members coincide or keeps both.
+#[test]
+fn pending_sets_match_in_either_order() {
+    expect(
+        "const fn a(x: i64) -> set<i64> => {x, 1}
+const fn b(x: i64) -> set<i64> => {1, x}
+struct Bag<const S: set<i64>> { n: i64 }
+const fn make<const S: set<i64>>() -> Bag<S> => Bag<S>(n: 1)
+const fn take<const S: set<i64>>(v: Bag<S>) -> i64 => v.n
+const fn keep<const M: i64>() -> i64 => take<a(M)>(make<b(M)>())
+const fn used() -> i64 => keep<1>() + keep<2>()
+",
+        &[],
+    );
+}
+
+/// EXPR-9, GEN-7l: a parameter is still a parameter when the caller
+/// supplies its value only at instantiation. Both arms can repeat a value.
+#[test]
+fn local_entries_collapse_after_substitution() {
+    expect(
+        "const fn pair(x: i64) -> set<i64> => {x, 1}
+const fn trio(x: i64) -> set<i64> => {x, 2, 3}
+const fn entries(x: i64) -> dict<i64, i64> => {1: 9, x: 7}
+const fn bag<const S: set<i64>>() -> i64 => len(S)
+const fn book<const D: dict<i64, i64>>() -> i64 => len(D)
+const fn called<const M: i64>() -> i64 => bag<pair(M)>()
+const fn either<const N: i64, const M: i64>() -> i64 =>
+    bag<(if N > 0 { pair(M) } else { trio(M) })>()
+const fn half<const N: i64>() -> i64 => either<N, 1>()
+const fn keyed<const M: i64>() -> i64 => book<entries(M)>()
+const fn use_sets() -> i64 => called<1>() + either<1, 1>() + either<0, 3>() + half<1>()
+const fn use_keys() -> i64 => keyed<1>() + keyed<2>()
+",
+        &[],
+    );
+}
+
+/// EXPR-2, EXPR-9, ERR-9, GEN-7l: the second value wins but both
+/// must evaluate. Even before substitution both keys are the same x.
+#[test]
+fn an_overwritten_value_still_evaluates_in_each_instance() {
+    expect(
+        "const fn entries(x: i64) -> dict<i64, i64> => {x: 1 // x, x: 9}
+const fn book<const D: dict<i64, i64>>() -> i64 => len(D)
+const fn keyed<const M: i64>() -> i64 => book<entries(M)>()
+const fn good() -> i64 => keyed<1>()
+const fn bad() -> i64 => keyed<0>()
+",
+        &["6 constant.failure"],
+    );
+    // TYPE-5: the key is already known. Only the field still needs M.
+    expect(
+        "struct Item { n: i64 }
+const fn entries(x: i64, y: i64) -> dict<i64, Item> => {x: Item(n: 1 // y), x: Item(n: 9)}
+const fn book<const D: dict<i64, Item>>() -> i64 => len(D)
+const fn keyed<const M: i64>() -> i64 => book<entries(1, M)>()
+const fn good() -> i64 => keyed<1>()
+const fn bad() -> i64 => keyed<0>()
+",
+        &["7 constant.failure"],
+    );
+}
+
 /// UNIT-13, GEN-8c, EXPR-9: braces hold what a value function computes, and a
 /// function or an `if` gives them. An instance in which two members are then
 /// the same is rejected, also where nothing reads the set (EXPR-2), and one
@@ -3524,23 +3645,34 @@ fn computed_braces_are_checked_in_each_instance() {
          const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
          const fn book<const D: dict<i64, i64>>() -> i64 => len(D)\n\
          const fn size<const N: i64>() -> i64 => N\n\
-         const fn called<const M: i64>() -> i64 => bag<pair(M)>()\n\
+         const fn called<const M: i64>() -> i64 => bag<{M, 1}>()\n\
          const fn inside<const M: i64>() -> i64 => bag<{double(M), 2}>()\n\
          const fn keyed<const M: i64>() -> i64 => book<{double(M): 1, 2: 1}>()\n\
          const fn either<const N: i64, const M: i64>() -> i64 => \
-         bag<(if N > 0 { pair(M) } else { trio(M) })>()\n\
+         bag<(if N > 0 { {M, 1} } else { {M, 2, 3} })>()\n\
          const fn half<const N: i64>() -> i64 => either<N, 1>()\n\
          const fn unread<const M: i64>() -> i64 => size<ignore({M, 1})>()\n";
+    // EXPR-9: pair and trio read ordinary parameters. Their repeated
+    // values collapse even when a constant expression calls them. The
+    // braces in called and either read generic constants instead.
     // The cases start on line 15.
     expect(
         &format!(
             "{shared}const fn a() -> i64 => called<2>() + inside<2>() + keyed<2>() + unread<2>()\n\
              const fn b() -> i64 => either<1, 3>() + either<0, 1>() + half<0>()\n\
-             const fn c() -> i64 => bag<pair(2)>() + bag<{{double(1), 1}}>()\n\
+             const fn c() -> i64 => bag<pair(2)>() + bag<trio(3)>() + bag<{{double(1), 1}}>()\n\
              const fn d() -> i64 => bag<(if true {{ {{1, 2}} }} else {{ {{3,}} }})>()\n"
         ),
         &[],
     );
+    // EXPR-9: pair's ordinary parameter can coincide with 1 in each position.
+    for declaration in [
+        "const fn h() -> i64 => bag<pair(1)>()",
+        "const fn j() -> i64 => size<ignore(pair(1))>()",
+        "const P: set<i64> = pair(1)",
+    ] {
+        expect(&format!("{shared}{declaration}\n"), &[]);
+    }
     // Check each rejection on its own so an error in one declaration cannot
     // hide the report of another generic instance or constant initializer.
     let mut mismatches = Vec::new();
@@ -3560,17 +3692,11 @@ fn computed_braces_are_checked_in_each_instance() {
         ("const fn f() -> i64 => half<1>()", "set.duplicate_member"),
         // GEN-7l, EXPR-2, EXPR-9: ignore still evaluates {M, 1}.
         ("const fn g() -> i64 => unread<1>()", "set.duplicate_member"),
-        // ERR-9: a failed evaluation in a required constant position.
-        ("const fn h() -> i64 => bag<pair(1)>()", "constant.failure"),
         (
             "const fn i() -> i64 => bag<{double(1), 2}>()",
             "set.duplicate_member",
         ),
-        (
-            "const fn j() -> i64 => size<ignore(pair(1))>()",
-            "constant.failure",
-        ),
-        ("const P: set<i64> = pair(1)", "constant.failure"),
+        // ERR-9: the written constants repeat even though ignore discards the set.
         (
             "const fn l() -> i64 => size<ignore({1, 1})>()",
             "constant.failure",
@@ -3615,18 +3741,22 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
          const fn field<const I: i64>() -> i64 => tags<{HELD[I].text, \"x\"}>()\n\
          const fn sum<const I: i64>() -> i64 => bag<{NUMS[I] + 1, 2}>()\n\
          const fn key<const I: i64>() -> i64 => book<{ROW[I]: 1, \"x\": 2}>()\n\
-         const fn told<const I: i64>() -> i64 => flag<one(ROW[I])>()\n\
-         const fn piece<const I: i64>() -> i64 => flag<one(HELD[I].text)>()\n\
+         const fn told<const I: i64>() -> i64 => flag<({ROW[I], \"x\"} == {\"x\",})>()\n\
+         const fn piece<const I: i64>() -> i64 => flag<({HELD[I].text, \"x\"} == {\"x\",})>()\n\
          const fn skip<const N: i64, const I: i64>() -> i64 => \
-         flag<(if N > 0 { one(ROW[I]) } else { false })>()\n\
+         flag<(if N > 0 { {ROW[I], \"x\"} == {\"x\",} } else { false })>()\n\
          const fn near<const N: i64>() -> i64 => skip<N, 0>()\n\
          const fn far<const N: i64>() -> i64 => near<N>()\n";
+    // EXPR-9: one reads an ordinary parameter. The direct comparisons
+    // above read constants, even where the index is supplied later.
     // The cases start on line 20.
     expect(
         &format!(
             "{shared}const fn a() -> i64 => entry<1>() + field<1>() + sum<1>() + key<1>()\n\
              const fn b() -> i64 => told<1>() + piece<1>() + skip<1, 1>()\n\
-             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n"
+             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n\
+             const fn via<const I: i64>() -> i64 => flag<one(ROW[I])>() + flag<one(HELD[I].text)>()\n\
+             const fn d() -> i64 => via<0>()\n"
         ),
         &[],
     );
