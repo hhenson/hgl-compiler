@@ -70,7 +70,7 @@ fn a_bracket_on_a_bare_type_parameter_rejects_where_it_is_declared() {
                 rejected(2, 40),
                 rejected(3, 43),
                 rejected(4, 57),
-                rejected(7, 5),
+                "m.hgl:7:5 operator/operator.no_candidate GEN-7, GEN-20".to_string(),
                 rejected(10, 33),
                 rejected(11, 45),
                 rejected(12, 62),
@@ -110,6 +110,172 @@ fn a_bracket_is_admitted_where_each_type_left_has_it() {
         Vec::<String>::new(),
         "{}",
         checked.report
+    );
+}
+
+/// GEN-7b, GEN-3b: a type that a condition says is a wrapper of itself, or of
+/// a parameter whose own condition leads back to it, tells nothing of what it
+/// has. The declaration rejects with no call of it. The types of another
+/// parameter are followed.
+#[test]
+fn a_type_bound_to_its_own_wrapper_makes_no_part_known() {
+    let checked = module(concat!(
+        "struct Plain { name: str }\n",
+        "const fn own<T>(value: T) -> i64 requires T == T? => value[0]\n",
+        "const fn named<T>(value: T) -> str requires T == T? => value.name\n",
+        "const fn mutual<T, U>(value: T, like: U) -> i64 requires T == U? && U == T? => value[0]\n",
+        "const fn known<T, U>(value: T, like: U) -> i64 requires T == U? && U in {list<i64>} => value[0]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:54 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:4:62 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:5:80 operator/operator.no_candidate GEN-7, GEN-19",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7b, condition 2: each side of `||` is asked in turn, so many sides that
+/// each hold for several reasons are read in the time of their number.
+#[test]
+fn many_alternatives_are_read_one_by_one() {
+    let sides = |side: &str| vec![side; 25].join(" || ");
+    let checked = module(&format!(
+        "struct Plain {{ name: str }}\nstruct Other {{ size: i64 }}\n\
+         const fn read<T>(value: T) -> str requires {} => value.name\n\
+         const fn lacks<T>(value: T) -> str requires {} => value.name\n\
+         const fn open<T>(value: T) -> str requires {} => value.name\n",
+        sides("(T == Plain && T is Plain)"),
+        sides("(T in struct && T in {Other})"),
+        sides("(T in struct && T in struct)"),
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 1, "{}", checked.report);
+    assert!(
+        summary[0].starts_with("m.hgl:5:")
+            && summary[0].ends_with("operator/operator.no_candidate GEN-7, GEN-19"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7b, condition 4: the result that a named requirement states is the type
+/// of the read, and one that writes none says nothing of it. Two that write
+/// different results say nothing either (condition 7).
+#[test]
+fn a_stated_part_has_the_result_that_the_requirement_writes() {
+    let checked = module(concat!(
+        "enum Side { buy, sell }\n",
+        "impl const fn getattr_(value: Side, const name: str) -> str => name\n",
+        "const fn flag<T>(v: T) -> i64 requires getitem_(T, i64) -> bool => v[0] + 1\n",
+        "const fn label<T>(v: T) -> i64 requires getattr_(T, str) -> bool => v.name + 1\n",
+        "const fn count<T>(v: T) -> i64 requires getitem_(T, i64) -> i64 => v[0] + 1\n",
+        "const fn text<T>(v: T) -> str requires getattr_(T, str) -> str => v.name + \"x\"\n",
+        "const fn silent<T>(v: T) -> i64 requires getitem_(T, i64) => v[0] + 1\n",
+        "const fn two<T>(v: T) -> i64 requires getitem_(T, i64) -> i64 && getitem_(T, i64) -> bool => v[0] + 1\n",
+        "test calls {\n",
+        "    assert text(Side.buy) == \"namex\"\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:73 operator/operator.no_candidate OPS-1",
+            "m.hgl:5:76 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-19c, GEN-20a, GEN-20e: an assignment to a
+/// part calls the setter alone. The part that holds the place is read, and so
+/// is the place of a compound assignment.
+#[test]
+fn an_assigned_part_asks_for_the_setter() {
+    let body = |name: &str, bound: &str, change: &str| {
+        format!(
+            "const fn {name}<T>(value: T) -> i64{bound} {{ var kept = value\n    {change}\n    return 1 }}\n"
+        )
+    };
+    let bodies = [
+        body(
+            "read_only",
+            " requires getitem_(T, i64) -> i64",
+            "kept[0] = 1",
+        ),
+        body("text", " requires T in {str}", "kept[0] = \"a\""),
+        body(
+            "member",
+            " requires getattr_(T, str) -> str",
+            "kept.name = \"a\"",
+        ),
+        body(
+            "listed",
+            " requires T in {list<i64>, tuple<i64, str>}",
+            "kept[0] = 1",
+        ),
+        body("field", " requires T in {Plain}", "kept.name = \"a\""),
+        body("within", "", "kept[0][1] = 1"),
+        body("compound", "", "kept[0] += 1"),
+        body("stated", " requires setitem_(T, i64, i64)", "kept[0] = 1"),
+        body(
+            "other_value",
+            " requires setitem_(T, i64, i64)",
+            "kept[0] = \"a\"",
+        ),
+        body(
+            "stated_member",
+            " requires setattr_(T, str, str)",
+            "kept.name = \"a\"",
+        ),
+        body(
+            "other_key",
+            " requires setitem_(T, str, i64)",
+            "kept[0] = 1",
+        ),
+    ]
+    .concat();
+    let declared = format!("module m\nstruct Plain {{ name: str }}\n{bodies}");
+    // The pinned core has no setter identity. Supply them in a core part.
+    let identities = "module core part test_part_writes\n\
+                      export operator setitem_<C, K, V>(container: C, key: K, value: V)\n\
+                      export operator setattr_<S, V>(value: S, const name: str, given: V)\n";
+    let summary = |source: &str| {
+        let mut files = vec![("m.hgl", source), ("test_part_writes.hgl", identities)];
+        files.extend(hgl_analyser::CORE_FILES);
+        let checked = common::check(&files);
+        (checked.summary(), checked.report)
+    };
+    let (reports, report) = summary(&declared);
+    assert_eq!(
+        reports,
+        [
+            "m.hgl:4:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:7:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:10:10 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:19:5 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:22:5 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:28:15 type/type.mismatch EXPR-5",
+            "m.hgl:34:5 operator/operator.no_candidate GEN-7, GEN-20",
+        ],
+        "{report}"
+    );
+    // A candidate that only sets takes every type, and answers no read.
+    let setter = "module m\n\
+                  impl const fn setitem_<C>(var container: C, key: i64, value: i64) {}\n";
+    let written = body("written", "", "kept[0] = 1");
+    let (reports, report) = summary(&format!("{setter}{written}"));
+    assert_eq!(reports, Vec::<String>::new(), "{report}");
+    let read = "const fn read<T>(value: T) -> i64 => value[0]\n";
+    let (reports, report) = summary(&format!("{setter}{read}"));
+    assert_eq!(
+        reports,
+        ["m.hgl:3:38 operator/operator.no_candidate GEN-7, GEN-19"],
+        "{report}"
     );
 }
 

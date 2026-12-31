@@ -103,6 +103,9 @@ pub(super) struct Typer<'a> {
     pub(super) left_to_instance: Vec<crate::body::Site>,
     /// UNIT-8: generic defaults already being checked against a resolved type.
     pub(super) checking_defaults: Vec<Location>,
+    /// The parts being looked for in the types that the `requires` lists, by
+    /// the type parameter and where each is written ([`Typer::known_part`]).
+    pub(super) proving_parts: Vec<(Type, Location)>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -277,6 +280,7 @@ impl<'a> Typer<'a> {
             defaulted: None,
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
+            proving_parts: Vec::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),

@@ -199,6 +199,8 @@ impl<'a> Typer<'a> {
     /// made of the entry, its conversion among it, waits for the type that
     /// each instance gives it (FN-19), so only the operand is typed here. A
     /// hook reads an endpoint, which has rules of its own (GEN-19c, ERR-14).
+    /// Whether the pack has the entry is asked of each instance, so the
+    /// operator is judged as given one ([`Typer::with_given_entries`]).
     pub(super) fn type_pack_operand(&self, given: &mut Given) {
         if !matches!(given.value.kind, ExprKind::DeferredPackRead)
             || given.value.ty != Type::Unknown
@@ -208,11 +210,23 @@ impl<'a> Typer<'a> {
         {
             return;
         }
-        if let Some(member) = self.type_pack_member(given.source())
-            && !self.untold_entry(&member)
-        {
+        if let Some(member) = self.type_pack_member(given.source()) {
+            if let Type::PackMember { pack, key, .. } = &member {
+                let mut entries = self.env.program.given_entries.borrow_mut();
+                entries.push((*pack, key.value.clone()));
+            }
             given.value.ty = member;
         }
+    }
+
+    /// Reads an operator's use, in which the entries of a pack that it is
+    /// given are there ([`Typer::type_pack_operand`]), and not after it.
+    pub(super) fn with_given_entries<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let program = self.env.program;
+        let outer = program.given_entries.borrow().len();
+        let result = read(self);
+        program.given_entries.borrow_mut().truncate(outer);
+        result
     }
 
     /// A GEN-6 declaration witness needs every public binding, including
@@ -303,6 +317,20 @@ impl<'a> Typer<'a> {
 
     /// Read the named call, reusing settled argument readings in an instance.
     pub(super) fn call_operator_with(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        operator: OperatorRef,
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+        reading: OperatorRead<'_>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_operator_call(name, list, operator, expected, generics, reading)
+        })
+    }
+
+    fn read_operator_call(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,

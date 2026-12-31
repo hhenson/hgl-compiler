@@ -338,6 +338,10 @@ fn an_operator_on_a_pack_entry_needs_a_stated_candidate() {
         "<...As>(args: ...As) -> str => describe(args[0])",
         "<...As>(args: ...As) -> i64 requires each A in types(As) { A in {i64, bool} } => args[0] + args[1]",
         "<...As{1:*}>(args: ...As) -> i64 requires each A in types(As) { A in struct } => args[0] + 1",
+        "<...As>(args: ...As) -> i64 requires each A in types(As) { A in struct } => args[0] + 1",
+        "<...As>(args: ...{As}) -> i64 requires each k in arg_keys(As) { As[k] in struct } => -args[\"x\"]",
+        "<...As>(args: ...As) -> str requires each A in types(As) { allowed(A) -> bool } => describe(args[0])",
+        "<...As>(args: ...As) -> str requires any A in types(As) { describe(A) -> str } => describe(args[0])",
         "<...As{1:*}>(args: ...As) -> str requires each A in types(As) { allowed(A) -> bool } => describe(args[0])",
     ] {
         rejects(
@@ -347,18 +351,33 @@ fn an_operator_on_a_pack_entry_needs_a_stated_candidate() {
     }
     accepts(&format!(
         "{DESCRIBE}{}",
-        r#"const fn total<...As>(args: ...As) -> i64
+        r#"abstract struct Shape { sides: i64 }
+struct Round : Shape {}
+struct Plain {}
+operator outline<T>(x: T) -> str
+impl const fn outline(x: Shape) -> str => "shape"
+impl const fn outline<T>(x: T) -> str requires T in struct => "struct"
+const fn total<...As>(args: ...As) -> i64
     requires each A in types(As) { A == i64 } => args[0] + args[1]
 const fn named<...As>(args: ...{As}) -> i64
     requires each A in types(As) { A == i64 } => args["x"] * 2
 const fn text<...As>(args: ...As) -> str
     requires each A in types(As) { describe(A) -> str } => describe(args[0])
+const fn keyed<...As>(args: ...{As}) -> i64
+    requires each k in arg_keys(As) { add_(As[k], i64) -> i64 } => args["x"] + 1
+const fn under<...As>(args: ...As) -> str
+    requires each A in types(As) { A is Shape } => outline(args[0])
+const fn within<...As>(args: ...{As}) -> str
+    requires each A in types(As) { A in struct } => outline(args["x"])
 const fn sure<...As{1:*}>(args: ...As) -> str
     requires each A in types(As) { describe(A) -> str } => describe(args[0])
 test t {
     assert total(1, 2) == 3
     assert named(x: 4) == 8
     assert text("a") == "str"
+    assert keyed(x: 1) == 2
+    assert under(Round(sides: 0)) == "shape"
+    assert within(x: Plain()) == "struct"
     assert sure(1, "a") == "i64"
 }
 "#

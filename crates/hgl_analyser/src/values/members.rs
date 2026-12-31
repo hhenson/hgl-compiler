@@ -27,8 +27,9 @@ use super::expressions::ExpressionFit;
 use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
 use super::forms::{atomic_payload, index_collection, index_result, received_type};
 use super::held::held_type;
+use super::pack_lengths::pack_member_at;
 use super::read_state::{BoundPack, PackSlice};
-use super::requirements::PartRead;
+use super::requirements::PartUse;
 use super::unification::type_pack;
 
 use super::modes::{CapturePlace, Modes};
@@ -59,10 +60,12 @@ enum PackEntryKey {
     Rejected,
 }
 
-/// A part that a bracket or a dot reads of a value (GEN-19).
+/// A part that a bracket or a dot reads of a value (GEN-19), or assigns
+/// (GEN-20a).
 enum Part<'r> {
-    /// The element at the index written here, of this type.
-    Element(Written<'r>, &'r Type),
+    /// The element at the index written here, of this type, and whether it is
+    /// a place that is assigned.
+    Element(Written<'r>, &'r Type, bool),
     /// The member of this name, where it is written, and whether it is a place
     /// that is assigned.
     Member(
@@ -879,14 +882,15 @@ impl<'a> Typer<'a> {
         } = whole
         else {
             let part = Part::Member(name, origin, writing);
-            if !self.known_part_read(&base, &part, at) {
+            let Some(stated) = self.known_part(&base, &part, at) else {
                 return (ExprKind::Unread, Type::Unknown);
-            }
+            };
             if self.defer_dependent_member(whole, origin, at)
                 || matches!(base.kind, ExprKind::DeferredMember { .. })
                 || super::children::dependent_projection(&base)
             {
-                return self.deferred_member(base, name, at, variant_proven, request);
+                let (kind, _) = self.deferred_member(base, name, at, variant_proven, request);
+                return (kind, stated);
             }
             return self.candidate_member(base, name, at, origin, request);
         };
@@ -1224,17 +1228,18 @@ impl<'a> Typer<'a> {
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);
-        let part = Part::Element(index, &value.ty);
-        if !self.known_part_read(&base, &part, base.at) {
+        let writing = self.modes.writing_member().is_some_and(|target| {
+            (index.retain().parent()).is_some_and(|place| place.at() == target)
+        });
+        let part = Part::Element(index, &value.ty, writing);
+        let Some(stated) = self.known_part(&base, &part, base.at) else {
             return (ExprKind::Unread, Type::Unknown);
-        }
+        };
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
             self.check_list_index(&base.ty, &mut value, Some(index));
-            index_result(&base.ty, None)
-                .cloned()
-                .unwrap_or(Type::Unknown)
+            index_result(&base.ty, None).cloned().unwrap_or(stated)
         };
         self.retain_read(Read::Key, value.at, index.to(source));
         let kind = ExprKind::Index {
@@ -1244,18 +1249,20 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// GEN-7b, GEN-19: whether the `requires` makes the read `part` of `base`
-    /// known, where the type of `base` is a type parameter of the declaration
-    /// or a member of one of its packs. The read calls `getitem_` or
-    /// `getattr_`, so one that nothing states rejects here, where it is
-    /// declared. Each type that the `requires` lists is judged as the body
-    /// written with it, and each instance judges the one it has (GEN-7e).
-    fn known_part_read(&mut self, base: &Expr, part: &Part<'_>, at: Location) -> bool {
+    /// GEN-7b, GEN-19: what the `requires` makes known of the use `part` of
+    /// `base`, where the type of `base` is a type parameter of the declaration
+    /// or a member of one of its packs. The use calls `getitem_` or `getattr_`,
+    /// and an assignment calls `setitem_` or `setattr_` alone (GEN-20a), so one
+    /// that nothing states rejects here, where it is declared: `None`. Each
+    /// type that the `requires` lists is judged as the body written with it,
+    /// and each instance judges the one it has (GEN-7e). The answer is the type
+    /// that a named requirement gives the part, unknown where none does.
+    fn known_part(&mut self, base: &Expr, part: &Part<'_>, at: Location) -> Option<Type> {
         let of = index_base_shape(&base.ty);
         let declared = match of {
             Type::Parameter { at, .. } => *at,
             Type::PackMember { pack, .. } => *pack,
-            _ => return true,
+            _ => return Some(Type::Unknown),
         };
         // A test of a type can select the branch in the instance, where D2
         // judges none of it (GEN-7j, condition 2). A loop's field has the
@@ -1266,46 +1273,142 @@ impl<'a> Typer<'a> {
             || self.modes.type_query()
             || !self.modes.judges_for_instances()
         {
-            return true;
+            return Some(Type::Unknown);
         }
-        let (identity, key) = match part {
-            Part::Element(_, key) => (CoreName::GetItem, (*key).clone()),
-            Part::Member(..) => (CoreName::GetAttr, Type::Scalar(Scalar::Str)),
+        let text = Type::Scalar(Scalar::Str);
+        let (called, key, writing) = match part {
+            Part::Element(_, key, false) => (CoreName::GetItem.identity(), *key, false),
+            Part::Element(_, key, true) => ("setitem_", *key, true),
+            Part::Member(.., false) => (CoreName::GetAttr.identity(), &text, false),
+            Part::Member(.., true) => ("setattr_", &text, true),
         };
-        let read = PartRead {
+        let wanted = PartUse {
             of,
-            operator: (self.selection).identity(self.env.program, identity.identity()),
-            key: &key,
+            operator: self.selection.identity(self.env.program, called),
+            key,
             member: matches!(part, Part::Member(..)),
+            writing,
         };
-        let proofs = self.part_read_proofs(&read);
-        if (proofs.iter()).any(|types| types.iter().all(|ty| self.admits_part(base, ty, part, at)))
-        {
-            return true;
+        let unwrapped = Expr {
+            ty: of.clone(),
+            ..base.clone()
+        };
+        // A type listed for `of` may be a wrapper of `of` itself, `T == T?`,
+        // or of a parameter whose own types lead back: that is no evidence.
+        let proving = (of.clone(), at);
+        if !self.proving_parts.contains(&proving) {
+            self.proving_parts.push(proving);
+            let known = self.states_part(&wanted, &mut |typer: &mut Self, ty| {
+                typer.type_has_part((base, ty), part, wanted.operator, at)
+            });
+            self.proving_parts.pop();
+            if known {
+                // TYPE-9: a part of an atomic is an atomic of its own type.
+                let atomic = matches!(not_null(Some(&base.ty)), Some(Type::Atomic(_)));
+                return Some(if atomic {
+                    Type::Unknown
+                } else {
+                    self.stated_part(&unwrapped, part, &wanted, at)
+                });
+            }
+            if let Some(operator) = wanted.operator
+                && self.candidate_takes_part(operator, base, part, at)
+            {
+                return Some(Type::Unknown);
+            }
         }
-        if let Some(operator) = read.operator
-            && self.candidate_takes_part(operator, base, part, at)
-        {
-            return true;
-        }
-        let (written, called) = match part {
-            Part::Element(..) => ("brackets".to_string(), "getitem_"),
-            Part::Member(name, ..) => (format!("member `{name}`"), "getattr_"),
+        let written = match part {
+            Part::Element(..) => "brackets".to_string(),
+            Part::Member(name, ..) => format!("member `{name}`"),
+        };
+        let (does, rules) = if writing {
+            ("take an assignment to", "GEN-7, GEN-20")
+        } else {
+            ("take", "GEN-7, GEN-19")
         };
         self.results.diagnostics.emit(
             error(
                 Category::Operator,
                 codes::OPERATOR_NO_CANDIDATE,
                 at,
-                format!("no candidate of `{called}` is known to take {written} of `{of}`"),
-                "GEN-7, GEN-19",
+                format!("no candidate of `{called}` is known to {does} {written} of `{of}`"),
+                rules,
             )
             .with_note(format!(
                 "a generic body is checked under its stated requirements (GEN-7): write a type \
                  that has the part, or state the types `{of}` may be, each of which has it"
             )),
         );
-        false
+        None
+    }
+
+    /// GEN-7b, conditions 4 to 7: the type that the named requirements which
+    /// state the call of `part` give it: the result of a read, the value that
+    /// an assignment gives.
+    fn stated_part(
+        &mut self,
+        base: &Expr,
+        part: &Part<'_>,
+        wanted: &PartUse<'_>,
+        at: Location,
+    ) -> Type {
+        if wanted.writing {
+            return self.stated_part_value(wanted, at).unwrap_or(Type::Unknown);
+        }
+        let program = self.env.program;
+        let Some(operator) = wanted.operator else {
+            return Type::Unknown;
+        };
+        let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        else {
+            return Type::Unknown;
+        };
+        // The part's own reading has recorded what its operands read.
+        let mark = self.mark();
+        let given = self.part_operands(operator, base, part, at);
+        self.take_back(mark, false);
+        given
+            .and_then(|given| self.stated_use((operator, public), &given, (None, None), None))
+            .map_or(Type::Unknown, |stated| stated.gives)
+    }
+
+    /// The arguments of the call that `part` of `base` is (GEN-19, GEN-20a).
+    fn part_operands(
+        &mut self,
+        operator: OperatorRef,
+        base: &Expr,
+        part: &Part<'_>,
+        at: Location,
+    ) -> Option<Vec<Given>> {
+        let (place, mut given, writing) = match part {
+            Part::Element(index, _, writing) => {
+                let index = index.retain();
+                let place = index.parent()?;
+                let source = place.operand(Operand::Base)?;
+                let (key, used) = self.index_key(index.view(), &Type::Unknown);
+                let given = vec![
+                    Given::read(0, source, base.clone()),
+                    Given::read(1, index.view().to(used).retain(), key),
+                ];
+                (place, given, *writing)
+            }
+            Part::Member(name, origin, writing) => {
+                let (source, written, _) = self.member_operands(operator, *origin)?;
+                let given = vec![
+                    Given::read(0, source.retain(), base.clone()),
+                    Given::read(1, written.retain(), written_name(name, at)),
+                ];
+                (source.retain().parent()?, given, *writing)
+            }
+        };
+        if writing {
+            let value = place.parent()?.operand(Operand::Value)?;
+            let read = self.expression(&value, None);
+            given.push(Given::read(2, value, read));
+        }
+        Some(given)
     }
 
     /// GEN-7b, condition 2: whether a candidate of `operator` that a program
@@ -1322,57 +1425,51 @@ impl<'a> Typer<'a> {
             return false;
         }
         let mark = self.mark();
+        let given = self.part_operands(operator, base, part, at);
         let reported = self.results.diagnostics.len();
-        let given = match part {
-            Part::Element(index, _) => {
-                let index = index.retain();
-                index.parent().and_then(|read| {
-                    let source = read.operand(Operand::Base)?;
-                    let (key, used) = self.index_key(index.view(), &Type::Unknown);
-                    Some([
-                        Given::read(0, source, base.clone()),
-                        Given::read(1, index.view().to(used).retain(), key),
-                    ])
-                })
-            }
-            Part::Member(name, origin, _) => {
-                let operands = self.member_operands(operator, *origin);
-                operands.map(|(source, written, _)| {
-                    [
-                        Given::read(0, source.retain(), base.clone()),
-                        Given::read(1, written.retain(), written_name(name, at)),
-                    ]
-                })
-            }
-        };
         let takes = given.is_some_and(|given| {
-            self.call_member(operator, given.into(), at, None);
+            self.call_member(operator, given, at, None);
             self.results.diagnostics.len() == reported
         });
         self.take_back(mark, false);
         takes
     }
 
-    /// GEN-3: whether the read `part` of a value of `ty`, in place of `base`,
-    /// is one the language or a candidate has. The reading is taken back.
-    fn admits_part(&mut self, base: &Expr, ty: &Type, part: &Part<'_>, at: Location) -> bool {
+    /// GEN-3: whether a value of `ty`, in place of `base`, has the part that
+    /// `part` uses, by the language or by a candidate. The reading is taken
+    /// back.
+    fn type_has_part(
+        &mut self,
+        (base, ty): (&Expr, &Type),
+        part: &Part<'_>,
+        operator: Option<OperatorRef>,
+        at: Location,
+    ) -> bool {
         let base = Expr {
             ty: ty.clone(),
             ..base.clone()
         };
+        // GEN-20b: an element of a `str` or a `bytes` is read and not assigned.
+        if matches!(part, Part::Element(.., true))
+            && matches!(index_base_shape(ty), Type::Scalar(_))
+        {
+            return false;
+        }
         let mark = self.mark();
         let reported = self.results.diagnostics.len();
         match part {
-            Part::Element(index, _) => {
-                self.index_of(base, *index, None);
+            Part::Element(index, ..) => {
+                self.index_of(base.clone(), *index, None);
             }
             Part::Member(name, origin, writing) => {
-                self.member_value(base, name, at, false, *origin, (None, *writing));
+                self.member_value(base.clone(), name, at, false, *origin, (None, *writing));
             }
         }
-        let admitted = self.results.diagnostics.len() == reported;
+        let has = self.results.diagnostics.len() == reported;
         self.take_back(mark, false);
-        admitted
+        // A type that has only a setter is assigned and not read (GEN-20e).
+        has || matches!(part, Part::Element(.., true) | Part::Member(.., true))
+            && operator.is_some_and(|operator| self.candidate_takes_part(operator, &base, part, at))
     }
 
     /// EXPR-1/2, EXPR-7: keep the source the key resolves to, even
@@ -1711,16 +1808,8 @@ impl<'a> Typer<'a> {
                 name: local.name.clone(),
                 at: local.at,
             });
-        let member = Type::PackMember {
-            pack,
-            name: signature.generics[place].name.clone(),
-            key: Constant {
-                text: index.text().trim().to_owned(),
-                value: key,
-            },
-            by_position: false,
-            sequence: None,
-        };
+        let of = (pack, signature.generics[place].name.as_str());
+        let member = pack_member_at(of, index.text().trim(), key);
         (ExprKind::DeferredPackRead, member)
     }
 

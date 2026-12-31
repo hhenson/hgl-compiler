@@ -138,6 +138,19 @@ impl<'a> Typer<'a> {
     /// and any configuration.
     fn negation(
         &mut self,
+        operator: (UnaryOperator, Location),
+        identity: Option<OperatorRef>,
+        only: Given,
+        written: (Vec<Given>, bool, bool),
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_negation(operator, identity, only, written, expected)
+        })
+    }
+
+    fn read_negation(
+        &mut self,
         (operator, at): (UnaryOperator, Location),
         identity: Option<OperatorRef>,
         mut only: Given,
@@ -1333,6 +1346,19 @@ impl<'a> Typer<'a> {
     /// language rules; token shape alone does not make them extensible
     /// candidate calls."
     pub(super) fn symbol(
+        &mut self,
+        operator: (BinaryOperator, Location),
+        identity: Option<OperatorRef>,
+        operands: (Given, Given),
+        written: (Vec<Given>, bool, bool),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_symbol(operator, identity, operands, written, place)
+        })
+    }
+
+    fn read_symbol(
         &mut self,
         (operator, at): (BinaryOperator, Location),
         identity: Option<OperatorRef>,

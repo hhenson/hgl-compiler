@@ -79,7 +79,9 @@ function compares two values of any struct field by field.
 - A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
   it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
   through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
-  trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
+  trailing cells, `row[1:]` ([EXPR-35][expressions]), whose first cell is
+  given to an operator that an `each` over the pack's types states
+  ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
 - `audit_label`, which labels an audit row with the name of its first value,
@@ -592,6 +594,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert first_cell_filled(row.cells)
     assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
@@ -602,6 +605,27 @@ tuple of the positions it takes, here one of the pack's types
 
 ```hgl
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+```
+
+`first_cell_filled` gives the first of those cells to the operator
+`cell_filled`. The bound `{1:*}` makes sure that there is one, and the
+`each` states that the operator takes every type of the pack, so the
+call is accepted where the function is declared ([GEN-7b][generics],
+[GEN-10][generics]).
+
+```hgl
+/** Whether one cell of an audit row holds a value. */
+operator cell_filled<T>(cell: T) -> bool
+impl const fn cell_filled(cell: str) -> bool => cell != ""
+impl const fn cell_filled(cell: i64) -> bool => cell != 0
+
+/** Whether the first cell after the changed field names holds a value. */
+export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
+    requires each T in types(Ts) { cell_filled(T) -> bool }
+{
+    let cells = audit_cells(row)
+    return cell_filled(cells[0])
+}
 ```
 
 `amount_cells` forwards the currency and amount as connections. A null

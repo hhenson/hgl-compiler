@@ -4,6 +4,7 @@
 
 use super::Typer;
 use super::constants::bound_constant_type;
+use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
 use super::unification::type_pack;
 use crate::body::{
@@ -103,17 +104,8 @@ impl Typer<'_> {
             return None;
         }
         let of = &signature.generics[slot];
-        let mut member = Type::PackMember {
-            pack: of.at,
-            name: of.name.clone(),
-            key: Constant {
-                text: index.text().trim().to_owned(),
-                value,
-            },
-            by_position: false,
-            sequence: None,
-        };
-        super::pack_lengths::normalize_pack_members(self.env.program, &mut member);
+        let mut member = pack_member_at((of.at, &of.name), index.text().trim(), value);
+        normalize_pack_members(self.env.program, &mut member);
         Some(member)
     }
 }

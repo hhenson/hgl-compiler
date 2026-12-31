@@ -69,7 +69,7 @@ pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
-pub(super) use part_reads::PartRead;
+pub(super) use part_reads::PartUse;
 pub(super) use solving::{
     PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
 };

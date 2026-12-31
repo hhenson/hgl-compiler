@@ -1,76 +1,153 @@
-//! What a declaration's `requires` says of a bracket or a member read of a
-//! value whose type is one of its own type parameters, `v[0]` and `v.bid` of a
-//! `T` (GEN-19: "Such a read is a call of an identity, `getitem_` or
-//! `getattr_`"). The reader of the read itself ([`super::super::members`])
-//! judges each type the `requires` leaves. Part of the `requires` checks
-//! ([`super`]).
+//! What a declaration's `requires` says of a bracket or a member of a value
+//! whose type is one of its own type parameters, `v[0]` and `v.bid` of a `T`
+//! (GEN-19: "Such a read is a call of an identity, `getitem_` or `getattr_`";
+//! GEN-20 for an assignment to one). The reader of the part itself
+//! ([`super::super::members`]) judges each type the `requires` leaves. Part of
+//! the `requires` checks ([`super`]).
 
 use super::fields::field_view;
-use super::{Categories, RequirementSource, guaranteed_member, pack_view};
+use super::pack_predicates::quantified_type;
+use super::{Categories, RequirementSource, pack_view};
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::declared::{names_parameter, same_type};
 use crate::program::{Binding, OperatorRef};
-use crate::types::{Argument, Constant, ConstantValue, Type};
+use crate::types::{Argument, Type};
 use crate::values::operands::{DeclarationOperands, SourceOperands};
-use crate::values::pack_lengths::names_pack;
 use crate::values::{SourceUse, Typer};
+use hgl_diagnostics::Location;
 
-/// A read of a part of a value of a type parameter (GEN-19).
-pub(in crate::values) struct PartRead<'r> {
+/// A read of a part of a value of a type parameter (GEN-19), or an assignment
+/// to one (GEN-20a).
+pub(in crate::values) struct PartUse<'r> {
     /// The type parameter, or the member of a type pack.
     pub(in crate::values) of: &'r Type,
-    /// The identity that the read calls, where the program has core.
+    /// The identity that the use calls, where the program has core and core
+    /// declares it.
     pub(in crate::values) operator: Option<OperatorRef>,
     /// The type of the index, or the `str` that a member's name is.
     pub(in crate::values) key: &'r Type,
-    /// Whether a field of a struct answers it: a member, and no index.
+    /// Whether it is a member, which a field of a struct answers.
     pub(in crate::values) member: bool,
+    /// Whether the part is assigned: the call then gives the value too.
+    pub(in crate::values) writing: bool,
 }
 
-/// One proof that the read has a candidate (GEN-7b, condition 2): the types
-/// that each have to admit it. None are left where a category or a named
-/// operator requirement states the read itself.
-type Proof = Vec<Type>;
+/// What a condition says of a part of the type used.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    /// Every type it leaves has the part, or it states the call.
+    Has,
+    /// It names a type that has no such part.
+    Lacks,
+    /// The type is a struct, and nothing says which: each instance has one,
+    /// whose fields are all its members (GEN-19, condition 6).
+    Struct,
+    /// It speaks of nothing that the part turns on.
+    Nothing,
+}
 
-impl Typer<'_> {
-    /// GEN-7b, condition 2: the proofs that this declaration's `requires`
-    /// offers of `read`. The read is known where each type of one of them
-    /// admits it. None says that nothing is known of the type.
-    pub(in crate::values) fn part_read_proofs(&self, read: &PartRead<'_>) -> Vec<Proof> {
-        let program = self.env.program;
-        let Some(condition) = self.env.declaration.written_condition(program) else {
-            return Vec::new();
-        };
-        let mut proofs = self.finite_part_types(read.of);
-        proofs.extend(self.stated_part_reads(&condition, read.of, read));
-        proofs
+impl Said {
+    /// What two conditions that both hold say. A type that has no such part
+    /// has none for being a struct.
+    fn both_say(self, other: Self) -> Self {
+        let either = |said| self == said || other == said;
+        [Self::Has, Self::Lacks, Self::Struct]
+            .into_iter()
+            .find(|&said| either(said))
+            .unwrap_or(Self::Nothing)
     }
 
-    /// GEN-10, GEN-17: whether the `requires` speaks of the pack that `member`
-    /// is of, and what it says of `member` is not told where it is declared:
-    /// an instance may have no such entry, and no types are listed for it.
-    pub(in crate::values) fn untold_entry(&self, member: &Type) -> bool {
-        let Type::PackMember {
-            pack,
-            key,
-            by_position,
-            ..
-        } = member
-        else {
-            return false;
-        };
+    /// What two conditions say of which one holds (GEN-7b, condition 2).
+    fn either_says(self, other: Self) -> Self {
+        let either = |said| self == said || other == said;
+        [Self::Lacks, Self::Nothing, Self::Struct]
+            .into_iter()
+            .find(|&said| either(said))
+            .unwrap_or(Self::Has)
+    }
+}
+
+impl PartUse<'_> {
+    /// What a condition says that holds of the type used only as a struct.
+    fn of_struct(&self, holds: bool) -> Said {
+        if self.member && holds {
+            Said::Struct
+        } else {
+            Said::Nothing
+        }
+    }
+}
+
+/// GEN-3: whether a listed type has the part, as the reader of it answers.
+type Judge<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> bool + 'j;
+
+impl<'a> Typer<'a> {
+    /// GEN-7b, condition 2: whether this declaration's `requires` makes the
+    /// use `part` known. A member of a type that it says is a struct, and of
+    /// which it lists nothing that lacks the member, is left to each instance.
+    pub(in crate::values) fn states_part(
+        &mut self,
+        part: &PartUse<'_>,
+        judge: &mut Judge<'_, 'a>,
+    ) -> bool {
         let program = self.env.program;
         let Some(condition) = self.env.declaration.written_condition(program) else {
             return false;
         };
-        !guaranteed_member(program, *pack, key, *by_position)
-            && names_pack(program, &condition, *pack)
-            && self.finite_part_types(member).is_empty()
+        let left = self.finite_part_types(part.of);
+        let mut said = self.types_say(left, judge);
+        if said != Said::Has {
+            said = said.both_say(self.term_says(&condition, part.of, part, judge));
+        }
+        matches!(said, Said::Has | Said::Struct)
+    }
+
+    /// GEN-7b, condition 4: the type of the value that a named requirement of
+    /// the assignment `part`, at `at`, gives it, where those that state it
+    /// agree. Each of them is used there (GEN-16i).
+    pub(in crate::values) fn stated_part_value(
+        &mut self,
+        part: &PartUse<'_>,
+        at: Location,
+    ) -> Option<Type> {
+        let operator = part.operator?;
+        let mut requirements = self.requirements();
+        requirements.extend(self.member_requirements(&[part.of]));
+        requirements.retain(|requirement| {
+            requirement.operator == operator
+                && matches!(&requirement.operands[..], [of, key, _]
+                    if same_type(of, part.of) == Some(true) && key == part.key)
+        });
+        // GEN-10h: what an `each` states of a pack has no index of its own.
+        let own = requirements.iter().map(|requirement| requirement.index);
+        self.note_stated(
+            operator,
+            at,
+            own.filter(|&index| index != usize::MAX)
+                .map(|index| (index, true)),
+        );
+        let mut values = requirements
+            .iter()
+            .filter_map(|requirement| requirement.operands.last());
+        let first = values.next()?;
+        values.all(|value| value == first).then(|| first.clone())
+    }
+
+    /// GEN-3b.5: whether every one of `types` has the part. An empty list, or
+    /// a type of which nothing is known, supplies no evidence.
+    fn types_say(&mut self, types: Vec<Type>, judge: &mut Judge<'_, 'a>) -> Said {
+        if types.is_empty() || types.iter().any(bare_parameter) {
+            Said::Nothing
+        } else if types.iter().all(|ty| judge(self, ty)) {
+            Said::Has
+        } else {
+            Said::Lacks
+        }
     }
 
     /// GEN-3b: the types that the whole `requires` leaves for `of`, without
-    /// those that another part of it rules out. One proof, or none.
-    fn finite_part_types(&self, of: &Type) -> Vec<Proof> {
+    /// those that another part of it rules out.
+    fn finite_part_types(&self, of: &Type) -> Vec<Type> {
         let domains = self.finite_domains();
         let types: Vec<Type> = match of {
             Type::Parameter { at, .. } => {
@@ -94,149 +171,119 @@ impl Typer<'_> {
                 .flat_map(|(_, types)| types)
                 .collect(),
         };
-        // GEN-3b.5: an empty domain supplies no evidence.
         let mut distinct: Vec<Type> = Vec::new();
         for ty in types {
             if !distinct.contains(&ty) {
                 distinct.push(ty);
             }
         }
-        if distinct.is_empty() || distinct.iter().any(bare_parameter) {
-            return Vec::new();
-        }
-        vec![distinct]
+        distinct
     }
 
-    /// The proofs in `node` where it holds, with `subject` what it calls the
-    /// type read: an `each` over the pack of that type has a name of its own.
-    /// A conjunction offers those of each side. Under `||` each side has to
-    /// prove the read, so a proof of the whole is one of each.
-    fn stated_part_reads(
-        &self,
+    /// What `node` says of the part where it holds, with `subject` what it
+    /// calls the type used: an `each` over the pack of that type has a name of
+    /// its own. Each term is read once, and none that decides nothing more.
+    fn term_says(
+        &mut self,
         node: &SourceUse,
         subject: &Type,
-        read: &PartRead<'_>,
-    ) -> Vec<Proof> {
+        part: &PartUse<'_>,
+        judge: &mut Judge<'_, 'a>,
+    ) -> Said {
         let node = &node.condition_term();
         if node.quantifier() == Some(CollectionMode::All) {
-            return self.quantified_part_reads(node, subject, read);
+            return self.each_says(node, subject, part, judge);
         }
-        let written = |node: &SourceUse| self.env.written_of(node.owner, node.used).cloned();
+        let env = std::rc::Rc::clone(&self.env);
+        let written = |node: &SourceUse| env.written_of(node.owner, node.used).cloned();
         let names = |node: &SourceUse| {
             written(node).is_some_and(|ty| same_type(&ty, subject) == Some(true))
         };
-        // A bare parameter's own bounds are joined in the finite domains.
-        let listed = |types: Option<Vec<Type>>| {
-            types
-                .filter(|types| !types.is_empty() && !types.iter().any(bare_parameter))
-                .into_iter()
-                .collect()
-        };
-        match node.predicate() {
+        let types: Option<Vec<Type>> = match node.predicate() {
             Some(connective @ (Predicate::And | Predicate::Or)) => {
                 let Some((left, right)) = node.predicate_pair() else {
-                    return Vec::new();
+                    return Said::Nothing;
                 };
-                let mut left = self.stated_part_reads(&left, subject, read);
-                let right = self.stated_part_reads(&right, subject, read);
-                if connective == Predicate::And {
-                    left.extend(right);
-                    return left;
+                let first = self.term_says(&left, subject, part, judge);
+                let both = connective == Predicate::And;
+                if first == if both { Said::Has } else { Said::Lacks } {
+                    return first;
                 }
-                left.iter()
-                    .flat_map(|one| right.iter().map(|other| [&one[..], other].concat()))
-                    .collect()
+                let second = self.term_says(&right, subject, part, judge);
+                return if both {
+                    first.both_say(second)
+                } else {
+                    first.either_says(second)
+                };
             }
+            // A bare parameter's own bounds are joined in the finite domains.
             Some(Predicate::Membership) => match node.predicate_pair() {
                 Some((left, right)) if names(&left) => {
                     if right.ungrouped().category_operand() {
                         let within = Categories::written(&right.ungrouped());
-                        let stated = read.member && within.within(Categories::ANY_STRUCT);
-                        return stated.then(Vec::new).into_iter().collect();
+                        return part.of_struct(within.within(Categories::ANY_STRUCT));
                     }
-                    listed(
-                        right
-                            .constraint_set()
-                            .then(|| right.parts().map(|part| written(&part)).collect())
-                            .flatten(),
-                    )
+                    let listed = right.constraint_set().then(|| right.parts());
+                    listed.and_then(|types| types.map(|part| written(&part)).collect())
                 }
-                _ => Vec::new(),
+                _ => None,
             },
-            Some(Predicate::Equal) => match node.predicate_pair() {
-                Some((left, right)) if names(&left) => listed(written(&right).map(|ty| vec![ty])),
-                Some((left, right)) if names(&right) => listed(written(&left).map(|ty| vec![ty])),
-                _ => Vec::new(),
-            },
+            Some(Predicate::Equal) => node.predicate_pair().and_then(|(left, right)| {
+                let other = if names(&left) {
+                    right
+                } else {
+                    names(&right).then_some(left)?
+                };
+                Some(vec![written(&other)?])
+            }),
             // GEN-3e: a T that is an S has the fields of S.
-            Some(Predicate::Is) => match node.predicate_pair() {
-                Some((left, right)) if names(&left) => listed(written(&right).map(|ty| vec![ty])),
-                _ => Vec::new(),
-            },
-            // GEN-16: the named requirement of the call that the read is.
+            Some(Predicate::Is) => node
+                .predicate_pair()
+                .filter(|(left, _)| names(left))
+                .and_then(|(_, right)| Some(vec![written(&right)?])),
+            // GEN-16: the named requirement of the call that the use is.
             Some(Predicate::Call) => {
-                let stated = self.requirement_of(node, &[]).is_some_and(
-                    |(operator, operands, _, asking)| {
-                        Some(operator) == read.operator
-                            && asking.options.is_empty()
-                            && matches!(&operands[..], [of, key]
-                                if same_type(of, subject) == Some(true) && key == read.key)
-                    },
-                );
-                stated.then(Vec::new).into_iter().collect()
+                let stated =
+                    self.requirement_of(node, &[])
+                        .is_some_and(|(operator, operands, ..)| {
+                            Some(operator) == part.operator
+                                && operands.len() == 2 + usize::from(part.writing)
+                                && same_type(&operands[0], subject) == Some(true)
+                                && operands[1] == *part.key
+                        });
+                return if stated { Said::Has } else { Said::Nothing };
             }
-            _ => Vec::new(),
-        }
+            _ => None,
+        };
+        self.types_say(types.unwrap_or_default(), judge)
     }
 
     /// GEN-10: an `each` over the types or the keys of the pack that the type
-    /// read is a member of speaks of that member, and one over the fields of
-    /// a type says that it is a struct.
-    fn quantified_part_reads(
-        &self,
+    /// used is a member of speaks of that member, and one over the fields of a
+    /// type says that it is a struct: it holds of nothing else.
+    fn each_says(
+        &mut self,
         node: &SourceUse,
         subject: &Type,
-        read: &PartRead<'_>,
-    ) -> Vec<Proof> {
-        // GEN-10h: over the fields of what is no struct no `each` holds.
-        let fields_of = |name: &SourceUse| {
-            matches!((self.binding(name), subject),
-                (Some(Binding::Local { at, .. }), Type::Parameter { at: of, .. }) if at == of)
-        };
+        part: &PartUse<'_>,
+        judge: &mut Judge<'_, 'a>,
+    ) -> Said {
         if let Some((_, of)) = node.iteration_domain().and_then(field_view) {
-            let stated = read.member && fields_of(&of);
-            return stated.then(Vec::new).into_iter().collect();
+            return part.of_struct(matches!((self.binding(&of), subject),
+                (Some(Binding::Local { at, .. }), Type::Parameter { at: of, .. }) if at == of));
         }
         let Type::PackMember { pack, name, .. } = subject else {
-            return Vec::new();
+            return Said::Nothing;
         };
         if node.iteration_domain().and_then(pack_view).is_none() {
-            return Vec::new();
+            return Said::Nothing;
         }
         let Some(each) = (self.pack_predicate(node)).filter(|each| each.pack == *pack) else {
-            return Vec::new();
+            return Said::Nothing;
         };
-        let bound = if each.of_types {
-            Type::Parameter {
-                name: each.name.clone(),
-                at: each.bound,
-            }
-        } else {
-            Type::PackMember {
-                pack: *pack,
-                name: name.clone(),
-                key: Constant {
-                    text: each.name.clone(),
-                    value: ConstantValue::Parameter {
-                        name: each.name.clone(),
-                        at: each.bound,
-                    },
-                },
-                by_position: false,
-                sequence: None,
-            }
-        };
-        self.stated_part_reads(&each.body, &bound, read)
+        let keys_of = (!each.of_types).then_some((*pack, name.as_str()));
+        let bound = quantified_type((&each.name, each.bound), keys_of);
+        self.term_says(&each.body, &bound, part, judge)
     }
 }
 
