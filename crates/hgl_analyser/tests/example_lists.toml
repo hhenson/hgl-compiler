@@ -49,6 +49,7 @@ pending_modules = [
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_nullable_fits | GEN-5c, GEN-5d: a `T?` argument read for an operator's candidate (hgl_spec#564)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_nullable_output | GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_sequence_reading | EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
+    "hgl_spec/spec/language/generics-and-operators.md | examples.selection_type_condition | LEX-10: the GEN-5j illustration uses the reserved word `run` as a function name (#5156)",
     "hgl_spec/spec/language/temporal-model.md | examples.nullable_rows | ERR-14, TIME-9: `all_valid` of a nullable struct input (hgl_spec#610)",
     "hgl_spec/spec/language/tests-and-eval.md | examples.trace_tolerance | TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
 ]

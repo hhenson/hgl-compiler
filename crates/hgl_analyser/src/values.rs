@@ -1069,6 +1069,21 @@ impl ModuleRead<'_> {
                 .test();
             test_bodies.push(body);
         }
+        // UNIT-14: the statements an application sets its run's store
+        // with are no declaration either. They are read together, as
+        // the statements of one block are.
+        let store_stand_ins = store_stand_ins(tree, module);
+        let store_body = store_stand_ins.first().and_then(|first| {
+            let env = Env {
+                body: BodyKind::ApplicationStore,
+                ..Env::new(program, module, first, self.empty, found)
+            };
+            Typer::read(env, found.selecting, diagnostics)
+                .report_calls(reports, Part::Body)
+                .record_resolved_written(self.resolved_written)
+                .record_direct_anonymous(self.direct)
+                .store(&module.store, &store_stand_ins)
+        });
         // SVC-11: a `bind` is no declaration either. Each is read alone,
         // under its own owner, with what its test declares in reach.
         let bind_bodies: Vec<Option<hir::Body>> = module
@@ -1086,24 +1101,9 @@ impl ModuleRead<'_> {
                     .report_calls(reports, Part::Body)
                     .record_resolved_written(self.resolved_written)
                     .record_direct_anonymous(self.direct)
-                    .bind_statement()
+                    .bind_statement_for(None, store_body.as_ref())
             })
             .collect();
-        // UNIT-14: the statements an application sets its run's store
-        // with are no declaration either. They are read together, as
-        // the statements of one block are.
-        let store_stand_ins = store_stand_ins(tree, module);
-        let store_body = store_stand_ins.first().and_then(|first| {
-            let env = Env {
-                body: BodyKind::ApplicationStore,
-                ..Env::new(program, module, first, self.empty, found)
-            };
-            Typer::read(env, found.selecting, diagnostics)
-                .report_calls(reports, Part::Body)
-                .record_resolved_written(self.resolved_written)
-                .record_direct_anonymous(self.direct)
-                .store(&module.store, &store_stand_ins)
-        });
         // RUN-1, RUN-6: an application's run statement reads the
         // run configuration injected in the statements before it.
         let run_body = module.run.as_ref().and_then(|run| {
@@ -1422,8 +1422,8 @@ pub(crate) fn applied_bind(
         body: bind_kind(bind),
         ..Env::new(program, unit, &declared, &empty, found)
     };
-    let mut body =
-        Typer::read(env, found.selecting, diagnostics).bind_statement_for(Some(generics))?;
+    let mut body = Typer::read(env, found.selecting, diagnostics)
+        .bind_statement_for(Some(generics), unit.store_body.as_ref())?;
     lifting::record(program, &mut body, false);
     (diagnostics.len() == before).then_some(body)
 }

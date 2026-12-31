@@ -467,3 +467,15 @@ test insertion {
         core
     );
 }
+
+/// TST-7, ERR-19: checking an early edit still validates its members.
+#[test]
+fn early_input_cannot_hide_a_computed_set_member() {
+    let (_, said) = module(
+        "module m
+fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
+test t { eval kept([@1970-01-01T00:00Z: {1 // 0,}]) }
+",
+    );
+    assert_eq!(said, ["3: a cell of a trace that is no literal"]);
+}

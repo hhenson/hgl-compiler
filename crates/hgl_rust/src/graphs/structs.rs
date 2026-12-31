@@ -728,7 +728,7 @@ impl Writer<'_> {
             let Some(value) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, index, start, usage) else {
+            let Some(time) = self.cell_time(cell, index, start) else {
                 continue;
             };
             match self.trace_leaves(ty, value, usage) {
@@ -863,7 +863,7 @@ impl Writer<'_> {
         let Some(held) = Entries::held(self.lowered.program, ty) else {
             unreachable!("the caller asked what its entries are");
         };
-        self.edits(cells, ty, (start, usage), |writer, entries, whole| {
+        self.edits(cells, ty, start, |writer, entries, whole| {
             let mut given = Vec::new();
             for (key, value) in entries.changed {
                 let key = writer.held_literal(key);
