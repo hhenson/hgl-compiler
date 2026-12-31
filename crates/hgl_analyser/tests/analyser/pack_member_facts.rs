@@ -1180,3 +1180,59 @@ const fn used() -> i64 => relay(add_<i64>, 2, 3)
         "constraint/requires.unmet",
     );
 }
+
+/// GEN-7c, GEN-17: reflection cannot supply a proof about R (#4213).
+#[test]
+fn the_callback_result_must_meet_an_independent_requirement() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires R == i64 => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, 2)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("=> need", "requires R == i64 => need"));
+    accepts(&source.replace("=> need", "requires R in {i64} => need"));
+    rejects(
+        &source.replace("=> need", "requires R in {i64, str} => need"),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-3, GEN-7c: one witness settles the disjunction even when the
+/// other view must wait for the instance (#4213).
+#[test]
+fn a_written_witness_can_refute_a_negated_condition_before_reflection() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires !(any T in types(As) { T != i64 } || any P in types(Ps) { P != i64 }) => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, "a")
+"#;
+    rejects(source, "constraint/requires.unmet");
+    rejects(
+        &source.replace(
+            "any T in types(As) { T != i64 } || any P in types(Ps) { P != i64 }",
+            "any P in types(Ps) { P != i64 } || any T in types(As) { T != i64 }",
+        ),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace("\"a\"", "2"));
+}
+
+/// GEN-7c, GEN-10a, GEN-17a: a named pair can differ in type and
+/// have neither entry named override (#4384).
+#[test]
+fn a_key_alternative_keeps_named_types_distinct() {
+    let source = r#"module m
+const fn need<...Ts>(xs: ...{Ts}) -> i64
+    requires each T in types(Ts) { each S in types(Ts) { T == S } }
+        || any k in arg_keys(Ts) { k == "override" } => 1
+const fn relay<...Us{2}>(xs: ...{Us}) -> i64 => need(...xs)
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("{2}", "{1}"));
+    // Named keys are strings even when the types are read in order.
+    accepts(&source.replace(
+        "any k in arg_keys(Ts) { k == \"override\" }",
+        "each k in arg_keys(Ts) { k != 0 }",
+    ));
+}

@@ -182,6 +182,8 @@ pub(super) struct Told<'t> {
     pub(super) open_alternatives: bool,
     /// The types each pack parameter takes at the call (GEN-10).
     pub(super) type_packs: &'t [hir::TypePackArgument],
+    /// GEN-10a: members by position for a types view whose keys remain symbolic.
+    pub(super) named_types: &'t [hir::TypePackArgument],
     /// See [`PackScope::caller_pack`].
     pub(super) caller_pack: &'t CallerPack<'t>,
     /// A failed pack member lookup while judging this condition.
@@ -269,6 +271,14 @@ pub(super) fn requires_holds(
             return None;
         };
         let parameter = parameters.iter().position(|generic| generic.at == *at)?;
+        if view.bare_name() == Some("types")
+            && let Some(types) = place
+                .named_types
+                .iter()
+                .find(|pack| pack.parameter == parameter)
+        {
+            return Some(types);
+        }
         // GEN-17: a pack the caller's own pack completes is known once the
         // caller is: what it says of this pack is unknown, and the rest of
         // the condition is still tested.
@@ -916,7 +926,11 @@ fn holds_subtree(
                 })
             };
             if let Some(held) = scope.and_then(|scope| {
-                identity::one_type(node, |operand| (scope.symbolic)(operand, keys))
+                identity::one_type(
+                    node,
+                    |operand| (scope.symbolic)(operand, keys),
+                    |left, right| same_type(left, right) == Some(true),
+                )
             }) {
                 return Some(held);
             }

@@ -54,21 +54,33 @@ pub(super) fn judged(
     judge: &dyn Fn(&Told) -> Option<bool>,
 ) -> Option<Option<bool>> {
     let named: Vec<_> = condition.generic_reads(program).collect();
-    // GEN-10a: types alone can be visited in order even when only
-    // the caller knows the names. Never give an arg_keys view positions.
-    let reads_keys = condition
-        .operations()
-        .any(|node| node.bare_name() == Some("arg_keys"));
+    // GEN-10a: only expand a named pack for a view of its types.
+    // Its keys remain the caller's even in the same Boolean expression.
+    let reads_types = |at: Location| {
+        condition.operations().any(|node| {
+            let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
+                return false;
+            };
+            view.bare_name() == Some("types")
+                && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at: source, .. }) if *source == at)
+        })
+    };
     let mut varied: Vec<usize> = Vec::new();
     let mut sources: Vec<Location> = Vec::new();
     let mut names = false;
     for pack in place.type_packs {
         let at = parameters.get(pack.parameter)?.at;
-        if !named.contains(&at) || exact(pack) && pack.forwarded_from.is_none() {
+        if !named.contains(&at)
+            || exact(pack) && pack.forwarded_from.is_none()
+            || place
+                .named_types
+                .iter()
+                .any(|view| view.parameter == pack.parameter)
+        {
             continue;
         }
         if (signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack))
-            && (reads_keys || !pack.keys_forwarded || !pack.holds_its_source())
+            && (!pack.keys_forwarded || !pack.holds_its_source() || !reads_types(at))
         {
             names = true;
             continue;
@@ -119,14 +131,20 @@ pub(super) fn judged(
         })
         .collect();
     loop {
+        let mut named_types = Vec::new();
         let packs: Vec<_> = place
             .type_packs
             .iter()
             .map(|pack| {
-                if varied.contains(&pack.parameter) {
-                    with_lengths(pack, &now)
-                } else {
+                if !varied.contains(&pack.parameter) {
+                    return pack.clone();
+                }
+                let expanded = with_lengths(pack, &now);
+                if pack.keys_forwarded && !expanded.types.is_empty() {
+                    named_types.push(expanded);
                     pack.clone()
+                } else {
+                    expanded
                 }
             })
             .collect();
@@ -134,6 +152,7 @@ pub(super) fn judged(
         let unvalued = Cell::new(None);
         let trial = place.reads.map(|_| PredicateReads::default());
         let held = judge(&Told {
+            named_types: &named_types,
             reads: trial.as_ref(),
             type_packs: &packs,
             member_fault: Some(&fault),

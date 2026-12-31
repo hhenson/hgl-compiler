@@ -45,8 +45,10 @@ mod stated_types;
 mod type_pass;
 mod type_tests;
 mod unmatched;
+use super::equal_types::combinations;
 use crate::body::OwnerId;
 use crate::body::Use;
+pub(super) use crate::substitution::strip_null_where_resolved;
 use applied::{
     applied_packs, arguments_by_slot, open_parameters, packed_struct, struct_applications,
 };
@@ -69,9 +71,7 @@ pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
-pub(super) use solving::{
-    PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
-};
+pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
     matching_requirement,
@@ -83,7 +83,7 @@ pub(crate) use unmatched::warn_unmatched;
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
-use finite::{FiniteDomains, combinations};
+use finite::FiniteDomains;
 pub(in crate::values) use instances::unmet_reported;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
@@ -1148,6 +1148,7 @@ impl<'a> Typer<'a> {
             &arguments,
             condition,
             &Told {
+                named_types: &[],
                 reads: None,
                 field: None,
                 stated: &[],
@@ -1753,20 +1754,48 @@ impl<'a> Typer<'a> {
         let Some((parameters, condition)) = required(program, callee) else {
             return;
         };
-        let cycles_before = self.solver.cycles();
-        let given = (generics, type_packs);
-        let stated = self.stated_parts(callee, given, &condition);
-        // GEN-7c, GEN-17: reflection leaves the function's inputs open,
-        // but the written arguments can already settle a separate conjunct.
+        // GEN-17: on an instance reread the spread already has concrete
+        // entries, but its callback can still name the original pack.
+        let mut placed = type_packs.to_vec();
+        if let Some(inputs) = self.env.inputs.type_packs {
+            for pack in &mut placed {
+                inputs.place_forwarded(pack);
+            }
+        }
+        let given = (generics, placed.as_slice());
+        let mut stated = self.stated_parts(callee, given, &condition);
+        stated.extend(&self.left_to_instance);
         let mut parts = Vec::new();
         conjoined_terms(
             &condition,
             &|part| part.predicate() != Some(Predicate::And),
             &mut parts,
         );
+        let cycles_before = self.solver.cycles();
+        let mut deferred = self.left_to_instance.clone();
+        let mut prove = false;
         let refused = parts.iter().any(|part| {
+            // GEN-3: the pack reader leaves only the reflected view
+            // unknown. A written entry can settle even a negated disjunction.
+            let held = self
+                .requires_for_trial(
+                    callee,
+                    given,
+                    None,
+                    TrialFacts {
+                        stated: &stated,
+                        laws,
+                        part: Some(part),
+                        supplied_packs: true,
+                        ..TrialFacts::default()
+                    },
+                )
+                .and_then(|(_, held, _)| held);
+            if let Some(held) = held {
+                return !held;
+            }
             let depends = part.generic_reads(program).any(|at| {
-                type_packs.iter().any(|pack| {
+                placed.iter().any(|pack| {
                     pack.forwarded_from.is_some()
                         && !pack.holds_its_source()
                         && parameters
@@ -1774,21 +1803,16 @@ impl<'a> Typer<'a> {
                             .is_some_and(|parameter| parameter.at == at)
                 })
             });
-            if depends {
-                return self.condition_refuses(callee, given, &[], part);
+            // GEN-18b: an unstated law cannot wait for reflection.
+            let asks_law = part
+                .operations()
+                .any(|node| laws.iter().any(|(site, _)| *site == node.site()));
+            if depends && !asks_law {
+                deferred.push(part.site());
+            } else {
+                prove = true;
             }
-            self.requires_for_trial(
-                callee,
-                given,
-                None,
-                TrialFacts {
-                    stated: &stated,
-                    part: Some(part),
-                    supplied_packs: true,
-                    ..TrialFacts::default()
-                },
-            )
-            .is_some_and(|(_, held, _)| held == Some(false))
+            false
         });
         // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
@@ -1807,48 +1831,12 @@ impl<'a> Typer<'a> {
             self.reject(report, callee, generics, type_packs);
             return;
         }
-        if laws.is_empty() {
-            return;
-        }
-        // GEN-17: on an instance reread the spread already has concrete
-        // entries, but its callback can still name the original pack.
-        // Read both sides of a stated alternative in the same instance.
-        let mut placed = type_packs.to_vec();
-        if let Some(inputs) = self.env.inputs.type_packs {
-            for pack in &mut placed {
-                inputs.place_forwarded(pack);
-            }
-        }
-        for part in &parts {
-            if !part
-                .operations()
-                .any(|node| laws.iter().any(|(site, _)| *site == node.site()))
-            {
-                continue;
-            }
-            // GEN-18b: a stated alternative can settle a disjunction
-            // even when the body says nothing of the law.
-            let held = self
-                .requires_for_trial(
-                    callee,
-                    (generics, &placed),
-                    None,
-                    TrialFacts {
-                        stated: &stated,
-                        laws,
-                        part: Some(part),
-                        supplied_packs: true,
-                        ..TrialFacts::default()
-                    },
-                )
-                .and_then(|(_, held, _)| held);
-            let report = match held {
-                Some(true) => continue,
-                Some(false) => unmet(program, callee, at, &condition),
-                None => untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN),
-            };
-            self.reject(report, callee, generics, type_packs);
-            return;
+        if prove {
+            // GEN-7c: the ordinary trials check the whole condition under
+            // each admitted binding, except what only reflection can tell.
+            self.leaving_to_instance(deferred, |typer| {
+                typer.check_stated_requirements(at, callee, given, &condition, laws)
+            });
         }
     }
 }
