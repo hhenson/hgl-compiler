@@ -1919,8 +1919,8 @@ export const fn compute(x: i64) -> i64 => x
     assert!(page.contains("<h4>Notes for display</h4>"), "{page}");
 }
 
-/// SDOC-3, SDOC-7: a requirement entry uses the section's reference
-/// definition and the following prose retains its displayed example.
+/// SDOC-3, SDOC-7: repeated definitions stay in the prose. The first
+/// supplies the requirement's link and the displayed example survives.
 #[test]
 fn requirement_entries_keep_links_and_fenced_prose() {
     let root = tempdir().unwrap();
@@ -1935,6 +1935,8 @@ Requires:
 
     [rule]: /details
 
+    [rule]: /other
+
     ~~~hgl no-run
     let value: i64 = 3
     ~~~
@@ -1948,6 +1950,7 @@ export const fn read<const N: i64 = 3>() -> i64 requires N == 3 => N
     assert_eq!(page.matches("<dt><code>N == 3</code></dt>").count(), 1);
     // The site displays relative destinations as text (SDOC-7).
     assert!(page.contains("rule (<code>/details</code>)"), "{page}");
+    assert!(!page.contains("/other"), "{page}");
     assert_eq!(page.matches("<figure data-example=\"shown\">").count(), 1);
     assert!(
         page.contains("<span class=\"keyword\">let</span>"),

@@ -452,17 +452,20 @@ impl<'a> Section<'a> {
             // Markdown. Use their original lines to recover key spans.
             let normalized = joined(&self.lines, |line| without_margin(line.text));
             excluded.extend(fenced_lines(&normalized));
-            // SDOC-7: leave reference definitions in the section prose so
-            // every entry can use them, including a Requires description.
             if self.heading == Some("Requires:") && normalized.contains("]:") {
-                let markdown = Parser::new_ext(&normalized, Options::ENABLE_TABLES);
-                let starts: Vec<_> = std::iter::once(0)
-                    .chain(normalized.match_indices('\n').map(|(at, _)| at + 1))
-                    .collect();
-                for (_, definition) in markdown.reference_definitions().iter() {
-                    let first = starts.partition_point(|&start| start <= definition.span.start) - 1;
-                    let end = starts.partition_point(|&start| start < definition.span.end);
-                    excluded[first..end].fill(true);
+                // SDOC-7: CommonMark emits no events for reference definitions,
+                // even repeats that its lookup by label omits. Leave all of
+                // them in the prose for the section's shared link lookup.
+                let mut events = Parser::new_ext(&normalized, Options::ENABLE_TABLES)
+                    .into_offset_iter()
+                    .peekable();
+                let mut start = 0;
+                for (line, skip) in normalized.split('\n').zip(&mut excluded) {
+                    while events.peek().is_some_and(|(_, span)| span.end <= start) {
+                        events.next();
+                    }
+                    *skip |= events.peek().is_none_or(|(_, span)| span.start > start);
+                    start += line.len() + 1;
                 }
             }
         }
