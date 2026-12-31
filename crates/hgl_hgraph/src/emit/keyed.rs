@@ -150,6 +150,28 @@ pub(super) fn holds_dictionary(program: &Program, ty: &Type) -> bool {
     within(program, ty, &mut Vec::new())
 }
 
+/// True where a connection of `ty` has a set or a dictionary in it, at any
+/// depth, that goes by parts of its keys (TYPE-25). An atomic is one endpoint,
+/// published whole. The library's `HeldKeys` asks it of the form.
+pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
+    fn within(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+        match ty.omission_removed() {
+            Type::Keyed(..) => true,
+            Type::Dict { key, value } => within(program, key, seen) || within(program, value, seen),
+            Type::Set(part) | Type::List { element: part, .. } => within(program, part, seen),
+            Type::Tuple(positions) => positions.iter().any(|part| within(program, part, seen)),
+            ty @ Type::Named { .. } if !seen.contains(ty) => {
+                seen.push(ty.clone());
+                fields_of(program, ty).is_some_and(|fields| {
+                    fields.iter().any(|(_, part)| within(program, part, seen))
+                })
+            }
+            _ => false,
+        }
+    }
+    within(program, ty, &mut Vec::new())
+}
+
 /// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,
 /// CSVC-23).
 pub(super) fn id(program: &Program, ty: &Type) -> bool {

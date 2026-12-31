@@ -12,7 +12,7 @@ use hgl_lower::wire::{KeyedMap, MapSource, Parent};
 use super::Emitter;
 use super::configuration;
 use super::graphs::{Ports, Printer, WIRING};
-use super::keyed::holds_dictionary;
+use super::keyed::{holds_dictionary, holds_selected_keys};
 use super::lists::fixed_list;
 use super::statements::Scope;
 use super::values::INDENT;
@@ -200,7 +200,22 @@ impl Emitter<'_> {
                         }
                         // The dictionary of a set's members is a node's own.
                         if !map.positional && members.is_none() {
-                            port = if holds_dictionary(self.program, ty) {
+                            let entries = match source.binding.ty.omission_removed() {
+                                Type::Dict { key, .. } if holds_selected_keys(self.program, ty) => {
+                                    Some(Type::Dict {
+                                        key: key.clone(),
+                                        value: Box::new(ty.clone()),
+                                    })
+                                }
+                                _ => None,
+                            };
+                            port = if let Some(entries) = entries {
+                                // TYPE-25: the copy takes the keys inside an entry too.
+                                let Some(entries) = self.temporal_schema(&entries, at) else {
+                                    return "0".to_string();
+                                };
+                                format!("::hglrt::map_keyed_split<{entries}>({WIRING}, {port})")
+                            } else if holds_dictionary(self.program, ty) {
                                 format!("::hglrt::map_rows_split<{schema}>({WIRING}, {port})")
                             } else {
                                 format!("::hglrt::map_split({WIRING}, {port})")

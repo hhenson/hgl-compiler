@@ -705,3 +705,67 @@ fn incompatible_explicit_labels_reject_without_a_call() {
         checked.report
     );
 }
+
+/// CTRL-12, TYPE-8, GEN-7 (#2082): a `default` leaves no value out, and says
+/// nothing of the selector's type. An instance that gives it a box rejects,
+/// where the selector is a local or the call itself.
+#[test]
+fn an_instance_whose_selector_is_a_box_rejects_beside_a_default() {
+    let checked = module(concat!(
+        "operator opened<T, R>(value: T) -> R\n",
+        "impl const fn opened<T>(value: T) -> i64 => 1\n",
+        "impl const fn opened(value: str) -> any => value\n",
+        "impl const fn opened(value: bool) -> any? => value\n",
+        "const fn local<T>(value: T) -> i64 {\n",
+        "    let chosen = opened(value)\n",
+        "    switch chosen {\n        default: return 1\n    }\n",
+        "}\n",
+        "const fn direct<T>(value: T) -> i64 {\n",
+        "    switch opened(value) {\n        default: return 1\n    }\n",
+        "}\n",
+        "const fn good() -> i64 => local(1) + direct(1)\n",
+        "const fn boxed_local() -> i64 => local(\"s\")\n",
+        "const fn boxed_direct() -> i64 => direct(\"s\")\n",
+        "const fn optional_local() -> i64 => local(true)\n",
+        "const fn optional_direct() -> i64 => direct(true)\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 4, "{}", checked.report);
+    for line in 18..22 {
+        let place = format!("m.hgl:{line}:");
+        assert!(
+            summary.iter().any(|report| report.starts_with(&place)
+                && report.ends_with("type/type.mismatch CTRL-12")),
+            "{}",
+            checked.report
+        );
+    }
+    for ty in ["any", "any?"] {
+        let message = format!("this is `{ty}`, and a `switch` selects on");
+        assert!(checked.report.contains(&message), "{}", checked.report);
+    }
+}
+
+/// CTRL-12, CTRL-15, TYPE-8 (#2082): a box is no selector in a value function,
+/// a hook or a graph, nor where a type parameter is given one.
+#[test]
+fn a_box_is_no_selector_in_any_body() {
+    for body in [
+        "const fn f(p: any) -> i64 {\n    switch p {\n        default: return 1\n    }\n}",
+        "const fn f(p: any?) -> i64 {\n    switch p {\n        default: return 1\n    }\n}",
+        "fn f(const p: any, x: i64) -> i64 {\n    switch p {\n        default: return x\n    }\n}",
+        "fn f(p: any, x: i64) -> i64 {\n    switch p {\n        default: return x\n    }\n}",
+        "fn f(const p: any, x: i64) -> i64 {\n    when {\n        switch p {\n            default: return x\n        }\n    }\n}",
+        "const fn g<T>(p: T) -> i64 {\n    switch p {\n        default: return 1\n    }\n}\nconst fn f(p: any) -> i64 => g(p)",
+    ] {
+        let checked = module(&format!("{body}\n"));
+        assert!(
+            checked
+                .summary()
+                .iter()
+                .any(|report| report.contains("type/type.mismatch CTRL-1")),
+            "{body}\n{}",
+            checked.report
+        );
+    }
+}

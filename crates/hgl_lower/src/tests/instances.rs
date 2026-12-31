@@ -1104,9 +1104,10 @@ fn held(x: atomic<Shape>) -> bool => probe<atomic<Shape>>(x)
     }
 }
 
-/// GEN-8, ERR-12: the required read survives an optional relay. The
-/// relay shares the checked comparison, separate from the direct optional
-/// call, even though both optional arguments name the same source.
+/// GEN-8, ERR-12, TYPE-8: the required read survives an optional relay. The
+/// relay compares two `any?` and `forward` two `any`, for which a program may
+/// declare different equality, so each has an instance of its own. The direct
+/// optional call, which checks nothing, has a third.
 #[test]
 fn deferred_comparisons_keep_the_required_box_read() {
     let program = program(&[(
@@ -1130,14 +1131,17 @@ const fn relayed() -> bool => relay<LIFTED>()
     let optional = declaration(&program.modules[module], "compare_optional");
     assert_eq!(instances.declared(module, optional).len(), 2);
     let flags = instances.declared(module, flag);
-    assert_eq!(flags.len(), 2);
+    assert_eq!(flags.len(), 3);
     let mut reads = Vec::new();
     for instance in flags {
-        let ExprKind::Binary { left, .. } = &returned(&instance.body).kind else {
+        let ExprKind::Binary { left, right, .. } = &returned(&instance.body).kind else {
             panic!("expected a materialized comparison");
         };
-        reads.push(matches!(left.kind, ExprKind::NullRead { .. }));
+        let optional = [left, right]
+            .iter()
+            .any(|operand| matches!(operand.ty, Type::Nullable(_)));
+        reads.push((matches!(left.kind, ExprKind::NullRead { .. }), optional));
     }
     reads.sort();
-    assert_eq!(reads, [false, true]);
+    assert_eq!(reads, [(false, true), (true, false), (true, true)]);
 }

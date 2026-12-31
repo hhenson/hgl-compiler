@@ -65,6 +65,11 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
 /// to follow it does, with the keys of its entries without a value (SET-1).
 void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
 
+/// MAP-2, MAP-7, TIME-10: bring `target`, the copy of a split dictionary that a
+/// map's children read, in step with `source`. `keys` is the key set of `source`.
+void split_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                   const hgraph::TSSInputView& keys);
+
 /// SET-1, CTRL-2: drop the keys that `target` holds without a value, as a
 /// writer before this one or a source before this one left them. hgraph empties
 /// a dictionary only where it is valid.

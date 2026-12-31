@@ -1595,6 +1595,265 @@ struct MapMembers<hgraph::TSD<K, V>> {
     }
 };
 
+/// The key at `held`, where hgraph stores it, becomes `wanted`, an equal one.
+/// Gives whether the two differed. A key that hgraph stores in a layout of its
+/// own, a tuple, stays.
+template <class K, class Held>
+bool take_key(const Held& held, const K& wanted) {
+    if constexpr (std::is_lvalue_reference_v<decltype(held.template checked_as<K>())>) {
+        // `const_cast`: as in `hold_brought_key`, nothing that finds it changes.
+        auto& stored = const_cast<K&>(held.template checked_as<K>());
+        if (detail::identical<K>(stored, wanted)) {
+            return false;
+        }
+        stored = wanted;
+        return true;
+    } else {
+        return false;
+    }
+}
+
+/// Whether `in` follows another connection from this cycle on.
+template <class E>
+bool follows_another(const E& in) {
+    const auto& view = detail::viewed(in);
+    if constexpr (std::is_base_of_v<hgraph::TSInputView, std::remove_cvref_t<decltype(view)>>) {
+        return view.delta_is_sampled_rebind();
+    } else {
+        return view.base().delta_is_sampled_rebind();
+    }
+}
+
+/// MAP-2, TYPE-25.4: the copy that a split argument's children read has the keys
+/// that the argument holds, at any depth of an entry. A whole write leaves each
+/// key that stays as it was, so one that differs is replaced here, and its
+/// collection ticks. `from` takes them of a value that has just been published
+/// to `out`. `follow` takes them of a connection, in each part of it that
+/// follows another one than before.
+template <class S>
+struct HeldKeys {
+    static constexpr bool any = false;
+
+    template <class O, class T>
+    static void from(const O&, const T&) {}
+    template <class O, class E>
+    static void follow(const O&, const E&, bool) {}
+};
+
+template <class K>
+struct HeldKeys<hgraph::TSS<K>> {
+    static constexpr bool any = detail::holds_key_parts<K>;
+
+    template <class O>
+    static void from(const O& out, const set<K>& value) {
+        const auto members = out.base().data_view().as_set();
+        bool differed = false;
+        for (const auto& raw : members.values()) {
+            const auto found = value.find(key_of<K>(raw));
+            if (found != value.end() && take_key<K>(raw, *found)) {
+                differed = true;
+            }
+        }
+        if (differed) {
+            out.base().as_set().begin_mutation(out.evaluation_time()).touch();
+        }
+    }
+
+    template <class O, class E>
+    static void follow(const O& out, const E& in, bool another) {
+        if (another) {
+            from(out, keyed_form<hgraph::TSS<K>>::read(detail::viewed(in)));
+        }
+    }
+};
+
+template <class K, class V>
+struct HeldKeys<hgraph::TSD<K, V>> {
+    static constexpr bool any = detail::holds_key_parts<K> || HeldKeys<V>::any;
+
+    template <class O, class T>
+    static void from(const O& out, const T& value) {
+        bool differed = false;
+        for (const auto& [key, entry] : value) {
+            if (!out.contains(key)) {
+                continue;
+            }
+            differed = take(out, key) || differed;
+            if constexpr (HeldKeys<V>::any) {
+                HeldKeys<V>::from(out.at(key), entry);
+            }
+        }
+        if (differed) {
+            touch_dictionary(out);
+        }
+    }
+
+    template <class O, class E>
+    static void follow(const O& out, const E& in, bool another) {
+        bool differed = false;
+        const auto entry = [&](const auto& raw, const auto& child) {
+            const K key = key_of<K>(raw);
+            if (!out.contains(key)) {
+                return;
+            }
+            if (another) {
+                differed = take(out, key) || differed;
+            }
+            if constexpr (HeldKeys<V>::any) {
+                if (fn_valid(child)) {
+                    HeldKeys<V>::follow(out.at(key), child, another || follows_another(child));
+                }
+            }
+        };
+        if (another) {
+            for (const auto& [raw, child] : detail::viewed(in).valid_items()) {
+                entry(raw, child);
+            }
+        } else {
+            for (const auto& [raw, child] : detail::viewed(in).modified_items()) {
+                entry(raw, child);
+            }
+        }
+        if (differed) {
+            touch_dictionary(out);
+        }
+    }
+
+  private:
+    template <class O>
+    static bool take(const O& out, const K& key) {
+        if constexpr (detail::holds_key_parts<K>) {
+            const auto data = out.base().data_view().as_dict();
+            const hgraph::Value wanted{key};
+            return take_key<K>(data.key_at_slot(data.find_slot(wanted.view())), key);
+        } else {
+            return false;
+        }
+    }
+};
+
+template <class C, auto N>
+struct HeldKeys<hgraph::TSL<C, N>> {
+    static constexpr bool any = HeldKeys<C>::any;
+
+    template <class O, class T>
+    static void from(const O& out, const T& value) {
+        for (std::size_t index = 0; index < value.size(); ++index) {
+            HeldKeys<C>::from(out[index], value[index]);
+        }
+    }
+
+    template <class O, class E>
+    static void follow(const O& out, const E& in, bool another) {
+        const auto& view = detail::viewed(in);
+        const std::size_t size = std::min<std::size_t>(view.size(), out.size());
+        for (std::size_t index = 0; index < size; ++index) {
+            const auto child = view[index];
+            if (fn_valid(child)) {
+                HeldKeys<C>::follow(out[index], child, another || follows_another(child));
+            }
+        }
+    }
+};
+
+template <class S>
+    requires detail::bundle<S>
+struct HeldKeys<S> {
+    using positions = std::make_index_sequence<detail::field_count<S>>;
+    template <std::size_t I>
+    using Part = HeldKeys<typename detail::field_of<I, S>::schema>;
+
+    static constexpr bool any = []<std::size_t... I>(std::index_sequence<I...>) {
+        return (Part<I>::any || ...);
+    }(positions{});
+
+    template <class O, class T>
+    static void from(const O& out, const T& value) {
+        const auto part = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            if constexpr (Part<I>::any) {
+                if constexpr (detail::is_tuple<T>::value) {
+                    Part<I>::from(hglrt::child<I>(out), std::get<I>(value));
+                } else {
+                    Part<I>::from(hglrt::child<I>(out), key_by::field_at<I>(value));
+                }
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (part(std::integral_constant<std::size_t, I>{}), ...);
+        }(positions{});
+    }
+
+    template <class O, class E>
+    static void follow(const O& out, const E& in, bool another) {
+        const auto part = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            if constexpr (Part<I>::any) {
+                const auto given = hglrt::child<I>(in);
+                if (fn_valid(given)) {
+                    Part<I>::follow(hglrt::child<I>(out), given, another || follows_another(given));
+                }
+            }
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (part(std::integral_constant<std::size_t, I>{}), ...);
+        }(positions{});
+    }
+};
+
+/// The node of `map_keyed_split`.
+template <class Dictionary>
+struct MapKeyedSplit;
+
+template <class K, class V>
+struct MapKeyedSplit<hgraph::TSD<K, V>> {
+    using Schema = hgraph::TSD<K, V>;
+    using Value = V;
+    static constexpr auto name = "hgl.map_keyed_split";
+
+    static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
+                     hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::Out<Schema> out) {
+        split_entries(out.base(), source.base(), keys);
+        if (!source.valid()) {
+            return;
+        }
+        // The keys of the dictionary itself go to the children by
+        // `first_split_keys`, so only what an entry holds is taken here.
+        const bool another = source.base().delta_is_sampled_rebind();
+        const auto entry = [&](const auto& raw, const auto& child) {
+            const K key = key_of<K>(raw);
+            if (fn_valid(child) && out.contains(key)) {
+                HeldKeys<V>::follow(out.at(key), child, another || follows_another(child));
+            }
+        };
+        if (another) {
+            for (const auto& [raw, child] : detail::viewed(source).valid_items()) {
+                entry(raw, child);
+            }
+        } else {
+            for (const auto& [raw, child] : detail::viewed(source).modified_items()) {
+                entry(raw, child);
+            }
+        }
+    }
+};
+
+/// The same where the values hold dictionaries (`map_rows_split`).
+template <class Dictionary>
+struct MapKeyedRowsSplit;
+
+template <class K, class V>
+struct MapKeyedRowsSplit<hgraph::TSD<K, V>> {
+    using Schema = hgraph::TSD<K, V>;
+    static constexpr auto name = "hgl.map_keyed_split";
+
+    static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
+                     hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::In<"rows", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<Schema> out) {
+        MapKeyedSplit<Schema>::eval(std::move(source), std::move(keys), std::move(out));
+    }
+};
+
 /// MAP-2, TYPE-25: the same of a set two of whose members can be one key and
 /// differ. The state is the members that the entries hold.
 template <class Dictionary>
@@ -1616,6 +1875,9 @@ struct MapKeyedMembers<hgraph::TSD<K, V>> {
             const auto found = held.find(member);
             if (found == held.end() || !detail::identical<K>(*found, member)) {
                 publisher<V>::whole(out.at(member), plain(member), std::source_location::current());
+                if constexpr (HeldKeys<V>::any) {
+                    HeldKeys<V>::from(out.at(member), plain(member));
+                }
             }
         });
         if (another) {
@@ -1650,6 +1912,25 @@ hgraph::WiringPortRef map_members(hgraph::Wiring& wiring, const hgraph::WiringPo
     using Node = std::conditional_t<detail::holds_key_parts<K>, keyed_detail::MapKeyedMembers<Dictionary>,
                                     keyed_detail::MapMembers<Dictionary>>;
     return hgraph::wire<Node>(wiring, hgraph::Port<hgraph::TSS<K>>{wiring, members}).erased();
+}
+
+/// MAP-2, TYPE-25: `map_split` of a split dictionary of the form `Dictionary`,
+/// whose values hold keys with parts. After a switch its children read the keys
+/// that the dictionary switched to holds.
+template <class Dictionary>
+hgraph::WiringPortRef map_keyed_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
+    using V = typename keyed_detail::MapKeyedSplit<Dictionary>::Value;
+    if (key_sets_detail::owned_dictionary(dictionary)) {
+        return dictionary;
+    }
+    const hgraph::Port<Dictionary> source{wiring, dictionary};
+    const hgraph::Port<void> keys{wiring, key_sets_detail::dictionary_keys(dictionary)};
+    if constexpr (key_ticks::KeyTicks<V>::any) {
+        const hgraph::Port<void> rows{wiring, keyed_detail::row_key_ticks<V>(wiring, dictionary)};
+        return hgraph::wire<keyed_detail::MapKeyedRowsSplit<Dictionary>>(wiring, source, keys, rows).erased();
+    } else {
+        return hgraph::wire<keyed_detail::MapKeyedSplit<Dictionary>>(wiring, source, keys).erased();
+    }
 }
 
 /// MAP-5, TYPE-25: `first_split_keys` of a split set of the form `Members`, as

@@ -136,3 +136,24 @@ fn a_split_set_gives_the_key_of_its_members() {
         assert_eq!(unit.matches(written).count(), count, "{written}\n{unit}");
     }
 }
+
+/// MAP-2, TYPE-25: the copy that a split dictionary's children read takes the
+/// keys inside an entry, at any depth. A value without such a key keeps the plain
+/// copy.
+#[test]
+fn a_split_dictionary_takes_the_keys_inside_its_entries() {
+    let unit = unit(concat!(
+        "struct Basket { id: str\n    items: set<Bond with key {.id}> }\n",
+        "fn ids(what: Basket) -> str { when valid(what.id) { return what.id } }\n",
+        "fn same(x: i64) -> i64 { when valid(x) { return x } }\n",
+        "fn held(books: dict<str, Basket>) -> dict<str, str> => map(ids, books)\n",
+        "fn plain(book: dict<str, i64>) -> dict<str, i64> => map(same, book)\n",
+    ));
+    assert_eq!(
+        unit.matches("::hglrt::map_keyed_split<::hgraph::TSD<::hgraph::Str, ")
+            .count(),
+        1,
+        "{unit}"
+    );
+    assert_eq!(unit.matches("::hglrt::map_split(").count(), 1, "{unit}");
+}

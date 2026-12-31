@@ -93,27 +93,7 @@ struct MapSplit {
     static void eval(hgraph::In<"source", Dictionary, hgraph::InputValidity::Unchecked> source,
                      hgraph::In<"keys", hgraph::TSS<hgraph::ScalarVar<"K">>, hgraph::InputValidity::Unchecked> keys,
                      hgraph::Out<Dictionary> out) {
-        // SET-1, MAP-10: another map's result has a key for each live child,
-        // which can come and go with no tick, and while none has a value.
-        const hgraph::TSDInputView& entries = source;
-        const hgraph::TSDOutputView& result = out;
-        const bool rebound = source.base().delta_is_sampled_rebind();
-        if (!source.valid() && !entries.empty()) {
-            keyed_detail::forward_silent(out.base(), source.base(), keys);
-        } else if (source.valid() && (rebound || (!out.valid() && result.empty()))) {
-            keyed_detail::sample_map_entry(out.base(), source.base());
-        } else if (!source.valid()) {
-            // SET-1: neither a value nor a key. hgraph clears only a value.
-            keyed_detail::drop_left_keys(out.base());
-            hgraph::reconcile_current_state(out.base(), source.base(), {
-                .scope = hgraph::TSCurrentReconcileScope::Sample,
-                .sample_all = true,
-                .membership = true,
-            });
-        } else {
-            // END-2, END-5: ordinary writes tick only the changed entries.
-            keyed_detail::forward_map_entry(out.base(), source.base());
-        }
+        keyed_detail::split_entries(out.base(), source.base(), keys);
     }
 };
 
@@ -288,6 +268,29 @@ struct JoinSplitKeys {
 };
 
 } // namespace
+
+void keyed_detail::split_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                                 const hgraph::TSSInputView& keys) {
+    // SET-1, MAP-10: another map's result has a key for each live child,
+    // which can come and go with no tick, and while none has a value.
+    const bool rebound = source.delta_is_sampled_rebind();
+    if (!source.valid() && !source.as_dict().empty()) {
+        forward_silent(target, source, keys);
+    } else if (source.valid() && (rebound || (!target.valid() && target.as_dict().empty()))) {
+        sample_map_entry(target, source);
+    } else if (!source.valid()) {
+        // SET-1: neither a value nor a key. hgraph clears only a value.
+        drop_left_keys(target);
+        hgraph::reconcile_current_state(target, source, {
+            .scope = hgraph::TSCurrentReconcileScope::Sample,
+            .sample_all = true,
+            .membership = true,
+        });
+    } else {
+        // END-2, END-5: ordinary writes tick only the changed entries.
+        forward_map_entry(target, source);
+    }
+}
 
 hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
     // A direct, owned dictionary already has stable entries.

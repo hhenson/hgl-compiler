@@ -1,0 +1,43 @@
+module audit.boxed_captures
+
+# eval-run: compiler, 3 tests: native storage of a box in a fold and in a lifted call
+# FN-14, RED-5, TYPE-8, TYPE-14: an ordered fold holds a captured box, and
+# each step reads the type that it contains.
+const fn weigh(acc: i64, member: i64, tag: any) -> i64 =>
+    if tag == "double" { acc + member * 2 } else { acc + member }
+const fn shift(acc: i64, member: i64, by: any?) -> i64 =>
+    if by == null { acc + member } else { acc + member + 1 }
+
+fn weighed(values: list<i64>, const tag: any) -> i64 =>
+    reduce(fn(acc: i64, member: i64) => weigh(acc, member, tag), values, 0)
+fn shifted(values: list<i64>, const by: any?) -> i64 =>
+    reduce(fn(acc: i64, member: i64) => shift(acc, member, by), values, 0)
+
+test a_fold_captures_a_box {
+    assert eval weighed(values: [[1, 2]], tag: "double") == [6]
+    assert eval weighed(values: [[1, 2]], tag: 2) == [3]
+}
+
+test a_fold_captures_an_optional_box {
+    assert eval shifted(values: [[1, 2]], by: null) == [3]
+    assert eval shifted(values: [[1, 2]], by: "one") == [5]
+}
+
+# FN-6, GEN-5k: a lifted call boxes its configuration, a nullable one whole.
+const fn signed(x: i64, tag: any) -> i64 => if tag == "neg" { -x } else { x }
+const fn boxed(n: i64?) -> any => n
+const fn same(x: i64, a: any, b: any) -> bool => a == b
+fn negated(x: i64) -> i64 => signed(x, "neg")
+fn whole(x: i64, const n: i64?) -> bool => same(x, n, boxed(null))
+
+# UNIT-8: a default that the call leaves out is boxed whole too.
+const NONE: i64? = null
+fn defaulted(x: i64, const n: any = NONE) -> bool => same(x, n, boxed(null))
+
+test a_lifted_call_boxes_its_configuration {
+    assert eval negated(x: [1, 2]) == [-1, -2]
+    assert eval whole(x: [1], n: null) == [true]
+    assert eval whole(x: [1], n: 3) == [false]
+    assert eval defaulted(x: [1]) == [true]
+    assert eval defaulted(x: [1], n: 3) == [false]
+}
