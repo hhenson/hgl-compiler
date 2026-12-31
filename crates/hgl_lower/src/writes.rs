@@ -86,7 +86,9 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
             .as_deref()
             .map_or(Writes::NONE, |limit| expression_writes(limit, out))
             .followed_by(expression_writes(call, out)),
-        ExprKind::Block { statements, value } => statement_writes(statements, out).followed_by(
+        ExprKind::Block {
+            statements, value, ..
+        } => statement_writes(statements, out).followed_by(
             value
                 .as_deref()
                 .map_or(Writes::NONE, |v| expression_writes(v, out)),
