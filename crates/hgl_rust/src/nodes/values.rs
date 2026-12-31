@@ -789,7 +789,11 @@ impl Writer<'_> {
                 format!("({value}_i64 as f64)")
             }
             Literal::Int(value) => format!("{value}_i64"),
-            // Debug prints a round-trippable float with a decimal or an exponent.
+            // GEN-8, GEN-13. A computed argument can be non-finite. Only
+            // finite floats have a Debug spelling usable as a Rust literal.
+            Literal::Float(value) if value.is_nan() => "f64::NAN".into(),
+            Literal::Float(value) if *value == f64::INFINITY => "f64::INFINITY".into(),
+            Literal::Float(value) if *value == f64::NEG_INFINITY => "f64::NEG_INFINITY".into(),
             Literal::Float(value) => format!("{value:?}_f64"),
             Literal::Bool(value) => value.to_string(),
             Literal::Null => {
