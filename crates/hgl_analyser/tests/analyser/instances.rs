@@ -2438,11 +2438,21 @@ instantiate op<i64>
         [vec![None, Some(3)]]
     );
     // GEN-8d, EXPR-6: the output uses the comparison either directly
-    // or through a second public default despite both candidate overrides.
-    for (public, candidate) in [("", ""), (", const n: i64 = k", ", const n: i64 = 3")] {
+    // or through another default or a GEN-3c equality. Supplying k stops the walk.
+    for (public, condition) in [
+        ("", ""),
+        (", const n: i64 = k", ""),
+        (", const n: i64", " requires n == k"),
+        (", const n: i64", " requires k == n"),
+    ] {
+        let candidate = if public.is_empty() {
+            ""
+        } else {
+            ", const n: i64 = 3"
+        };
         let size = if public.is_empty() { "k" } else { "n" };
         let checked = module(&format!(
-            r#"operator sized<T, const x: T, const k: i64 = if true || 1 == x {{ 2 }} else {{ 3 }}{public}>(v: T) -> list<T, {size}>
+            r#"operator sized<T, const x: T, const k: i64 = if true || 1 == x {{ 2 }} else {{ 3 }}{public}>(v: T) -> list<T, {size}>{condition}
 impl const fn sized<T, const x: T, const k: i64 = 3{candidate}>(v: T) -> list<T, {size}> => [for i in 0..<{size}: v]
 instantiate sized<str, "a">
 instantiate sized<str, "a", 3>
@@ -2455,6 +2465,35 @@ instantiate sized<str, "a", 3>
             "{}",
             checked.report
         );
+    }
+}
+
+/// CTRL-10, GEN-2d, GEN-6g, GEN-8d: only the selected size reads k.
+/// The implementation supplies its own k independently of the public one.
+#[test]
+fn requested_size_follows_only_the_selected_arm() {
+    for (guard, yes, no, reads_k) in [
+        ("true", "2", "k", false),
+        ("false", "k", "2", false),
+        ("D == 0", "2", "k", false),
+        ("D == 0", "k", "2", true),
+    ] {
+        let checked = module(&format!(
+            r#"operator sized<const D: i64, const k: i64 = 1 // D, const n: i64 = if {guard} {{ {yes} }} else {{ {no} }}>(v: i64) -> list<i64, n>
+impl const fn sized<const D: i64, const k: i64 = 3, const n: i64 = 2>(v: i64) -> list<i64, n> => [for i in 0..<n: v]
+instantiate sized<0>
+"#
+        ));
+        if reads_k {
+            assert_eq!(
+                checked.summary(),
+                ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
+                "{}",
+                checked.report
+            );
+        } else {
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        }
     }
 }
 
@@ -2476,6 +2515,45 @@ instantiate f<i64>, h<2>, op<i64>
             "m.hgl:3:43 operator/operator.no_candidate OPS-1",
             "m.hgl:6:13 operator/operator.no_candidate OPS-1",
             "m.hgl:6:27 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a.3, GEN-5 A4, GEN-6d.2: a result-only parameter may stand
+/// for no result until the request gives it a type.
+#[test]
+fn a_candidate_without_a_result_cannot_supply_a_requested_value() {
+    let checked = module(concat!(
+        "operator visit<R>(x: i64) -> R\n",
+        "impl const fn visit(x: i64) {}\n",
+        "operator record<T>(x: T)\n",
+        "impl const fn record(x: i64) {}\n",
+        "instantiate visit<_>, record<i64>\n",
+        "instantiate visit<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:13 operator/operator.no_candidate GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a.3, GEN-8b: any fills a fixed slot or a pack entry for admission.
+#[test]
+fn written_any_requires_an_operator_candidate() {
+    let checked = module(concat!(
+        "operator pick<T>(x: T) -> i64\n",
+        "operator packed<...Ts>(xs: ...Ts) -> i64\n",
+        "instantiate pick<any>, packed<any>, pick<_>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:4:24 operator/operator.no_candidate GEN-8",
         ],
         "{}",
         checked.report

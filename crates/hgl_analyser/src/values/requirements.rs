@@ -1079,6 +1079,7 @@ impl<'a> Typer<'a> {
                 (type_packs, &[]),
                 type_packs,
                 &mut trial,
+                &mut |_, _| {},
             ) {
                 return false;
             }

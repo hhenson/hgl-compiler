@@ -121,7 +121,12 @@ pub(super) fn header_constants<'a>(
         } else {
             None
         };
-        let (value, diagnostics) = read(written, place);
+        let (value, mut diagnostics) = read(written, place);
+        // EXPR-9: the constant reader does not enter each call and `if` of a
+        // computed default, and this reading does.
+        for warning in diagnostics.take_warnings() {
+            sink.defer_warning(warning);
+        }
         let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
         if declaration.kind == DeclarationKind::Enum {
             // ERR-9: keep the original report when numbering already failed.

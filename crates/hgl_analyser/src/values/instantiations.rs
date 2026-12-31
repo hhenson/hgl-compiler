@@ -41,7 +41,7 @@ use super::read_results::has_error_in;
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
 use super::unification::{infer, mentions_any, mentions_open_type};
-use super::{Typer, tables};
+use super::{SourceUse, Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`
 /// from its valid `instantiate` declarations (GEN-8), and reports a request
@@ -726,7 +726,7 @@ fn materialize_operator(
                 continue;
             }
             let bound_by = request.bound_with(typer, implementation, (&bound.asked, &bound.public));
-            if let Some(given) = request.closed(public, &fixed, &supplied, &bound_by)
+            if let Some(given) = request.closed(public, &supplied, &bound_by)
                 && !closed.contains(&given)
             {
                 closed.push(given);
@@ -751,7 +751,7 @@ fn materialize_operator(
         report_no_candidate(typer, at, operator_declaration, complete);
     }
     if closed.is_empty() {
-        closed.extend(request.closed(public, &fixed, &supplied, &[]));
+        closed.extend(request.closed(public, &supplied, &[]));
     }
     Judged { closed, requests }
 }
@@ -832,7 +832,7 @@ fn operator_arguments<'a>(
     if supplied.iter().any(|pack| {
         pack.types
             .iter()
-            .any(|ty| *ty != Type::Unknown && !is_concrete_type(ty))
+            .any(|ty| *ty != Type::Unknown && !whole(ty))
     }) {
         return None;
     }
@@ -845,7 +845,7 @@ fn operator_arguments<'a>(
             .all(|pack| !pack.types.contains(&Type::Unknown))
         && fixed
             .iter()
-            .all(|(_, argument)| is_concrete_argument(argument));
+            .all(|(_, argument)| is_resolved_argument(argument));
     Some(OperatorArguments {
         fixed,
         supplied,
@@ -932,6 +932,7 @@ fn take_public_defaults(
     candidate: Option<&Signature>,
     retained: &[Location],
     found: &mut [Option<Argument>],
+    bound: &mut dyn FnMut(usize, SourceUse),
 ) -> Vec<usize> {
     let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
     let mut taken = Vec::new();
@@ -963,7 +964,16 @@ fn take_public_defaults(
             taken.push(index);
             Some(value)
         },
-        |found| typer.bind_unheld(operator, &public.generics, (&[], retained), found),
+        |found| {
+            typer.offered_requirement_bindings(
+                operator,
+                &public.generics,
+                (&[], retained),
+                &[],
+                found,
+                bound,
+            );
+        },
     );
     taken
 }
@@ -976,6 +986,7 @@ fn output_default_error(
     (operator, public): (&Declaration, &Signature),
     found: &[Option<Argument>],
     mut taken: Vec<usize>,
+    mut equalities: Vec<(usize, SourceUse)>,
 ) -> Option<Diagnostic> {
     let result = public.result.as_ref()?;
     if taken.is_empty() {
@@ -983,6 +994,8 @@ fn output_default_error(
     }
     let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
     let given = known_arguments(&public.generics, found, None);
+    // GEN-3c: only equalities settled after taking defaults can depend on them.
+    taken.extend(equalities.iter().map(|(slot, _)| *slot));
     let mut pending: Vec<_> = taken
         .iter()
         .copied()
@@ -994,19 +1007,25 @@ fn output_default_error(
             continue;
         };
         taken.swap_remove(position);
-        if let Some(report) = public_default_error(typer, at, (operator, public), index, found) {
-            return Some(report);
-        }
-        let generic = &public.generics[index];
-        let GenericKind::Value(declared) = &generic.kind else {
-            continue;
+        let source = if let Some(pos) = equalities.iter().position(|(slot, _)| *slot == index) {
+            equalities.swap_remove(pos).1
+        } else {
+            if let Some(report) = public_default_error(typer, at, (operator, public), index, found)
+            {
+                return Some(report);
+            }
+            let generic = &public.generics[index];
+            let GenericKind::Value(declared) = &generic.kind else {
+                continue;
+            };
+            let default = generic_default(typer.env.program, operator, generic)?;
+            let read = typer.read_default(&default, declared, (&own, found));
+            if let Some(why) = read.fault(&own, found, (typer.env.program, &typer.constants)) {
+                return Some(why.report((&generic.name, &read.constant.text), "call", at));
+            }
+            default
         };
-        let default = generic_default(typer.env.program, operator, generic)?;
-        let read = typer.read_default(&default, declared, (&own, found));
-        if let Some(why) = read.fault(&own, found, (typer.env.program, &typer.constants)) {
-            return Some(why.report((&generic.name, &read.constant.text), "call", at));
-        }
-        for (source, usage) in typer.read_by_value(&default, &given) {
+        for (source, usage) in typer.read_by_value(&source, &given) {
             if usage == Read::Yes
                 && let Some(&slot) = taken.iter().find(|&&slot| own[slot] == source)
             {
@@ -1037,7 +1056,7 @@ impl<'r> Requested<'r> {
                 .enumerate()
                 .find(|(_, generic)| generic.at == at)
             {
-                if is_concrete_argument(argument) {
+                if is_resolved_argument(argument) {
                     found[index] = Some(argument.clone());
                 } else {
                     retained.push(generic);
@@ -1059,13 +1078,23 @@ impl<'r> Requested<'r> {
         // GEN-8d, GEN-2d: the operator's defaults take part in the output,
         // settled together in any order, and `requires` may then bind another.
         let mut asked = found.clone();
-        let taken = take_public_defaults(typer, (operator, public), None, &retained_at, &mut asked);
-        if let Some(report) = output_default_error(typer, at, (operator, public), &asked, taken) {
+        let mut equalities = Vec::new();
+        let taken = take_public_defaults(
+            typer,
+            (operator, public),
+            None,
+            &retained_at,
+            &mut asked,
+            &mut |slot, source| equalities.push((slot, source)),
+        );
+        if let Some(report) =
+            output_default_error(typer, at, (operator, public), &asked, taken, equalities)
+        {
             return Err(Box::new(report));
         }
         let map: Vec<_> = (own.iter().copied().zip(&asked))
             .filter_map(|(at, taken)| Some((at, taken.as_ref()?)))
-            .filter(|(_, taken)| is_concrete_argument(taken))
+            .filter(|(_, taken)| is_resolved_argument(taken))
             .collect();
         let result = (public.result.as_ref()).map(|result| substitute_within(result, &map));
         Ok(Self {
@@ -1080,14 +1109,13 @@ impl<'r> Requested<'r> {
     }
 
     /// What the request gives the operator's parameters, where it leaves none
-    /// open (GEN-8a.3). `written` and `supplied` are its written arguments: a
-    /// pack takes all that are left, so a parameter after it is written by none
-    /// (GEN-8b). A named pack is never written. `bound_with` is what an admitted
-    /// candidate binds ([`Self::bound_with`]), empty without one.
+    /// open (GEN-8a.3). `completed` includes the written fixed arguments.
+    /// `supplied` holds the positional pack, which takes all remaining
+    /// arguments (GEN-8b). A named pack is never written. `bound_with` is
+    /// what an admitted candidate binds ([`Self::bound_with`]), empty without one.
     fn closed(
         &self,
         public: &Signature,
-        written: &[(Location, &Argument)],
         supplied: &[hir::TypePackArgument],
         bound_with: &[Option<&Argument>],
     ) -> Option<Closed> {
@@ -1104,15 +1132,11 @@ impl<'r> Requested<'r> {
                 }
                 continue;
             }
-            // `completed` leaves out a written `any`, which fills its slot.
-            let written = || {
-                (written.iter())
-                    .find(|(at, argument)| *at == generic.at && is_resolved_argument(argument))
-                    .map(|(_, argument)| *argument)
-            };
-            let given = (bound_with.get(index).copied().flatten())
-                .or(self.completed[index].as_ref())
-                .or_else(written)?;
+            let given = bound_with
+                .get(index)
+                .copied()
+                .flatten()
+                .or(self.completed[index].as_ref())?;
             fixed.push((generic.at, given.clone()));
         }
         Some(Closed {
@@ -1254,6 +1278,7 @@ impl<'r> Requested<'r> {
             Some(signature),
             &retained_at,
             &mut all,
+            &mut |_, _| {},
         );
         (all.into_iter().zip(&public.generics))
             .map(|(found, generic)| {
@@ -1579,6 +1604,14 @@ fn bind_candidate_generics(
     // GEN-6: match a nullable success against the payload. Otherwise
     // unification strips the candidate's nullable and binds its inner
     // parameter to the entire fallible result.
+    // GEN-5 A4, GEN-6d.2: only an open result parameter can still
+    // stand for no result when the operator declares an output.
+    if cand_sig.result.is_none()
+        && let Some(requested) = &request.result
+        && !is_open_public_param(requested, open)
+    {
+        return None;
+    }
     let result =
         cand_sig
             .result

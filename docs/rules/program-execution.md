@@ -16,7 +16,7 @@ analyser: done
 
 lowering: done
 
-- An application's run statement is planned once (`hgl_lower::runs::Runs::application`): the arguments written and the defaults left out, held in that order where they may fail (EXPR-2), the entry's held call over them, and core's `record` of its result. A call of no function is `APPLICATION_RUN`, defensive.
+- An application's run statement is planned once (`hgl_lower::runs::Runs::application`): the arguments written and the defaults left out, held in that order where they may fail (EXPR-2), the entry's held call over them, and core's `record` of its result.
 
 hgraph: partial
 
@@ -100,7 +100,7 @@ driver: done
 
 lowering: done
 
-- An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`); an unknown field is `RUN_FIELD`, defensive.
+- An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`).
 - Every field of an application's run is the `run_config` it injects (`hgl_lower::runs::Runs::application`).
 
 hgraph: done

@@ -10,6 +10,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 mod analyser_layers;
 mod core_gate;
 mod core_target;
+#[cfg(all(test, unix))]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 mod file_length;
 mod launch;
 mod list_checks;
@@ -74,6 +77,15 @@ enum Mode {
     PackedCompile {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
+    },
+    /// Compare a packed gate with the preceding group’s saved step logs.
+    #[cfg(unix)]
+    ComparePackedObjects {
+        previous: PathBuf,
+        current: PathBuf,
+        /// Include keys requested by the other gate in the preceding group.
+        #[arg(long)]
+        other_gate: Option<PathBuf>,
     },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
@@ -231,6 +243,14 @@ fn run(mode: Mode) -> Result<u8> {
         Mode::Packed { command } => return test_pack::run(command),
         #[cfg(unix)]
         Mode::PackedCompile { command } => return packed::objects::compile(&command),
+        #[cfg(unix)]
+        Mode::ComparePackedObjects {
+            previous,
+            current,
+            other_gate,
+        } => {
+            packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
+        }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {
             hgl,
