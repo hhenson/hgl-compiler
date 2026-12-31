@@ -2904,6 +2904,11 @@ const fn wrap<...Vs{0:1}, ...Us{0:1}, ...Ws{3}>(
 ) -> bool => sample(xs, g, h)
 ";
     expect(source, &[("type/type.mismatch", "h")]);
+    // With the width fixed first, the crossing rules out the final length.
+    expect(
+        &source.replace("sample(xs, g, h)", "sample(xs, h, g)"),
+        &[("type/type.mismatch", "g")],
+    );
     accepts(
         &source
             .replace("{0:1}", "{0}")
@@ -2977,8 +2982,11 @@ fn a_rebuilt_tuple_proves_the_forwarded_tail_in_either_order() {
         let function = format!("module m\nconst fn {signature} => true\n");
         let operator =
             format!("module m\noperator {signature}\nimpl const fn {signature} => true\n");
+        // GEN-7a.1: stating the entries preserves the projection proof.
+        let stated = relay.replace("=> sample", "requires tuple<...Us> == tuple<i64> => sample");
         for declaration in [&function, &operator] {
             accepts(&format!("{declaration}{relay}"));
+            accepts(&format!("{declaration}{stated}"));
             accepts(&format!("{declaration}{pair}"));
         }
         expect(

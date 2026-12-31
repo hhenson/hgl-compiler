@@ -640,6 +640,14 @@ const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
         .replace(", side: xs[0]", "")
         .replace("=> op_both", "&& tuple<...Us> == tuple<i64> => op_both");
     accepts(&stated);
+    // GEN-17a, EXPR-7: the same naming source survives reconstruction.
+    let rebuilt = stated.replace("op_both(xs, f)", "op_both((xs[0],), f)");
+    accepts(&rebuilt);
+    accepts(&rebuilt.replace(" && tuple<...Us> == tuple<i64>", ""));
+    rejects_with(
+        &rebuilt.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
     rejects_with(
         &stated.replace(r#""side" in arg_keys(Us) && "#, ""),
         "operator/operator.no_candidate",

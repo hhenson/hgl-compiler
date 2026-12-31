@@ -3044,8 +3044,17 @@ fn stated_keys_pass_on_only_with_the_function_that_names_them() {
     let two = "f: const fn(...{Us}) -> i64, h: const fn(...{Us}) -> i64";
     let (has, not) = ("\"a\" in arg_keys(Ts)", "!(\"a\" in arg_keys(Ts))");
     let (states, denies) = ("\"a\" in arg_keys(Us)", "!(\"a\" in arg_keys(Us))");
+    // GEN-17a, EXPR-7: rebuilding the entire tuple keeps the keys
+    // only when the caller passes its naming callback.
+    let rebuilt = |given: &str| {
+        program(has, two, states, given)
+            .replace("relay<...Us>", "relay<...Us{1}>")
+            .replace("need(rest,", "need((rest[0],),")
+    };
     each_is(&[
         (program(has, f, states, "f"), true),
+        (rebuilt("f"), true),
+        (rebuilt("h"), false),
         // GEN-17a: stating the types does not replace the callback's keys.
         (
             program(

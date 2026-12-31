@@ -153,6 +153,54 @@ impl Callback<'_> {
     }
 }
 
+/// EXPR-7: only a direct projection at this position proves the member.
+fn projects(ty: &Type, source: Location, index: usize) -> bool {
+    matches!(ty, Type::PackMember {
+        pack,
+        key: Constant { value: ConstantValue::Int(position), .. },
+        by_position: true,
+        sequence: None,
+        ..
+    } if *pack == source && usize::try_from(*position) == Ok(index))
+}
+
+/// GEN-7a.1, GEN-17a, EXPR-7: a tuple rebuilt from every input in
+/// order carries the original pack's stated types and callback keys.
+/// Use the caller's width before applying any receiver bounds.
+fn restore_projected_pack(
+    capture: &mut TypePackArgument,
+    source: Option<Location>,
+    range: (u64, Option<u64>),
+) {
+    let Some(source) = source else { return };
+    let Some(Type::PackMember { name, .. }) = capture.types.first() else {
+        return;
+    };
+    let count = capture.types.len() as u64;
+    if range != (count, Some(count))
+        || !capture
+            .types
+            .iter()
+            .enumerate()
+            .all(|(i, ty)| projects(ty, source, i))
+    {
+        return;
+    }
+    capture.types = vec![Type::Parameter {
+        at: source,
+        name: name.clone(),
+    }];
+    capture.keys = vec![PackKey::Position(0)];
+    capture.mark_sources(|_| Some(source));
+}
+
+/// GEN-10d: a disagreement at a fixed position differs from exhausting
+/// all remaining lengths when counting from opposite ends.
+enum ShapeConflict {
+    Types,
+    Length,
+}
+
 /// What one source says of the pack: the types it settles at a position
 /// counted from the start or from the end, and the lengths it admits. A
 /// forwarded pack of one width moves the positions after it by that width;
@@ -210,14 +258,7 @@ impl Shape {
             return Some(prefix);
         }
         values.skip(prefix).enumerate().find_map(|(index, ty)| {
-            let member = matches!(ty.as_ref(), Type::PackMember {
-                    pack,
-                    key: Constant { value: ConstantValue::Int(position), .. },
-                    by_position: true,
-                    sequence: None,
-                    ..
-                } if *pack == source && usize::try_from(*position) == Ok(index));
-            (!member).then_some(prefix + index)
+            (!projects(ty.as_ref(), source, index)).then_some(prefix + index)
         })
     }
 
@@ -231,7 +272,7 @@ impl Shape {
         let mut lengths = Lengths::default();
         lengths.include(self.range)
             && lengths.include(other.range)
-            && self.constrain(other, agrees, &mut lengths)
+            && self.constrain(other, agrees, &mut lengths).is_ok()
     }
 
     /// GEN-10d, FN-17b: keep every exclusion for subsequent sources.
@@ -241,14 +282,14 @@ impl Shape {
         other: &Shape,
         agrees: impl Fn(&Type, &Type) -> bool,
         lengths: &mut Lengths,
-    ) -> bool {
+    ) -> Result<(), ShapeConflict> {
         let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || agrees(left, right);
         let agree = |left: &[(u64, Type)], right: &[(u64, Type)]| {
             left.iter()
                 .all(|(position, ty)| at(right, *position).is_none_or(|other| same(ty, other)))
         };
         if !agree(&self.front, &other.front) || !agree(&self.back, &other.back) {
-            return false;
+            return Err(ShapeConflict::Types);
         }
         // A position from the start and one from the end are the same
         // position at one length alone, which two types that differ there
@@ -262,7 +303,7 @@ impl Shape {
                         && let Some(right) = at(back, offset)
                         && !same(left, right)
                     {
-                        return false;
+                        return Err(ShapeConflict::Length);
                     }
                     continue;
                 }
@@ -278,7 +319,7 @@ impl Shape {
                 }
             }
         }
-        lengths.trim()
+        lengths.trim().then_some(()).ok_or(ShapeConflict::Length)
     }
 
     /// How the source reads in a message.
@@ -564,6 +605,17 @@ impl Typer<'_> {
             let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
             self.first_whole_tuple(shared, &evidence, pack, tuple)
         };
+        if tuple.is_some() {
+            for callback in callbacks {
+                if callback.original.types.is_empty() {
+                    restore_projected_pack(
+                        &mut pack,
+                        callback.original.forwarded_from,
+                        callback.range,
+                    );
+                }
+            }
+        }
         pack.keys_forwarded = self.forwards_keys(shared, &pack, callbacks);
         let lead = callbacks.iter().find(|callback| callback.exact().is_some());
         let tuple_first = match (tuple, lead) {
@@ -1328,8 +1380,15 @@ impl Typer<'_> {
                     continue;
                 }
                 let contextual = later.tuple && !earlier.tuple && !later.symbolic;
-                let meets = fits
-                    && (contextual || earlier.shape.constrain(&later.shape, Type::eq, &mut trial));
+                let comparison = if !fits {
+                    Err(ShapeConflict::Length)
+                } else if contextual {
+                    Ok(())
+                } else {
+                    earlier.shape.constrain(&later.shape, Type::eq, &mut trial)
+                };
+                let meets = comparison.is_ok();
+                let exhausted = matches!(comparison, Err(ShapeConflict::Length));
                 // A pending source still constrains the common length,
                 // but cannot by itself disprove a later argument's tail.
                 if meets
@@ -1338,7 +1397,7 @@ impl Typer<'_> {
                 {
                     continue;
                 }
-                let message = if !fits && index > 1 {
+                let message = if exhausted && index > 1 {
                     format!(
                         "this makes the pack `{name}` {}, but no length fits all the arguments",
                         later.shape.describe()
@@ -1362,7 +1421,7 @@ impl Typer<'_> {
                         continue;
                     }
                 }
-                incompatible_lengths |= !fits;
+                incompatible_lengths |= exhausted;
                 reported.push(at);
                 self.results.diagnostics.emit(report);
                 break;
@@ -1593,6 +1652,7 @@ impl Typer<'_> {
             let forwards_keys = pack.forwarded_from.is_some_and(|source| {
                 self.callback_forwards_keys(source, &pack, Some(&given[callback].value))
             });
+            let whole_source = pack.forwarded_from.filter(|_| pack.types.is_empty());
             let mut pack = Cow::Owned(pack);
             let range = self.complete_reflection(&mut pack, own);
             let pack = pack.into_owned();
@@ -1664,6 +1724,7 @@ impl Typer<'_> {
                     .find(|current| current.parameter == index && current.reflected.is_none())
                 && let Some((tuple, argument)) = operator_tuple(signature, slots, index)
             {
+                restore_projected_pack(capture, whole_source, range);
                 // EXPR-5, GEN-2: a literal after the callback takes its
                 // leading places from it. Leave its width intact and let
                 // candidate fitting check the literal in those places.
