@@ -595,7 +595,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             if let Some(types) = self.type_bound(&condition, at, &own) {
-                let choices = types.into_iter().map(Argument::Type).map(Rc::new).collect();
+                let choices: Vec<_> = types.into_iter().map(Argument::Type).collect();
                 extra.push((at, choices));
             } else if at == parameter {
                 return None;
@@ -605,7 +605,12 @@ impl<'a> Typer<'a> {
         if extra.is_empty() {
             return Some(left);
         }
-        let choices = combinations(&extra);
+        // Borrow each argument so the product only copies references.
+        let borrowed: Vec<_> = extra
+            .iter()
+            .map(|(at, choices)| (*at, choices.iter().collect()))
+            .collect();
+        let choices = combinations(&borrowed);
         if trials.len().saturating_mul(choices.len()) > crate::INSTANCES {
             // An incomplete product supplies no extra evidence. Only
             // discard choices that the requirement excludes on their own.
@@ -617,14 +622,19 @@ impl<'a> Typer<'a> {
             return Some(types);
         }
         let mut types = Vec::new();
-        for mut trial in trials {
+        let mut trial: Vec<(Location, &Argument)> = Vec::new();
+        for stated in &trials {
+            trial.clear();
+            for (at, argument) in stated {
+                trial.push((*at, argument));
+            }
             let given = trial.len();
             for choice in &choices {
                 trial.truncate(given);
                 trial.extend_from_slice(choice);
                 if self.admits_trial(&trial)
-                    && let Some((_, argument)) = trial.iter().find(|(at, _)| *at == parameter)
-                    && let Argument::Type(ty) = argument.as_ref()
+                    && let Some((_, Argument::Type(ty))) =
+                        trial.iter().find(|(at, _)| *at == parameter)
                     && !types.contains(ty)
                 {
                     types.push(ty.clone());
@@ -1200,8 +1210,13 @@ impl<'a> Typer<'a> {
                 None
             };
         }
-        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
-            self.source_constant(node, ty).ok()
+        let map: Vec<_> = generics
+            .iter()
+            .map(|parameter| parameter.at)
+            .zip(arguments.iter())
+            .collect();
+        let constant = |node: &SourceUse, ty: Option<&Type>| {
+            self.requirement_constant(node, ty, generics, &map)
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             equal_operands((left, right), generics, given, (program, &self.constants))
@@ -1492,7 +1507,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|argument| match argument {
                         Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in(program, argument, &given, &own),
+                        _ => given_in((program, &self.constants), argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
                 let placed_packs = type_packs

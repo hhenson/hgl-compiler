@@ -228,29 +228,7 @@ impl<'a> Written<'a> {
 
     /// ERR-13: an unqualified tag selects the result side through EXPR-1 grouping.
     pub(super) fn tagged_payload(self) -> Option<(bool, Self)> {
-        let Term::Apply {
-            head: Head::Callable(callee),
-            ..
-        } = self.term()
-        else {
-            return None;
-        };
-        if walk::written_callee(self.body(), self.used).is_some() {
-            return None;
-        }
-        let callee = self.to(*callee).ungrouped();
-        if callee.used.at != self.body().term_site(callee.used.term) {
-            return None;
-        }
-        let Term::Ref(NameKey::Lexical(path)) = callee.term() else {
-            return None;
-        };
-        let [tag] = path.as_slice() else { return None };
-        let success = match tag.text.as_ref() {
-            "ok" => true,
-            "err" => false,
-            _ => return None,
-        };
+        let success = crate::constant_terms::result_tag(self.body(), self.used)?;
         let mut arguments = self.arguments();
         let (name, payload) = arguments.next()?;
         (name.is_none() && arguments.next().is_none()).then_some((success, payload))

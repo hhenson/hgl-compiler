@@ -232,7 +232,7 @@ struct Duo<...Ts> { pair: Pair<...Ts> }
 const fn has_pair<...Ps>(items: ...Ps) -> bool {
     if SECOND in arg_keys(Ps) {
         let pending: Duo<...Ps>? = null
-        return true
+        return pending == null
     }
     return false
 }
