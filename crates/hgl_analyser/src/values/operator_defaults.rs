@@ -18,7 +18,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use super::constants::parameter_default_type;
 use super::fit::{fixed_list_for_parameter, whole};
 use super::requirements::contains_location;
-use super::{PackTypes, Tables, Typer, lifting};
+use super::{Env, PackTypes, Tables, Typer, lifting};
 use crate::declared::names_parameter;
 use crate::hir::{
     self, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind, Value, walk_statements_mut,
@@ -206,12 +206,12 @@ fn configuration_default(parameter: &Parameter) -> bool {
 /// with the operator's types in place and its lexical candidates visible.
 pub(crate) fn operator_default_answers(
     program: &Program,
-    operator: (usize, usize),
+    (operator, view): ((usize, usize), Option<crate::TestCandidateScope>),
     generics: &[Argument],
     uses: &[(usize, Location)],
     diagnostics: &mut Diagnostics,
 ) -> Vec<hir::Answer> {
-    with_configuration_typer(program, operator, diagnostics, |typer| {
+    with_configuration_typer(program, (operator, view), diagnostics, |typer| {
         typer.answers_for_default(operator.0, operator.1, generics, uses)
     })
 }
@@ -220,7 +220,7 @@ pub(crate) fn operator_default_answers(
 /// operator's context. No syntax or nested defaults are read again.
 pub(crate) fn fit_operator_default(
     program: &Program,
-    operator: (usize, usize),
+    (operator, view): ((usize, usize), Option<crate::TestCandidateScope>),
     mut value: Expr,
     parameter: &Parameter,
     diagnostics: &mut Diagnostics,
@@ -256,7 +256,7 @@ pub(crate) fn fit_operator_default(
         return value;
     }
     let place = format!("the default of `{}`", parameter.name);
-    let mut value = with_configuration_typer(program, operator, diagnostics, |typer| {
+    let mut value = with_configuration_typer(program, (operator, view), diagnostics, |typer| {
         typer.fit_default(value, &parameter.ty, expected, &place)
     });
     lifting::record_value(program, &mut value);
@@ -313,7 +313,7 @@ fn fit_configuration(
     context: Option<&ConfigurationRead>,
     diagnostics: &mut Diagnostics,
 ) -> Expr {
-    with_configuration_typer(program, declaration, diagnostics, |typer| {
+    with_configuration_typer(program, (declaration, None), diagnostics, |typer| {
         typer.fit_with(
             value,
             expected,
@@ -325,11 +325,12 @@ fn fit_configuration(
 
 /// Runs `use_typer` with a bare reader in the context of the callable
 /// `declaration`: its module, its signature and no written types or calls.
+/// It sees the candidates of `view` where the caller has one (TST-1).
 /// What it reports goes to `diagnostics`. Panics where `declaration` is no
 /// callable.
 pub(super) fn with_configuration_typer<T>(
     program: &Program,
-    declaration: (usize, usize),
+    (declaration, view): ((usize, usize), Option<crate::TestCandidateScope>),
     diagnostics: &mut Diagnostics,
     use_typer: impl FnOnce(&mut Typer<'_>) -> T,
 ) -> T {
@@ -339,18 +340,14 @@ pub(super) fn with_configuration_typer<T>(
     };
     let (written, calls) = (HashMap::new(), HashMap::new());
     let selecting = RefCell::new(Vec::new());
-    let mut typer = Typer::bare(
-        program,
-        owner,
-        &owner.declarations[declaration.1],
-        signature,
-        Tables {
-            annotations: &written,
-            applications: &calls,
-            selecting: &selecting,
-        },
-        diagnostics,
-    );
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let declared = &owner.declarations[declaration.1];
+    let env = Env::new(program, owner, declared, signature, found).with_test_candidates(view);
+    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
     use_typer(&mut typer)
 }
 

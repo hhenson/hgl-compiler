@@ -47,7 +47,7 @@ macro_rules! define_token_kinds {
             DocComment,
             /// A name: `[A-Za-z_][A-Za-z0-9_]*` that is neither reserved nor
             /// the lone placeholder (LEX-1). Contextual names such as `const`
-            /// and `list` (LEX-10) are identifiers; the parser gives them
+            /// and `native` (LEX-10) are identifiers. The parser gives them
             /// meaning by position.
             Ident,
             /// The lone `_` placeholder.
@@ -104,6 +104,7 @@ macro_rules! define_token_kinds {
             /// varies, such as identifiers and literals.
             pub fn fixed_text(self) -> Option<&'static str> {
                 match self {
+                    TokenKind::Placeholder => Some("_"), // LEX-1
                     $( TokenKind::$keyword => Some($keyword_text), )*
                     $( TokenKind::$punct => Some($punct_text), )*
                     _ => None,
@@ -308,6 +309,9 @@ mod tests {
             Some(TokenKind::KwList),
             "the name of a built-in type is reserved"
         );
+        // LEX-1: the placeholder has a fixed spelling but is no keyword.
+        assert_eq!(TokenKind::keyword("_"), None);
+        assert_eq!(TokenKind::Placeholder.fixed_text(), Some("_"));
         assert_eq!(TokenKind::Ident.fixed_text(), None);
     }
 

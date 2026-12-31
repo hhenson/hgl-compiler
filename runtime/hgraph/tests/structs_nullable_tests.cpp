@@ -301,6 +301,35 @@ TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cyc
         t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
 }
 
+struct ClearTaggedEvaluation {
+    static constexpr auto name = "test::clear_tagged_evaluation";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        const t::Tagged held{10, 42, hglrt::str{"hi"}};
+        if (step.value() == 1) {
+            hglrt::publish(out, Book::type{{1, held}});
+            return;
+        }
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
+            CHECK(hglrt::checked_whole(hglrt::keyed_child(evaluation, 1)) == held);
+            hglrt::fn_invalidate(evaluation);
+            hglrt::fn_invalidate(evaluation);
+            CHECK_FALSE(hglrt::fn_valid(evaluation));
+            CHECK_FALSE(hglrt::fn_all_valid(evaluation));
+            CHECK_FALSE(hglrt::fn_valid(hglrt::keyed_child(evaluation, 1)));
+            CHECK(hglrt::fn_valid(out));
+        });
+        CHECK_FALSE(hglrt::fn_valid(out));
+    }
+};
+
+TEST_CASE("a dictionary of nullable structs is invalidated once its handlers have ended (END-4, END-5)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ClearTaggedEvaluation>(wiring, replayed(wiring, Dense<i64>{1, 2}));
+    });
+}
+
 TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (TYPE-14, TYPE-15, TYPE-16)") {
     ReadTaggedBook::seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
