@@ -1469,11 +1469,12 @@ auto value_of(const E& view) {
 /// publishes a whole value (TYPE-9: "`atomic<V>` stops expansion at a
 /// complete ordinary V", so the struct has no child, and the field follows
 /// "each whole-struct publication", the same value again included).
-template <class S, std::size_t I, class Field>
+template <class Stored, std::size_t I, class Field>
 struct AtomicField {
+    using S = schema_value_t<hgraph::TS<Stored>>;
     static constexpr auto name = "hgl.atomic_field";
 
-    static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
+    static void eval(hgraph::In<"whole", hgraph::TS<Stored>> whole, hgraph::Out<Field> out) {
         const S value = checked_whole(whole);
         if constexpr (detail::is_tuple<S>::value) {
             hglrt::publish(out, std::get<I>(value), std::source_location::current());
@@ -2719,6 +2720,11 @@ struct canonical_scalar_schema<::hglrt::whole_value<V>> {
 template <class V>
 struct native_ts_field<::hglrt::list<V>, ::hglrt::sample_list<V>> {
     using type = TSL<TS<V>>;
+};
+/// TYPE-6: a recursive atomic child uses its opaque storage on the wire too.
+template <class V>
+struct native_ts_field<V, ::hglrt::configured<V>> {
+    using type = TS<::hglrt::configured<V>>;
 };
 template <class V>
 struct native_ts_field<V, ::hglrt::whole_value<V>> {

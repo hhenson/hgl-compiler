@@ -531,6 +531,9 @@ struct Cover<'a> {
     scope: Option<TestCandidateScope>,
     structs: Vec<Type>,
     seen_types: HashSet<String>,
+    pending_instances: Vec<ForwardingInstance>,
+    seen_instances: HashMap<Id, HashSet<InstanceKey>>,
+    omitted: super::omitted_defaults::Defaults<'a>,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -544,6 +547,33 @@ struct Cover<'a> {
 /// taken as the struct that is given beside its slot.
 type Bind<'b, 'a> =
     &'b mut dyn FnMut((Id, &'a Signature), Option<(usize, &Type)>) -> Option<DispatchTarget>;
+
+impl ForwardingInstance {
+    // GEN-13d, TST-1: both walks must bound the same scoped instance
+    // before constructing its full key. Each reports at its own entry.
+    fn coverage_key(
+        &mut self,
+        program: &Program,
+        scope: Option<TestCandidateScope>,
+    ) -> Option<InstanceKey> {
+        self.test_candidates = scope;
+        if self.constants.outgrown {
+            return None;
+        }
+        crate::instance_set::bounded_instance_key(
+            self.declaration,
+            &self.generics,
+            &self.type_packs,
+            &self.requirements,
+        )?;
+        Some(program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        ))
+    }
+}
 
 impl<'a> Cover<'a> {
     /// GEN-39c, GEN-40: read the candidates of `call` that this program sees,
@@ -941,6 +971,9 @@ impl<'a> Cover<'a> {
             scope,
             structs: Vec::new(),
             seen_types: HashSet::new(),
+            pending_instances: Vec::new(),
+            seen_instances: HashMap::new(),
+            omitted: super::omitted_defaults::Defaults::for_coverage(scope),
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -997,6 +1030,36 @@ impl<'a> Cover<'a> {
                 if let Some(Some(body)) = module.bodies.get(i) {
                     cover.applications(body);
                 }
+                if let Some(Some(constant)) = module.constants.get(i) {
+                    cover.initializer_types(constant);
+                }
+                // GEN-39d.1: defaults and FN-20 conditions live outside the body.
+                if let Some(defaults) = module.defaults.get(i) {
+                    for default in defaults.iter().flatten() {
+                        cover.initializer_types(default);
+                    }
+                }
+                if let Some(lines) = module.expectations.get(i) {
+                    cover.expectation_types(lines);
+                }
+            }
+            // GEN-8a, GEN-39d.1: a request awaiting a callback has written
+            // types even though it cannot yet materialize a standalone body.
+            for check in &module.instantiation_checks {
+                cover.written_types(check.owner);
+                cover.argument_types(&check.arguments, &[]);
+            }
+            for request in &module.instantiation_requests {
+                cover.argument_types(&request.generics, &request.type_packs);
+                cover.pending_instances.push(
+                    Call::body(DispatchTarget {
+                        declaration: request.target,
+                        generics: request.generics.clone(),
+                        type_packs: request.type_packs.clone(),
+                        requirements: request.requirements.clone(),
+                    })
+                    .instance,
+                );
             }
             if view.0 == m
                 && let Some(test) = view.1
@@ -1015,26 +1078,118 @@ impl<'a> Cover<'a> {
         }
     }
 
-    fn applications(&mut self, body: &Body) {
-        for local in &body.locals {
+    fn local_types(&mut self, locals: &[crate::hir::Local]) {
+        for local in locals {
             self.record(&local.ty);
         }
+    }
+
+    fn applications(&mut self, body: &Body) {
+        self.local_types(&body.locals);
         walk_nested_calls(&body.statements, &mut |expr| self.expression(expr));
+    }
+
+    fn initializer_types(&mut self, initializer: &crate::hir::DefaultExpr) {
+        self.local_types(&initializer.locals);
+        self.expression_tree(&initializer.value);
+    }
+
+    fn expectation_types(&mut self, lines: &crate::hir::Expectations) {
+        self.local_types(&lines.locals);
+        for line in &lines.lines {
+            self.expression_tree(&line.condition);
+        }
+    }
+
+    // FN-14: an expression walk alone stops at an anonymous function.
+    fn expression_tree(&mut self, root: &Expr) {
+        root.walk(&mut |expr| {
+            crate::instance_set::visit_anonymous_bodies(expr, &mut |part| self.expression(part));
+        });
     }
 
     fn expression(&mut self, expr: &Expr) {
         self.record(&expr.ty);
+        // UNIT-8: two calls of the same instance may omit different slots.
+        // Collect omissions before deduplicating the body by its key.
+        if self.type_limit.is_none() {
+            self.type_limit = self.omitted.collect(self.program, expr);
+        }
         if let Some(callee) = called_or_referenced(expr) {
-            for argument in callee.generics() {
-                if let Argument::Type(ty) = argument {
-                    self.record(ty);
-                }
+            if (!callee.generics().is_empty() || !callee.type_packs().is_empty())
+                && let Some(instance) = ForwardingInstance::resolved(self.program, expr)
+                && !self.program.modules[instance.declaration.0].declarations
+                    [instance.declaration.1]
+                    .kind
+                    .chooses_per_program()
+            {
+                self.pending_instances.push(instance);
             }
-            for pack in callee.type_packs() {
-                for ty in pack.types_with_prefix() {
-                    self.record(ty);
-                }
+            self.argument_types(callee.generics(), callee.type_packs());
+        }
+    }
+
+    fn argument_types(&mut self, generics: &[Argument], packs: &[TypePackArgument]) {
+        for argument in generics {
+            if let Argument::Type(ty) = argument {
+                self.record(ty);
             }
+        }
+        for pack in packs {
+            for ty in pack.types_with_prefix() {
+                self.record(ty);
+            }
+        }
+    }
+
+    // GEN-39d.1, TST-1: follow type uses separately from dispatch calls.
+    // Two named tests can share an instance cache and candidate scope.
+    // Start only from the expressions and requests visible in this view.
+    fn specialized_types(&mut self) {
+        while self.type_limit.is_none() {
+            if let Some(default) = self.omitted.next_initializer() {
+                self.initializer_types(&default);
+                continue;
+            }
+            let Some(mut call) = self.pending_instances.pop() else {
+                break;
+            };
+            let id = call.declaration;
+            let Some(key) = call.coverage_key(self.program, self.scope) else {
+                self.type_limit = Some(id);
+                return;
+            };
+            let keys = self.seen_instances.entry(id).or_default();
+            if !key.is_whole() || !keys.insert(key) {
+                continue;
+            }
+            // GEN-13d: stop a recursive call that changes its arguments.
+            if keys.len() > crate::INSTANCES {
+                self.type_limit = Some(id);
+                return;
+            }
+            if let Some(made) =
+                self.program
+                    .make_instance(id, &call.generics, &call.requirements, call.inputs())
+            {
+                self.instance_types(&self.program.instance(made));
+            }
+        }
+    }
+
+    fn instance_types(&mut self, instance: &crate::instance_set::Instance) {
+        for parameter in &instance.signature().parameters {
+            self.record(&parameter.ty);
+        }
+        if let Some(result) = &instance.signature().result {
+            self.record(result);
+        }
+        for (_, ty) in &instance.checked.branch_types {
+            self.record(ty);
+        }
+        self.applications(instance.body());
+        if let Some(lines) = instance.expectations() {
+            self.expectation_types(lines);
         }
     }
 
@@ -1215,13 +1370,7 @@ impl<'a> Cover<'a> {
                 return Ok(());
             };
             instance = program.instance(made);
-            for parameter in &instance.signature().parameters {
-                self.record(&parameter.ty);
-            }
-            if let Some(result) = &instance.signature().result {
-                self.record(result);
-            }
-            self.applications(instance.body());
+            self.instance_types(&instance);
             let sites = instance.checked.parameter_sites.as_slice();
             let request = Request {
                 declaration: id,
@@ -1266,26 +1415,11 @@ impl<'a> Cover<'a> {
                 return None;
             }
             let Some(mut call) = pending.pop() else { break };
-            call.instance.test_candidates = self.scope;
             let id = call.instance.declaration;
-            if call.instance.constants.outgrown
-                || crate::instance_set::bounded_instance_key(
-                    id,
-                    &call.instance.generics,
-                    &call.instance.type_packs,
-                    &call.instance.requirements,
-                )
-                .is_none()
-            {
+            let Some(key) = call.instance.coverage_key(self.program, self.scope) else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
-            }
-            let key = self.program.instance_key(
-                id,
-                &call.instance.generics,
-                &call.instance.requirements,
-                call.instance.inputs(),
-            );
+            };
             let selector = call
                 .selector
                 .as_ref()
@@ -1510,10 +1644,8 @@ fn check_view(
             cover.applications(store);
         }
         if let Some(run) = &module.run_body {
-            for local in &run.locals {
-                cover.record(&local.ty);
-            }
-            run.call.walk(&mut |expr| cover.expression(expr));
+            cover.local_types(&run.locals);
+            cover.expression_tree(&run.call);
         }
     }
     for (binding, typed) in module.binds.iter().zip(&module.bind_bodies) {
@@ -1536,6 +1668,7 @@ fn check_view(
     if let Some(body) = body {
         cover.applications(body);
     }
+    cover.specialized_types();
     // A specialized body can introduce another application of a generic
     // struct. Only publish choices once every root has seen all of them.
     loop {
@@ -1556,6 +1689,12 @@ fn check_view(
                 return Vec::new();
             };
             bound[at].extend(tables);
+        }
+        // Selected implementations can themselves omit generic defaults.
+        cover.specialized_types();
+        if cover.type_limit.is_some() {
+            // The next walk reports the bound at the program entry.
+            continue;
         }
         if cover.structs.len() == before {
             for (at, tables) in roots

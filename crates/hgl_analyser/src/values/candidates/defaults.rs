@@ -455,7 +455,14 @@ impl Typer<'_> {
             && !pack.without.is_empty()
         {
             let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
-            self.resolve_public_defaults(declaration, signature, &own, &[], &mut provisional);
+            self.resolve_public_defaults(
+                declaration,
+                signature,
+                &own,
+                &[],
+                &mut provisional,
+                |_| None,
+            );
         }
         signature
             .generics

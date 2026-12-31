@@ -184,6 +184,42 @@ fn a_local_with_no_type_holds_no_anonymous_function() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-7, FN-17, ERR-9: a call inside a function that a local cannot hold
+/// is not followed into the instances it makes: a pattern its instance
+/// would refuse (FMT-4, #750) and instances without end (GEN-13d, #2282)
+/// add no report to the one at the function.
+#[test]
+fn a_function_no_local_holds_makes_no_instances() {
+    for keyword in ["let", "var"] {
+        let checked = module(&format!(
+            "const fn showf(const p: str, v: f64) -> str => format(p, v)\n\
+             test bound {{\n\
+             {keyword} f = fn(v: f64) -> str => showf(\"{{:x}}\", v)\n\
+             assert f(1.5) == \"\"\n\
+             }}\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:9 type/function.value FN-17"],
+            "{}",
+            checked.report,
+        );
+        let checked = module(&format!(
+            "const fn climb<const N: i64>(x: i64) -> i64 {{\n\
+             {keyword} next = fn(y: i64) => climb<N + 1>(y)\n\
+             return if x <= 0 {{ N }} else {{ next(x - 1) }}\n\
+             }}\n\
+             test endless {{ assert climb<0>(3) == 3 }}\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:12 type/function.value FN-17"],
+            "{}",
+            checked.report,
+        );
+    }
+}
+
 /// TIME-5, TIME-6, FN-17: a `state` and a `cache` hold values too.
 #[test]
 fn a_state_and_a_cache_hold_no_anonymous_function() {
