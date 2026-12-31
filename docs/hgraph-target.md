@@ -99,8 +99,9 @@ C++ does not check what Rust would. Three rules stand in for it.
   configuration by value, and reaches the clock, the scheduler and the store
   through a slot the node fills before each resumption.
 - An internal fault is no HGL failure (ERR-1): only `ExecutionFailure` may be
-  captured. What `try_except_node` does with any other exception is checked
-  before `capture` is written, and raised on hgraph if it captures it.
+  captured. hgraph's `try_except_node` turns any other exception into an
+  uncoded error, so `capture` ends the run for one that no HGL failure was
+  recorded for (`src/capture.cpp`).
 - CI runs the whole suite a second time under the address and
   undefined-behaviour sanitizers.
 

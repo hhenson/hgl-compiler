@@ -2,6 +2,7 @@
 // has its own selector in its enclosing graph, even when the same wiring
 // runs in many map members. No mutable state belongs to the wiring.
 #include "capture_run.h"
+#include "instant_text.h"
 #include "map_entries.h"
 
 #include <hglrt/capture.h>
@@ -17,9 +18,12 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
+#include <format>
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -130,6 +134,18 @@ EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const
     return end;
 }
 
+/// ERR-1: an exception of the host is no HGL failure, so it leaves the run as
+/// none (`carried_error` finds no error in it). The SDK's boundary has already
+/// replaced the original, so its text and where it happened are what is left.
+std::exception_ptr host_exception(const error& raised) {
+    std::string text = raised.message;
+    if (raised.context) {
+        text += std::format(" (in {}, {}, at {})", raised.context->node, raised.context->phase,
+                            instant_text(raised.context->evaluation_time, InstantFormat::failure));
+    }
+    return std::make_exception_ptr(std::runtime_error{text});
+}
+
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
@@ -138,6 +154,13 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
         std::rethrow_exception(run->escaping);
     }
     const auto event = run ? run->pending : std::nullopt;
+    // ERR-1, ERR-8: a capture takes HGL failures alone. Raising one records it
+    // in the run, and the SDK turns any other exception into an error with no
+    // code. An error with a code is HGL's even where nothing recorded it.
+    if (run && !event && !raised.code) {
+        run->escaping = host_exception(raised);
+        std::rethrow_exception(run->escaping);
+    }
     if (event) {
         raised.place = event->place;
     }

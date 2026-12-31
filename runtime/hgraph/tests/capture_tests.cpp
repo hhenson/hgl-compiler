@@ -19,6 +19,7 @@
 #include <chrono>
 #include <optional>
 #include <source_location>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -630,6 +631,127 @@ TEST_CASE("a restart failure keeps its raise site across captures (ERR-8, ERR-17
         // The inner boundary consumed the evaluation failure.
         CHECK(errors.empty());
     }
+}
+
+/// -1 fails as HGL does, -2 and -3 as only the host can.
+struct HostThrow {
+    static constexpr auto name = "test::host_throw";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        switch (value.value()) {
+        case -1:
+            hglrt::fail_uncoded("an HGL failure");
+        case -2:
+            throw std::length_error("too much text");
+        case -3:
+            throw 3;
+        default:
+            out.set(value.value());
+        }
+    }
+};
+
+struct CapturedHostThrow {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<HostThrow>(wiring, value);
+    }
+};
+
+/// Runs `Graph` under a capture that has to let an exception out, and gives it
+/// as a person reads it, with the HGL error it carries.
+template <class Graph>
+std::pair<std::string, std::optional<hglrt::error>> escaped_from(const Dense<i64>& values) {
+    errors.clear();
+    try {
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto boundary = hglrt::capture<Graph>(wiring, replayed(wiring, values));
+            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+        });
+    } catch (const std::exception& failure) {
+        return {hglrt::describe(failure), hglrt::carried_error(failure)};
+    }
+    FAIL("the exception did not escape");
+    return {};
+}
+
+TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR-1, ERR-8)") {
+    std::pair<std::string, std::optional<hglrt::error>> escaped;
+    std::string message = "too much text";
+    SUBCASE("in the first part") {
+        escaped = escaped_from<CapturedHostThrow>({-2, 4});
+        CHECK(errors.empty());
+    }
+    SUBCASE("one that is no std::exception") {
+        message = "unknown error";
+        escaped = escaped_from<CapturedHostThrow>({-3, 4});
+        CHECK(errors.empty());
+    }
+    SUBCASE("inside an enclosing capture") {
+        escaped = escaped_from<NestedCapture<CapturedHostThrow>>({-2, 4});
+        CHECK(errors.empty());
+    }
+    SUBCASE("in a later part, after an HGL failure that the capture takes") {
+        escaped = escaped_from<CapturedHostThrow>({-1, 4, -2, 5});
+        // An HGL failure with no code is still captured.
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().message == "an HGL failure");
+    }
+    CHECK_FALSE(escaped.second.has_value());
+    CHECK(escaped.first.find(message) != std::string::npos);
+    CHECK(escaped.first.find("test::host_throw") != std::string::npos);
+    CHECK(escaped.first.find("evaluate") != std::string::npos);
+}
+
+/// Throws the host's exception from the `start` of a second part, or from the
+/// `stop` of the first.
+template <bool stopping>
+struct HostHook {
+    static constexpr auto name = "test::host_hook";
+    static void start(hgraph::DateTime now) {
+        if (!stopping && now != hglrt_test::start) {
+            throw std::length_error("too much text");
+        }
+    }
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>) {}
+    static void stop() {
+        if (stopping) {
+            throw std::length_error("too much text");
+        }
+    }
+};
+
+template <bool stopping>
+struct CapturedHostHook {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        hgraph::wire<HostHook<stopping>>(wiring, value);
+        return hgraph::wire<Attempt>(wiring, value);
+    }
+};
+
+TEST_CASE("an exception of the host in a child's start or stop escapes a capture (ERR-8, RUN-4)") {
+    std::pair<std::string, std::optional<hglrt::error>> escaped;
+    std::string phase;
+    SUBCASE("start") {
+        phase = "start";
+        escaped = escaped_from<CapturedHostHook<false>>({-1, 2});
+        // The failure that ended the first part.
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().code == "numeric.out_of_range");
+    }
+    SUBCASE("stop") {
+        phase = "stop";
+        escaped = escaped_from<CapturedHostHook<true>>({-1, 2});
+        CHECK(errors.empty());
+    }
+    SUBCASE("start, inside an enclosing capture") {
+        phase = "start";
+        escaped = escaped_from<NestedCapture<CapturedHostHook<false>>>({-1, 2});
+        CHECK(errors.empty());
+    }
+    CHECK(escaped.first.find("too much text") != std::string::npos);
+    REQUIRE(escaped.second.has_value());
+    CHECK_FALSE(escaped.second->code.has_value());
+    REQUIRE(escaped.second->context.has_value());
+    CHECK(escaped.second->context->phase == phase);
 }
 
 using Book = hglrt::dict<hglrt::str, i64>;

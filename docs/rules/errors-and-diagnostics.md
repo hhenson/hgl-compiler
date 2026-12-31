@@ -278,8 +278,10 @@ hgraph: partial
   run with the helpers assembled by `hgl_cli/tests/hgraph/captured_functions.rs`.
 - The first part starts with its parent before evaluation, including in runs
   with no cycles. HGL start and stop failures
-  escape enclosing boundaries with their raise sites (ERR-17). Host exceptions
-  remain #2079.
+  escape enclosing boundaries with their raise sites (ERR-17). An exception of
+  the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
+  alike, and ticks no error (#2079). One from evaluation keeps its text, node
+  and time, and not its C++ type, which hgraph's boundary drops.
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
