@@ -1407,20 +1407,17 @@ fn expression(
             let Some(local) = code.locals.get(*id) else {
                 return Err("missing read local");
             };
+            let declared = code::declared_read(&local.ty);
             if matches!(value.kind, K::Proved(_)) {
                 // ERR-12. A proof reads the payload of the binding as declared.
-                if !open_type(&local.ty)
-                    && !matches!(&local.ty, Type::Nullable(payload) if agrees(&value.ty, payload))
+                if !open_type(declared)
+                    && !matches!(declared, Type::Nullable(payload) if agrees(&value.ty, payload))
                 {
                     return Err("invalid proved read");
                 }
             } else {
                 // ERR-5, ERR-12. Retargeting a read must not change the
                 // container under a take. Atomic inputs expose their payload.
-                let declared = match local.ty.omission_removed() {
-                    Type::Atomic(inner) => inner.as_ref(),
-                    ty => ty,
-                };
                 let wrong = match value.ty {
                     Type::Nullable(_) => !matches!(declared, Type::Nullable(_)),
                     Type::Result { .. } => !matches!(declared, Type::Result { .. }),

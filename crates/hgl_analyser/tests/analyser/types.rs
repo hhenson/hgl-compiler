@@ -2519,16 +2519,60 @@ fn key_positions_follow_the_receiving_binder() {
     assert!(signature(&checked, "keep").contains("Wrapped<Bond with key {.id}>"));
 }
 
+/// TYPE-18, FMT-5, TEN-9: reflection uses value text, generated HGL uses literals.
+#[test]
+fn reflected_temporal_arguments_use_value_text() {
+    let checked = module(concat!(
+        "struct Day<const D: date> { value: i64 }\n",
+        "struct Clock<const T: time> { value: i64 }\n",
+        "struct Stamp<const D: datetime> { value: i64 }\n",
+        "struct Term<const T: tenor> { value: i64 }\n",
+        "fn held(a: Day<@2026-01-02>, b: Clock<@09:30>, c: Clock<@09:30:00.25>,\n",
+        "    d: Stamp<@2026-01-02T00:30+01:00>, e: Term<1Y>, f: Term<12M>, g: Term<8D>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let Detail::Callable(held) = detail(&checked, "held") else {
+        panic!()
+    };
+    let types = &held.parameters;
+    let text: Vec<_> = types.iter().map(|p| p.ty.canonical_spelling()).collect();
+    assert_eq!(
+        text,
+        [
+            "Day<2026-01-02>",
+            "Clock<09:30:00>",
+            "Clock<09:30:00.250000>",
+            "Stamp<2026-01-01T23:30:00Z>",
+            "Term<1Y>",
+            "Term<1Y>",
+            "Term<1W1D>"
+        ]
+    );
+    assert_eq!(types[4].ty.identity(), types[5].ty.identity());
+    assert_eq!(types[4].ty, types[5].ty);
+    let source = |index: usize| {
+        hgl_analyser::Argument::Type(types[index].ty.clone())
+            .display_with_aliases(&|_, _| Some("m"))
+            .to_string()
+    };
+    assert_eq!(source(0), "m::Day<@2026-01-02>");
+    assert_eq!(source(2), "m::Clock<@09:30:00.25>");
+    assert_eq!(source(3), "m::Stamp<@2026-01-01T23:30Z>");
+}
+
+/// TYPE-18, TYPE-25.6: reflection follows specialized declaration order.
 #[test]
 fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
     let checked = module(concat!(
         "struct Item { z: str\n a: str }\n",
         "struct Box<T> { item: T }\n",
+        "fn direct(x: set<Item with key {.a, type, .z}>) {}\n",
         "fn held(x: set<Box<Item> with key {.item.a, .item.z}>) {}\n",
         "subscribe prices(x: atomic<Item> with key {.z}) -> i64\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, suffix) in [
+        ("direct", " with key {type, .z, .a}>"),
         ("held", " with key {.item.z, .item.a}>"),
         ("prices", "> with key {.z}"),
     ] {
@@ -2538,6 +2582,8 @@ fn canonical_key_paths_use_specialized_field_order_and_parseable_wrappers() {
         let ty = &signature.parameters[0].ty;
         let text = hgl_analyser::canonical::canonical(&checked.program, ty).unwrap();
         assert!(text.ends_with(suffix), "{text}");
+        let reflected = ty.reflected_spelling(&checked.program);
+        assert!(reflected.ends_with(suffix), "{reflected}");
     }
     let Detail::Callable(prices) = detail(&checked, "prices") else {
         panic!()

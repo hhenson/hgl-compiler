@@ -335,7 +335,7 @@ pub fn key_path(
 /// A type discriminator has no member indices, so it sorts first.
 /// The analyser supplies the indices after specializing every member.
 /// A type printed before validation can still use its declared fields.
-fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
+pub(crate) fn key_suffix(program: &Program, base: &Type, parts: &[String]) -> String {
     let mut ordered = parts.to_vec();
     let identity = base.identity();
     ordered.sort_by_cached_key(|path| {

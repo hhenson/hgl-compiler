@@ -126,6 +126,8 @@ pub(super) struct Context {
     /// the modes of its parameters and its result, which a family reads
     /// (FN-16, `references`).
     pub(super) signature: Option<Signature>,
+    /// FN-16: slots assigned by the node's ordered follower inputs.
+    pub(super) followers: super::references::Followers,
     /// What wakes the node beside its inputs, the scheduler or the alarm
     /// it injects (TIME-9), with its injected local ID, which `scheduling` writes.
     pub(super) timer: Option<(Timer, usize)>,
@@ -175,6 +177,7 @@ impl Context {
             mixed_source_delta: false,
             lifted: Vec::new(),
             signature: None,
+            followers: Default::default(),
             timer: None,
             local_names,
             selected_empty: false,
@@ -712,6 +715,7 @@ impl Emitter<'_> {
         let Some(designated) = self.designated_inputs(signature, body) else {
             return;
         };
+        context.followers = designated.slots();
         let valid = designated.validity(valid);
         // TIME-3, FN-20: hgraph also evaluates a node for what is no wake: a
         // list with no valid position given another size (TIME-7), an input a

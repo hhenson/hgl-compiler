@@ -672,6 +672,7 @@ dependencies = [
  "hgl_parser",
  "hgl_source",
  "hgl_test_paths",
+ "hgl_value_rules",
  "petgraph",
  "rowan",
  "stacker",
@@ -693,9 +694,11 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_driver",
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
+ "hgl_test_paths",
  "serde",
 ]
 
