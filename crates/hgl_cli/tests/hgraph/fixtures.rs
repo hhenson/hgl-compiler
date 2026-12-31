@@ -18,6 +18,8 @@ use super::{argument, hgl_in, scratch, sdk_named, text, write};
 const FILE: &str = "HGL_FIXTURE_FILE";
 /// Several selected paths, encoded with the platform path-list separator.
 const FILES: &str = "HGL_FIXTURE_FILES";
+/// Where the packed runner receives indices requiring individual harnesses.
+const ISOLATED: &str = "HGL_FIXTURE_ISOLATED";
 
 /// Run every case of the program in `root`.
 pub(super) fn run(root: &Path, integration: bool) {
@@ -36,7 +38,8 @@ fn run_suite(root: &Path, integration: bool) {
             .map(|file| root.join(file))
             .collect();
         let paths: Vec<_> = files.iter().map(|file| file.as_path()).collect();
-        run_selected(root, integration, &paths);
+        let isolated = std::env::var_os(ISOLATED).expect("batch isolation report path");
+        run_selected(root, integration, &paths, Path::new(&isolated));
     } else if let Some(file) = std::env::var_os(FILE) {
         let file = root.join(file);
         run_file(root, integration, &file);
@@ -51,43 +54,37 @@ fn run_file(root: &Path, integration: bool, file: &Path) {
 }
 
 /// TST-14, TST-17: list once, then run the union of the unambiguous names.
-/// An unsafe file keeps the single-file path and selectors.
-fn run_selected(root: &Path, integration: bool, paths: &[&Path]) {
-    let listing = list_cases(root, paths, integration);
-    let names = listing.ok().map(|rows| batch_names(paths, &rows));
-    let mut failure = None;
-    let mut next = 0;
-    while next < paths.len() {
-        let start = next;
-        next += 1;
-        let batched = names.as_ref().is_some_and(|names| names[start].is_some());
-        if batched {
-            let names = names.as_ref().unwrap();
-            while next < paths.len() && names[next].is_some() {
-                next += 1;
-            }
-        }
-        // Like separate harnesses, a failed fixture must leave the next one
-        // a chance to run. Resume the first panic once all groups have run.
-        let result = std::panic::catch_unwind(|| {
-            if batched {
-                let names: Vec<_> = names.as_ref().unwrap()[start..next]
-                    .iter()
-                    .flatten()
-                    .flatten()
-                    .cloned()
-                    .collect();
-                run_cases(root, integration, &paths[start..next], &names);
-            } else {
-                run_file(root, integration, paths[start]);
-            }
-        });
-        if let Err(error) = result {
-            failure.get_or_insert(error);
+/// Report excluded files before the native run so the pack can launch
+/// their own harnesses and account for their exit statuses individually.
+fn run_selected(
+    root: &Path,
+    integration: bool,
+    paths: &[&Path],
+    isolated: &Path,
+) -> Vec<CaseResult> {
+    let names = list_cases(root, paths, integration).map_or_else(
+        |_| vec![None; paths.len()],
+        |rows| batch_names(paths, &rows),
+    );
+    let mut separate = Vec::new();
+    let mut selected = Vec::new();
+    let mut union = Vec::new();
+    for (index, names) in names.into_iter().enumerate() {
+        if let Some(names) = names {
+            selected.push(paths[index]);
+            union.extend(names);
+        } else {
+            separate.push(index);
         }
     }
-    if let Some(error) = failure {
-        std::panic::resume_unwind(error);
+    // Publish atomically so a deadline cannot expose a truncated report.
+    let mut report = tempfile::NamedTempFile::new_in(isolated.parent().unwrap()).unwrap();
+    serde_json::to_writer(report.as_file_mut(), &separate).unwrap();
+    report.persist_noclobber(isolated).unwrap();
+    if selected.is_empty() {
+        Vec::new()
+    } else {
+        run_cases(root, integration, &selected, &union)
     }
 }
 
@@ -285,10 +282,14 @@ fn a_fixture_runs_with_its_companions_and_without_their_cases() {
     run_file(&root, false, Path::new(&file));
 }
 
-/// TST-13 to TST-15: named rejections need no SDK. Compare the same
-/// results when their files are selected together and independently.
+/// TST-13 to TST-15: compare native execution results with the same
+/// executable cases run together and independently.
 #[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn batched_fixtures_match_their_single_runs() {
+    if !sdk_named() {
+        return;
+    }
     let root = scratch("fixture-batch");
     write(
         &root,
@@ -297,21 +298,15 @@ fn batched_fixtures_match_their_single_runs() {
     );
     let fixtures: Vec<_> = ["one", "two"].iter().map(|module| {
         write(&root, &format!("{module}.hgl"), &format!(
-            "module demo.{module}\nuse demo.library::{{answer}}\ntest rejected {{\n    # expect-error(type, \"type.mismatch\")\n    assert answer()\n}}\n"
+            "module demo.{module}\nuse demo.library::{{answer}}\ntest passes {{ assert answer() == 42 }}\n"
         ))
     }).collect();
     let paths: Vec<_> = fixtures.iter().map(Path::new).collect();
-    let listing = list_cases(&root, &paths, false).unwrap();
-    let names = batch_names(&paths, &listing);
-    assert_eq!(
-        names,
-        [
-            Some(vec!["demo.one::rejected".to_owned()]),
-            Some(vec!["demo.two::rejected".to_owned()]),
-        ]
-    );
-    let union: Vec<_> = names.into_iter().flatten().flatten().collect();
-    let batched = run_cases(&root, false, &paths, &union);
+    let report = tempfile::tempdir().unwrap();
+    let isolated = report.path().join("isolated.json");
+    let batched = run_selected(&root, false, &paths, &isolated);
+    assert_eq!(batched.len(), 2);
+    assert_eq!(std::fs::read_to_string(isolated).unwrap(), "[]");
     let singles = paths
         .iter()
         .flat_map(|file| {

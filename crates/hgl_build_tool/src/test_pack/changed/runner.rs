@@ -45,15 +45,21 @@ where
             return None;
         }
         let indices = self.queue.next()?;
+        let running = self.start(&indices).ok()?;
+        Some((indices, running))
+    }
+
+    /// Start planned work or a retry under the same stop-on-error lock.
+    fn start(&mut self, indices: &[usize]) -> std::result::Result<Option<R>, ()> {
         let names = indices
             .iter()
             .map(|&index| self.plan[index].name.as_str())
             .collect();
         match (self.launch)(self.programs[indices[0]], names, self.threads) {
-            Ok(running) => Some((indices, running)),
+            Ok(running) => Ok(running),
             Err(error) => {
                 self.fail(error);
-                None
+                Err(())
             }
         }
     }
@@ -152,6 +158,21 @@ fn batches(
     batches
 }
 
+/// Per-name results, and whether an incomplete batch needs individual retries.
+pub(super) struct BatchResult {
+    pub(super) codes: Vec<Option<u8>>,
+    pub(super) retry: bool,
+}
+
+impl From<Vec<Option<u8>>> for BatchResult {
+    fn from(codes: Vec<Option<u8>>) -> Self {
+        Self {
+            codes,
+            retry: false,
+        }
+    }
+}
+
 /// Run the cases with up to `jobs` workers. `launch` gets the threads that its
 /// case may use, and gives none once the deadline has passed. What it starts
 /// waits for the case, then gives any error of the wait and what writes the
@@ -168,7 +189,7 @@ where
     W: Write,
     L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>> + Send,
     R: FnOnce() -> (HarnessResult<()>, E),
-    E: FnOnce(&mut File) -> HarnessResult<Vec<Option<u8>>>,
+    E: FnOnce(&mut File) -> HarnessResult<BatchResult>,
 {
     let programs = plan
         .iter()
@@ -198,9 +219,16 @@ where
     });
     let fail = |error| schedule.lock().unwrap().fail(error);
     let (sender, receiver) = channel();
+    let finish = |running: R, out: &mut File| {
+        let (waited, record) = running();
+        if let Err(error) = waited {
+            fail(error);
+        }
+        record(out)
+    };
     let work = |sender: &Sender<(usize, Ended)>| {
         loop {
-            // The guard goes at the end of this statement, before the wait.
+            // Release the launch lock before waiting.
             let next = schedule.lock().unwrap().launch_next();
             let Some((indices, running)) = next else {
                 return;
@@ -208,25 +236,42 @@ where
             let (record, result) = match running {
                 None => (None, Ok(vec![None; indices.len()])),
                 Some(running) => {
-                    let (waited, record) = running();
-                    // Before the record, so that no case starts while it is written.
-                    if let Err(error) = waited {
-                        fail(error);
-                    }
-                    keep(scratch, record)
+                    keep(scratch, |out| {
+                        let BatchResult { mut codes, retry } = finish(running, out)?;
+                        if codes.len() != indices.len() {
+                            return Err("changed-test batch has the wrong number of results".into());
+                        }
+                        if retry {
+                            for (&index, code) in indices.iter().zip(&mut codes) {
+                                let running = {
+                                    let mut schedule = schedule.lock().unwrap();
+                                    if schedule.error.is_some() {
+                                        break;
+                                    }
+                                    schedule.start(&[index])
+                                };
+                                match running {
+                                    Ok(Some(running)) => {
+                                        let single = finish(running, out)?;
+                                        let [retried] = single.codes.as_slice() else {
+                                            return Err("changed-test retry has the wrong number of results".into());
+                                        };
+                                        // A deferred retry keeps the first result. An observed
+                                        // failure remains a failure even if its retry passes.
+                                        if !matches!(*code, Some(value) if value != 0) {
+                                            *code = retried.or(*code);
+                                        }
+                                    }
+                                    Ok(None) | Err(()) => break,
+                                }
+                            }
+                        }
+                        Ok(codes)
+                    })
                 }
             };
             let mut record = record;
-            let mut results = result
-                .and_then(|codes| {
-                    if codes.len() != indices.len() {
-                        return Err("changed-test batch has the wrong number of results".into());
-                    }
-                    Ok(codes)
-                })
-                .map_err(fail)
-                .into_iter()
-                .flatten();
+            let mut results = result.map_err(fail).into_iter().flatten();
             for index in indices {
                 // Keep the shared transcript with the first case in plan order.
                 let ended = Ended {
@@ -241,8 +286,24 @@ where
     let run = || {
         let sender = sender;
         let singles = |cases: Vec<_>| cases.into_iter().map(|index| vec![index]).collect();
-        let shared = batches(shared, plan, &programs, jobs);
-        for (cases, workers) in [(singles(first), 1), (shared, jobs), (singles(last), 1)] {
+        let mut shared = batches(shared, plan, &programs, jobs);
+        // An edited batch can still have retries after its process ends.
+        // Finish that phase before allowing an unedited case to start.
+        let edited = if shared
+            .iter()
+            .any(|batch| batch.len() > 1 && plan[batch[0]].edited)
+        {
+            let boundary = shared.partition_point(|batch| plan[batch[0]].edited);
+            shared.drain(..boundary).collect()
+        } else {
+            Vec::new()
+        };
+        for (cases, workers) in [
+            (singles(first), 1),
+            (edited, jobs),
+            (shared, jobs),
+            (singles(last), 1),
+        ] {
             let workers = workers.min(cases.len());
             if workers == 0 {
                 continue;
@@ -301,7 +362,7 @@ where
         Ok(launch(program, names[0], threads)?.map(|running| {
             move || {
                 let (waited, record) = running();
-                (waited, move |out: &mut File| Ok(vec![record(out)?]))
+                (waited, move |out: &mut File| Ok(vec![record(out)?].into()))
             }
         }))
     })
@@ -376,7 +437,7 @@ mod tests {
                 let count = names.len();
                 launched.push(names);
                 Ok(Some(move || {
-                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count]))
+                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count].into()))
                 }))
             },
         )?;
@@ -390,6 +451,57 @@ mod tests {
                 vec!["c", "d"],
                 vec!["kept_a", "kept_b"],
                 vec!["total::kept"],
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn edited_retries_precede_unedited_work_and_keep_a_failure_at_the_limit() -> Result<()> {
+        let mut pack = two_programs();
+        pack.programs[0].crate_dir = "crates/hgl_analyser".into();
+        let plan = [
+            planned(0, "failed", true),
+            planned(0, "pending", true),
+            planned(0, "kept", false),
+        ];
+        let scratch = tempfile::tempdir()?;
+        let mut launched = Vec::new();
+        let (failed, deferred) = run_batches(
+            &plan,
+            &pack,
+            2,
+            scratch.path(),
+            io::sink(),
+            |_, names, _| {
+                launched.push(names.clone());
+                if names == ["pending"] {
+                    return Ok(None);
+                }
+                let batch = names.len() > 1;
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| {
+                        Ok(if batch {
+                            BatchResult {
+                                codes: vec![Some(101), None],
+                                retry: true,
+                            }
+                        } else {
+                            vec![Some(0)].into()
+                        })
+                    })
+                }))
+            },
+        )?;
+        assert!(failed);
+        assert_eq!(deferred, ["Deferred (edited test): calls pending"]);
+        assert_eq!(
+            launched,
+            [
+                vec!["failed", "pending"],
+                vec!["failed"],
+                vec!["pending"],
+                vec!["kept"]
             ]
         );
         Ok(())

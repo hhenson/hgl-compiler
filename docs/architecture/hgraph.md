@@ -1141,12 +1141,12 @@ The generated code compiles with `-Wall -Wextra -Werror`.
 On a pull request, `run-changed-fixtures` (`macos-run-changed-fixtures` on
 macOS) runs the cases of each `.hgl` file under `hgraph/fixtures/` whose
 content the change adds or edits, once `check-changed-fixtures` has passed.
-It runs adjacent changed files of one folder through a single suite with
+It runs batchable changed files of one folder through one harness with
 `HGL_FIXTURE_FILES` and selects the union of their test names. The suite's
 folder is still the program, so companion modules resolve, and each file's
 cases are checked against its own inventory. Single fixtures use
 `HGL_FIXTURE_FILE`. Ambiguous names and declaration rejections run
-individually. A file with cases in a folder that no suite runs fails the
+in separate harnesses with individual results. A file with cases in a folder that no suite runs fails the
 step. The step's log names as "not run here" a file with no case of its own,
 and one that does not fit in ten minutes. It gives elapsed time for each
 fixture or batch and the number of runtime libraries built. The report,

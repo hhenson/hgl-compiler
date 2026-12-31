@@ -551,15 +551,16 @@ fn start_cases<'a>(
     })
 }
 
-/// Accept a batch only after libtest finishes with one terminal event per
-/// exact name. A panic caught by libtest is a result; a process abort is not.
+/// Read terminal events even when the process did not finish. Hold a
+/// separate completeness flag for deciding whether to retry the batch.
 fn batch_results(
     log: impl BufRead,
     names: &[&str],
-    status: ExitStatus,
-) -> io::Result<Option<Vec<u8>>> {
+    status: Option<ExitStatus>,
+) -> io::Result<(Vec<Option<u8>>, bool)> {
     let mut results = vec![None; names.len()];
     let mut completed = false;
+    let mut valid = true;
     for line in log.split(b'\n') {
         let line = line?;
         let Ok(event) = serde_json::from_slice::<Value>(&line) else {
@@ -573,25 +574,24 @@ fn batch_results(
         if kind != Some("test") || matches!(outcome, Some("started" | "timeout")) {
             continue;
         }
-        let Some(index) = names
+        let index = names
             .iter()
-            .position(|name| event["name"].as_str() == Some(*name))
-        else {
-            return Ok(None);
-        };
-        let code = match outcome {
-            Some("ok") => 0,
-            Some("failed") => 101,
-            _ => return Ok(None),
-        };
-        if results[index].replace(code).is_some() {
-            return Ok(None);
+            .position(|name| event["name"].as_str() == Some(*name));
+        match (index, outcome) {
+            (Some(index), Some("ok" | "failed")) => {
+                let code = if outcome == Some("ok") { 0 } else { 101 };
+                valid &= results[index].is_none();
+                results[index] = Some(results[index].unwrap_or(0).max(code));
+            }
+            _ => valid = false,
         }
     }
-    let results = results.into_iter().collect::<Option<Vec<_>>>();
-    Ok(results.filter(|codes| {
-        completed && status.code() == Some(if codes.contains(&101) { 101 } else { 0 })
-    }))
+    let exit = if results.contains(&Some(101)) { 101 } else { 0 };
+    let complete = completed
+        && valid
+        && results.iter().all(Option::is_some)
+        && status.and_then(|status| status.code()) == Some(exit);
+    Ok((results, complete))
 }
 
 /// Wait, using the same deadline for a batch and its individual retries.
@@ -602,72 +602,52 @@ fn wait_cases(
     harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline))
 }
 
-/// Record each case's result, retrying an incomplete batch one name at a time.
+/// Record the transcript and let the scheduler launch any retries.
 fn record_cases(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
-    tree: &Path,
     names: &[&str],
-    threads: usize,
-    deadline: Instant,
+    json: bool,
     out: &mut fs::File,
-) -> HarnessResult<Vec<Option<u8>>> {
+) -> HarnessResult<runner::BatchResult> {
     let report = Report::default();
-    if names.len() == 1 {
-        return Ok(vec![ended.record(&report, out)?]);
+    if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
+        return Ok(vec![ended.record(&report, out)?].into());
     }
-    let program = ended.program;
-    let results = if let Ok(Ok(Some(status))) = &ended.state {
-        ended.log.rewind()?;
-        batch_results(BufReader::new(&ended.log), names, *status)?
-    } else {
-        None
-    };
-    if let Some(codes) = results {
-        ended.record(&report, &mut *out)?;
-        return Ok(codes.into_iter().map(Some).collect());
-    }
-    if matches!(ended.state, Ok(Err(_))) || children::stopped() {
-        ended.record(&report, &mut *out)?;
-        return Ok(vec![None; names.len()]);
-    }
-    writeln!(
-        out,
-        "{}: incomplete batch for {}; retrying individual cases within the step limit",
-        program.label,
-        names.join(", ")
-    )?;
     ended.log.rewind()?;
-    report.replay(BufReader::new(ended.log), &mut *out)?;
-    names
-        .iter()
-        .map(|name| {
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
-            let mut single = wait_cases(
-                start_cases(tree, program, &[*name], threads, true)?,
-                deadline,
-            );
-            let missing = if let Ok(Ok(Some(status))) = &single.state
-                && status.success()
-            {
-                single.log.rewind()?;
-                batch_results(BufReader::new(&single.log), &[*name], *status)?.is_none()
-            } else {
-                false
-            };
-            let status = single.record(&report, &mut *out)?;
-            if missing {
-                writeln!(
-                    out,
-                    "error: {}::{name} did not report a test result",
-                    program.label
-                )?;
-                return Ok(Some(1));
-            }
-            Ok(status)
-        })
-        .collect()
+    let status = ended
+        .state
+        .as_ref()
+        .ok()
+        .and_then(|state| state.as_ref().ok())
+        .copied()
+        .flatten();
+    let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
+    if names.len() == 1 {
+        let code = ended.record(&report, &mut *out)?;
+        if code == Some(0) && !complete {
+            writeln!(out, "error: {} did not report a test result", names[0])?;
+            codes[0] = Some(1);
+        } else if let Some(code) = code {
+            codes[0] = Some(code);
+        }
+        return Ok(codes.into());
+    }
+    if complete {
+        ended.record(&report, out)?;
+    } else {
+        writeln!(
+            out,
+            "{}: incomplete batch for {}; retrying individual cases within the step limit",
+            ended.program.label,
+            names.join(", ")
+        )?;
+        ended.log.rewind()?;
+        report.replay(BufReader::new(ended.log), out)?;
+    }
+    Ok(runner::BatchResult {
+        codes,
+        retry: !complete,
+    })
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
@@ -716,7 +696,8 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let harness = start_cases(tree, program, &names, threads, names.len() > 1)?;
+            let json = program.crate_dir == Path::new("crates/hgl_analyser");
+            let harness = start_cases(tree, program, &names, threads, json)?;
             Ok(Some(move || {
                 let ended = wait_cases(harness, deadline);
                 // The runner needs an error of the wait before the record is written.
@@ -725,7 +706,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                     _ => Ok(()),
                 };
                 (waited, move |record: &mut fs::File| {
-                    record_cases(ended, tree, &names, threads, deadline, record)
+                    record_cases(ended, &names, json, record)
                 })
             }))
         },
@@ -760,6 +741,7 @@ mod tests {
             label: "changed-case comparison".into(),
             path: env::current_exe()?,
         };
+        fs::write(tree.join("fail-changed-case"), "")?;
         let names = [
             "test_pack::changed::fixture::earlier_in_discovery_order",
             "test_pack::changed::fixture_second::new_case",
@@ -767,34 +749,27 @@ mod tests {
         let deadline = Instant::now() + LIMIT;
         let mut record = tempfile::tempfile()?;
         let run = |names: &[&str], record: &mut fs::File| {
-            let child = start_cases(tree, &program, names, 1, names.len() > 1)?;
-            record_cases(
-                wait_cases(child, deadline),
-                tree,
-                names,
-                1,
-                deadline,
-                record,
-            )
+            let child = start_cases(tree, &program, names, 1, true)?;
+            record_cases(wait_cases(child, deadline), names, true, record)
         };
-        let batched = run(&names, &mut record)?;
+        let batch = run(&names, &mut record)?;
         let singles = names
             .iter()
-            .map(|name| run(&[*name], &mut record).map(|codes| codes[0]))
+            .map(|name| run(&[*name], &mut record).map(|result| result.codes[0]))
             .collect::<HarnessResult<Vec<_>>>()?;
-        assert_eq!(batched, singles);
-        assert_eq!(batched, [Some(0), Some(0)]);
-        record.rewind()?;
-        let mut log = String::new();
-        record.read_to_string(&mut log)?;
-        assert!(!log.contains("incomplete batch"));
+        assert!(!batch.retry);
+        assert_eq!(batch.codes, singles);
+        assert_eq!(batch.codes, [Some(0), Some(101)]);
         let missing = "test_pack::changed::fixture::does_not_exist";
-        assert_eq!(run(&[names[0], missing], &mut record)?, [Some(0), Some(1)]);
-        record.rewind()?;
-        log.clear();
-        record.read_to_string(&mut log)?;
-        assert!(log.contains("incomplete batch"));
-        assert!(log.contains("did not report a test result"));
+        let batch = run(&[names[0], missing], &mut record)?;
+        assert!(batch.retry);
+        assert_eq!(batch.codes, [Some(0), None]);
+        assert_eq!(run(&[missing], &mut record)?.codes, [Some(1)]);
+        let partial = br#"{ "type": "test", "event": "failed", "name": "early" }"#;
+        assert_eq!(
+            batch_results(&partial[..], &["early", "late"], None)?,
+            (vec![Some(101), None], false)
+        );
         Ok(())
     }
 
