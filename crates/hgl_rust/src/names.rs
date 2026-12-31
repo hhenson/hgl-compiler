@@ -46,6 +46,7 @@ const WRITTEN: &[&str] = &[
     "Wire",
     "Wiring",
     "at",
+    "cases",
     "failed",
     "settings_value",
     "settings_key",

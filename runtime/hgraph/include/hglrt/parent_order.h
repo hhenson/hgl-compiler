@@ -34,10 +34,14 @@
 // struct within its own cycle (TYPE-6, `children: atomic<list<Tree>>`) is
 // taken to have an order while its other parts decide.
 //
-// Not here: a candidate of `compare_` a program declares for a field's type.
-// The library sees the field's C++ type, not the candidate the program
-// selects for it, so such a field counts by core's candidate, or by `==`
-// where core has none (hgl-compiler#1436).
+// OPS-14 asks for "`compare_` of each field's type", which can be one that the
+// program declares, and the library sees only the field's C++ type. So the
+// compiler gives a comparison the candidates that the program declares for the
+// types it can reach (`declared_orders`, hgl-compiler#1436). A type found there
+// is compared by its candidate at whatever depth it is met, before core's order
+// is looked at, and a list, a tuple or a struct of it then has an order. A type
+// with no order, or a dictionary, whose `==` reaches one the program declares is
+// there with that `==`.
 #pragma once
 
 #include <hglrt/collections.h>
@@ -48,8 +52,10 @@
 #include <array>
 #include <compare>
 #include <cstddef>
+#include <optional>
 #include <tuple>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 
 namespace hglrt {
@@ -85,25 +91,66 @@ concept named_delta = requires { requires type_named<T>::delta; };
 template <class T>
 concept concrete_struct = written_struct<T> && !collection_delta<T>::value && !named_delta<T>;
 
+/// What `declared` has for the type `T`, or null for nothing.
+template <class T>
+constexpr const declared_order* declared_for(declared_orders declared) {
+    for (const declared_order& one : declared) {
+        if (*one.type == typeid(T)) {
+            return &one;
+        }
+    }
+    return nullptr;
+}
+
+/// The type that the compiler names for a field held as `T`: a `T?` field of a
+/// struct that holds itself is a `recursive<T>` (TYPE-6), and `std::optional<T>`
+/// where the program compares it.
+template <class T>
+struct nullable_field {
+    using type = T;
+};
+template <class T>
+struct nullable_field<recursive<T>> {
+    using type = std::optional<T>;
+};
+template <class T>
+using nullable_field_t = typename nullable_field<T>::type;
+
+/// `compare`, given `lhs` and `rhs` as the type the compiler names for `T`.
+template <class T, class Compare>
+auto as_named(Compare compare, const T& lhs, const T& rhs) {
+    if constexpr (std::is_same_v<T, nullable_field_t<T>>) {
+        return compare(&lhs, &rhs);
+    } else {
+        const auto named = [](const T& held) {
+            return held.has_value() ? nullable_field_t<T>{*held} : nullable_field_t<T>{};
+        };
+        const nullable_field_t<T> left = named(lhs);
+        const nullable_field_t<T> right = named(rhs);
+        return compare(&left, &right);
+    }
+}
+
 template <class T, class... Seen>
-consteval bool has_order();
+constexpr bool has_order(declared_orders declared = {});
 
 /// True where each member of the struct `S`, whose `fields<S>::members` are
 /// of the type `Members`, has an order; `S` and `Seen` are the structs whose
 /// fields are being read.
 template <class Members, class S, class... Seen>
-consteval bool members_ordered() {
-    return []<std::size_t... I>(std::index_sequence<I...>) {
-        return (has_order<typename member_type<std::tuple_element_t<I, Members>>::type, S, Seen...>() &&
+constexpr bool members_ordered(declared_orders declared) {
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return (has_order<typename member_type<std::tuple_element_t<I, Members>>::type, S, Seen...>(declared) &&
                 ...);
     }(std::make_index_sequence<std::tuple_size_v<Members>>{});
 }
 
-/// True where core has a value candidate of `compare_` for two values of the
-/// type `T` (OPS-14, OPS-3, NUM-6, TEN-3). `Seen` are the structs whose
-/// fields `T` is read for, each taken to have one (TYPE-6).
+/// True where there is a value candidate of `compare_` for two values of the
+/// type `T`: one that `declared` has, or core's (OPS-14, OPS-3, NUM-6, TEN-3).
+/// `Seen` are the structs whose fields `T` is read for, each taken to have one
+/// (TYPE-6).
 template <class T, class... Seen>
-consteval bool has_order() {
+constexpr bool has_order(declared_orders declared) {
     if constexpr ((std::is_same_v<T, Seen> || ...)) {
         return true;
     } else if constexpr (ordered<T> || std::is_same_v<T, bytes> || std::is_same_v<T, tenor>) {
@@ -111,16 +158,24 @@ consteval bool has_order() {
     } else if constexpr (abstract_value<T> || is_set<T>::value || is_dict<T>::value) {
         // A dictionary asks `eq_` of its values, which every value has.
         return true;
-    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
-        return has_order<typename T::value_type, Seen...>();
-    } else if constexpr (is_tuple<T>::value) {
-        return []<std::size_t... I>(std::index_sequence<I...>) {
-            return (has_order<std::tuple_element_t<I, T>, Seen...>() && ...);
-        }(std::make_index_sequence<std::tuple_size_v<T>>{});
-    } else if constexpr (concrete_struct<T>) {
-        return members_ordered<std::remove_cvref_t<decltype(fields<T>::members)>, T, Seen...>();
     } else {
-        return false;
+        if (!declared.empty()) {
+            const declared_order* found = declared_for<nullable_field_t<T>>(declared);
+            if (found != nullptr && found->order != nullptr) {
+                return true;
+            }
+        }
+        if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
+            return has_order<typename T::value_type, Seen...>(declared);
+        } else if constexpr (is_tuple<T>::value) {
+            return [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (has_order<std::tuple_element_t<I, T>, Seen...>(declared) && ...);
+            }(std::make_index_sequence<std::tuple_size_v<T>>{});
+        } else if constexpr (concrete_struct<T>) {
+            return members_ordered<std::remove_cvref_t<decltype(fields<T>::members)>, T, Seen...>(declared);
+        } else {
+            return false;
+        }
     }
 }
 
@@ -153,9 +208,28 @@ std::partial_ordering first_unequal([[maybe_unused]] Order order) {
     return outcome;
 }
 
-/// The order of two values of `T`, one that `has_order` (OPS-14's table).
+/// `==` of two values of `T` (OPS-2): the program's where `declared` has it.
 template <class T>
-std::partial_ordering order_of(const T& lhs, const T& rhs) {
+bool equal_of(const T& lhs, const T& rhs, declared_orders declared) {
+    if (!declared.empty()) {
+        const declared_order* found = declared_for<nullable_field_t<T>>(declared);
+        if (found != nullptr && found->equal != nullptr) {
+            return as_named(found->equal, lhs, rhs);
+        }
+    }
+    return lhs == rhs;
+}
+
+/// The order of two values of `T`, one that `has_order` with `declared`: by
+/// the candidate the program declares, or by core's (OPS-14's table).
+template <class T>
+std::partial_ordering order_of(const T& lhs, const T& rhs, declared_orders declared = {}) {
+    if (!declared.empty()) {
+        const declared_order* found = declared_for<nullable_field_t<T>>(declared);
+        if (found != nullptr && found->order != nullptr) {
+            return as_named(found->order, lhs, rhs);
+        }
+    }
     if constexpr (ordered<T>) {
         return ordering_of(compare__T_T(lhs, rhs));
     } else if constexpr (std::is_same_v<T, bytes>) {
@@ -167,14 +241,15 @@ std::partial_ordering order_of(const T& lhs, const T& rhs) {
             return !lhs.held_ && !rhs.held_ ? std::partial_ordering::equivalent
                                             : std::partial_ordering::unordered;
         }
-        return lhs.held_->order_(*rhs.held_);
+        return lhs.held_->order_(*rhs.held_, declared);
     } else if constexpr (is_set<T>::value || is_dict<T>::value) {
         // Of one size, `equivalent` where they are equal, and `unordered`
         // otherwise: a subset is not looked for.
         if (lhs.size() != rhs.size()) {
             return lhs.size() <=> rhs.size();
         }
-        return lhs == rhs ? std::partial_ordering::equivalent : std::partial_ordering::unordered;
+        return equal_of(lhs, rhs, declared) ? std::partial_ordering::equivalent
+                                            : std::partial_ordering::unordered;
     } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
         // Length decides first; then the first position that is not
         // equivalent.
@@ -182,7 +257,8 @@ std::partial_ordering order_of(const T& lhs, const T& rhs) {
             return lhs.size() <=> rhs.size();
         }
         for (std::size_t at = 0; at < lhs.size(); ++at) {
-            const std::partial_ordering outcome = order_of<typename T::value_type>(lhs[at], rhs[at]);
+            const std::partial_ordering outcome =
+                order_of<typename T::value_type>(lhs[at], rhs[at], declared);
             if (outcome != 0) {
                 return outcome;
             }
@@ -192,47 +268,74 @@ std::partial_ordering order_of(const T& lhs, const T& rhs) {
         return first_unequal<std::tuple_size_v<T>>(
             [&](auto at) {
                 constexpr std::size_t position = decltype(at)::value;
-                return order_of(std::get<position>(lhs), std::get<position>(rhs));
+                return order_of(std::get<position>(lhs), std::get<position>(rhs), declared);
             });
-    } else {
-        static_assert(concrete_struct<T>, "has_order admits no other type");
+    } else if constexpr (concrete_struct<T>) {
         return first_unequal<std::tuple_size_v<std::remove_cvref_t<decltype(fields<T>::members)>>>(
             [&](auto at) {
                 const auto member = std::get<decltype(at)::value>(fields<T>::members);
-                return order_of(lhs.*member, rhs.*member);
+                return order_of(lhs.*member, rhs.*member, declared);
             });
+    } else {
+        // Only a type that `declared` orders gets past `has_order`, and it was
+        // compared above.
+        return std::partial_ordering::unordered;
     }
 }
 
 } // namespace detail
 
+/// How the program orders two values of `T`: by `Compare`, a lambda that
+/// captures nothing and calls the `compare_` it declares for them.
+template <class T, class Compare>
+declared_order ordered_by(Compare) {
+    return {&typeid(T),
+            [](const void* lhs, const void* rhs) {
+                return detail::ordering_of(Compare{}(*static_cast<const T*>(lhs), *static_cast<const T*>(rhs)));
+            },
+            nullptr};
+}
+
+/// `==` of two values of `T`, with no `compare_` or a dictionary: by `Equal`, a
+/// lambda that captures nothing.
+template <class T, class Equal>
+declared_order equal_by(Equal) {
+    return {&typeid(T), nullptr, [](const void* lhs, const void* rhs) {
+                return static_cast<bool>(Equal{}(*static_cast<const T*>(lhs), *static_cast<const T*>(rhs)));
+            }};
+}
+
 /// The order of two values of the struct `S`, each held by a value of one
-/// abstract struct (OPS-14): field by field, a field whose type has no core
-/// candidate of `compare_` by its `==`.
+/// abstract struct (OPS-14): field by field, each by the candidate of
+/// `compare_` that `declared` has for its type, or by core's, and a field whose
+/// type has neither by its `==`.
 template <class S>
-std::partial_ordering held_order(const S& lhs, const S& rhs) {
+std::partial_ordering held_order(const S& lhs, const S& rhs, declared_orders declared) {
     return detail::first_unequal<std::tuple_size_v<std::remove_cvref_t<decltype(fields<S>::members)>>>(
         [&](auto at) {
             const auto member = std::get<decltype(at)::value>(fields<S>::members);
             using Field = std::remove_cvref_t<decltype(lhs.*member)>;
             // Asked with no struct taken to have an order, `S` included: a field
             // that leads back to `S` (`children: list<S>`) has one only where
-            // every field of `S` has (hgl-compiler#1509).
-            if constexpr (detail::has_order<Field>()) {
-                return detail::order_of(lhs.*member, rhs.*member);
-            } else {
-                return lhs.*member == rhs.*member ? std::partial_ordering::equivalent
-                                                  : std::partial_ordering::unordered;
+            // every field of `S` has (hgl-compiler#1509). Where the program
+            // declares nothing it is worked out as this is compiled.
+            constexpr bool by_core = detail::has_order<Field>();
+            if (declared.empty() ? by_core : detail::has_order<Field>(declared)) {
+                return detail::order_of(lhs.*member, rhs.*member, declared);
             }
+            return detail::equal_of(lhs.*member, rhs.*member, declared)
+                       ? std::partial_ordering::equivalent
+                       : std::partial_ordering::unordered;
         });
 }
 
 /// `compare_<S>(lhs: S, rhs: S) -> CmpResult requires S in abstract struct`
 /// (OPS-14): `unordered` where the two hold different structs, or one
-/// generic struct with different arguments; otherwise `held_order` of them.
+/// generic struct with different arguments; otherwise `held_order` of them,
+/// with what the program declares for the types it reaches.
 template <abstract_value S>
-CmpResult compare__S_S(const S& lhs, const S& rhs) {
-    return detail::outcome_of(detail::order_of(lhs, rhs));
+CmpResult compare__S_S(const S& lhs, const S& rhs, declared_orders declared = {}) {
+    return detail::outcome_of(detail::order_of(lhs, rhs, declared));
 }
 
 } // namespace hglrt

@@ -2,7 +2,7 @@
 //! lowering gives a target (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13,
 //! CTRL-14, FN-9).
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, Expr, ExprKind, LabelValue, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::instances::{CallableLimits, Instances};
@@ -418,7 +418,7 @@ fn a_switch_that_assigns_a_var_gives_it() {
         .branches
         .iter()
         .map(|branch| match &branch.key {
-            Key::Label(_) => "label",
+            Key::Label(..) => "label",
             Key::Default => "default",
             _ => "other",
         })
@@ -510,7 +510,7 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
         choice
             .arms
             .iter()
-            .all(|arm| matches!(arm.key, Key::Label(_)))
+            .all(|arm| matches!(arm.key, Key::Label(..)))
     );
     let at = At::new(&program, "partial", 0);
     assert!(!crate::graphs::always_returns(
@@ -662,6 +662,7 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
             panic!("a branch gives one connection")
         };
         assert_eq!(last.silent(source), silent);
+        assert_eq!(branch.idle(), silent);
     }
 }
 
@@ -2201,4 +2202,33 @@ fn an_empty_range_that_returns_is_dropped() {
     assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
     let expanded = expand_returning_loops(&program, written, 1).unwrap();
     assert_eq!(expanded.locals.len(), written.locals.len() + 1);
+}
+
+/// CTRL-6, UNIT-13: a label has the value it comes to, also through constants.
+#[test]
+fn a_label_has_its_resolved_value() {
+    let source = "module m
+const sum: i64 = 1 + 1
+const alias: i64 = sum + 1
+const again: i64 = alias
+fn numbers(n: i64, x: i64) -> i64 {
+    switch n {
+        case -7: { return x }
+        case sum: { return x }
+        case again: { return x }
+        default: { return x }
+    }
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (chosen, _) = selection(At::new(&program, "numbers", 0).lower(0));
+    let values: Vec<_> = chosen
+        .branches
+        .iter()
+        .filter_map(|branch| match &branch.key {
+            Key::Label(_, value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, [-7, 2, 3].map(|value| Some(LabelValue::Int(value))));
 }
