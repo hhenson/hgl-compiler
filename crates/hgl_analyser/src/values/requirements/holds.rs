@@ -182,7 +182,7 @@ pub(super) struct Told<'t> {
     pub(super) open_alternatives: bool,
     /// The types each pack parameter takes at the call (GEN-10).
     pub(super) type_packs: &'t [hir::TypePackArgument],
-    /// GEN-10a: members by position for a types view whose keys remain symbolic.
+    /// GEN-10a: ordered types for views and expansions whose keys remain symbolic.
     pub(super) named_types: &'t [hir::TypePackArgument],
     /// See [`PackScope::caller_pack`].
     pub(super) caller_pack: &'t CallerPack<'t>,
@@ -294,7 +294,11 @@ pub(super) fn requires_holds(
         };
         pack_keys::takes_names(signature, parameters[pack.parameter].at)
     };
-    let pack_types = super::super::dependent_packs::PackTypes::new(parameters, place.type_packs);
+    let pack_types = super::super::dependent_packs::PackTypes::with_sequences(
+        parameters,
+        place.type_packs,
+        place.named_types,
+    );
     let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
         // GEN-10b, GEN-15a: inside a quantifier, keep a bare value

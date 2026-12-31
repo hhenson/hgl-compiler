@@ -1236,3 +1236,38 @@ const fn relay<...Us{2}>(xs: ...{Us}) -> i64 => need(...xs)
         "each k in arg_keys(Ts) { k != 0 }",
     ));
 }
+
+/// GEN-7c, GEN-17: R = str refutes the whole condition before any
+/// reflected input is known. R = i64 alone leaves it open (#4213).
+#[test]
+fn admitted_results_are_tried_before_deferring_a_mixed_condition() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires !(R != i64 || any P in types(Ps) { P != i64 }) => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
+    requires R in {i64, str} => need(f, 1, 2)
+";
+    rejects(source, "constraint/requires.unmet");
+    rejects(
+        &source.replace("{i64, str}", "{str, i64}"),
+        "constraint/requires.unmet",
+    );
+    accepts(&source.replace("{i64, str}", "{i64}"));
+}
+
+/// GEN-7c, GEN-10d, GEN-17a: the sequence in a written tuple has the
+/// same length as the types view. Its keys are still names (#4384).
+#[test]
+fn a_named_pack_expands_at_its_trial_length() {
+    let source = "module m
+const fn need<...Ts>(xs: ...{Ts}) -> i64
+    requires each T in types(Ts) { tuple<...Ts> != tuple<i64, i64> } => 1
+const fn relay<...Us{1}>(xs: ...{Us}) -> i64 => need(...xs)
+";
+    accepts(source);
+    rejects(&source.replace("{1}", "{2}"), "constraint/requires.unmet");
+    accepts(&source.replace(
+        "each T in types(Ts) { tuple<...Ts> != tuple<i64, i64> }",
+        "tuple<...Ts> != tuple<i64, i64> && each k in arg_keys(Ts) { k != 0 }",
+    ));
+}

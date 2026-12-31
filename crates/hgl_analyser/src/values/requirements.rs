@@ -655,7 +655,14 @@ impl<'a> Typer<'a> {
                 // rejected where it is.
                 if prove() {
                     let before = self.results.diagnostics.len();
-                    self.check_stated_requirements(at, callee, (generics, &[]), &condition, laws);
+                    self.check_stated_requirements(
+                        at,
+                        callee,
+                        (generics, &[]),
+                        &condition,
+                        laws,
+                        &[],
+                    );
                     self.results.drop_diagnostics(before);
                 } else if self.solver.past_requiring() == past_requiring {
                     // One no report of its own would leave to the instances
@@ -703,6 +710,7 @@ impl<'a> Typer<'a> {
                     (generics, &[]),
                     &condition,
                     laws,
+                    &[],
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
@@ -1003,6 +1011,7 @@ impl<'a> Typer<'a> {
                     (generics, type_packs),
                     &condition,
                     laws,
+                    &[],
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
@@ -1230,9 +1239,11 @@ impl<'a> Typer<'a> {
         arguments: (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
+        pending: &[crate::body::Site],
     ) -> bool {
         let before = self.results.diagnostics.len();
-        let ordinary = self.check_requirement_trials(at, callee, arguments, condition, laws);
+        let ordinary =
+            self.check_requirement_trials(at, callee, arguments, condition, laws, pending);
         // GEN-7e, GEN-16: the types a trial lists may each select another
         // candidate for a requirement of the callee. Each instance reads
         // the call again and answers it with its own.
@@ -1269,6 +1280,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
+        pending: &[crate::body::Site],
     ) -> bool {
         let program = self.env.program;
         let own = self.stated_for();
@@ -1441,18 +1453,19 @@ impl<'a> Typer<'a> {
                     .collect::<Vec<_>>();
                 let before = self.solver.past_requiring();
                 let reports = self.results.diagnostics.len();
-                let held = self
-                    .requires_for_trial(
-                        callee,
-                        (&placed_generics, &placed_packs),
-                        None,
-                        TrialFacts {
-                            stated: &stated,
-                            laws,
-                            ..TrialFacts::default()
-                        },
-                    )
-                    .map(|(_, held, _)| held);
+                // GEN-7c.2: when a value type still has choices, leave
+                // reflection open until each of those choices is tried.
+                let wait_for_types = !pending.is_empty()
+                    && value_trials
+                        .get_or_init(|| self.stated_type_trials(generics))
+                        .is_some();
+                let held = self.binding_holds(
+                    callee,
+                    (&placed_generics, &placed_packs),
+                    laws,
+                    (&stated, if wait_for_types { &[] } else { pending }),
+                    (&[], None),
+                );
                 if held == Some(Some(true)) {
                     return None;
                 }
@@ -1474,7 +1487,7 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         trials,
                         laws,
-                        &stated,
+                        (&stated, pending),
                     ) && self.results.diagnostics.len() == reports
                     {
                         return None;
@@ -1571,6 +1584,38 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-7c, GEN-17: try this binding before leaving any conjunct
+    /// to reflection. A false result already rules the binding out. Only
+    /// an unknown result needs a second check of the independent conjuncts.
+    fn binding_holds(
+        &mut self,
+        callee: (usize, usize),
+        given: (&[Argument], &[hir::TypePackArgument]),
+        laws: &[LawAnswer],
+        (stated, pending): (&[crate::body::Site], &[crate::body::Site]),
+        (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
+    ) -> Option<Option<bool>> {
+        let mut judge = |facts: &[crate::body::Site]| {
+            self.requires_for_trial(
+                callee,
+                given,
+                None,
+                TrialFacts {
+                    laws,
+                    stated: facts,
+                    value_types,
+                    used_value_type,
+                    ..TrialFacts::default()
+                },
+            )
+            .map(|(_, held, _)| held)
+        };
+        match judge(stated) {
+            Some(None) if !pending.is_empty() => judge(&[stated, pending].concat()),
+            held => held,
+        }
+    }
+
     /// GEN-7c: try direct value-type evidence on the arguments of the
     /// call after substituting the ordinary D3 trial.
     fn prove_stated_types(
@@ -1579,7 +1624,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        stated: &[crate::body::Site],
+        (stated, pending): (&[crate::body::Site], &[crate::body::Site]),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
@@ -1587,21 +1632,14 @@ impl<'a> Typer<'a> {
         trials.iter().all(|types| {
             let mut types = types.clone();
             plain_forwarding(program, callee, generics, &mut types, &own)
-                && self
-                    .requires_for_trial(
-                        callee,
-                        (generics, packs),
-                        None,
-                        TrialFacts {
-                            laws,
-                            stated,
-                            value_types: &types,
-                            used_value_type: Some(&used_value_type),
-                            ..TrialFacts::default()
-                        },
-                    )
-                    .is_some_and(|(_, held, _)| held == Some(true))
-        }) && used_value_type.get()
+                && self.binding_holds(
+                    callee,
+                    (generics, packs),
+                    laws,
+                    (stated, pending),
+                    (&types, Some(&used_value_type)),
+                ) == Some(Some(true))
+        }) && (used_value_type.get() || !pending.is_empty())
     }
 
     /// Reports a `requires` that does not hold, or is not told for a
@@ -1772,7 +1810,7 @@ impl<'a> Typer<'a> {
             &mut parts,
         );
         let cycles_before = self.solver.cycles();
-        let mut deferred = self.left_to_instance.clone();
+        let mut pending = Vec::new();
         let mut prove = false;
         let refused = parts.iter().any(|part| {
             // GEN-3: the pack reader leaves only the reflected view
@@ -1808,10 +1846,9 @@ impl<'a> Typer<'a> {
                 .operations()
                 .any(|node| laws.iter().any(|(site, _)| *site == node.site()));
             if depends && !asks_law {
-                deferred.push(part.site());
-            } else {
-                prove = true;
+                pending.push(part.site());
             }
+            prove = true;
             false
         });
         // A repeat is not reported, but is rejected all the same (GEN-3).
@@ -1832,11 +1869,7 @@ impl<'a> Typer<'a> {
             return;
         }
         if prove {
-            // GEN-7c: the ordinary trials check the whole condition under
-            // each admitted binding, except what only reflection can tell.
-            self.leaving_to_instance(deferred, |typer| {
-                typer.check_stated_requirements(at, callee, given, &condition, laws)
-            });
+            self.check_stated_requirements(at, callee, given, &condition, laws, &pending);
         }
     }
 }

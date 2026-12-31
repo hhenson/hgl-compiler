@@ -23,6 +23,9 @@ pub(crate) struct PackTypes<'p> {
     /// Parallel to `packs`: true where the pack was declared by position
     /// (GEN-17a, condition 5), so negative indices count from the end.
     positional: Vec<bool>,
+    /// GEN-10d: a length trial can supply the ordered types of a named
+    /// pack before it knows the keys used for member lookup.
+    sequences: &'p [TypePackArgument],
     heaviest: usize,
     sequence_weight: usize,
 }
@@ -35,6 +38,16 @@ impl<'p> PackTypes<'p> {
 
     /// Match resolved packs to their declarations, by generic slot.
     pub(crate) fn new(generics: &[GenericParameter], packs: &'p [TypePackArgument]) -> Self {
+        Self::with_sequences(generics, packs, &[])
+    }
+
+    /// GEN-10d, GEN-17a: use the trial's sequences for expansions and
+    /// the original packs for lookups by key.
+    pub(crate) fn with_sequences(
+        generics: &[GenericParameter],
+        packs: &'p [TypePackArgument],
+        sequences: &'p [TypePackArgument],
+    ) -> Self {
         let mut bound = Vec::new();
         let mut positional = Vec::new();
         for pack in packs {
@@ -45,6 +58,7 @@ impl<'p> PackTypes<'p> {
         }
         Self {
             packs: bound,
+            sequences,
             positional,
             heaviest: packs
                 .iter()
@@ -54,6 +68,7 @@ impl<'p> PackTypes<'p> {
                 .unwrap_or(1),
             sequence_weight: packs
                 .iter()
+                .chain(sequences)
                 .map(|pack| {
                     pack.types
                         .iter()
@@ -328,6 +343,13 @@ impl<'p> PackTypes<'p> {
                 return Some(Vec::new());
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
+            if let Some(sequence) = self
+                .sequences
+                .iter()
+                .find(|view| view.parameter == pack.parameter)
+            {
+                return Some(sequence.expanded_types());
+            }
             if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // GEN-17: the pack a callback reflects is its types and then
                 // the pack the callback forwards, which stands as its own

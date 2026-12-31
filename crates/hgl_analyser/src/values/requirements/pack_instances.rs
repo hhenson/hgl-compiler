@@ -54,10 +54,15 @@ pub(super) fn judged(
     judge: &dyn Fn(&Told) -> Option<bool>,
 ) -> Option<Option<bool>> {
     let named: Vec<_> = condition.generic_reads(program).collect();
-    // GEN-10a: only expand a named pack for a view of its types.
-    // Its keys remain the caller's even in the same Boolean expression.
+    // GEN-10a: expand named packs for type views and written spreads.
+    // Their keys remain symbolic even in the same Boolean expression.
     let reads_types = |at: Location| {
         condition.operations().any(|node| {
+            if let Some(read) = program.written_of(node.owner, node.used)
+                && read.ty.any_part(&|part| crate::declared::spreads(part, at), &|_| false)
+            {
+                return true;
+            }
             let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
                 return false;
             };

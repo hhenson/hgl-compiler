@@ -36,6 +36,7 @@ fn unit(more: &str) -> String {
 #[test]
 fn a_map_with_no_result_is_a_sink() {
     let text = unit("");
+    assert!(!text.contains("#include <hgraph/types/graph_wiring.h>"));
     assert_eq!(
         text.matches("::hgraph::compiled::map_sink_(").count(),
         2,
@@ -163,4 +164,42 @@ fn a_set_of_sets_is_split_by_its_sets() {
     ] {
         assert!(text.contains(written), "{written}\n{text}");
     }
+}
+
+/// MAP-7, MAP-8, FN-17. An anonymous stop guard captures the direct
+/// split. Passing the other split through a producer ends its binding.
+#[test]
+fn stop_tracks_the_forwarded_split_only() {
+    let text = unit(
+        r#"fn held(x: i64) -> i64 { when { return x } }
+fn close(a: i64, b: i64) {
+    when { }
+    stop { if (fn() => valid(a))() && valid(b) { debug_print("present") } }
+}
+fn forward(x: i64, y: i64) {
+    let direct = y
+    close(direct, held(x))
+}
+fn together(a: dict<str, i64>, b: dict<str, i64>) { map(forward, a, b) }
+test stop_reads { eval together([], []) }
+"#,
+    );
+    assert!(
+        text.contains("#include <hgraph/types/graph_wiring.h>"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("::hglrt::Calls::map_entry(").count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("map_entry(input_1_.erased(), stop_book_1_.erased(), stop_key_.erased()"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("::hglrt::stop_sample<false>").count(),
+        2,
+        "{text}"
+    );
 }
