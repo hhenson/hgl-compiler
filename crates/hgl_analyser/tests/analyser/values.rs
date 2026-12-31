@@ -2718,8 +2718,9 @@ fn a_loop_form_in_a_constant_has_the_extent_of_the_constant_it_names() {
     assert_eq!(checked.summary(), ["m.hgl:3:29 type/type.mismatch EXPR-5"]);
 }
 
-/// EXPR-9, EXPR-17: keys whose identities are not known can be one key,
+/// EXPR-9, EXPR-17, TYPE-10: keys whose identities are not known can be one key,
 /// so the entries written do not say how many passes there are.
+/// The list has no size, which a fixed-size place rejects.
 #[test]
 fn a_loop_form_over_a_constant_with_an_unread_key_has_no_extent() {
     let checked = module(concat!(
@@ -2727,7 +2728,7 @@ fn a_loop_form_over_a_constant_with_an_unread_key_has_no_extent() {
         "const book: dict<i64, i64> = {same(0): 10, 0: 20}\n",
         "const fn fixed() -> list<i64, 2> => [for k, v in book: v]\n",
     ));
-    assert_eq!(checked.summary(), ["m.hgl:4:37 type/type.mismatch EXPR-5"]);
+    assert_eq!(checked.summary(), ["m.hgl:4:37 type/type.mismatch TYPE-10"]);
 }
 
 // ---- Calls of generic functions ----
