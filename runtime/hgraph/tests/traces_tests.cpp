@@ -220,6 +220,14 @@ TEST_CASE("a list's cells are its delta or a whole value, which replaces what it
     const Recording<ValuesDelta> different{
         start, {{start, grown}, {start + 1us, grown}, {start + 2us, shrunk}}};
     CHECK_FALSE(hglrt::testing::same(recorded, different));
+    // CTRL-10, TST-4: a choice retains the selected recording's data
+    // and the harness reports its first mismatch.
+    using Choice = hglrt::testing::TraceChoice<Recording<Values>, Recording<ValuesDelta>>;
+    CHECK(hglrt::testing::same(Choice{recorded}, Choice{changes}));
+    CHECK(hglrt::testing::same(Choice{changes}, Dense<ValuesDelta>{grown, changed, shrunk}));
+    CHECK(hglrt::testing::same(Choice{recorded}, Dense<ValuesDelta>{grown, changed, shrunk}));
+    CHECK(said(Choice{different}, recorded) == said(different, recorded));
+    CHECK(said(Choice{different}, recorded).starts_with("the traces differ at 1us from the start:"));
     // Replayed, a whole list sets each position, removes the tail the input
     // held past it, and gives the new size where it moves; a delta's size
     // is followed too.

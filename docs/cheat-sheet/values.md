@@ -8,6 +8,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `x: i64 = 1`<br>`is`<br>`: i64 = 2` | A second field named `is` defaults to 2. One line break may precede its colon | [LEX-5][lex], [LEX-9][lex] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type, including when `order: atomic<Order>` in a graph. | [EXPR-19][expr], [TYPE-5][types], [GEN-5d][gen] |
+| `order + ({lots: 2})`, `add_(order, {lots: 2})` | Both add two lots to the order. The overload taking a list cannot take field entries. | [EXPR-9][expr], [EXPR-19][expr], [TYPE-5][types] |
 | `const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)` | Tuple positions use their own equality. Two `Fee` values held as `Leg` match when their costs have the same amount because `Money` defines `compare_` on the amount alone. | [OPS-2][ops], [OPS-12][ops], [OPS-14][ops] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `struct Frame : values::Shape { inner: atomic<values::Shape?> = null }`<br>`struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }` | A struct that can hold its own kind by way of a parent in another module, which the field names inside an `atomic`. The field can be null or empty, so that the values end. On hgraph, connect one as `atomic<Group>` or `atomic<values::Shape>`, not as a plain `Group` | [TYPE-6][types] |
@@ -31,7 +32,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `flag<(!(LEFT == RIGHT))>()` | A Boolean generic argument negates the comparison of two `any?` values. If both calls return `null`, the comparison is true and the flag is false | [EXPR-6][expr], [GEN-8][gen], [TYPE-14][types] |
 | `flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()` | `&&` and `\|\|` join such comparisons in a Boolean generic argument, and short-circuit as elsewhere | [EXPR-6][expr], [GEN-8][gen] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
-| `is_on<TIGHT<3>()`, `is_on<(TIGHT > 3)>()` | A comparison of constants as a generic argument. The first `>` closes the list, so put a greater-than comparison in parentheses | [GEN-14][gen] |
+| `is_on<TIGHT<3>()`, `is_on<(TIGHT > 3)>()`, `flag_count<TIGHT<3>() + 1 >(1)` | A comparison of constants as a generic argument. The first `>` closes the list, so put a greater-than comparison in parentheses. After the call, `>(1)` compares the sum with one | [GEN-14][gen] |
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
 | `const x: Boxed<T> = Boxed(v: make())`, `const x: T = pass<T>(make())` | A generic default with a call chosen by its result: `boxed_default<i64>()` takes the `make` for `i64`. **Not yet** run ([4747][i4747]) | [GEN-2d][gen], [GEN-5][gen] |
@@ -51,10 +52,12 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `native type Symbol { text: str }`, `native const fn symbol_of(text: str) -> Symbol` | A type whose values, `==` and hash are C++; `symbol.text` reads a property | [NATIVE-6][native] |
 | `valid(quote)`, `all_valid(quote)` | It has a value, for a struct in one field; every field has | [TIME-9][time] |
 | `fn all_there<T>(value: T) -> bool requires T in struct` | `all_valid(value)` of a generic input: the `requires` makes `T` a type with children | [TIME-9][time], [GEN-7][gen] |
+| `all_valid(q.bid)` in `bids_there` | Each arm of `requires` leaves a bid with children. In the first, `V != Quote` leaves only `i64` for `V`, so `U != V` leaves `Order` for `U` | [TIME-9][time], [GEN-7][gen] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `fn optional_bid(quote: Quote?) -> i64 => quote.bid` | Forward a field of a nullable connection. The field is invalid while the quote holds null. Positions and slices of nullable tuples follow the same rule | [TIME-9][time], [GEN-21][gen] |
 | `quote: atomic<Quote>` | Every tick carries a whole quote. A window in a struct field makes the payload invalid when the window is outside a `delta` argument. | [TYPE-9][types], [TYPE-12][types] |
 | `count_one(r)`, `count_one(r.prices)`, `is_present<RecentPrices>(null)` | With `r: RecentPrices` and a window field `prices`, the generic value function rejects `r` with `type.not_ordinary`. It takes `r.prices` as a list. The type written with a `null` is rejected too. | [TYPE-11][types], [TYPE-12][types] |
+| `let b: Base = Rows(n: 7, rows: [])` | A test local requires a whole value. The window in `Rows` gives `type.not_ordinary` even through its abstract parent `Base`. A graph can wire the connection. | [TYPE-12][types] |
 | `sides: atomic<tuple<i64, i64>>?`, `sides[0]`, `sides[-1]` | The input may be omitted. A position of the tuple or of an `atomic<list<T>>` ticks with every whole publication. Negative positions count from the end | [TYPE-9][types], [TYPE-14][types], [EXPR-7][expr] |
 | `lots: atomic<dict<str, Order>>`, `lots[name].lots` | An entry of an atomic dictionary, or a field of one, in a graph. The key may be a connection. It ticks with every whole publication and with the key. A key that is not there raises `value.missing_key` | [TYPE-9][types], [EXPR-7][expr], [GEN-21][gen] |
 | `let order = lots[name]`, `order.lots` | The entry kept as a connection of its own, which follows the key. Its struct may have a field `atomic<S?>` or `atomic<S>?` | [TYPE-9][types], [EXPR-7][expr] |
@@ -118,6 +121,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
 | `marks * {4,}`, `marks * {,}` | Your own `mul_` for a set and for a member: braces select the one for a set, as `mul_(marks, {4,})` does | none | [EXPR-9][expr], [EXPR-19][expr] |
+| `quotes = 2`, `quotes += 3` | A mesh name is immutable. Either write gives `binding.immutable` | none | [EXPR-3][expr] |
+| `var count: i64`<br>`count += {`<br>`    count = input`<br>`    2`<br>`}` | For a connection, the read precedes the assignment and gives `binding.unassigned`. An ordinary value can be initialized in the right operand. The same read order applies to a captured `seed` in `nested_count` once the call determines its category | none | [EXPR-3][expr], [EXPR-18][expr] |
 | `point += ({x: 1.0})` | A keyed right operand takes its struct type from the operator candidate | none | [EXPR-10][expr], [EXPR-18][expr] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |

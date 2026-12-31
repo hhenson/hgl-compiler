@@ -454,6 +454,12 @@ impl Printer<'_> {
         };
         use ValueKind as K;
         match &value.kind {
+            K::Element(of) => {
+                let order = if of.index_first { " index first" } else { "" };
+                let _ = writeln!(out, "element{order} {:?}", of.hold);
+                child(out, &of.list);
+                child(out, &of.index);
+            }
             K::Format(Ok(plan)) => {
                 let _ = writeln!(out, "format {:?}", plan.pattern);
                 for argument in &plan.arguments {
