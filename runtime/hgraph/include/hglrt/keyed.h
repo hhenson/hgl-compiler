@@ -319,10 +319,14 @@ struct whole<hgraph::TSS<K>> {
 
     template <class E>
     static std::optional<set<K>> read(const E& endpoint) {
-        if (!fn_valid(endpoint)) {
-            return std::nullopt;
+        if constexpr (requires { endpoint.staged_whole(); }) {
+            return endpoint.staged_whole();
+        } else {
+            if (!fn_valid(endpoint)) {
+                return std::nullopt;
+            }
+            return keyed_form<hgraph::TSS<K>>::read(detail::viewed(endpoint));
         }
-        return keyed_form<hgraph::TSS<K>>::read(detail::viewed(endpoint));
     }
 };
 
@@ -344,10 +348,14 @@ struct whole<hgraph::TSD<K, V>> {
 
     template <class E>
     static std::optional<schema_value_t<hgraph::TSD<K, V>>> read(const E& endpoint) {
-        if (!fn_valid(endpoint)) {
-            return std::nullopt;
+        if constexpr (requires { endpoint.staged_whole(); }) {
+            return endpoint.staged_whole();
+        } else {
+            if (!fn_valid(endpoint)) {
+                return std::nullopt;
+            }
+            return keyed_form<hgraph::TSD<K, V>>::held(endpoint);
         }
-        return keyed_form<hgraph::TSD<K, V>>::held(endpoint);
     }
 };
 
@@ -709,6 +717,21 @@ struct KeyedWrites {
 
     Delta delta() const { return *latest; }
 
+    /// The value that the last write gives; only where there is one.
+    typename keyed_form<S>::type value() const {
+        using Value = typename keyed_form<S>::type;
+        if constexpr (std::is_same_v<Value, Delta>) {
+            return *latest;
+        } else {
+            // A nullable's delta holds the optional it publishes (TYPE-16g).
+            Value given{};
+            if (latest->value.has_value()) {
+                given = Value(*latest->value);
+            }
+            return given;
+        }
+    }
+
     std::optional<Delta> latest{};
 };
 
@@ -753,6 +776,17 @@ struct KeyedWrites<hgraph::TSS<K>> {
     }
 
     bool has_change() const { return active_changes > 0; }
+
+    /// Make `held`, the members as the evaluation began, those of now.
+    void apply(set<K>& held) const {
+        for (const auto& [key, member] : members) {
+            if (member.current) {
+                held.insert(key);
+            } else {
+                held.erase(key);
+            }
+        }
+    }
 
     set_delta<K> delta() const {
         set_delta<K> result;
@@ -826,40 +860,68 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         }
     }
 
+    /// The entry of `key` as the evaluation began.
+    static hgraph::TSDataView initial(const hgraph::TSDataView& original, const K& key) {
+        return original.valid() ? original.as_dict().at(hgraph::Value{key}.view()) : hgraph::TSDataView{};
+    }
+
+    /// What is recorded of `key`, whose entry was `source` as the evaluation began.
+    Entry& entry_for(const K& key, const hgraph::TSDataView& source) {
+        const bool held = source.valid();
+        return entries.try_emplace(key, Entry{
+            {held, held}, held && source.has_current_value()
+        }).first->second;
+    }
+
+    /// Write the entry of `key`, added where there is none: `change` is given
+    /// the writes of the entry and what it held as the evaluation began.
+    template <class F>
+    void edit(const hgraph::TSDataView& original, const K& key, F&& change) {
+        const auto source = initial(original, key);
+        auto& entry = entry_for(key, source);
+        const auto child_source =
+            source.valid() && source.has_current_value() ? source.borrowed_ref() : hgraph::TSDataView{};
+        if (entry.withdrawn) {
+            entry.child.withdraw(child_source);
+            entry.withdrawn = false;
+        }
+        entry.member.current = true;
+        change(entry.child, child_source);
+        update_active(entry);
+    }
+
     void record(const hgraph::TSDataView& original, const Delta& delta) {
-        const auto initial = [&](const K& key) -> hgraph::TSDataView {
-            return original.valid() ? original.as_dict().at(hgraph::Value{key}.view())
-                                    : hgraph::TSDataView{};
-        };
-        const auto entry_for = [&](const K& key, const hgraph::TSDataView& source) -> Entry& {
-            const bool held = source.valid();
-            return entries.try_emplace(key, Entry{
-                {held, held}, held && source.has_current_value()
-            }).first->second;
-        };
         for (const auto& key : delta.removed) {
-            auto& entry = entry_for(key, initial(key));
+            auto& entry = entry_for(key, initial(original, key));
             entry.member.current = false;
             entry.withdrawn = entry.member.initial;
             entry.child = KeyedWrites<V>{};
             update_active(entry);
         }
         for (const auto& [key, value] : delta.updated) {
-            const auto source = initial(key);
-            auto& entry = entry_for(key, source);
-            const auto child_source =
-                source.valid() && source.has_current_value() ? source.borrowed_ref() : hgraph::TSDataView{};
-            if (entry.withdrawn) {
-                entry.child.withdraw(child_source);
-                entry.withdrawn = false;
-            }
-            entry.member.current = true;
-            entry.child.record(child_source, value);
-            update_active(entry);
+            edit(original, key, [&value](KeyedWrites<V>& child, const hgraph::TSDataView& held) {
+                child.record(held, value);
+            });
         }
     }
 
     bool has_change() const { return active_changes > 0; }
+
+    /// Make `held`, the entries with a value as the evaluation began, those of
+    /// now.
+    void apply(dict<K, Value>& held) const {
+        for (const auto& [key, entry] : entries) {
+            if (!entry.member.current) {
+                held.erase(key);
+            } else if (entry.active) {
+                if constexpr (is_staged_keyed_collection<V>::value) {
+                    entry.child.apply(held.try_emplace(key).first->second);
+                } else {
+                    held.insert_or_assign(key, entry.child.value());
+                }
+            }
+        }
+    }
 
     Delta delta() const {
         Delta result;
@@ -1108,11 +1170,75 @@ void write_keyed(const E& out, const typename keyed_form<schema_of<E>>::type& va
     }
 }
 
+/// `out[key]`, or an entry of one, in an evaluation that holds its writes
+/// (`KeyedEvaluation`): the place that an assignment writes (TIME-7, GEN-20).
+/// `S` is the form of the entry, and `Parent` a pointer to the evaluation or
+/// the place that the entry is in. Making one writes nothing: the key is added
+/// by the write.
+template <class S, class Parent>
+class KeyedPlace {
+  public:
+    using schema = S;
+
+    /// How `publish` writes to a place: into the evaluation, not to hgraph.
+    struct staged_publisher {
+        /// A value given whole replaces what the entry holds.
+        static void whole(const KeyedPlace& out, const typename keyed_form<S>::type& value,
+                          std::source_location where) {
+            out.edit([&value](KeyedWrites<S>& writes, const hgraph::TSDataView& held) {
+                writes.withdraw(held);
+                writes.record(held, KeyedWrites<S>::additions(value));
+            }, where);
+        }
+
+        /// A delta adds to what the entry holds.
+        static void change(const KeyedPlace& out, const typename endpoint_read<S>::delta_type& delta,
+                           std::source_location where) {
+            out.edit([&delta](KeyedWrites<S>& writes, const hgraph::TSDataView& held) {
+                writes.record(held, delta);
+            }, where);
+        }
+    };
+
+    using key_t = typename keyed_form<typename std::remove_pointer_t<Parent>::schema>::type::key_type;
+
+    KeyedPlace(Parent parent, key_t key) : parent_(std::move(parent)), key_(std::move(key)) {}
+
+    /// Give `change` the writes of this entry, and what it held as the
+    /// evaluation began.
+    template <class F>
+    void edit(F&& change, std::source_location where) const {
+        const auto within = [&](auto& writes, const hgraph::TSDataView& held) {
+            writes.edit(held, key_, change);
+        };
+        if constexpr (std::is_pointer_v<Parent>) {
+            parent_->edit(within, where);
+        } else {
+            parent_.edit(within, where);
+        }
+    }
+
+  private:
+    Parent parent_;
+    key_t key_;
+};
+
+/// The form of an entry of a dictionary of the form `S`.
+template <class S>
+struct entry_form;
+template <class K, class V>
+struct entry_form<hgraph::TSD<K, V>> {
+    using type = V;
+};
+
 } // namespace keyed_detail
 
-/// Hold the changes of a multiply written keyed result until the evaluation
-/// ends. Within the evaluation, `valid` and `all_valid` read what the writes so
-/// far have made. Its delta exists only once the evaluation has ended (TIME-9).
+/// The one write of a keyed result that its evaluation can write more than
+/// once (TIME-7, END-5): hold the changes until the handlers end, then publish
+/// the net one. What the evaluation holds follows the keys written, not the
+/// number of writes. Within the evaluation `valid`, `all_valid` and a read of
+/// the whole see what the writes so far have made. Its delta exists only once
+/// the evaluation has ended (TIME-9).
 template <class O>
 class KeyedEvaluation {
   public:
@@ -1132,6 +1258,44 @@ class KeyedEvaluation {
         }
     {
         return whole_.has_value() || staged_.all_valid(output_, wrote_);
+    }
+
+    /// TIME-1, TIME-7: `out` read whole, the value as the evaluation began with
+    /// the writes so far over it. Nothing where it is not valid.
+    std::optional<Value> staged_whole() const {
+        if (whole_) {
+            return whole_;
+        }
+        if (!valid()) {
+            return std::nullopt;
+        }
+        std::optional<Value> held{std::in_place};
+        if (fn_valid(output_)) {
+            held = whole<schema>::read(output_);
+        }
+        if (held && wrote_) {
+            staged_.apply(*held);
+        }
+        return held;
+    }
+
+    /// `out[key]` as the place that an assignment writes (TIME-7, GEN-20).
+    auto entry(typename Value::key_type key)
+        requires detail::is_dict<Value>::value
+    {
+        using Entry = typename keyed_detail::entry_form<schema>::type;
+        return keyed_detail::KeyedPlace<Entry, KeyedEvaluation*>{this, std::move(key)};
+    }
+
+    /// Give `change` the writes so far and what the output held as the
+    /// evaluation began: a write of an entry of a dictionary, which makes the
+    /// dictionary valid whatever the entry is given.
+    template <class F>
+    void edit(F&& change, std::source_location where) {
+        invalidation_.designate(where);
+        materialize_whole();
+        wrote_ = true;
+        change(staged_, original());
     }
 
     /// END-4: drop what is staged, and clear what the output holds. No write
@@ -1223,6 +1387,10 @@ class KeyedEvaluation<O> {
     bool valid() const { return fn_valid(output_); }
     /// TIME-9: read the current validity of the entries.
     bool staged_all_valid() const { return fn_all_valid(output_); }
+    /// TIME-1: read `out` whole, which holds the writes so far.
+    std::optional<Value> staged_whole() const { return whole<schema>::read(output_); }
+    /// `out[key]` as the place that an assignment writes (TIME-7, GEN-20).
+    auto entry(const typename Value::key_type& key) { return out_entry(output_, key); }
 
     /// END-4: invalidate the result and guard subsequent writes.
     void invalidate() {
@@ -1252,6 +1420,22 @@ class KeyedEvaluation<O> {
 template <class O>
 void fn_invalidate(KeyedEvaluation<O>& out) {
     out.invalidate();
+}
+
+/// `out[key]` as a place that an assignment writes, within an evaluation that
+/// holds its writes (TIME-7, GEN-20).
+template <class O>
+auto out_entry(KeyedEvaluation<O>& out, const typename KeyedEvaluation<O>::Value::key_type& key) {
+    return out.entry(key);
+}
+
+/// The same of an entry below another, `out[outer][key]`.
+template <class S, class Parent>
+auto out_entry(const keyed_detail::KeyedPlace<S, Parent>& place,
+               const typename keyed_form<S>::type::key_type& key) {
+    using Entry = typename keyed_detail::entry_form<S>::type;
+    using Outer = keyed_detail::KeyedPlace<S, Parent>;
+    return keyed_detail::KeyedPlace<Entry, Outer>{place, key};
 }
 
 namespace keyed_detail {

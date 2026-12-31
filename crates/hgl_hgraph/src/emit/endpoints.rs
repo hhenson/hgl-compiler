@@ -411,11 +411,16 @@ impl Family for Endpoints {
                     Some(format!("::{lib}::checked_whole({OUT})"))
                 }
                 // TIME-7: "`inject out` exposes that same result for
-                // reads": a dictionary or a list result is read whole, as
-                // its temporal form reads an input (TIME-1). A read of `out`
-                // keeps the keyed result's writes unstaged (`keyed`), so
-                // the view holds what the hook has written so far.
-                Role::Out if matches!(locals[*local].ty, Type::Dict { .. } | Type::List { .. }) => {
+                // reads": a set, a dictionary or a list result is read
+                // whole, as its temporal form reads an input (TIME-1). What
+                // `OUT` names holds what the hook has written so far: the
+                // output, or the evaluation that holds its writes (`keyed`).
+                Role::Out
+                    if matches!(
+                        locals[*local].ty,
+                        Type::Set(_) | Type::Dict { .. } | Type::List { .. }
+                    ) =>
+                {
                     scope.read = true;
                     scope.acted = true;
                     Some(emitter.temporal_read(&locals[*local].ty, OUT, value.at))

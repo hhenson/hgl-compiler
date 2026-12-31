@@ -1,6 +1,6 @@
-//! Count a node's actions on its keyed result along evaluation paths, and
-//! check which observations of `out` let those actions be combined into
-//! one net change (TIME-7, END-5). Part of lowering.
+//! Count a node's actions on its keyed result along evaluation paths: one that
+//! can make two holds them, and publishes their net change (TIME-7, END-5).
+//! Part of lowering.
 
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
@@ -266,7 +266,14 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
                 .as_ref()
                 .map_or(Writes::NONE, |v| expression_writes(v, out)),
             Stmt::AssignPlace { place, value, .. } => {
-                expression_writes(place, out).followed_by(expression_writes(value, out))
+                let evaluated =
+                    expression_writes(place, out).followed_by(expression_writes(value, out));
+                // `out[key] = value` (GEN-20).
+                if place.place_root().local_read() == Some(out) {
+                    evaluated.followed_by(Writes::ONE)
+                } else {
+                    evaluated
+                }
             }
             Stmt::For { sequence, body, .. } => expression_writes(sequence, out)
                 .followed_by(loop_writes(statement_writes(body, out))),
@@ -303,11 +310,12 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
     })
 }
 
-/// Whether an evaluation can combine more than one action on `out` into
-/// one net change (TIME-7, END-5). The iterator gives the selected handlers'
-/// bodies and runtime condition conjuncts in order. A failed conjunct skips
-/// the rest of its handler, and a return ends the path through the evaluation.
-/// Both conditions and bodies are checked for actions and observations of `out`.
+/// Whether an evaluation can make more than one action on `out`, which it then
+/// combines into one net change (TIME-7, END-5). The iterator gives the
+/// selected handlers' bodies and runtime condition conjuncts in order. A failed
+/// conjunct skips the rest of its handler, and a return ends the path through
+/// the evaluation. A read of `out` sees the writes held so far. False where a
+/// native is given `out` itself, which it writes unseen (FN-15).
 pub fn stages_writes<'a>(
     selected: impl IntoIterator<Item = (&'a [Stmt], impl IntoIterator<Item = &'a Expr>)>,
     out: usize,
@@ -317,26 +325,7 @@ pub fn stages_writes<'a>(
     for (body, conditions) in selected {
         let mut check = |node| match node {
             Node::Expression(Expr {
-                kind:
-                    ExprKind::Endpoint {
-                        operation,
-                        inputs: Some(inputs),
-                    },
-                ..
-            }) if inputs.contains(&out) => {
-                eligible &= matches!(
-                    operation,
-                    // `last_modified(out)` is read before any handler runs
-                    // (TIME-9).
-                    EndpointOperation::Valid
-                        | EndpointOperation::AllValid
-                        | EndpointOperation::LastModified
-                        | EndpointOperation::Invalidate
-                );
-            }
-            Node::Expression(Expr {
-                kind:
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local),
+                kind: ExprKind::EndpointOf(local),
                 ..
             }) if *local == out => eligible = false,
             _ => {}

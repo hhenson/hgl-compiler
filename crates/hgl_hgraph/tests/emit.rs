@@ -3263,8 +3263,6 @@ fn a_dictionary_of_atomic_structs_is_written() {
         .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
         .unwrap()
         .text;
-    // TIME-7: netted writes only deltas. Retain staging for the whole
-    // atomic dictionary shape until all write orders are safe (#1812).
     assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
     for written in [
@@ -3276,12 +3274,18 @@ fn a_dictionary_of_atomic_structs_is_written() {
     }
 }
 
-/// TIME-7, END-4, SET-1: nested dictionaries need staging for withdraw
-/// and restore (#1070). Top-level atomic dictionaries need it across
-/// handlers for invalidation and mixed writes (hgraph#2198, hgraph#2199).
+/// TIME-7, END-4, END-5: a dictionary that handlers can write more than once
+/// in one evaluation holds the writes, whatever its entries are.
 #[test]
-fn nested_and_atomic_dictionary_writes_stay_staged() {
+fn dictionary_writes_are_held() {
     for (entry, first, last) in [
+        ("i64", "invalidate(out)", "{:}"),
+        ("i64", "out[1] = step", "{2: step}"),
+        (
+            "i64?",
+            "out = {1: step}",
+            "delta<dict<i64, i64?>>(removed: {1,})",
+        ),
         ("dict<i64, i64>", "out = {1: {:}}", "{2: {:}}"),
         ("dict<i64, atomic<Fill>>", "out = {1: {:}}", "{2: {:}}"),
         ("atomic<Fill>", "invalidate(out)", "{:}"),
@@ -3319,16 +3323,16 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 
 /// TIME-7 (hgl-compiler#1822): staging counts the potential writes along one
 /// path through the selected handlers, mutually exclusive ones included. A
-/// whole read of a dictionary `out` in a condition or a body writes
-/// directly; one confined to `stop` leaves staging in place. Each read is
-/// written as `::hglrt::checked_whole(out_)`, the `stop` one too.
+/// whole read of a dictionary `out` leaves staging in place, and reads the
+/// evaluation's own writes (#4702). Each read is written as
+/// `::hglrt::checked_whole(out_)`, the one in `stop` too.
 #[test]
-fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
-    for (read, staged) in [
-        ("", true),
-        ("when valid(out) && seen(out) { return {4: {:}} }\n", false),
-        ("when step > 1 { let seen = out }\n", false),
-        ("stop { let seen = out }\n", true),
+fn a_whole_dictionary_read_leaves_the_writes_held() {
+    for read in [
+        "",
+        "when valid(out) && seen(out) { return {4: {:}} }\n",
+        "when step > 1 { let seen = out }\n",
+        "stop { let seen = out }\n",
     ] {
         let source = format!(
             r#"module m
@@ -3341,11 +3345,7 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
 "#
         );
         let unit = keyed_unit(&source, read);
-        assert_eq!(
-            unit.contains("::hglrt::KeyedEvaluation<"),
-            staged,
-            "{read}\n{unit}"
-        );
+        assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{read}\n{unit}");
         assert_eq!(
             unit.contains("::hglrt::checked_whole(out_)"),
             !read.is_empty(),
@@ -3414,10 +3414,39 @@ fn keyed_unit(source: &str, case: &str) -> String {
         .clone()
 }
 
-/// TIME-7 (hgl-compiler#1822): a set `out` read whole is not yet written on
-/// hgraph, in a condition, a body or `stop`; analysis accepts each.
+/// TIME-7 (#4702): a node with one write to its set or dictionary publishes at
+/// the write, a read of `out` whole or not.
 #[test]
-fn a_whole_set_read_of_out_is_reported() {
+fn a_node_with_one_write_publishes_at_the_write() {
+    let mut source = "module m\n".to_string();
+    for (at, (result, body)) in [
+        ("dict<i64, i64>", "return {1: step}"),
+        ("dict<i64, i64>", "out[1] = step"),
+        (
+            "dict<i64, i64>",
+            "if valid(out) && len(out) > 3 { return {1: step} } else { out = {2: step} }",
+        ),
+        ("set<i64>", "return {step,}"),
+        (
+            "set<i64>",
+            "if valid(out) && len(out) > 3 { return {step,} }",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            "export fn once_{at}(step: i64) -> {result} {{\n    inject out\n    when {{ {body} }}\n}}\n"
+        ));
+    }
+    let unit = keyed_unit(&source, "one write");
+    assert!(!unit.contains("KeyedEvaluation"), "{unit}");
+}
+
+/// TIME-1, TIME-7 (#4702): a set `out` is read whole in a condition, a body or
+/// `stop`, as a dictionary is.
+#[test]
+fn a_whole_set_read_of_out_is_written() {
     for read in [
         "when valid(out) && seen(out) { return {2,} }\n",
         "when step > 1 { let seen = out }\n",
@@ -3432,12 +3461,10 @@ export fn grow(step: i64) -> set<i64> {{
     {read}}}
 "#
         );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        let unit = keyed_unit(&source, read);
         assert!(
-            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
-            "{read}: {:?}",
-            emitted.reported
+            unit.contains("::hglrt::checked_whole(out_)"),
+            "{read}\n{unit}"
         );
     }
 }

@@ -2650,12 +2650,11 @@ fn generic_type_value_argument_trace_failure_uses_canonical_spelling() {
     );
 }
 
-/// TIME-7: an all_valid observer of a dictionary of scalars reads its direct
-/// writes; hgraph 0.9.36 leaves it quiet where they cancel
-/// (hgraph#2005).
+/// TIME-7: an all_valid observer of a dictionary of scalars reads the writes
+/// that the evaluation holds (#4702).
 #[cfg(feature = "nightly")]
 #[test]
-fn keyed_output_observers_of_scalar_dictionaries_write_directly() {
+fn keyed_output_observers_of_scalar_dictionaries_hold_their_writes() {
     let root = scratch("keyed-output-observers");
     let source = write(
         &root,
@@ -2686,7 +2685,7 @@ export fn observes_all_valid(step: i64) -> dict<i64, i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_output_observers.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 0, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 1, "{cpp}");
     assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
 }
 
@@ -2773,9 +2772,8 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
     );
 }
 
-/// TIME-7: a set's evaluation whose writes cancel stages wherever the path
-/// can write more than once, a loop or a sequence of writes (hgraph#2188); a
-/// dictionary of scalars written by two handlers writes directly (hgraph#2005).
+/// TIME-7: an evaluation stages its writes wherever the path can write more
+/// than once: a loop, a sequence of writes, or two handlers.
 #[cfg(feature = "nightly")]
 #[test]
 fn keyed_cancelling_shapes_stage_their_writes() {
@@ -2834,7 +2832,7 @@ export fn sequenced(step: i64) -> set<i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_cancelling_shapes.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.
