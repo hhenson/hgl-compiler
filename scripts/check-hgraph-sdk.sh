@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
 set -euo pipefail
-jobs=${1:?expected JOBS CASES [--gate|--integration|--full-nightly|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
+jobs=${1:?expected JOBS CASES [--gate|--integration|--full-parallel|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
 if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
@@ -14,9 +14,9 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 mode=--gate
 sanitized=false
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) sanitized=true; mode=--full ;; esac
-case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full-nightly|--full) mode=$1; shift ;; esac
-if [[ $mode = --full-nightly && $sanitized = true ]]; then
-    echo 'SDK --full-nightly needs a plain build' >&2
+case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full-parallel|--full) mode=$1; shift ;; esac
+if [[ $mode = --full-parallel && $sanitized = true ]]; then
+    echo 'SDK --full-parallel needs a plain build' >&2
     exit 2
 fi
 part=
@@ -141,7 +141,7 @@ if [[ $mode = --integration ]]; then
         }
     done
     [[ $status -eq 0 ]] || exit "$status"
-elif [[ $mode != --full && $mode != --full-nightly ]]; then
+elif [[ $mode != --full && $mode != --full-parallel ]]; then
     # Exact filters do not order libtest. Run the independent runtime
     # builds as a separate batch, even with only one test thread (#3812).
     runtime=${gate%/*}/runtime.txt
@@ -189,7 +189,7 @@ else
         echo "SDK optimisation case must belong to the full list and the gate: $optimisation" >&2
         exit 1
     fi
-    if [[ $mode = --full-nightly ]]; then
+    if [[ $mode = --full-parallel ]]; then
         [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
         LC_ALL=C sort "$integration" > "$results/excluded"
         LC_ALL=C sort -cu "$results/excluded"
@@ -201,7 +201,7 @@ else
         printf '%s\n' "$optimisation" > "$results/excluded"
     fi
     if [[ -f $results/excluded ]]; then
-        # Reject stale names so the disjoint parallel and serial nightly
+        # Reject stale names so the disjoint parallel and serial
         # lists together cover every ignored case reported by --list.
         LC_ALL=C comm -13 "$results/expected" "$results/excluded" > "$results/unknown"
         if [[ -s $results/unknown ]]; then

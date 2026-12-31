@@ -200,7 +200,13 @@ fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
 
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+fn opening_book() -> i64 => opening_depth([102, 101])
+
 test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
     let full = Bids<i64>(levels: [102, 101])
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]

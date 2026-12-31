@@ -1111,11 +1111,11 @@ to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
 at a time, or `--full` to run the full SDK list. Sanitized full runs omit
 `build_reuse::native_optimisation_levels_preserve_results_and_reuse`, which clears
 the sanitizer flags. The script requires that name in the full harness list and
-in `gate.txt`. Plain nightlies require the serial `integration.txt` step and
-run `--full-nightly` for the parallel cases. The script checks that those two
-lists partition the ignored cases from the harness's `--list` and checks the
-reported passes against the selected names in each step. The plain release
-runs the whole list with `--full`. By default the script selects the gate
+in `gate.txt`. Plain nightly and release runs require the serial
+`integration.txt` step and use `--full-parallel` for the parallel cases.
+The script checks that the two lists partition the ignored cases from the
+harness's `--list` and checks the reported passes against the selected names
+in each step. By default the script selects the gate
 for plain builds and the full selection for sanitizer builds. Keep each list in the
 order of `LC_ALL=C sort`: `check-lists` fails where a name is out of order or
 repeated.

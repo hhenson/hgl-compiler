@@ -59,7 +59,7 @@ pub(crate) enum Suite {
     /// Run Core and the full SDK selection for the build flags.
     Full,
     /// Run Core and the plain SDK cases outside the serial integration list.
-    FullNightly,
+    FullParallel,
     /// Run the serial SDK integration list.
     Integration,
 }
@@ -86,7 +86,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     if !standalone
         && matches!(
             suite,
-            Suite::Gate | Suite::GateCore | Suite::Full | Suite::FullNightly
+            Suite::Gate | Suite::GateCore | Suite::Full | Suite::FullParallel
         )
     {
         if report_enabled {
@@ -105,7 +105,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         Suite::Gate | Suite::GateSdk => plan.push(Job::Harness("--gate")),
         Suite::GateCore => {}
         Suite::Full => plan.push(Job::Harness("--full")),
-        Suite::FullNightly => plan.push(Job::Harness("--full-nightly")),
+        Suite::FullParallel => plan.push(Job::Harness("--full-parallel")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
     }
     plan
@@ -319,7 +319,7 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     );
     assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
-    assert_eq!(ids(Suite::FullNightly, true, true), ["sdk:full-nightly"]);
+    assert_eq!(ids(Suite::FullParallel, true, true), ["sdk:full-parallel"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
 }
@@ -436,29 +436,32 @@ fn integration_waits_for_the_core_half_alone() {
     }
 }
 
-/// #5109: a passing nightly parallel step requires the serial half on both hosts.
+/// #5109: nightly and release need both halves of the plain SDK list.
 #[test]
-fn nightly_sdk_requires_the_serial_integration_list() {
+fn full_sdk_requires_the_serial_integration_list() {
+    let plan: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let release = plan["release"]["steps"].as_array().unwrap();
     let steps = TesterSteps::read();
     for prefix in ["", "macos-"] {
-        let serial_name = format!("{prefix}sdk-integration-nightly");
-        for (suffix, occasion, command) in [
-            ("sdk-full", "release", " packed-sdk full"),
-            ("sdk-full-nightly", "nightly", " packed-sdk full-nightly"),
-            (
-                "sdk-integration-nightly",
-                "nightly",
-                " packed sdk integration",
-            ),
+        let serial_name = format!("{prefix}sdk-integration-full");
+        let parallel_name = format!("{prefix}sdk-full");
+        for (name, command) in [
+            (&parallel_name, " packed-sdk full-parallel"),
+            (&serial_name, " packed sdk integration"),
         ] {
-            let step = steps.named(&format!("{prefix}{suffix}"));
+            let step = steps.named(name);
             assert_eq!(
                 step["on"].as_array().unwrap(),
-                &[toml::Value::from(occasion)]
+                &[toml::Value::from("nightly"), toml::Value::from("release")]
             );
             assert!(step["run"].as_str().unwrap().ends_with(command));
+            assert!(
+                release
+                    .iter()
+                    .any(|required| required.as_str() == Some(name.as_str()))
+            );
         }
-        let parallel = steps.named(&format!("{prefix}sdk-full-nightly"));
+        let parallel = steps.named(&parallel_name);
         assert!(
             parallel["needs"]
                 .as_array()
