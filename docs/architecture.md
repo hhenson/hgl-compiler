@@ -119,13 +119,12 @@ and `import.undeclared_library` (LIB-12), for the
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
-(hhenson/hgl_spec#479), `application.value` (UNIT-14), and two warnings of the
+(hhenson/hgl_spec#479), and two warnings of the
 reading of brackets that ends with #4064, `operator.sequence_reading` (GEN-5g)
 and `sequence.braces_expected` (EXPR-9).
 `generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
-for each application. `application.value` marks a module's constant or default that two
-applications of one program would give different values. `range.passes`
+for each application. `range.passes`
 bounds the passes of a graph's constant range that are read one by one, at 4096,
 and those in which a list's index is checked, at 1,048,576. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build

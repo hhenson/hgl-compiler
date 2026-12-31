@@ -694,11 +694,6 @@ pub mod codes {
         /// (GEN-10).
         pub const LENGTH_LIMIT: &str = "generic.length_limit";
 
-        /// A module's constant or default selects another candidate in one
-        /// application of the program than in another (UNIT-14, GEN-5).
-        /// This compiler keeps one value of it.
-        pub const APPLICATION_VALUE: &str = "application.value";
-
         /// An interface declared in a form its kind does not have
         /// (SVC-2, SVC-3, SVC-7, SVC-51).
         pub const INTERFACE_FORM: &str = "interface.form";
@@ -787,7 +782,7 @@ pub mod codes {
         pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 31] = [
+        pub const ALL: [&str; 30] = [
             TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
@@ -797,7 +792,6 @@ pub mod codes {
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
-            APPLICATION_VALUE,
             INTERFACE_FORM,
             INTERFACE_PARAMETER,
             SERVICE_PATH,

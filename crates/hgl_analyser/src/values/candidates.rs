@@ -111,6 +111,8 @@ pub(super) struct Failure {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// The parts among them, to record as reported with the errors.
     pub(super) parts: Vec<super::ReportedPart>,
+    /// GEN-5 A6: a public condition that refused an otherwise fitting reading.
+    pub(super) public_condition: Option<Location>,
 }
 
 impl Failure {
@@ -226,6 +228,7 @@ struct AdmissionOptions<'a> {
     refused: Option<&'a Refused>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
+    public_condition: Option<&'a std::cell::Cell<Option<Location>>>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
     // Only to explain a rejection: takes a candidate whose settings the call
@@ -693,7 +696,8 @@ impl<'a> Typer<'a> {
         pending_default: Option<&ReflectedCall>,
         frame: Option<AdmissionFrame>,
     ) -> (Selection<'a>, usize) {
-        self.observed_admission(
+        let public_condition = std::cell::Cell::new(None);
+        let ((selection, mut failure), excluded) = self.observed_admission(
             operator,
             candidates,
             given,
@@ -701,9 +705,12 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 pending_default,
                 frame,
+                public_condition: Some(&public_condition),
                 ..AdmissionOptions::default()
             },
-        )
+        );
+        failure.public_condition = public_condition.get();
+        ((selection, failure), excluded)
     }
 
     /// Ordinary admission and ranking within one reading (GEN-5).
@@ -871,7 +878,7 @@ impl<'a> Typer<'a> {
                 (Vec::new(), untold),
                 Failure {
                     diagnostics: first.clone(),
-                    parts: Vec::new(),
+                    ..Failure::default()
                 },
             );
         }
@@ -1561,7 +1568,9 @@ impl<'a> Typer<'a> {
                 if let Some(refused) = options.refused {
                     refused.borrow_mut().insert(declared);
                 }
-                if !check_defaults() {
+                // The rejection report needs to know whether A3–A5 fit
+                // even when a type guard already rules out this reading.
+                if !check_defaults() && options.public_condition.is_none() {
                     return None;
                 }
             }
@@ -1602,6 +1611,12 @@ impl<'a> Typer<'a> {
             refused.borrow_mut().insert(declared);
         }
         if public_holds == Some(false) {
+            if admits == Admits::PublicRefusal
+                && let Some(site) = options.public_condition
+                && let Some(condition) = operator_declaration.requirement(program)
+            {
+                site.set(Some(condition.at()));
+            }
             return (admits == Admits::PublicRefusal && check_defaults()).then_some(admits);
         }
         if !matches!(admits, Admits::Yes | Admits::Unknown(_)) {
@@ -2188,6 +2203,7 @@ impl<'a> Typer<'a> {
                 return Some(Err(Failure {
                     diagnostics: errors,
                     parts,
+                    ..Failure::default()
                 }));
             }
             infer(&parameter.ty, &value.ty, generics, &mut found);

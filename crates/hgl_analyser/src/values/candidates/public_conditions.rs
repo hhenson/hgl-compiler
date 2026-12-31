@@ -7,7 +7,8 @@ use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::unification::{
-    incomplete, infer_keeping_whole_packs, infer_place_with_parts, infer_with_parts, mentions_any,
+    incomplete, infer_candidate_result, infer_keeping_whole_packs, infer_place_with_parts,
+    infer_with_parts, mentions_any,
 };
 
 /// What one candidate reading supplies to the public condition and
@@ -66,7 +67,7 @@ impl<'a> Typer<'a> {
         // condition can bind the slot by its own equality.
         if let (Some(pattern), Some(result)) = (&public.result, &taken.0.result) {
             let mut by_result = vec![None; public.generics.len()];
-            infer(pattern, result, &public.generics, &mut by_result);
+            infer_candidate_result(pattern, result, public, &mut by_result);
             for ((slot, argument), generic) in found.iter_mut().zip(by_result).zip(&public.generics)
             {
                 if slot.is_none()

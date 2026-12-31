@@ -328,8 +328,10 @@ fn reads_of(
         ExprKind::EnumFrom {
             module,
             declaration,
-            value,
-        } if value.ty == Type::Scalar(crate::types::Scalar::I64) => {
+            ..
+        } => {
+            // TYPE-7, UNIT-13: a dynamic name can select any member's
+            // number too. A statically known member was handled above.
             let Some(Detail::Enum(enumeration)) =
                 program.modules[*module].details.get(*declaration)
             else {
@@ -873,7 +875,8 @@ fn declaring_field(program: &Program, at: Location) -> Option<Part> {
 /// Where module `index` of `program` constructs a struct.
 fn constructions(program: &Program, index: usize, headers: &HeaderConstants) -> HashSet<Location> {
     let module = &program.modules[index];
-    let mut found = HashSet::new();
+    // GEN-8, TYPE-5: even nested folded literals have their own site.
+    let mut found = module.folded_structs.clone();
     let mut visit = |expression: &Expr| {
         constructions_at(expression, &mut |at| {
             found.insert(at);

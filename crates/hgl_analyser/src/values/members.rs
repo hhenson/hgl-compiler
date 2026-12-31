@@ -1058,21 +1058,24 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
             return unread;
         }
+        let missing = |typer: &mut Self| {
+            if let Some(report) = typer.missing_read(&base, name, at) {
+                typer.results.diagnostics.emit(report);
+            }
+            (ExprKind::Unread, Type::Unknown)
+        };
         let Some(operator) = self
             .selection
             .identity(self.env.program, CoreName::GetAttr.identity())
         else {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         };
         let operands = self.member_operands(operator, origin);
         let Some((value_source, name_source, projection_at)) = operands else {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         };
         if self.value_candidates(operator).is_empty() {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         }
         let name = written_name(name, at);
         let given = vec![
