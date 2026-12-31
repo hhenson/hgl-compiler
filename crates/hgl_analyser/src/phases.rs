@@ -36,7 +36,8 @@ use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
     WrittenForm,
     terms::{
-        CollectionMode, Head, Hook, Literal, Operand, Primitive, Role as InputRole, TypeConstructor,
+        CollectionMode, Head, Hook, Input, Literal, Operand, Primitive, Role as InputRole,
+        TypeConstructor,
     },
 };
 use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, Role};
@@ -176,11 +177,10 @@ pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
     source(&program.body_tree, declaration)
 }
 
-/// Whether a local with the terms `around` it, innermost first, is read in a
-/// hook, in a statement of a source that can yield (SOURCE-1) or in the body
-/// of a `const fn` (FN-1). One in the
-/// initializer of a `state` or a `cache`, in what an `inject` configures, in
-/// the operand of a `type(...)` or in the signature is in neither.
+/// TYPE-12, TYPE-14: whether the local itself checks its whole value type.
+/// Tests and runnable examples take values outside the call of an eval or
+/// run (TST-3, SDOC-9). A local inside a state or cache initializer takes
+/// a value too (TIME-5, TIME-6).
 pub(crate) fn holds_a_value(
     program: &Program,
     owner: OwnerId,
@@ -189,33 +189,57 @@ pub(crate) fn holds_a_value(
     let body = program.body_tree.owner(owner);
     let mut outermost = None;
     for parent in around {
-        outermost = Some(parent.term);
-        match body.term(parent.term) {
+        // Walking outwards, the previous parent is this term's child.
+        let child = outermost.replace(parent.term);
+        let term = body.term(parent.term);
+        match term {
             Term::Apply {
                 head: Head::Primitive(Primitive::Hook(_)),
                 ..
             } => return true,
             Term::Apply {
-                head: Head::Primitive(Primitive::Capability | Primitive::TypeQuery),
+                head: Head::Primitive(Primitive::TypeQuery),
                 ..
             } => return false,
-            Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
+            // TST-3, RUN-6: only the target call enters composition.
+            // Configuration entries keep the surrounding value context.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Eval | Primitive::Run),
+                ..
+            } if term.operand(Operand::Target).map(|input| input.value.term) == child => {
                 return false;
+            }
+            // TST-17: only a leading run_config is read in a test.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                inputs,
+            } => {
+                return program.module_of(owner).is_some_and(|module| {
+                    module
+                        .tests
+                        .iter()
+                        .any(|test| test.owner == owner && test.integration)
+                }) && leading_injections(body).any(|site| site == parent.at)
+                    && child.is_some_and(|term| configures_run(body, inputs, term));
+            }
+            Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
+                return true;
             }
             _ => {}
         }
     }
     outermost.and_then(|term| body.parents.root(term)) == Some(Slot::Body)
-        && program.module_of(owner).is_some_and(|module| {
-            module
-                .declarations
-                .iter()
-                .zip(&module.sources)
-                .any(|(declaration, source)| {
-                    declaration.owner == Some(owner)
-                        && (*source || declaration.kind.role() == Some(Role::Value))
-                })
-        })
+        && (matches!(body.declaration.role, OwnerRole::Test | OwnerRole::Example)
+            || program.module_of(owner).is_some_and(|module| {
+                module
+                    .declarations
+                    .iter()
+                    .zip(&module.sources)
+                    .any(|(declaration, source)| {
+                        declaration.owner == Some(owner)
+                            && (*source || declaration.kind.role() == Some(Role::Value))
+                    })
+            }))
 }
 
 /// A construct the phase rules name, read from the term it was lowered
@@ -316,6 +340,21 @@ pub(crate) fn node_only(
         return None;
     }
     keyword(body, used.at, file)
+}
+
+/// RUN-6, TST-17: each configuration entry belongs to the preceding
+/// binder, even when another capability in the same injection is invalid.
+fn configures_run(body: &OwnerBody, inputs: &[Input], child: TermId) -> bool {
+    let mut run_config = false;
+    for input in inputs {
+        if input.role == InputRole::Binder {
+            run_config = matches!(body.term(input.value.term), Term::Bind { binder }
+                if binder.name.as_ref().is_some_and(|name| &*name.text == RUN_CONFIG));
+        } else if input.value.term == child {
+            return run_config && matches!(input.role, InputRole::Configuration(_));
+        }
+    }
+    false
 }
 
 /// True for an `inject` of any capability but `global_state` (FN-2).
@@ -586,6 +625,16 @@ fn in_function(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// TST-17: declarations have their own owners and do not interrupt
+/// the leading injections in the test's block.
+fn leading_injections(body: &OwnerBody) -> impl Iterator<Item = OriginId> + '_ {
+    statements(body)
+        .unwrap_or_default()
+        .into_iter()
+        .take_while(|statement| construct_of(body, statement.term) == Some(Construct::Inject))
+        .map(|statement| statement.at)
+}
+
 /// RUN-6 and TST-17 for a test's `inject run_config`: "An integration
 /// test may inject `run_config`, before its other statements", and "A
 /// test that is no integration test does not". Each that has no place
@@ -599,15 +648,7 @@ fn in_test(
     file: FileId,
     diagnostics: &mut Diagnostics,
 ) {
-    // The test's leading `inject` statements, which come before its
-    // other statements. Its declarations are owners of their own, and
-    // no statements of its block.
-    let leading: Vec<OriginId> = statements(body)
-        .unwrap_or_default()
-        .into_iter()
-        .take_while(|statement| construct_of(body, statement.term) == Some(Construct::Inject))
-        .map(|statement| statement.at)
-        .collect();
+    let leading: Vec<_> = leading_injections(body).collect();
     for (holder, statement, at) in run_config_injections(constructs.iter().copied(), file) {
         // `std::ptr::eq`: the inject is the test's own, not a local
         // declaration's, whose origins are numbered afresh.

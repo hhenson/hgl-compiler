@@ -806,23 +806,11 @@ impl<'a> Typer<'a> {
         !self.modes.graph() && self.env.declaration.kind.role() == Some(crate::program::Role::Value)
     }
 
-    /// The type of a local that holds a value, written or read at `at`.
-    /// TYPE-12: a struct with a window in a field is no ordinary value, and
-    /// "a place that requires its value rejects what it is given
-    /// (`type.not_ordinary`): `var held = recent` in a hook". Reported once:
-    /// the local's type is then not known. A `state` and a `cache` stand
-    /// outside the hooks, and hold values too (TIME-5, TIME-6).
-    fn ordinary_local(
-        &mut self,
-        ty: Type,
-        kind: LocalKind,
-        at: Location,
-        initial: Option<&Expr>,
-    ) -> Type {
-        let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
-        // SOURCE-1, FN-1: ordinary locals in a source and in a value
-        // function hold values too.
-        if !kept && self.modes.hook().is_none() && !self.modes.generating() && !self.value_body() {
+    /// TYPE-12: outside composition a local takes a whole value. This
+    /// includes a test outside the call taken by eval or run (TST-3) and
+    /// locals inside state and cache initializers (TIME-5, TIME-6).
+    fn ordinary_local(&mut self, ty: Type, at: Location, initial: Option<&Expr>) -> Type {
+        if self.modes.graph() {
             return ty;
         }
         // TYPE-12: a written abstract type may hide the initializer's
@@ -949,7 +937,7 @@ impl<'a> Typer<'a> {
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
-            self.ordinary_local(ty, kind, at.unwrap_or(node.at()), value.as_ref())
+            self.ordinary_local(ty, at.unwrap_or(node.at()), value.as_ref())
         };
         let at = Location::new(self.env.file, name.span);
         if kind == LocalKind::Var && binder.annotation.is_none() {
