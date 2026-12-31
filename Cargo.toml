@@ -28,6 +28,7 @@ mach2 = "0.8.1"
 mio = { version = "1.2", default-features = false, features = ["net", "os-poll", "os-ext"] }
 socket2 = "0.6"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+unicase = "2.10"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "visit"] }
 serde = { version = "1", features = ["derive"] }
