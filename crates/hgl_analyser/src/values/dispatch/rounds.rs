@@ -4,7 +4,7 @@
 use super::{Call, Cover, name_at, selector, signature_of};
 use crate::call_inputs::{KeyedMapInput, fixed_map_splits, keyed_map_call};
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, walk_block_nodes_if};
-use crate::instance_set::{called_or_referenced, walk_nested_calls};
+use crate::instance_set::{InstanceInputs, called_or_referenced, walk_nested_calls};
 use crate::{DeclarationKind, InstanceKey, LocalKind, Program, Role};
 use hgl_diagnostics::Location;
 use petgraph::algo::kosaraju_scc;
@@ -180,7 +180,7 @@ fn origin(program: &Program, locals: &[Origin], expr: &Expr) -> Origin {
 pub(super) fn calls(
     program: &Program,
     caller: &InstanceKey,
-    functions: &[(usize, Callee)],
+    inputs: &InstanceInputs<'_>,
     parameter_sites: &[Location],
     body: &Body,
     pending: &mut Vec<Call>,
@@ -205,7 +205,10 @@ pub(super) fn calls(
     let mut placed: HashSet<_> = parameter_sites.iter().copied().collect();
     // Pack expansion can introduce calls absent from the unplaced tree.
     // An anonymous argument retains its source site even after capture remapping.
-    for (_, target) in functions {
+    let entries = inputs.pack_inputs.into_iter().flatten();
+    let packed = entries.filter_map(|entry| entry.function.as_deref());
+    let fixed = inputs.functions.iter().map(|(_, target)| target);
+    for target in fixed.chain(packed) {
         if let Callee::Anonymous(function) = target {
             placed.insert(function.at);
         }

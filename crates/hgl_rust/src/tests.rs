@@ -1175,6 +1175,32 @@ fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
     );
 }
 
+/// GEN-8, GEN-13. Check the value emitted for each computed generic argument.
+fn check_float_argument(expression: &str, expected: &str) {
+    let (text, said) = module(&format!(
+        "module m\n\
+         const fn val<const X: f64>() -> f64 => X\n\
+         test t {{ assert val<{expression}>() > 0.0 }}\n"
+    ));
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains(expected), "{text}");
+}
+
+#[test]
+fn generic_argument_positive_infinity() {
+    check_float_argument("1.0 / 0.0", "f64::INFINITY");
+}
+
+#[test]
+fn generic_argument_negative_infinity() {
+    check_float_argument("-1.0 / 0.0", "f64::NEG_INFINITY");
+}
+
+#[test]
+fn generic_argument_nan() {
+    check_float_argument("0.0 / 0.0", "f64::NAN");
+}
+
 /// EXPR-2, EXPR-13, ERR-9. The left operand of a configured `==` is written
 /// before its tolerance, and is refused first.
 #[test]
