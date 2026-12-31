@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
 set -euo pipefail
-jobs=${1:?expected JOBS CASES [--gate|--integration|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
+jobs=${1:?expected JOBS CASES [--gate|--integration|--full [--part I/N]|--release-runtime] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
 if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
@@ -13,7 +13,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
 
 mode=--gate
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) mode=--full ;; esac
-case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full) mode=$1; shift ;; esac
+case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full|--release-runtime) mode=$1; shift ;; esac
 part=
 if [[ ${1:-} = --part ]]; then
     part=${2:-}
@@ -22,6 +22,7 @@ if [[ ${1:-} = --part ]]; then
     shift 2
 fi
 gate=crates/hgl_cli/tests/hgraph/gate.txt
+release_runtime=build_reuse::native_build_ignores_inherited_header_search_paths
 results=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk.XXXXXXXX")
 trap 'rm -rf "$results"' EXIT
 
@@ -117,7 +118,10 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --integration ]]; then
+if [[ $mode = --release-runtime ]]; then
+    printf '%s\n' "$release_runtime" > "$results/expected"
+    check_run "$results/log" 1 --exact -- "$release_runtime"
+elif [[ $mode = --integration ]]; then
     integration=${gate%/*}/integration.txt
     [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
     LC_ALL=C sort "$integration" > "$results/expected"
@@ -171,14 +175,15 @@ elif [[ $mode != --full ]]; then
     done
     [[ $status -eq 0 ]] || exit "$status"
 else
-    # Libtest ORs its filters. An empty substring lists every ignored test,
-    # even if Cargo forwarded a positional filter.
-    run_logged "$results/list" --list --ignored --format=terse --color=never ""
+    # The kept-library case checks poisoned CPATH here. The isolated ordinary
+    # runtime build is selected by the release step.
+    # Libtest ORs its filters. An empty substring overrides positional filters.
+    run_logged "$results/list" --list --ignored --format=terse --color=never --skip "$release_runtime" ""
     sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
     [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
     LC_ALL=C sort -cu "$results/expected"
     if [[ -z $part ]]; then
-        check_run "$results/log" "$cases"
+        check_run "$results/log" "$cases" --skip "$release_runtime"
     else
         # Every N-th name: the parts together hold each case once.
         awk -v part="${part%/*}" -v parts="${part#*/}" 'NR % parts == part % parts' "$results/expected" > "$results/part"

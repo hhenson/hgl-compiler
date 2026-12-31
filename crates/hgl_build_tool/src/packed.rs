@@ -58,6 +58,8 @@ pub(crate) enum Suite {
     GateSdk,
     Full,
     Integration,
+    /// Run the isolated ordinary runtime build used for releases.
+    ReleaseRuntime,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +99,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         Suite::GateCore => {}
         Suite::Full => plan.push(Job::Harness("--full")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
+        Suite::ReleaseRuntime => plan.push(Job::Harness("--release-runtime")),
     }
     plan
 }
@@ -182,7 +185,7 @@ fn run_job(
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if mode == "--integration" {
+            let threads = if matches!(mode, "--integration" | "--release-runtime") {
                 1
             } else if cfg!(target_os = "macos") {
                 jobs
@@ -311,6 +314,10 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+    assert_eq!(
+        ids(Suite::ReleaseRuntime, true, false),
+        ["sdk:release-runtime"]
+    );
 }
 
 /// The steps of `tests.toml`, for the tests of how the gate is split.
