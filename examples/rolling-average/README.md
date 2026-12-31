@@ -26,7 +26,7 @@ reader may also want to know which reading left.
   ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
-- A value function given the window that an operator's call gives
+- A value function given an operator's window directly or in a dictionary
   ([GEN-5c][generics]).
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`

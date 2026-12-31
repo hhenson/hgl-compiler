@@ -1340,3 +1340,159 @@ fn open_required_default_in_an_uncalled_relay() {
     let checked = check(&[("m.hgl", text)]);
     assert_eq!(checked.judged(), NONE, "{}", checked.report);
 }
+
+/// UNIT-13, ERR-9, NUM-3/4/9/10/11/12, OPS-1. Only a zero divisor
+/// becomes result data. Invalid tolerances fail even on equal inputs.
+#[test]
+fn required_operator_failures() {
+    let checked = common::module(
+        r#"const BAD: result<i64, error> = -9223372036854775808 //{zero: .error} -1
+const DIV: f64 = 1.0 /{zero: .fail} 0.0
+const EQ: bool = 1.0 =={abs: -1.0} 1.0
+const NE: bool = 1 !={rel: (1.0 / 0.0)} 2
+const S: str = "x" * -1
+const T: str = -1 * "x"
+const REM: result<i64, error> = -9223372036854775808 %{zero: .error} -1
+const ZERO: result<i64, error> = 1 //{zero: .error} 0
+const EMPTY: str = "x" * 0
+const POLICY: ZeroPolicy = .fail
+const NAMED: f64 = 1.0 /{zero: POLICY} -0.0
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:33 type/constant.failure UNIT-13",
+            "m.hgl:3:18 type/constant.failure UNIT-13",
+            "m.hgl:4:18 type/constant.failure UNIT-13",
+            "m.hgl:5:18 type/constant.failure UNIT-13",
+            "m.hgl:6:16 type/constant.failure UNIT-13",
+            "m.hgl:7:16 type/constant.failure UNIT-13",
+            "m.hgl:12:20 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8c, NUM-1/12, OPS-2. Each argument must evaluate to true.
+#[test]
+fn required_operator_values() {
+    let checked = common::module(
+        "struct Flag<const B: bool> { x: i64 }
+const fn flag<const B: bool>() -> bool => B
+const fn f() -> bool => flag<((7.0 // 0.0) == (1.0 / 0.0))>()
+const fn g() -> bool => flag<(@2024-02-29 < @2024-03-01)>()
+const fn a(x: Flag<(@09:30 < @09:31)>) -> Flag<true> => x
+const fn b(x: Flag<(@2024-03-01T01:00+02:00 < @2024-03-01T00:00Z)>) -> Flag<true> => x
+const fn c(x: Flag<((7.0 % (1.0 / 0.0)) == 7.0)>) -> Flag<true> => x
+const fn d(x: Flag<(1.0 =={abs: 0.25} 1.25)>) -> Flag<true> => x
+const fn e(x: Flag<(1 !={rel: 0.1} 2)>) -> Flag<true> => x
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// UNIT-13, EXPR-2, ERR-9. An unused list with an uncomputed string
+/// still permits the reader to find an independent failure in the body.
+#[test]
+fn an_uncomputed_element_does_not_hide_a_call_failure() {
+    let checked = common::module(
+        r#"const fn supplied(xs: list<str>, n: i64) -> i64 => 1 // n
+const fn defaulted(n: i64, xs: list<str> = ["x" * 2]) -> i64 => 1 // n
+const fn local(n: i64) -> i64 {
+    let xs = ["x" * 2]
+    return 1 // n
+}
+const A: i64 = supplied(["x" * 2], 0)
+const B: i64 = defaulted(0)
+const C: i64 = local(0)
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:16 type/constant.failure UNIT-13",
+            "m.hgl:9:16 type/constant.failure UNIT-13",
+            "m.hgl:10:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NUM-3, UNIT-13, ERR-9. Evaluate the policy itself before applying it.
+#[test]
+fn computed_and_failing_zero_policies() {
+    let checked = common::module(
+        "const fn policy() -> ZeroPolicy => .fail\n\
+         const POLICIES: list<ZeroPolicy> = [.fail]\n\
+         const A: f64 = 1.0 /{zero: policy()} 0.0\n\
+         const B: f64 = 1.0 /{zero: POLICIES[1]} 2.0\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:16 type/constant.failure UNIT-13",
+            "m.hgl:5:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-1, ERR-9. A negative count fails even without the inner text.
+#[test]
+fn repetition_checks_the_count_before_materializing_the_text() {
+    let checked = common::module(
+        "const A: str = (\"x\" * 2) * -1\n\
+         const B: str = -1 * (2 * \"x\")\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:16 type/constant.failure UNIT-13",
+            "m.hgl:3:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-6, EXPR-20, ERR-9. Only plain connectives skip the right side.
+#[test]
+fn configured_connectives_evaluate_both_operands() {
+    let checked = common::module(
+        "impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+         impl const fn or_{lenient: bool}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+         const A: bool = false &&{lenient: true} (1.0 /{zero: .fail} 0.0 > 0.0)\n\
+         const B: bool = true ||{lenient: true} (1.0 /{zero: .fail} 0.0 > 0.0)\n\
+         const C: bool = false && (1.0 /{zero: .fail} 0.0 > 0.0)\n\
+         const D: bool = true || (1.0 /{zero: .fail} 0.0 > 0.0)\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:17 type/constant.failure UNIT-13",
+            "m.hgl:5:17 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-1, NUM-3, UNIT-13. A field can supply the zero policy.
+#[test]
+fn division_reads_the_zero_policy_from_a_constant_field() {
+    let checked = common::module(
+        "struct Settings { policy: ZeroPolicy }\n\
+         const S: Settings = Settings(policy: ZeroPolicy.fail)\n\
+         const BAD: f64 = 1.0 /{zero: S.policy} 0.0\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:18 type/constant.failure UNIT-13"],
+        "{}",
+        checked.report
+    );
+}
