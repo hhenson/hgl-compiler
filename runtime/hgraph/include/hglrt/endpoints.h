@@ -183,7 +183,27 @@ template <class S>
 struct nullable_schema : std::false_type {};
 template <class T>
 struct nullable_schema<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
+
+/// Whether `S` is the endpoint of an `atomic<T?>`, one value of the whole
+/// nullable, a `recursive` of a struct that holds itself (nullables.h, TYPE-6).
+template <class S>
+struct whole_optional_schema : std::false_type {};
+template <class T>
+struct whole_optional_schema<hgraph::TS<std::optional<T>>> : std::true_type {};
+template <class T>
+struct whole_optional_schema<hgraph::TS<recursive<T>>> : std::true_type {};
+
+/// The C++ type of a nullable whose endpoint is such a one.
+template <class N>
+concept whole_optional = whole_optional_schema<hgraph::TS<N>>::value;
 } // namespace detail
+
+/// The value schema of a struct's field that may be left out, a `V?` of an
+/// atomic or a window (TYPE-5, TYPE-14): that of the V, `Schema`, as the field's
+/// child holds it. A null in the struct leaves the field unset (structs.h,
+/// `detail::may_be_left_out`).
+template <class Schema>
+struct omitted_value {};
 
 /// The HGL value a temporal value of the hgraph schema `S` holds whole: T for
 /// a scalar `TS<T>`, `std::optional<T>` for a nullable one, and each other
@@ -497,7 +517,7 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
     if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.
-        if constexpr (detail::nullable_schema<S>::value) {
+        if constexpr (detail::nullable_schema<S>::value || detail::whole_optional_schema<S>::value) {
             if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
                 read.emplace();
             }
@@ -520,6 +540,29 @@ auto checked_whole(const E& endpoint, std::source_location where = std::source_l
         return result<T>{std::move(*read)};
     } else {
         return std::move(*read);
+    }
+}
+
+/// Read whole a field whose `?` says only that it may be left out, an `atomic<V>?`
+/// or a window's. The endpoint is that of what is under the mark, and the value a
+/// nullable of what that holds (TYPE-14, TYPE-6). In an admitted form it is null
+/// where it is not valid and its parent holds it (TIME-9). Otherwise an unset
+/// one fails, or gives an err, as `checked_whole` does (ERR-14).
+template <read_as As = read_as::value, class E>
+auto optional_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
+    using N = typename nullable_of<schema_value_t<schema_of<E>>>::type;
+    constexpr bool as_result = As == read_as::result || As == read_as::admitted_result;
+    using R = std::conditional_t<as_result, result<N>, N>;
+    if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
+        if (detail::present(endpoint) && !detail::entry(endpoint) && !fn_valid(endpoint)) {
+            return R{N{}};
+        }
+    }
+    if constexpr (as_result) {
+        auto read = checked_whole<read_as::result>(endpoint, where);
+        return read.has_value() ? R{N{*std::move(read)}} : R{std::unexpected(std::move(read).error())};
+    } else {
+        return R{checked_whole(endpoint, where)};
     }
 }
 

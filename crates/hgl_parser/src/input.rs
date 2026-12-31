@@ -77,7 +77,6 @@ impl<'a> Input<'a> {
     }
 
     /// Number of significant tokens.
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.significant.len()
     }
