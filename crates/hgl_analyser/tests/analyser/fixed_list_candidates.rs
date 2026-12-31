@@ -6,11 +6,26 @@ use crate::common;
 
 use common::{body, call_generics, module, selected};
 
+/// GEN-2b.3: only the direct call and operator call with a changed size fail.
+fn assert_inferred_size_errors(source: &str) {
+    let checked = module(source);
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["type/type.mismatch", "operator/operator.no_candidate"],
+        "{}",
+        checked.report,
+    );
+}
+
 /// GEN-2b.3, TYPE-10: the first argument fixes the list size for a
 /// repeated T, including a call read without an expected result type.
 #[test]
 fn an_argument_that_decided_an_unsized_list_rejects_a_fixed_list_in_value_code() {
-    let checked = module(
+    assert_inferred_size_errors(
         "const fn same<T>(a: T, b: T) -> T => a
 operator choose<T>(a: T, b: T) -> T
 impl const fn choose<T>(a: T, b: T) -> T => a
@@ -25,40 +40,20 @@ const fn selected(xs: list<i64>, ys: list<i64, 1>) -> i64 {
 const fn written(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same<list<i64>>(xs, ys)
 const fn expected(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same(xs, ys)",
     );
-    let codes: Vec<_> = checked
-        .judging()
-        .map(|finding| finding.code.as_str())
-        .collect();
-    assert_eq!(
-        codes,
-        ["type/type.mismatch", "operator/operator.no_candidate"],
-        "{}",
-        checked.report,
-    );
 }
 
 /// GEN-2b.3: a bare T fixed by the first argument keeps the size of
 /// its nullable list. A declared unsized list still takes either extent.
 #[test]
 fn inferred_nullable_list_keeps_its_size() {
-    let checked = module(
+    assert_inferred_size_errors(
         "operator choose<T>(a: T, b: T) -> i64
 impl const fn choose<T>(a: T, b: T) -> i64 => 1
-const fn probe(a: list<i64>?, b: list<i64, 2>?) -> i64 => choose(a, b)
 const fn same<T>(a: T, b: T) -> i64 => 1
 const fn direct(a: list<i64>?, b: list<i64, 2>?) -> i64 => same(a, b)
+const fn probe(a: list<i64>?, b: list<i64, 2>?) -> i64 => choose(a, b)
 const fn declared(a: list<i64>?, b: list<i64>?) -> i64 => 1
 const fn allowed(a: list<i64>?, b: list<i64, 2>?) -> i64 => declared(a, b)",
-    );
-    let codes: Vec<_> = checked
-        .judging()
-        .map(|finding| finding.code.as_str())
-        .collect();
-    assert_eq!(
-        codes,
-        ["operator/operator.no_candidate", "type/type.mismatch"],
-        "{}",
-        checked.report
     );
 }
 
