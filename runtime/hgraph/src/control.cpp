@@ -189,6 +189,20 @@ struct SelectedResult {
     }
 };
 
+/// A round can return an input or a nested selection. Bind before the
+/// first cycle so the binding itself does not sample an arrival (CTRL-13).
+struct RoundWindow {
+    static void bind(const hgraph::NodeView& node, hgraph::DateTime now) {
+        static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
+            node.output(now), node.input(now).indexed_child_at(0), false,
+            hgraph::ForwardingSourceMode::PreserveEndpoint));
+    }
+
+    static void start(const hgraph::NodeView& node, hgraph::DateTime) {
+        bind(node, hgraph::MIN_DT);
+    }
+};
+
 /// The node of [`branch_result`], which only marks the port it is given.
 struct BranchResult {
     static void evaluate(const hgraph::NodeView&, hgraph::DateTime) {}
@@ -218,6 +232,27 @@ bool is_selected_result(const hgraph::WiringPortRef& port) {
 }
 
 } // namespace
+
+hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source) {
+    auto& types = hgraph::TypeRegistry::instance();
+    const auto* window = types.dereference(source.schema);
+    const std::array inputs{hgraph::graph_wiring_detail::adapt_source_for_input(wiring, window, source)};
+    hgraph::NodeTypeMetaData schema;
+    schema.display_name = "hgl.round_window";
+    schema.node_kind = hgraph::NodeKind::Compute;
+    schema.input_schema = types.un_named_tsb({{"window", window}});
+    schema.output_schema = window;
+    schema.output_endpoint_schema = hgraph::forwarding_output_endpoint_schema(window);
+    schema.active_inputs = std::vector<std::size_t>{0};
+    schema.valid_inputs = std::vector<std::size_t>{};
+    hgraph::NodeTypeDescriptor descriptor;
+    descriptor.schema = std::move(schema);
+    descriptor.callbacks.start = &RoundWindow::start;
+    descriptor.callbacks.evaluate = &RoundWindow::bind;
+    return hgraph::graph_wiring_detail::add_concrete_node(
+        wiring, typeid(RoundWindow), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)), inputs,
+        hgraph::Value{});
+}
 
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
                                       hgraph::WiringPortRef selection, hgraph::WiringPortRef result, i64 index) {

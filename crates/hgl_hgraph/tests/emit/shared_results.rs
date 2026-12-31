@@ -131,3 +131,87 @@ fn a_saved_result_given_to_a_node_has_the_call_s_consumer() {
     );
     assert!(!unit.contains("tell_hgl_read_"), "{unit}");
 }
+
+/// The unit of a graph that gives `quote(x)`, of `result<ty, error>`, to the
+/// lifted `tell` as a `taken`, from the call and from a saved result.
+fn told_by_a_lifted_call(ty: &str, taken: &str, name: &str) -> String {
+    let whole = if ty == "Point" { "all_valid(x) " } else { "" };
+    keyed_unit(
+        &format!(
+            "module m\nstruct Point {{ x: i64 }}\n\
+             fn quote(x: {ty}) -> result<{ty}, error> {{ when {whole}{{ return ok(x) }} }}\n\
+             const fn tell(p: {taken}) -> i64 => 1\n\
+             export fn told(x: {ty}) -> i64 {{\n    let r = quote(x)\n    return tell(quote(x)) + tell(r)\n}}\n"
+        ),
+        name,
+    )
+}
+
+/// The nodes of `unit` that the lifted calls of `tell` are.
+fn tells(unit: &str) -> Vec<&str> {
+    unit.split("struct lifted_")
+        .skip(1)
+        .filter(|node| node.contains(":tell\""))
+        .collect()
+}
+
+/// #4826: a saved result given to a lifted call that takes the nullable is
+/// read ahead of it, so the two lifted nodes have one key and one input.
+#[test]
+fn a_saved_result_given_to_a_lifted_call_has_the_call_s_consumer() {
+    for ty in ["i64", "Point"] {
+        let unit = told_by_a_lifted_call(ty, &format!("{ty}?"), ty);
+        let reader = "::hglrt::result_nullable<read_";
+        assert_eq!(unit.matches(reader).count(), 1, "{unit}");
+        let tells = tells(&unit);
+        assert_eq!(tells.len(), 2, "{unit}");
+        assert_eq!(keys(tells[0])[0], keys(tells[1])[0], "{unit}");
+        for node in tells {
+            let eval = node.split("static void eval(").nth(1).unwrap();
+            let input = eval.split("InputValidity").next().unwrap();
+            assert!(input.contains("::hgraph::Optional<"), "{input} in\n{unit}");
+        }
+    }
+}
+
+/// ERR-15, ERR-17: a read that can fail stays in the lifted node.
+#[test]
+fn a_saved_result_taken_as_its_value_is_read_by_the_lifted_call() {
+    let unit = told_by_a_lifted_call("i64", "i64", "value");
+    assert!(!unit.contains("struct read_"), "{unit}");
+    let tells = tells(&unit);
+    assert_eq!(tells.len(), 2, "{unit}");
+    assert_ne!(keys(tells[0])[0], keys(tells[1])[0], "{unit}");
+}
+
+/// A nullable list has no connection here, so the lifted node reads the
+/// saved result itself.
+#[test]
+fn a_saved_result_with_no_nullable_connection_is_read_by_the_lifted_call() {
+    let unit = keyed_unit(
+        "module m\nfn quote(x: list<i64>) -> result<list<i64>, error> { when { return ok(x) } }\n\
+         const fn tell(p: list<i64>?) -> i64 => 1\n\
+         export fn told(x: list<i64>) -> i64 {\n    let r = quote(x)\n    return tell(r)\n}\n",
+        "list",
+    );
+    assert!(!unit.contains("struct read_"), "{unit}");
+    assert_eq!(tells(&unit).len(), 1, "{unit}");
+    assert!(unit.contains("::hglrt::result_or_null("), "{unit}");
+}
+
+/// GEN-21h: a bound taken as an `i64?` binds null while it is not valid, so a
+/// saved result there does not hold the slice back where the call does not.
+#[test]
+fn a_saved_slice_bound_is_the_call_s() {
+    let unit = keyed_unit(
+        "module m\nfn quote(x: i64) -> result<i64, error> { when { return ok(x) } }\n\
+         export fn direct(s: str, x: i64) -> str => s[quote(x):]\n\
+         export fn saved(s: str, x: i64) -> str {\n    let r = quote(x)\n    return s[r:]\n}\n",
+        "slice",
+    );
+    let slices: Vec<_> = unit.split("struct lifted_").skip(1).collect();
+    assert_eq!(slices.len(), 2, "{unit}");
+    assert_eq!(keys(slices[0])[0], keys(slices[1])[0], "{unit}");
+    let reader = "::hglrt::result_nullable<read_";
+    assert_eq!(unit.matches(reader).count(), 1, "{unit}");
+}

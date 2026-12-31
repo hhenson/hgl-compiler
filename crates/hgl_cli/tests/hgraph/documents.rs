@@ -62,6 +62,9 @@ sdk_tests! {
     the_order_side_replay_example_runs_as_shown: "examples/order-side-replay/README.md";
     the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
     the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
+    the_audit_records_example_runs_as_shown: "examples/audit-records/README.md";
+    the_trades_and_quotes_example_runs_as_shown: "examples/trades-and-quotes/README.md";
+    the_sized_batches_example_runs_as_shown: "examples/sized-batches/README.md";
     the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
     the_backtest_and_live_example_runs_as_shown: "examples/backtest-and-live/README.md";
     the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";

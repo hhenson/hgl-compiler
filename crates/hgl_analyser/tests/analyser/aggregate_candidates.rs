@@ -409,7 +409,7 @@ fn a_constructor_operand_takes_the_struct_the_first_decided() {
         ("Box<f64>", "(Box(value: 1))"),
         ("Box<f64>", "make(1)"),
         ("Box<i64?>", "Box(value: 1)"),
-        ("Box<set<i64>>", "Box(value: [1, 2])"),
+        ("Box<set<i64>>", "Box(value: {1, 2})"),
         ("Box<Shape>", "Box(value: round)"),
         ("Box<i64>", "Box(value: held)"),
         ("Box<Box<f64>>", "Box(value: Box(value: 1))"),

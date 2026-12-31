@@ -188,6 +188,12 @@ pub struct AdaptorGraph {
     pub applied: Option<Box<Bind>>,
     /// Each interface its adaptor serves, in the order of its `serves`.
     pub serves: Vec<Served>,
+    /// SVC-16: the bound instance, if any, for each skipped burst limit
+    /// of the adaptor body. These checks create no sends.
+    pub burst_checks: Vec<Option<usize>>,
+    /// Fallback member inputs by site, each naming a bound instance
+    /// without registering a caller (SVC-13, SVC-17).
+    pub member_inputs: BTreeMap<usize, usize>,
 }
 
 /// One interface of an adaptor graph.

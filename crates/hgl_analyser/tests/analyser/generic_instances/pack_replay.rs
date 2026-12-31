@@ -328,7 +328,10 @@ fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
     // Findings are already in source order within each file.
     let mut early = Vec::new();
     let mut late = Vec::new();
-    for finding in checked.findings {
+    // EXPR-9: some cases compare brackets with braces, and say so (#4062).
+    let judged = (checked.findings.into_iter())
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected");
+    for finding in judged {
         match finding.at.split_once(':') {
             Some(("early.hgl", _)) => early.push(finding.code),
             Some(("late.hgl", _)) => late.push(finding.code),

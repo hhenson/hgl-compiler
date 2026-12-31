@@ -4,6 +4,7 @@
 //! counts at R3 (GEN-5j).
 
 use super::adapting::{WrittenTypes, adapts, literal_call_places};
+use super::pack_literals::{Found, PackLiteralSearch};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
