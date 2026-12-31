@@ -55,8 +55,8 @@ clean-up itself.
 | 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), result forms, deltas, sizes, connections; which argument takes which parameter or field (`values/slots`), what a call or its place says of generic parameters (`values/unification`), the terms of a call (`values/call_terms`); null proofs (`values/null_tests`) and type-query captures (`values/type_queries`) using nullability and local types supplied by their callers |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; bound-aware omission (`values/requirements`); what a call asks of an operator (`values/requests`); the entries of a pack passed on (`values/pack_entries`); what a function given to a call is read with (`values/callback_evidence`); the readings kept to be used again (`values/readings`); the request for an instance, made once for its key (`values/instance_requests`) |
 | 10 | Typing: calls | A call: of one function (`values/calls`), by operator, by symbol; the call that comes out of a selection (`values/selected_calls`); the pattern of a formatting call (`formatting`); functions given by name (`values/function_arguments`); a service's options, and what an adaptor reads and assigns (`values/services`) |
-| 11 | Typing: expressions | The type of an expression, members, anonymous functions; the call an expression writes, by what its callee names, and the choice between a pair of functions (`values/call_reads`); the function a call gives to a parameter (`values/callback_targets`); `getattr_` with a constant name and replay of deferred operators (`values/attribute_reads`); dense and timed traces (`values/traces`), values published whole or as a change (`values/publications`) |
-| 12 | Typing: statements and flow | Statements, control, a node's body, tests |
+| 11 | Typing: expressions | The forms of an expression: literals, names, sequences (`values/expressions`), members, slices, the parts of a result (`values/results`); `getattr_` with a constant name and replay of deferred operators (`values/attribute_reads`); dense and timed traces (`values/traces`), values published whole or as a change (`values/publications`) |
+| 12 | Typing: statements and flow | The central reader, which hands each expression to the reader of its form, and `capture` (`values/expression_reader`); the call an expression writes, by what its callee names, and the choice between a pair of functions (`values/call_reads`); the function a call gives to a parameter (`values/callback_targets`); anonymous functions (`values/anonymous`); statements, control, a node's body, tests |
 | 13 | Typing: driver | Runs typing over every declaration; reads its constants, defaults and identities (`values/defaults`); reads again the patterns that waited for a helper's body |
 | 14 | Instances | The checks after body typing (`values/instance_checks`), including the walk over the instances that calls make (`values/instance_walk`) and the walks over forwarded pack instances (`values/forwarding_walk`) and over omitted defaults (`values/omitted_defaults`); a generic declaration for the types of one call; the const inputs a check demands of it (`const_inputs`); the types bound to global store keys (`store_keys`) |
 | 15 | Whole-program checks | Constant and time cycles, coverage of a dispatch or a mesh, and dispatch rounds. Dispatch and monomorphisation share the callback bindings in `call_inputs` (GEN-39g, MAP-1). The checks a command asks for with `--deny` (`denied`) |
@@ -113,8 +113,8 @@ defined, and what a macro expands to is not read.
 
 ## Counts
 
-There are 16 upward dependencies with 21 uses. After excluding door calls,
-6 dependencies with 10 uses remain.
+There are 11 upward dependencies with 12 uses. After excluding door calls,
+one with one use remains: `values/requirements` on `const_inputs`.
 
 | Count | Meaning |
 | --- | --- |
