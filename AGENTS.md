@@ -28,9 +28,11 @@
   and release notes are checked documents: keep the contract in
   `docs/examples.md`.
 - A pull request that adds or changes something a user writes, or makes a
-  "not yet" row work, updates its row in `docs/cheat-sheet.md` and the row's
-  tested source in `docs/cheat-sheet/` in the same pull request. A reviewer
-  checks this; a missing or stale row is a finding.
+  "not yet" row work, updates its row in the topic's page,
+  `docs/cheat-sheet/TOPIC.md`, and the row's tested source in
+  `docs/cheat-sheet/` in the same pull request. A row holds the spelling, its
+  result and its default. Behaviour belongs to the rule. A reviewer checks
+  this; a missing or stale row is a finding.
 - Document the code for a reader new to Rust: every crate and module says what
   it is for and where it sits in the pipeline; every public item has a doc
   comment; a non-obvious Rust idiom gets one explanatory line.

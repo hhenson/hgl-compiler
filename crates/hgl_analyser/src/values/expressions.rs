@@ -1505,6 +1505,9 @@ impl<'a> Typer<'a> {
             .filter(|item| item.direct() && item.view().pair())
             .filter_map(|pair| {
                 let (key, value) = (pair.operand(Operand::Key)?, pair.operand(Operand::Value)?);
+                if !whole(value_type) {
+                    self.retain_entry(&value);
+                }
                 // EXPR-9, TYPE-14: an incomplete inferred column gives
                 // no context to a null nested inside an entry. A null
                 // entry itself can still take its type from a sibling.

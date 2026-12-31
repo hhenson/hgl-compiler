@@ -273,7 +273,9 @@ impl Flow<'_, '_> {
                         self.call_categories.insert(value.at, category);
                     }
                 }
-                ExprKind::Block { statements, value } => {
+                ExprKind::Block {
+                    statements, value, ..
+                } => {
                     self.statements(statements, controlled)?;
                     self.maybe_expression(value.as_deref(), controlled)?;
                 }
