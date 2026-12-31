@@ -39,6 +39,8 @@ missing or of any length, and are totalled too.
   feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `reading_changes` compares two growing batches up to the length of the
+  shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).

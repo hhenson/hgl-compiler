@@ -305,3 +305,11 @@ test a_report_is_labelled_by_its_venue_count {
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }
+
+/** MAP-6. Compare only the readings that both batches have. */
+fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
+    map(sub_, current, previous)
+
+test compares_matching_readings {
+    assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
+}

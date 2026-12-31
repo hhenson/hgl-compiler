@@ -2160,15 +2160,14 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
         "{stderr}"
     );
     assert!(!stderr.contains("map{keys: selected}"), "{stderr}");
-    // MAP-6: only the call over two split growing lists declines.
-    assert_eq!(
-        stderr.matches("map(sum_for_map, left, right)").count(),
-        1,
+    // MAP-5, MAP-6: both dictionary and list joins emit.
+    assert!(
+        !stderr.contains("map(sum_for_map, left, right)"),
         "{stderr}"
     );
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        4,
+        3,
         "{stderr}"
     );
 }
