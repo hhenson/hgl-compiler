@@ -1,5 +1,5 @@
 module probe.engine_order
-# eval-run: compiler, 16 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
+# eval-run: compiler, 17 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
 
 errors { "order.near", "order.deep", "order.member" }
 
@@ -186,6 +186,12 @@ fn quotes(live: set<i64>, which: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> 
 test equal_switch {
     assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
         [false, _, true], [{1: 7}], [{1: 7, 2: 4}]) == [_, 1]
+}
+
+# MAP-7, END-10. Even the complete dictionaries can be equal.
+test equal_books {
+    assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
+        [false, _, true], [{1: 7}], [{1: 5}, {1: 7}]) == [_, 1]
 }
 
 test price_repeat {

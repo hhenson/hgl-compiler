@@ -40,6 +40,9 @@ alongside the accepted orders.
   ([FN-20][functions]), in each instance of a generic function with the
   instance's own operators ([GEN-2][generics], [GEN-7][generics]). A call
   whose constants break a line is rejected where it is compiled.
+- A node with an optional cap in braces ([FN-18][functions], [UNIT-8][units]).
+  Omitting the cap leaves the input silent and skips its `expect` check.
+  An explicit null fails the check ([FN-20][functions]).
 - A Boolean policy over two checks: `&&` with an option that the module's own
   candidate of `and_` declares ([EXPR-10][expressions],
   [EXPR-20][expressions]).

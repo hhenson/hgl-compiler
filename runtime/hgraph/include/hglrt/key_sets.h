@@ -201,7 +201,12 @@ auto stop_sample(const Input& sample, const Key& key, const Book& book, const Pr
         return read;
     }
     const auto& previous = prior.base();
-    if (previous.schema()->kind == hgraph::TSTypeKind::REF) {
+    // MAP-7, END-10: the passive book can already have moved while
+    // the child is stopping. Its earlier target distinguishes a switch
+    // between equal entries from another write to the same entry.
+    if (source.sampled_move().prior.valid()) {
+        read.replaced = true;
+    } else if (previous.schema()->kind == hgraph::TSTypeKind::REF) {
         // Compare this split's latest designation, even when only another
         // reader of it requested a reference. Equal prices can still switch.
         read.replaced = !previous.valid() ||

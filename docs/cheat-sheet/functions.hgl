@@ -366,6 +366,11 @@ const fn has_text<...Ts>(cells: ...Ts) -> bool requires any T in types(Ts) { T =
 const fn text_after_id<...Us{2}>(cells: ...Us) -> bool
     requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => has_text(...cells)
 
+# GEN-3, GEN-7c, GEN-10a. A pair has a column after the identifier.
+const fn next_column<...Ts, const M: i64 = 0>(row: tuple<...Ts>) -> i64
+    requires any k in arg_keys(Ts) { k == M + 1 } => M + 1
+const fn data_column<...Us{2}>(row: tuple<...Us>) -> i64 => next_column(row)
+
 # GEN-7c.5. A pass supplies the key. The declaration supplies the type bound.
 const fn price_weight<const K: str, T>(price: T) -> f64
     requires K in {"bid", "ask"} && T in {i64, f64} => 0.5
@@ -384,6 +389,7 @@ test forwarded_rows {
     assert text_cells(4, "west") == 1
     assert fixed_row((4, "west")) == 2
     assert text_after_id(1, "east")
+    assert data_column((1, "east")) == 1
     assert total_weight(3, bid: 1, ask: 2) == 1.0
 }
 
