@@ -278,35 +278,53 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
     }
 };
 
+namespace detail {
+
+/// How a value is published to the output `O` of the schema `S`: as `publisher`
+/// says of the schema, or as the output says itself, which holds the write until
+/// its evaluation ends (`KeyedEvaluation`).
+template <class O, class S>
+struct publisher_of {
+    using type = publisher<S>;
+};
+template <class O, class S>
+    requires requires { typename O::staged_publisher; }
+struct publisher_of<O, S> {
+    using type = typename O::staged_publisher;
+};
+
+} // namespace detail
+
 /// Publishes `value` to the output `out` as its form does (TIME-7): a
 /// complete value of its type whole, and a delta of it as that change.
 /// The output can be a temporary child view or a mutable staged evaluation.
 template <class O, class V>
 void publish(O&& out, const V& value, std::source_location where = std::source_location::current()) {
     using S = schema_of<O>;
+    using Form = typename detail::publisher_of<std::remove_cvref_t<O>, S>::type;
     using T = schema_value_t<S>;
     using Given = std::remove_cvref_t<V>;
     using Delta = typename endpoint_read<S>::delta_type;
     if constexpr (std::is_same_v<Given, T>) {
-        publisher<S>::whole(out, value, where);
+        Form::whole(out, value, where);
     } else if constexpr (std::is_same_v<Given, Delta>) {
-        publisher<S>::change(out, value, where);
-    } else if constexpr (requires { publisher<S>::arrival(out, value); }) {
+        Form::change(out, value, where);
+    } else if constexpr (requires { Form::arrival(out, value); }) {
         // TIME-7, TYPE-11: a window takes a V, which is neither its samples
         // nor, for a nullable V, its delta.
-        publisher<S>::arrival(out, value);
+        Form::arrival(out, value);
     } else if constexpr (detail::is_optional<T>::value && detail::is_nullable_delta<Delta>::value) {
         // TYPE-16b: a nullable delta can itself be the ordinary payload.
         // TYPE-16: only a distinct delta of the payload needs wrapping as
         // a change. A payload or null publishes the optional whole.
         if constexpr (std::is_same_v<Given, typename Delta::delta_type> &&
                       !std::is_same_v<Given, typename Delta::payload_type>) {
-            publisher<S>::change(out, Delta(value), where);
+            Form::change(out, Delta(value), where);
         } else {
-            publisher<S>::whole(out, T(value), where);
+            Form::whole(out, T(value), where);
         }
     } else if constexpr (std::is_convertible_v<const V&, T> || detail::widens_to<V, T>) {
-        publisher<S>::whole(out, T(value), where);
+        Form::whole(out, T(value), where);
     } else {
         static_assert(false, "hglrt: neither a value of the output's type nor its delta");
     }
@@ -431,7 +449,7 @@ bool present(const E& endpoint) {
 /// Whether the endpoint `endpoint` is a dictionary's own entry (TIME-1).
 template <class E>
 bool entry(const E& endpoint) {
-    if constexpr (is_child<E>::value) {
+    if constexpr (requires { endpoint.is_entry(); }) {
         return endpoint.is_entry();
     } else {
         static_cast<void>(endpoint);
@@ -467,7 +485,15 @@ template <read_as As = read_as::value, class E>
 auto checked_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
     using T = schema_value_t<S>;
-    auto read = whole<S>::read(endpoint);
+    auto read = [&endpoint] {
+        // TIME-7: an evaluation that holds its writes, or an entry in one,
+        // gives what they have made (keyed.h).
+        if constexpr (requires { endpoint.staged_whole(); }) {
+            return endpoint.staged_whole();
+        } else {
+            return whole<S>::read(endpoint);
+        }
+    }();
     if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.
