@@ -11,7 +11,7 @@
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
 //! | A source's `yield` to a window (TIME-7) | `::hglrt::publish(view, value);`: the V arrives |
 //! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::checked_whole(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::checked_whole<::hglrt::read_as::result>(view)` |
-//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::checked_whole(view), 0)`: the ordinary `list<V>` the read gives, indexed as any ordinary list's is; the lists' family declines it, and the ordinary element read asks this family's read of the base |
+//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::borrow_window(view), 0)` for a direct input, owning just the selected sample |
 //! | `invalidate(out)` (END-4) | discard its pending arrival and retained samples, then withdraw the window |
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
@@ -338,6 +338,25 @@ pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
 }
 
 impl Emitter<'_> {
+    /// TYPE-11, EXPR-7: direct inputs are stable through index evaluation.
+    /// Other operands, including writable outputs, retain ordinary reads.
+    pub(super) fn index_operand(&mut self, scope: &mut Scope, base: &Expr) -> String {
+        let locals = &scope.body.locals;
+        if reads_endpoints(self.kind())
+            && let Some(local) = base.local_read()
+            && self.role(local) == Role::Input
+            && self.input_reader(local).is_none()
+            && let Some(ty) = window_type(self, locals, local)
+            && window(self, &ty).is_some()
+            && let Some(view) = self.observation_view(locals, local)
+        {
+            scope.read = true;
+            scope.acted = true;
+            return format!("{}({view})", library("borrow_window"));
+        }
+        self.expression(scope, base)
+    }
+
     /// FN-12, TYPE-11: plan direct inputs by parameter. The call printer
     /// still binds and sequences each argument in the usual order.
     pub(super) fn borrowed_arguments(

@@ -155,7 +155,11 @@ fn one_expression(replacement: &Replacement, limits: Limits) -> Result<(), Strin
 /// What stands before an argument added at the `)` at `close`: nothing
 /// after the `(` of an empty list or after a trailing comma, and a
 /// comma otherwise.
-fn separator(root: &SyntaxNode, close: u32) -> Result<&'static str, String> {
+fn separator(
+    root: &SyntaxNode,
+    close: u32,
+    changes: &[(Span, String)],
+) -> Result<&'static str, String> {
     let unread = || "the run statement could not be read for a replacement".to_string();
     let token = root
         .token_at_offset(close.into())
@@ -164,7 +168,12 @@ fn separator(root: &SyntaxNode, close: u32) -> Result<&'static str, String> {
         .ok_or_else(unread)?;
     let mut before = token.prev_token();
     while let Some(token) = &before {
-        if !token.kind().is_trivia() {
+        // RUN-2, GEN-8c, GEN-8d: moving named values into the generic prefix
+        // can leave no argument before the one we are adding.
+        let removed = changes.iter().any(|(span, text)| {
+            text.is_empty() && (span.start..span.end).contains(&token.span().start)
+        });
+        if !token.kind().is_trivia() && !removed {
             break;
         }
         before = token.prev_token();
@@ -231,7 +240,7 @@ impl Written<'_> {
             }
         }
         if !added.is_empty() {
-            let separator = separator(root, self.close)?;
+            let separator = separator(root, self.close, changes)?;
             changes.push((
                 Span::empty(self.close),
                 format!("{separator}{}", added.join(", ")),
@@ -754,6 +763,7 @@ mod tests {
         "}\n",
         "export fn named<T, U, const N: i64>(const tag: T, const value: U) -> U { yield 1s: value }\n",
         "export fn middle<T, const N: i64, U>(const tag: T, const value: U) -> U { yield 1s: value }\n",
+        "export fn emit<const N: i64, const M: i64 = 2>(const value: i64 = 1) -> i64 { yield 1s: value }\n",
         "export fn second<T, U>(const tag: T, const value: U) -> U { yield 1s: value }\n",
         "export const fn square(n: i64) -> i64 => n * n\n",
         "export fn applied(g: const fn(i64) -> i64, const n: i64) -> i64 {\n",
@@ -778,7 +788,7 @@ mod tests {
     fn rewritten(statements: &str, arguments: &[&str], config: &[&str]) -> Result<String, String> {
         let application = format!(
             "application demo.app\nuse demo.ticks::{{counted, once, echo, second, square, applied, \
-             tagged, listed, kinded, named, middle}}\nuse demo.ticks as market\n\
+             tagged, listed, kinded, named, middle, emit}}\nuse demo.ticks as market\n\
              const opening: datetime = @2026-01-05T09:30:00Z\n{statements}\n"
         );
         let mut sources = SourceMap::new();
@@ -989,8 +999,8 @@ mod tests {
         );
     }
 
-    /// RUN-2, GEN-8c: each named value is supplied exactly once, even
-    /// when it precedes the inferred type in the declaration.
+    /// RUN-2, GEN-8c, GEN-8d: moving a named value to reach an inferred
+    /// type or default may leave an empty list for the replacement.
     #[test]
     fn a_named_generic_value_is_not_duplicated() {
         for (call, expected) in [
@@ -1002,6 +1012,7 @@ mod tests {
                 "eval middle<i64>(1, 2.5, N: 4)",
                 "eval middle<i64, 4, f64>(1, (3))",
             ),
+            ("eval emit(N: 4)", "eval emit<4, 2>(value: (3))"),
         ] {
             let written = rewritten(call, &["value=3"], &[]).unwrap();
             assert_eq!(written, expected);

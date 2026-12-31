@@ -1,8 +1,7 @@
 //! EXPR-34 and TIME-9a: the struct carried by one connection while a
 //! graph is built. A target keeps one per part, alongside its own port.
 
-use crate::types::{fixed_list_size, inherits, unwidened};
-use hgl_analyser::written::WrittenView;
+use crate::types::{fixed_list_size, inherited, inherits, unwidened};
 use hgl_analyser::{DeclarationKind, EndpointShapes, NamedKind, Phase, Program, Type};
 use hgl_value_rules::structs;
 
@@ -75,7 +74,7 @@ impl<'a> Shape<'a> {
 /// TYPE-3: whether `ty` is an `abstract struct`.
 pub fn abstract_type(program: &Program, ty: &Type) -> bool {
     matches!(ty, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
-        if program.modules[*module].declarations[*declaration].written(program).abstract_struct)
+        if inherited(program, *module, *declaration))
 }
 
 /// TIME-9a.1, GEN-21a: the type in the current function decides whether

@@ -14,6 +14,7 @@
 #include <source_location>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -273,6 +274,17 @@ TEST_CASE("a dictionary is made of its entries in the order written (EXPR-9)") {
     const auto repeated = hglrt::dict_of<str, i64>({{"a", 1}, {"a", 2}, {"a", 3}});
     CHECK(repeated.size() == 1);
     CHECK(hglrt::entry_at(repeated, "a") == 3);
+}
+
+TEST_CASE("EXPR-7, ERR-6, TIME-7: a temporary dictionary yields an owned entry") {
+    using Book = hglrt::dict<i64, str>;
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<Book&&>(), 0)), str>);
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<const Book&&>(), 0)), str>);
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<const Book&>(), 0)), const str&>);
+    static_assert(std::is_same_v<decltype(hglrt::entry_at(std::declval<Book&>(), 0)), str&>);
+    const auto& held = hglrt::entry_at(Book{{0, "abcdefghijklmnopqrstuvwxyz"}}, 0);
+    CHECK(held == "abcdefghijklmnopqrstuvwxyz");
+    CHECK_THROWS_AS(hglrt::entry_at(Book{}, 0), hglrt::Failure);
 }
 
 TEST_CASE("a strict read of a key a dictionary has not fails with value.missing_key (ERR-6)") {
