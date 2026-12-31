@@ -433,3 +433,34 @@ const fn kind(name: str, size: i64) -> str {{
     let after = checked("", &format!("mul_(rhs: {block}, lhs: {{name: count}})"));
     assert_eq!(after.summary(), NONE, "{}", after.report);
 }
+
+/// EXPR-13, EXPR-3, TYPE-5: the right operand supplies its declared type
+/// before the left block is read. Only the read after the block checks
+/// whether the block assigned the local.
+#[test]
+fn a_left_field_literal_can_assign_the_right_operand() {
+    let check = |assignment: &str| {
+        module(&format!(
+            r#"struct Pair {{ p: i64 }}
+impl const fn add_(lhs: Pair, rhs: i64) -> i64 => lhs.p + rhs
+const fn sum() -> i64 {{
+    var n: i64
+    return ({{
+        {assignment}
+        ({{p: 2}})
+    }}) + n
+}}
+"#
+        ))
+    };
+    let assigned = check("n = 1");
+    assert_eq!(assigned.summary(), NONE, "{}", assigned.report);
+
+    let unassigned = check("");
+    let codes: Vec<_> = unassigned
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(codes, ["name/binding.unassigned"], "{}", unassigned.report);
+}

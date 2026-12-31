@@ -8,7 +8,7 @@ use super::{
     needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
-use crate::declared::{mentions, names_parameter};
+use crate::declared::{mentions, names_parameter, with_open_deltas};
 use crate::hir::{self, Expr, ExprKind};
 use crate::program::{DeclarationKind, Role};
 use crate::substitution::Specialization;
@@ -481,15 +481,10 @@ impl<'a> Typer<'a> {
             }
             (None, _) => (resolved_type(pattern), false),
         };
-        // GEN-2b, TYPE-16: a plain value gives a bare delta pattern no
-        // type argument, since several types can publish the same value.
-        let ty = if matches!((&ty, pattern), (Type::Delta(of), Type::Delta(parameter))
-            if **of == Type::Unknown && matches!(**parameter, Type::Parameter { .. }))
-        {
-            Type::Unknown
-        } else {
-            ty
-        };
+        // GEN-2b, TYPE-16: a plain value gives a delta pattern, at any
+        // depth, no type argument, since several types can publish the same
+        // value. The call then reports the parameter it leaves open.
+        let ty = with_open_deltas(ty);
         // UNIT-8, TYPE-9, TST-5: substitute the parameter type first to
         // distinguish ordinary null from omission. A reflected window's
         // trace cell then has only the arrival type (GEN-17b).

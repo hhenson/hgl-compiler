@@ -56,6 +56,24 @@ TEST_CASE("raise keeps the error's provenance (ERR-5, ERR-8)") {
     }
 }
 
+TEST_CASE("a failure handled where it is raised interrupts no evaluation (ERR-4, ERR-8)") {
+    const auto interrupting = hglrt::failures_interrupting_evaluation();
+    const auto before = hglrt::failures_raised();
+    CHECK_THROWS((void)hglrt::fail_uncoded("handled here"));
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
+    hglrt::discard_handled_failure(before);
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+    // Nothing raised, nothing to exclude.
+    hglrt::discard_handled_failure(hglrt::failures_raised());
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+    // One raised before the handled operation still counts.
+    CHECK_THROWS((void)hglrt::fail_uncoded("another node failed"));
+    const auto later = hglrt::failures_raised();
+    CHECK_THROWS((void)hglrt::fail_uncoded("handled here"));
+    hglrt::discard_handled_failure(later);
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
+}
+
 TEST_CASE("the error a failure nests is found through hgraph's nesting") {
     try {
         try {
