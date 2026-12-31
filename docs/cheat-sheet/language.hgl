@@ -393,6 +393,24 @@ const fn defaulted_key<const n: i64 = 1, ...Ts>(xs: ...Ts) -> i64
 const fn first_data_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } && n != 0 => n
 
+# Proposed GEN-34. A single reading or a pair starts the same buffer.
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+const fn pending_pair(pair: list<i64, 2>) -> list<i64> {
+    let pending = pending_for(pair)
+    return pending
+}
+
+# GEN-3c, GEN-7a. The caller supplies the element type.
+const fn empty_items<S, U>(items: S) -> list<U> requires S == list<U> => []
+const fn reset_items<V>(items: list<V>) -> list<V> {
+    let pending = empty_items(items)
+    return pending
+}
+const fn reset_known<V, W>(items: V) -> list<W> requires V == list<W> {
+    let pending = empty_items(items)
+    return pending
+}
+
 # GEN-3c. The operator's equality supplies P to its candidate.
 operator empty_like<A, P>(value: A) -> list<P>
     requires A == list<P, 2>

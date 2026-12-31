@@ -21,6 +21,14 @@ impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult {
 export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
     if a < b { b } else { a }
 
+# Proposed GEN-34. Start an empty batch from one amount or a pair.
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+
+const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
+    let pending = pending_for(pair)
+    return pending
+}
+
 /** What a running summary has seen so far. */
 export struct Summary<T> {
     count: i64

@@ -688,7 +688,8 @@ impl Typer<'_> {
                 && (conjuncts
                     .iter()
                     .any(|own| self.same_condition(&part, own, &given))
-                    || self.stated_for_field(&part, &own, &given))
+                    || self.stated_for_field(&part, &own, &given)
+                    || self.stated_by_projection(&part, &given))
             {
                 stated.push(part.site());
             } else if matches!(
@@ -699,6 +700,34 @@ impl Typer<'_> {
             }
         }
         stated
+    }
+
+    /// GEN-7a, GEN-7c: the equality used during inference must also hold at
+    /// admission. For V == list<W>, list<V> and list<list<W>> coincide.
+    fn stated_by_projection(&self, part: &SourceUse, given: &Given<'_>) -> bool {
+        if !matches!(
+            part.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        ) {
+            return false;
+        }
+        let placed = |node: &SourceUse| {
+            let ty = &given.program.written_of(node.owner, node.used)?.ty;
+            given
+                .supplies(ty)
+                .then(|| given.placed(ty, &self.env.signature.generics))
+        };
+        let same = |left: &Type, right: &Type| {
+            (names_parameter(left) || names_parameter(right))
+                && self.flow.equal_types().is_some_and(|equal| {
+                    equal.projections([left, right]).any(|[a, b]| {
+                        crate::values::quantifiers::known_type(&a)
+                            && crate::values::quantifiers::known_type(&b)
+                            && same_type(&a, &b) == Some(true)
+                    })
+                })
+        };
+        identity::one_type(part, placed, same) == Some(true)
     }
 
     /// GEN-7c, GEN-10h: a directly stated predicate needs no finite

@@ -131,6 +131,19 @@ export const fn larger<T>(a: T, b: T) -> T requires lt_(T, T) -> bool =>
     if a < b { b } else { a }
 ```
 
+A desk can start a new batch from a sample amount or a pair of amounts.
+For a pair, the list pattern gives `P` as `Money`, so the new batch holds
+individual amounts (proposed [GEN-34][generics]).
+
+```hgl
+const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} => []
+
+const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
+    let pending = pending_for(pair)
+    return pending
+}
+```
+
 `Summary<T>` is a generic struct ([TYPE-3][types]); different arguments
 produce distinct nominal types (`Summary<i64>`, `Summary<f64>`,
 `Summary<Money>`):
