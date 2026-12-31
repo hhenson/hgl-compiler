@@ -138,7 +138,7 @@ fn big(x: f64) -> bool {
             "\"value.index_out_of_range\"",
             "-> ::hgl_engine::composite::Both<Wire<f64>, \
              ::hgl_engine::composite::Both<Wire<bool>, ()>> {",
-            "p.rest.first",
+            "p.as_ref().rest.first",
         ],
     );
 }
@@ -200,6 +200,32 @@ fn make(x: i64, flag: bool) -> tuple<i64, bool> => identity((x, flag))
             "crate::pick(wiring, temp0, temp1)",
             "::hgl_engine::composite::stored(",
             "crate::identity(wiring, temp",
+        ],
+    );
+}
+
+/// FN-3, RUN-4, CTRL-1, CTRL-10. The array leaving a nested scope
+/// must survive it without occupying the caller's stack.
+#[test]
+fn choices_and_blocks_store_composite_arguments() {
+    let (text, said) = module(
+        "module m
+fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
+fn choose(a: list<i64, 1024>, b: list<i64, 1024>, const flag: bool) -> i64 =>
+    pick(if flag { a } else { b }, { let saved = b
+        saved })
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "let temp0 = &*if flag {",
+            "let temp1 = &*{",
+            "::hgl_engine::composite::stored(|| *a)",
+            "let saved = ::hgl_engine::composite::stored(|| *b);",
+            "::hgl_engine::composite::stored(|| *saved.as_ref())",
+            "crate::pick(wiring, temp0, temp1)",
         ],
     );
 }

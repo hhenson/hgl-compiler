@@ -121,9 +121,12 @@ hgl-rust: partial
   and `a_child_shares_the_graph_call_bound`.
 - Graphs borrow fixed-list and tuple inputs and their parts (EXPR-7).
   Forwarding the same row many times, directly or by index, uses one
-  array. Other wire steps that produce a temporary list or tuple build it
-  on a separate frame and keep it on the heap. Graph results remain owned.
-  Tested in `graphs_borrow_composite_arguments` and
+  array. Named list and tuple bindings and newly built temporaries use
+  heap storage. An ordinary choice or block (CTRL-1, CTRL-10) gives its
+  enclosing graph a box so the array survives its scope. Graph results
+  remain owned. Tested in `graphs_borrow_composite_arguments`,
+  `choices_and_blocks_store_composite_arguments`,
+  `composite_arguments_outlive_their_scopes` and
   `one_call_can_forward_a_large_input_many_times`.
 - Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,

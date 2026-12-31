@@ -38,7 +38,7 @@ use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed};
 use crate::composites::{self, PATH, Shape, together};
-use crate::names::{self, ProgramNames};
+use crate::names::ProgramNames;
 use crate::natives;
 use crate::program::place;
 
@@ -565,7 +565,7 @@ impl Writer<'_> {
             };
             let mut body = self.statements(&arm.body, depth + 1, ends);
             if let Some(gives) = &arm.gives {
-                let given = self.operand(gives, choice.at);
+                let given = self.scope_tail(gives, choice.at, choice.gives.as_ref());
                 body.push_str(&self.noted(depth + 1));
                 let _ = writeln!(body, "{tab}    {given}");
             }
@@ -581,12 +581,10 @@ impl Writer<'_> {
         if !other.is_empty() {
             let _ = write!(text, " else {{\n{other}{tab}}}");
         }
-        match choice.gives.as_ref().and_then(|output| match output {
-            hgl_lower::selection::Output::Value { name, .. } => Some(name.0),
-            _ => None,
-        }) {
-            Some(name) => format!("{tab}let {} = {text};\n", names::temporary(name)),
-            None => format!("{tab}{text}\n"),
+        if choice.gives.is_some() {
+            self.scope_result(choice.gives.as_ref(), text, depth, ends)
+        } else {
+            format!("{tab}{text}\n")
         }
     }
 

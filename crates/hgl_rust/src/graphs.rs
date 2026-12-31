@@ -166,6 +166,14 @@ fn composite_input(ty: &Type) -> bool {
     matches!(ty, Type::List { size: Some(_), .. } | Type::Tuple(_))
 }
 
+/// FN-3. The temporary that holds a reference after a block or choice.
+fn composite_result(output: Option<&Output>) -> Option<u32> {
+    match output {
+        Some(Output::Value { name, ty }) if composite_input(ty) => Some(name.0),
+        _ => None,
+    }
+}
+
 /// Writes one piece of module `module`.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
@@ -175,6 +183,9 @@ pub(crate) struct Writer<'a> {
     locals: Vec<String>,
     /// Graph parameters whose wires the caller owns (FN-3).
     borrowed: BTreeSet<usize>,
+    /// Named graph connections that own a heap allocation, including
+    /// those declared within a block or choice arm.
+    boxed: BTreeSet<usize>,
     /// Composite temporaries in this run of steps, numbered by lowering.
     borrowed_temps: BTreeSet<u32>,
     /// Which of them are assigned again: a `var` (CTRL-14).
@@ -214,6 +225,7 @@ impl<'a> Writer<'a> {
             locals: Vec::new(),
             borrowed: BTreeSet::new(),
             borrowed_temps: BTreeSet::new(),
+            boxed: BTreeSet::new(),
             vars: Vec::new(),
             structs: Vec::new(),
             text_locals: Vec::new(),
@@ -288,6 +300,18 @@ impl<'a> Writer<'a> {
         graph: &GraphBody,
     ) -> Piece {
         self.piece.engine.insert("Wiring");
+        // FN-3, RUN-4. Local snapshots can outlive a rebind, so store an
+        // owned copy outside the graph frame, even inside a choice arm.
+        for (local, ty) in self
+            .types
+            .iter()
+            .enumerate()
+            .skip(signature.parameters.len())
+        {
+            if composite_input(ty) {
+                self.boxed.insert(local);
+            }
+        }
         let mut parameters = String::from("wiring: &mut Wiring");
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let ty = if parameter.constant {
@@ -417,10 +441,25 @@ impl<'a> Writer<'a> {
         if let Step::Wire(wire) = step {
             return self.wire(wire, depth, ends);
         }
-        // A nested body numbers its own temporaries from zero.
-        let outer = self.borrowed_temps.clone();
+        // CTRL-1, CTRL-10. Each ordinary body numbers its own temporaries
+        // from zero. Its result belongs to the surrounding run of steps.
+        let (outer, output) = match step {
+            Step::Choice(choice) => (
+                std::mem::take(&mut self.borrowed_temps),
+                choice.gives.as_ref(),
+            ),
+            Step::Block(block) => (
+                std::mem::take(&mut self.borrowed_temps),
+                block.gives.as_ref(),
+            ),
+            // Maps and temporal selections can also read outer operands.
+            _ => (self.borrowed_temps.clone(), None),
+        };
         let text = self.nested_step(step, at, depth, ends);
         self.borrowed_temps = outer;
+        if let Some(name) = composite_result(output) {
+            self.borrowed_temps.insert(name);
+        }
         text
     }
 
@@ -451,6 +490,10 @@ impl<'a> Writer<'a> {
                 self.borrowed_temps.insert(name.0);
                 value
             }
+            Some(Output::Var(local)) if self.boxed.contains(local) => {
+                let ty = self.types[*local].clone();
+                self.stored_wire(wire, &ty)
+            }
             _ => self.wired(wire),
         };
         let mut text = self.noted(depth);
@@ -479,14 +522,45 @@ impl<'a> Writer<'a> {
         {
             return format!("&{}", self.wired(wire));
         }
+        // Borrowing the dereferenced box in a let extends its lifetime.
+        format!("&*{}", self.stored_wire(wire, ty))
+    }
+
+    /// Build an owned list or tuple outside the graph's frame (RUN-4).
+    fn stored_wire(&mut self, wire: &Wire, ty: &Type) -> String {
         // ERR-17. A failed call leaves the builder closure with a silent
         // result. The usual check after the call then leaves the graph.
         let left = format!("return {};", self.silent(ty, wire.at));
         let abort = std::mem::replace(&mut self.abort, left);
         let made = self.wired(wire);
         self.abort = abort;
-        // Borrowing the dereferenced box in a let extends its lifetime.
-        format!("&*::hgl_engine::composite::stored(|| {made})")
+        format!("::hgl_engine::composite::stored(|| {made})")
+    }
+
+    /// FN-3, RUN-4. Only the final value leaves the scope. Keep statements
+    /// outside the closure so early returns still leave the enclosing graph.
+    fn scope_tail(&mut self, from: &Operand, at: Location, output: Option<&Output>) -> String {
+        let value = self.operand(from, at);
+        if composite_result(output).is_some() {
+            format!("::hgl_engine::composite::stored(|| {value})")
+        } else {
+            value
+        }
+    }
+
+    /// CTRL-1, CTRL-10. Borrow the box returned by the chosen arm or block
+    /// in the outer let binding, where it lives through the consuming call.
+    fn scope_result(
+        &self,
+        output: Option<&Output>,
+        mut made: String,
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        if composite_result(output).is_some() {
+            made.insert_str(0, "&*");
+        }
+        self.placed(output, false, &made, depth, ends)
     }
 
     /// ERR-17: leaves the graph where what was wired just now failed.
@@ -863,6 +937,9 @@ impl<'a> Writer<'a> {
         match operand {
             Operand::Local { local, .. } if self.borrowed.contains(local) => {
                 Some(self.locals[*local].clone())
+            }
+            Operand::Local { local, .. } if self.boxed.contains(local) => {
+                Some(format!("{}.as_ref()", self.locals[*local]))
             }
             Operand::Temp { name, .. } if self.borrowed_temps.contains(&name.0) => {
                 Some(names::temporary(name.0))

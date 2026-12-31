@@ -247,10 +247,10 @@ impl Writer<'_> {
         let Some(from) = &block.from else {
             return format!("{tab}{{\n{body}{tab}}}\n");
         };
-        let from = self.operand(from, block.at);
+        let from = self.scope_tail(from, block.at, block.gives.as_ref());
         body.push_str(&self.noted(depth + 1));
         let made = format!("{{\n{body}{tab}    {from}\n{tab}}}");
-        self.placed(block.gives.as_ref(), false, &made, depth, ends)
+        self.scope_result(block.gives.as_ref(), made, depth, ends)
     }
 
     /// How many selections, the innermost first, the block marked `mark` follows
@@ -265,7 +265,10 @@ impl Writer<'_> {
     /// CTRL-14: a `var` of a connection that each path gives its value later.
     pub(super) fn reserved(&mut self, local: usize, at: Location, depth: usize) -> String {
         let ty = self.types[local].clone();
-        let ty = self.wire_type(&ty, at);
+        let mut ty = self.wire_type(&ty, at);
+        if self.boxed.contains(&local) {
+            ty = format!("::std::boxed::Box<{ty}>");
+        }
         format!("{}let mut {}: {ty};\n", indent(depth), self.locals[local])
     }
 }

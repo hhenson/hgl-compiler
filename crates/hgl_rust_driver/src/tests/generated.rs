@@ -803,8 +803,8 @@ test bad { eval g([0]) }
     assert!(failure.contains("expect x > 0"), "{failure}");
 }
 
-/// FN-3, RUN-4. Keep an owned local for each row, so successive graph
-/// frames still exercise the growth check with borrowed arguments.
+/// FN-3, RUN-4. Exercise owned local snapshots and cumulative stack growth
+/// independently of how Rust lays out the heap-backed rows.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn large_graph_frames_stop_before_the_call_limit() {
@@ -826,7 +826,7 @@ export fn again(x: i64{parameters}) -> i64 {{
 test linked {{ assert true }}
 "
     );
-    check_large_graph(&source, &", &row".repeat(32));
+    check_large_graph(&source, &", &row".repeat(32), true);
 }
 
 /// FN-3, RUN-4. At opt-level zero, copying one array for each outgoing
@@ -837,32 +837,54 @@ fn one_call_can_forward_a_large_input_many_times() {
     let parameters = (0..2100)
         .map(|i| format!(", row{i}: list<i64, 1024>"))
         .collect::<String>();
-    // EXPR-7. Each index produces its own temporary in the lowered call.
-    for (ty, argument, input) in [
-        ("list<i64, 1024>", "rows", "&row"),
-        ("list<list<i64, 1024>, 1>", "rows[0]", "&[row]"),
+    // EXPR-7, CTRL-1. Each index or choice has its own lowered temporary.
+    for (inputs, forwarded, argument, input) in [
+        ("rows: list<i64, 1024>", "rows", "rows", "&row"),
+        (
+            "rows: list<list<i64, 1024>, 1>",
+            "rows",
+            "rows[0]",
+            "&[row]",
+        ),
+        (
+            "a: list<i64, 1024>, b: list<i64, 1024>, const flag: bool",
+            "a, b, flag",
+            "if flag { a } else { b }",
+            "&row, &row, true",
+        ),
     ] {
         let arguments = format!(", {argument}").repeat(2100);
         let source = format!(
             "module wide
 fn consume_rows(x: i64{parameters}) -> i64 => x
-export fn again(x: i64, rows: {ty}) -> i64 {{
+export fn again(x: i64, {inputs}) -> i64 {{
     var last = x
-    for i in 0..<1 {{ last = again(last, rows) }}
+    for i in 0..<1 {{ last = again(last, {forwarded}) }}
     return consume_rows(last{arguments})
 }}
 test linked {{ assert true }}
 "
         );
-        check_large_graph(&source, &format!(", {input}"));
+        check_large_graph(&source, &format!(", {input}"), false);
     }
 }
 
 /// Supply the rows from Rust so the probe measures the generated graph
 /// independently of the code for replaying a large trace.
-fn check_large_graph(source: &str, rows: &str) {
+fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), source).output;
+    if grow_stack {
+        // Leave 256 KiB live at each level. Without the growth check,
+        // the probe's 8 MiB stack runs out before the 64-call limit.
+        let text = &mut emitted(&mut output, "crates/wide/src/lib.rs").text;
+        let start = text.find("pub fn again(").unwrap();
+        let body = start + text[start..].find('{').unwrap() + 1;
+        text.insert_str(
+            body,
+            "let frame = [0_u8; 256 * 1024]; std::hint::black_box(&frame);",
+        );
+    }
     let line = source
         .lines()
         .position(|line| line.contains("last = again("))
