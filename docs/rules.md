@@ -125,8 +125,11 @@ on a change of endpoint remain open (4e).
 Hand-wired count and duration windows support checked reads, withdrawals
 and exit wakes in graphs and map members (TYPE-11, TYPE-16, TIME-7, TIME-9,
 END-3 to END-6, END-9, ERR-14, CRUN-3). A new member samples an outer
-window without an arrival or departure (CTRL-2). Capture and window
-emission remain open.
+window without an arrival or departure (CTRL-2). Generated nodes read
+their own windows and test scalar arrivals and departures. Lifted list
+readers wait for the minimum and scalar traces record arrivals only
+(FN-11, FN-12, TST-16, #4524). Dictionary map members can maintain
+their own windows or sample a shared window (MAP-2, END-9).
 Section 14 covers the hand-wired real-time loop and socket inputs (CRUN-5, CSVC-1).
 
 ## Grammar

@@ -16,6 +16,8 @@ use std::process::{Command, Stdio};
 use crate::{Result, analyser_layers, packed::children};
 
 mod checkout;
+#[cfg(unix)]
+pub(crate) use checkout::pin_paths;
 #[cfg(test)]
 mod source_tests;
 
@@ -115,6 +117,7 @@ const STATIC: &[Check] = &[
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
+            "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
@@ -505,6 +508,16 @@ fn packed_name(check: &Check) -> String {
     format!("{directory}-{kind}-{target}")
 }
 
+/// Harnesses required by the pull request's list checks, in archive spelling.
+#[cfg(unix)]
+pub(crate) fn pack_programs(root: &Path, base: &str) -> Result<BTreeSet<String>> {
+    let mut programs = STATIC.iter().map(packed_name).collect::<BTreeSet<_>>();
+    if cfg!(target_os = "linux") && checkout::pins_differ(root, base)? {
+        programs.extend(PINS.iter().map(packed_name));
+    }
+    Ok(programs)
+}
+
 /// The tests of the packed `program` that `check-lists --no-pins` runs.
 #[cfg(unix)]
 pub(crate) fn static_tests(program: &str) -> Vec<&'static str> {
@@ -551,6 +564,12 @@ fn passed_name(line: &str) -> Option<&str> {
 /// Run every check in its own packed harness, also after one has failed.
 fn run_built(root: &Path, checks: &[Check], directory: &Path) -> Result<bool> {
     let directory = std::path::absolute(directory)?;
+    for check in checks {
+        let program = packed_name(check);
+        if !directory.join(&program).is_file() {
+            return Err(format!("Test pack is missing program {program}.").into());
+        }
+    }
     let mut passed = true;
     for check in checks {
         let program = packed_name(check);
@@ -618,16 +637,21 @@ fn long_steps_need_the_list_checks() {
         let name = step["name"].as_str().unwrap();
         let minutes = step["time"].as_str().unwrap().strip_suffix('m');
         let minutes: u32 = minutes.expect("a limit in minutes").parse().unwrap();
-        if name == "check-lists" {
+        if matches!(name, "check-lists" | "pr-check-lists") {
             assert!(minutes <= 20, "{name} is a long step itself");
             continue;
         }
         let lists_passed = step["run"].as_str().unwrap().contains("--lists-passed");
         if minutes > 20 || lists_passed {
             let needs = step["needs"].as_array().unwrap();
+            let required = if name.starts_with("pr-") {
+                "step:pr-check-lists"
+            } else {
+                "step:check-lists"
+            };
             assert!(
-                needs.iter().any(|n| n.as_str() == Some("step:check-lists")),
-                "{name} does not need step:check-lists"
+                needs.iter().any(|n| n.as_str() == Some(required)),
+                "{name} does not need {required}"
             );
         }
         // Only the same programs, built with the same features, have passed.
@@ -650,6 +674,16 @@ fn long_steps_need_the_list_checks() {
         programs.next().unwrap().get("on"),
         "check-lists"
     );
+}
+
+/// #4900: validate both recipes, including grants and time limits, against
+/// the steps that supply the full pack. Exercise generation during the pause.
+#[test]
+fn pull_request_steps_use_their_own_pack() -> Result<()> {
+    crate::pr_steps::check(
+        include_str!("../../../recipe.toml"),
+        include_str!("../../../tests.toml"),
+    )
 }
 
 /// #4046: the builder checks the release notes of a pull request that changes any path that

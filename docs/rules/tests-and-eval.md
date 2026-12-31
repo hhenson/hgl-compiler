@@ -168,7 +168,8 @@ hgl-rust: partial
 
 analyser: done
 
-- A timed trace's keys are all durations or all datetimes; constant duration and datetime keys strictly increase (`trace.key_order`), comparing datetime keys by their UTC instants on inputs and expectations; it has no `_` (`trace.placeholder`); an eval's traces and its expectation share dense or timed notation (`trace.style`), and separate timed traces can use absolute or relative keys. Two independent evals can use different notation.
+- A timed trace uses either durations or datetimes. Constant keys must strictly increase in inputs and expectations (`trace.key_order`). The analyser compares datetimes by UTC instant and evaluates generic value calls and chains of additions.
+- A timed trace has no `_` (`trace.placeholder`). An eval's traces and its expectation share dense or timed notation (`trace.style`). Separate timed traces can use absolute or relative keys. Two independent evals can use different notation.
 
 runner: planned
 
@@ -338,6 +339,11 @@ hgraph: partial
 runner: planned
 
 - The recorded trace as that value
+
+hgl-rust: partial
+
+- A count or duration window replays and records scalar arrivals. A departure
+  alone gives no trace cell. Passing a trace to a value function remains open (#4524).
 
 ## TST-17
 

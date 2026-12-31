@@ -28,6 +28,7 @@ impl<'a> Writer<'a> {
             result: None,
             node: None,
             arrives: false,
+            inline_time: false,
             testing: false,
             nested: None,
             updated: None,

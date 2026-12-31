@@ -367,8 +367,9 @@ hgl-rust: partial
   walk preserves that walk’s initial field history. A key recreated on a later
   walk still reports losses of fields held before the cycle (CTRL-13, #4889).
 - A window exposes the latest arrival during the cycle, including a null.
-  A generated node publishes an arrival to its window result (#4507). Reads of that
-  result remain open.
+  A generated node publishes an arrival to its window result (#4507) and sees
+  the updated list when it reads `out` in the same evaluation. An index that
+  writes `out` still selects from the list read before that write (EXPR-2, #4524).
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
