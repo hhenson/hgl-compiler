@@ -725,6 +725,19 @@ fn mixed_builds_keep_each_parts_tests_out_of_the_application() {
         ("modules/test-mod-demo-apps.part-other.cpp", true),
     ]);
     assert_eq!(sources(&output.executables[0].units), both);
+    // TST-2 and TST-3: only the test definitions need assertions and markers.
+    for (source, test_only) in both {
+        let file = output
+            .files
+            .iter()
+            .find(|file| file.path == source)
+            .unwrap();
+        assert_eq!(
+            file.text.contains("#include <hglrt/testing.h>"),
+            test_only,
+            "{source}"
+        );
+    }
 }
 
 /// The files of `output` that are the program's own: core's module,
