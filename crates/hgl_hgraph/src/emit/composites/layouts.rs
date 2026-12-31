@@ -619,11 +619,13 @@ fn template_keeps_body(
             }
         }
     }
-    // A template with no delta layout has no property to differ.
+    // A template with no delta layout has no property to differ (TYPE-6,
+    // TYPE-18). Where the search for one reached its limit, which the
+    // declaration reports, the application is declined.
     if members
         .iter()
         .any(|member| argument_marks_omission(program, read, arguments, &member.ty))
-        && !recursive_delta(program, struct_of, &[])
+        && declares_delta(program, struct_of) != Some(false)
     {
         return false;
     }
@@ -1645,17 +1647,23 @@ mod tests {
     }
 
     /// TYPE-14, TYPE-16a: an atomic makes the `?` of `list<T>?` a mark of
-    /// omission, which the template's delta property cannot leave out.
+    /// omission, which the template's delta property cannot leave out. A
+    /// struct that stores a `Type` has no delta layout to differ (TYPE-18).
     #[test]
     fn an_argument_that_changes_an_optional_field_is_declined() {
         let program = analysed(concat!(
             "module m\n",
             "struct Quote { bid: i64 }\n",
             "struct Held<T> { xs: list<T>? }\n",
+            "struct Tagged<T> {\n",
+            "    xs: list<T>?\n",
+            "    tag: Type\n",
+            "}\n",
             "struct Uses {\n",
             "    whole: Held<atomic<Quote>>\n",
             "    plain: Held<i64>\n",
             "    nested: Held<Quote>\n",
+            "    tagged: Tagged<atomic<Quote>>\n",
             "}\n",
         ));
         let module = program
@@ -1676,7 +1684,7 @@ mod tests {
             .iter()
             .map(|member| cpp_type(&program, &member.ty).is_some())
             .collect();
-        assert_eq!(kept, [false, true, true]);
+        assert_eq!(kept, [false, true, true, true]);
     }
 
     /// #2800: a mutual cycle member whose tentative `true` assumed an active
