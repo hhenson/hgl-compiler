@@ -117,6 +117,14 @@ instantiate same<_>
 # expect-error(constraint, "requires.unmet")
 instantiate same<str>
 
+# GEN-8a.3: the second slot stays open in both requests.
+const fn keyed<T, U>(x: T, y: U) -> i64 {
+    if T is i64 { return 0 } else { let keys: set<T>? = null }
+    return 1
+}
+instantiate keyed<f64>
+instantiate keyed<f64, _>
+
 operator without_candidate<T>(value: T) -> i64
 # expect-error(operator, "operator.no_candidate")
 instantiate without_candidate<i64>

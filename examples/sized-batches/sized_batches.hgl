@@ -118,6 +118,9 @@ struct ReadingBounds<A, B> {
 const fn reading_bounds<A, B>(opening: A, closing: B) -> ReadingBounds<A, B> =>
     ReadingBounds(opening: opening, closing: closing)
 
+# GEN-8a.3: leave the closing type open for integer or fractional readings.
+instantiate reading_bounds<f64, _>
+
 operator closing_reading<T>(bounds: T) -> f64
 impl const fn closing_reading(bounds: ReadingBounds<f64, i64>) -> f64 => 0.0
 impl const fn closing_reading(bounds: ReadingBounds<f64, f64>) -> f64 => bounds.closing

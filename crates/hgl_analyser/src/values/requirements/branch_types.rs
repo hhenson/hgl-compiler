@@ -44,14 +44,14 @@ use crate::values::{
 use super::instances::{Given, Made, MakingCall, MakingPath, applied_in};
 
 impl Typer<'_> {
-    /// Reports what makes a type written in a branch of `owner` none in this
+    /// Reports what makes a type written in `branch` none in this
     /// instance: its deltas (TYPE-16), a `signal` in it and what a pack spread
     /// in it holds (GEN-7 I10, I11), and its keys (TYPE-1, TYPE-14). True
-    /// where nothing does. `written` is what the branch writes, which holds the
-    /// terms that `within` admits.
+    /// where nothing does. `written` holds the annotations of this pass.
+    /// `within` identifies terms owned by the branch before pass selection.
     pub(super) fn branch_types_stand(
         &mut self,
-        owner: OwnerId,
+        branch: Site,
         written: &BranchTypes<'_>,
         within: impl Fn(TermKey) -> bool,
         map: &[(Location, &Argument)],
@@ -59,7 +59,15 @@ impl Typer<'_> {
         let program = self.env.program;
         let none = PackTypes::new(&[], &[]);
         let packs = self.env.inputs.type_packs.unwrap_or(&none);
-        let reports = faults(program, owner, written.each(), within, (map, packs));
+        // CTRL-16: key and delta operands have their own term keys.
+        let composed = |key| within(key) && self.composes_in_branch(branch, key);
+        let reports = faults(
+            program,
+            branch.owner,
+            written.each(),
+            composed,
+            (map, packs),
+        );
         for report in reports.as_slice() {
             self.results.diagnostics.emit(report.clone());
         }
@@ -134,17 +142,17 @@ fn faults<'t>(
     program: &Program,
     owner: OwnerId,
     written: impl Iterator<Item = (Location, &'t Type)>,
-    within: impl Fn(TermKey) -> bool,
+    mut within: impl FnMut(TermKey) -> bool,
     (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
 ) -> Diagnostics {
     let project = |ty: &Type| packs.project(ty, map).ok();
     let mut reports = Diagnostics::new();
-    crate::type_values::written_deltas(program, owner, &within, project, &mut reports);
+    crate::type_values::written_deltas(program, owner, &mut within, project, &mut reports);
     if !reports.has_errors() {
         instance_types::branch_types(program, written, (map, packs), project, &mut reports);
     }
     if !reports.has_errors() {
-        crate::key_types::written_keys(program, owner, &within, project, &mut reports);
+        crate::key_types::written_keys(program, owner, within, project, &mut reports);
     }
     reports
 }
@@ -267,22 +275,21 @@ pub(in crate::values) fn check_branch_keys(
             given.push((parameter.at, &unknown));
         }
     }
-    let branches = InstanceBranches::of(program, callee, &given, packs, &[]);
-    let mut excluded = branches.left_out;
-    for (branch, pass) in branches.selected {
-        let map = with_pass(&given, &pass);
+    let mut branches = InstanceBranches::of(program, callee, &given, packs, &[]);
+    for (branch, pass) in &branches.selected {
+        let map = with_pass(&given, pass);
         crate::key_types::written_keys(
             program,
             branch.owner,
-            program.written_in_branch(branch),
+            branches.composed_in_branch(program, *branch, pass),
             |ty| packs.project(ty, &map).ok(),
             diagnostics,
         );
-        if !excluded.contains(&branch) {
-            excluded.push(branch);
+        if !branches.left_out.contains(branch) {
+            branches.left_out.push(*branch);
         }
     }
-    excluded
+    branches.left_out
 }
 
 /// TYPE-18: find a retained operand for the common request scope.
@@ -643,6 +650,24 @@ impl InstanceBranches {
             })
     }
 
+    /// CTRL-16, GEN-7j: the branch owns the term and the same pass
+    /// reaches it through every intervening loop and arm.
+    fn composed_in_branch<'a>(
+        &'a self,
+        program: &'a Program,
+        branch: Site,
+        pass: &'a Pass,
+    ) -> impl Fn(TermKey) -> bool + 'a {
+        let written = program.written_in_branch(branch);
+        move |key| {
+            written(key)
+                && self.composes_in(
+                    tables::place(program, program.body_tree.term_site(key)),
+                    pass,
+                )
+        }
+    }
+
     /// GEN-7a, condition 5: whether only an instance tells if what is written
     /// at `at` is composed.
     pub(in crate::values) fn awaits_instance(&self, at: Location) -> bool {
@@ -677,12 +702,9 @@ impl InstanceBranches {
         let name = &unit.declarations[declaration].name;
         for (branch, pass) in &self.selected {
             let map = &with_pass(map, pass)[..];
-            let within = program.written_in_branch(*branch);
+            let within = self.composed_in_branch(program, *branch, pass);
             let written = program.types_in_branch(*branch, &within);
-            // CTRL-16, GEN-7j: a different pass may select the inner arm
-            // without selecting this type branch. Match the pass as in applied.
-            let composed = written.each().filter(|(at, _)| self.composes_in(*at, pass));
-            let mut reports = faults(program, branch.owner, composed, &within, (map, packs));
+            let mut reports = faults(program, branch.owner, written.each(), within, (map, packs));
             if !reports.has_errors()
                 && let Some(report) = (written.types.iter())
                     .find_map(|(_, written)| sizes::branch_size(program, written, map, name))

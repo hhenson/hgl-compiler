@@ -345,7 +345,7 @@ impl<'a> Typer<'a> {
             program.judged_branches.borrow_mut().insert(site);
         }
         let sized = !program.judged_branches.borrow().contains(&site);
-        if sized && instance && !self.branch_types_stand(site.owner, &written, &within, &given) {
+        if sized && instance && !self.branch_types_stand(site, &written, &within, &given) {
             return;
         }
         for (key, written) in written.types {

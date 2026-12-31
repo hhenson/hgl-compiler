@@ -230,7 +230,21 @@ const fn has_pair<...Ps>(items: ...Ps) -> bool {
     return false
 }
 
+# CTRL-16, GEN-7j: no pass needs a set of floating-point keys.
+const fn key_count<T, ...Ps>(x: T, items: ...Ps) -> i64 {
+    var count = 0
+    if T is i64 { return 0 } else {
+        for k in arg_keys(Ps) {
+            let keys: set<T>? = null
+            count += 1
+        }
+    }
+    return count
+}
+
 test pack_key_arguments {
+    assert key_count(1.5) == 0
+    assert key_count("x", true) == 1
     assert has_pair(1) == false
     assert has_pair(1, "two")
     assert sum_positions<i64, str>() == 3

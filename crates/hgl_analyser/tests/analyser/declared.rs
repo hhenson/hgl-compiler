@@ -2866,3 +2866,39 @@ PHASE c() -> i64 => every(false, true)
         crate::common::marked(&[("m.hgl", &source)]);
     }
 }
+
+/// CTRL-16, GEN-7j: a selected type branch can still contain a loop
+/// with no pass. Its annotations are checked once a key is supplied.
+#[test]
+fn a_type_branch_checks_annotations_only_in_actual_pack_passes() {
+    for (annotation, fault) in [
+        ("list<i64, N - 3>", "type/list.size TYPE-10"),
+        ("set<T>", "type/key.unstable TYPE-1"),
+    ] {
+        let source = r#"module m
+const fn check<T, const N: i64, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 { return 0 } else {
+        for k in arg_keys(Us) { let xs: ANNOTATION? = null }
+    }
+    return 0
+}
+const fn empty() -> i64 => check<f64, 2>(1.5)
+const fn one() -> i64 => check<f64, 2>(1.5, true) #! FAULT
+"#
+        .replace("ANNOTATION", annotation)
+        .replace("FAULT", fault);
+        crate::common::marked(&[("m.hgl", &source)]);
+    }
+
+    let source = r#"module m
+const fn check<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 { return 0 } else {
+        for k in arg_keys(Us) { let xs: delta<T>? = null }
+    }
+    return 0
+}
+const fn empty() -> i64 => check(type(1))
+const fn one() -> i64 => check(type(1), true) #! shape/delta.unsupported_shape TYPE-16
+"#;
+    crate::common::marked(&[("m.hgl", source)]);
+}
