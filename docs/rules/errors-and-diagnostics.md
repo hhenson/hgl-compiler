@@ -288,6 +288,9 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation passes as it was
   thrown, and hgraph's root graph nests it in one that names the node.
+- Left: hgraph replaces a failure inside the node that threw it, and drops the
+  place. Where native code holds two equal ones with no context from different
+  places and throws one again, `.error` has no place (ERR-17).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits

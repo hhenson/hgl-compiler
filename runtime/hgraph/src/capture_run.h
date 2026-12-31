@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <source_location>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -48,6 +49,9 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         std::size_t alive = 1;
         // Not zero once it left the code that raised it: when, in order.
         std::uint64_t left = 0;
+        // Whether a capture has taken it. It was counted once, however often
+        // native code throws it again.
+        bool contained = false;
     };
     // Those not yet handled, and those that native code holds and can throw
     // again, in a later evaluation or cycle too. The SDK returns an error
@@ -103,20 +107,71 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         }
     }
 
-    /// The raise that `returned`, an error from the SDK, comes from: the last
-    /// equal one that left its node and is no more, as the SDK ends what it
-    /// replaces. Else an equal one that native code still holds, else a counted
-    /// one, or none. It gives the place (ERR-17), and does not tell whether to
-    /// capture (`evaluate_part`).
+    /// Whether `returned`, an error from the SDK, can be of `event`. The SDK
+    /// keeps a context that the raise had, and gives one to the others.
+    static bool matches(const Raised& event, const error& returned) {
+        return event.failure == returned && (!event.propagated || event.failure.context == returned.context);
+    }
+
+    static bool same_place(const Place& left, const Place& right) {
+        const auto same = [](const std::source_location& a, const std::source_location& b) {
+            return a.line() == b.line() && a.column() == b.column() &&
+                   std::string_view{a.file_name()} == b.file_name();
+        };
+        return same(left.where, right.where) && same(left.expectation, right.expectation);
+    }
+
+    /// The raise that `returned` comes from: the last match that left its node
+    /// and is no more, as the SDK ends what it replaces. Else a counted one,
+    /// else a match that native code still holds, or none. It gives the place
+    /// (ERR-17), and does not tell whether to capture (`evaluate_part`).
+    ///
+    /// The SDK replaces an exception inside the node that threw it, so nothing
+    /// tells which of two held matches it was. No place is given then, as a
+    /// wrong one would mislead.
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
-        const Raised* found = nullptr;
-        const auto rank = [](const Raised& event) { return std::pair{event.alive == 0, event.left}; };
+        const Raised* ended = nullptr;
+        const Raised* held = nullptr;
+        bool unclear = false;
         for (const auto& event : raised) {
-            if (event.failure == returned && (!found || rank(event) >= rank(*found))) {
-                found = &event;
+            if (!matches(event, returned)) {
+                continue;
+            }
+            if (event.alive == 0) {
+                if (!ended || event.left > ended->left) {
+                    ended = &event;
+                }
+            } else if (!held || event.propagated > held->propagated) {
+                // One that had this very context is a match for certain.
+                held = &event;
+                unclear = false;
+            } else if (event.propagated == held->propagated) {
+                unclear = unclear || !same_place(held->failure.place, event.failure.place);
+                // Each of them is to be contained once (`contain`).
+                if (held->contained) {
+                    held = &event;
+                }
             }
         }
-        return found ? std::optional{*found} : counted;
+        if (ended) {
+            return *ended;
+        }
+        if (counted || !held) {
+            return counted;
+        }
+        auto found = *held;
+        if (unclear) {
+            found.failure.place = {};
+        }
+        return found;
+    }
+
+    /// A capture has taken `event`, which `raise_of` gave.
+    void contain(const Raised& event) noexcept {
+        const auto kept = std::ranges::find(raised, event.sequence, &Raised::sequence);
+        if (kept == raised.end() || !std::exchange(kept->contained, true)) {
+            contain_evaluation_failure();
+        }
     }
 
     /// Forgets the handled raises that `chosen` picks. One that is still held

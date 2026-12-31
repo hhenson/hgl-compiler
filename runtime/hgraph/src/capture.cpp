@@ -189,7 +189,7 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             // The evaluation failure is caught. A stop failure now
             // starts a separate, escaping operation (ERR-17).
             if (event) {
-                contain_evaluation_failure();
+                run->contain(*event);
             }
             run->forget_raises();
         }

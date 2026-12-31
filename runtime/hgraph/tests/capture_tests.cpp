@@ -880,44 +880,62 @@ TEST_CASE("a failure that goes on after its handler handled another keeps its re
 
 void fail_retained();
 
-/// Handles a failure that has its context, and holds it from then on.
-struct HoldFailure {
-    static constexpr auto name = "test::hold_failure";
-    inline static std::exception_ptr held;
+/// Handles the failure of each of `raises`, and holds them all from then on.
+struct HoldFailures {
+    static constexpr auto name = "test::hold_failures";
+    inline static std::vector<void (*)()> raises;
+    inline static std::vector<std::exception_ptr> held;
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
-        if (!held) {
-            try {
-                fail_retained();
-            } catch (const hglrt::Failure&) {
-                held = std::current_exception();
+        if (held.empty()) {
+            for (const auto raise : raises) {
+                try {
+                    raise();
+                } catch (const hglrt::Failure&) {
+                    held.push_back(std::current_exception());
+                }
             }
         }
         out.set(value.value());
     }
 };
 
-/// Throws the failure held, or for a negative input an equal one of its own.
+/// Throws the held failure at the input's index. -1 raises an equal one of its
+/// own, and -2 one of hgraph's.
 struct ThrowHeld {
     static constexpr auto name = "test::throw_held";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
-        if (value.value() < 0) {
+        const i64 given = value.value();
+        if (given == -1) {
             fail_second();
         }
-        std::rethrow_exception(HoldFailure::held);
+        if (given == -2) {
+            hglrt::count_failure();
+            throw hgraph::ExecutionFailure{
+                {.code = std::nullopt, .message = "the same text", .context = std::nullopt}};
+        }
+        std::rethrow_exception(HoldFailures::held.at(static_cast<std::size_t>(given)));
     }
 };
 
 struct CapturedHeld {
     static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
-        return hgraph::wire<ThrowHeld>(wiring, hgraph::wire<HoldFailure>(wiring, value));
+        return hgraph::wire<ThrowHeld>(wiring, hgraph::wire<HoldFailures>(wiring, value));
     }
 };
 
+/// Runs `run` while the failures of `raises` are held.
+template <class Run>
+void while_held(std::vector<void (*)()> raises, Run run) {
+    HoldFailures::raises = std::move(raises);
+    HoldFailures::held.clear();
+    run();
+    HoldFailures::held.clear();
+}
+
 TEST_CASE("a failure held past its evaluation is captured with its own origin (ERR-4, ERR-8, ERR-17)") {
-    HoldFailure::held = nullptr;
+    const auto interrupting = hglrt::failures_interrupting_evaluation();
     // From the next node, in a later cycle, after an equal one, and again.
-    run_captured<CapturedHeld>({1, 2, -3, 4});
-    HoldFailure::held = nullptr;
+    while_held({fail_retained}, [] { run_captured<CapturedHeld>({0, 0, -1, 0}); });
     REQUIRE(errors.size() == 4);
     for (const auto at : {0uz, 1uz, 3uz}) {
         CHECK(errors[at].place.where.line() == 47);
@@ -928,22 +946,47 @@ TEST_CASE("a failure held past its evaluation is captured with its own origin (E
     CHECK(errors[2].place.where.line() == 43);
     REQUIRE(errors[2].context.has_value());
     CHECK(errors[2].context->phase == "evaluate");
+    // Four captures took two raises.
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+}
+
+TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)") {
+    SUBCASE("equal ones are told apart by the context they had") {
+        while_held({fail_first, fail_retained}, [] { run_captured<CapturedHeld>({0, 1}); });
+        REQUIRE(errors.size() == 2);
+        CHECK(errors[0].place.where.line() == 41);
+        CHECK(errors[1].place.where.line() == 47);
+    }
+    SUBCASE("without one, neither place is given") {
+        const auto interrupting = hglrt::failures_interrupting_evaluation();
+        while_held({fail_first, fail_second}, [] { run_captured<CapturedHeld>({0, 1, 0}); });
+        CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+        REQUIRE(errors.size() == 3);
+        for (const auto& failure : errors) {
+            CHECK(failure.place.where.line() == 0);
+        }
+    }
+    SUBCASE("a counted one of hgraph's has none") {
+        while_held({fail_first}, [] { run_captured<CapturedHeld>({-2}); });
+        REQUIRE(errors.size() == 1);
+        CHECK(errors[0].place.where.line() == 0);
+    }
 }
 
 TEST_CASE("a failure held past its evaluation is reported at its own place with no capture (ERR-17)") {
-    HoldFailure::held = nullptr;
-    require_escape(
-        [] {
-            (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-                hglrt::keep(wiring, CapturedHeld::compose(wiring, replayed(wiring, Dense<i64>{1})));
+    while_held({fail_retained}, [] {
+        require_escape(
+            [] {
+                (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+                    hglrt::keep(wiring, CapturedHeld::compose(wiring, replayed(wiring, Dense<i64>{0})));
+                });
+            },
+            [](const std::exception& failure) {
+                const auto site = hglrt::raised_at(failure);
+                REQUIRE(site.has_value());
+                CHECK(site->line() == 47);
             });
-        },
-        [](const std::exception& failure) {
-            const auto site = hglrt::raised_at(failure);
-            REQUIRE(site.has_value());
-            CHECK(site->line() == 47);
-        });
-    HoldFailure::held = nullptr;
+    });
 }
 
 /// Throws the host's exception from the `start` of a second part, or from the
