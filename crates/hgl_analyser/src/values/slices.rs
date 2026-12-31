@@ -737,11 +737,24 @@ impl<'a> Typer<'a> {
 
     /// GEN-21h, condition 3: even an empty structural slice cannot
     /// select through a result. Only the lifted call also rejects a T?.
+    /// Neither form can read a tuple that an atomic holds as a T?.
     fn slice_receiver(&mut self, base: &Expr, node: Written<'_>) -> bool {
         if matches!(
             base.kind,
             ExprKind::NullRead { .. } | ExprKind::Raised { .. }
         ) {
+            self.defer_category(base, node);
+        }
+        // TYPE-9: an atomic of a nullable tuple publishes the null itself,
+        // so no child can be selected, and core's `slice` takes no tuple.
+        if let Type::Atomic(payload) = base.ty.omission_removed()
+            && matches!(&**payload, Type::Nullable(_))
+            && let row @ Type::Tuple(_) = super::places::owner_shape(payload)
+        {
+            if self.composes(base) {
+                self.reject_connection_read(base.at, &base.ty, row, Projection::Slice);
+                return false;
+            }
             self.defer_category(base, node);
         }
         self.check_connection_read(base, Projection::Children)
