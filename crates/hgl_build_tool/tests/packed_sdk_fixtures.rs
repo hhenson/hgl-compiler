@@ -75,11 +75,12 @@ fn launcher(root: &Path, milliseconds: u64) -> Command {
         fs::File::open(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool")).unwrap(),
         fs::Permissions::from_mode(0o755),
     );
+    let seconds = Duration::from_millis(milliseconds).as_secs_f64();
     let mut command = Command::new(launcher);
     command
         .current_dir(root)
         .env("STARTED", root.join("started"))
-        .env("HGL_CHANGED_FIXTURE_MILLISECONDS", milliseconds.to_string())
+        .env("HGL_CHANGED_FIXTURE_SECONDS", seconds.to_string())
         .env_remove("HGL_HGRAPH_SDK")
         .env_remove("HGL_NATIVE_LIBRARIES")
         .env_remove("HGL_CPP_FLAGS")
@@ -97,7 +98,7 @@ fn launch(root: &Path, milliseconds: u64) -> Output {
 #[test]
 fn a_fixture_at_the_limit_is_stopped_and_deferred() {
     let both = ["calls/slow.hgl", "calls/z.hgl"];
-    let started = [1_000, 4_000, 20_000].into_iter().find_map(|limit| {
+    let started = [500, 4_000, 20_000].into_iter().find_map(|limit| {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().canonicalize().unwrap();
         pack_sdk(&root);

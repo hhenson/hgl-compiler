@@ -73,79 +73,52 @@ fn check_sdk_folder(folder: &str) {
     check_order(&paths);
 }
 
-/// One test for each folder, so that they run on all the threads (#4677).
-macro_rules! sdk_folders {
-    ($($name:ident: $folder:literal,)*) => {
-        const SDK_FOLDERS: &[&str] = &[$($folder),*];
+/// One test for each folder of the SDK harness, so that they run on all the
+/// threads (#4677).
+mod sdk_output_is_independent_of_file_order {
+    macro_rules! folder_test {
+        // parse_files supplies bundled core, which this program replaces.
+        (full_operators, $folder:literal) => {};
+        ($name:ident, $folder:literal) => {
+            #[test]
+            fn $name() {
+                super::check_sdk_folder($folder);
+            }
+        };
+    }
 
-        mod sdk_output_is_independent_of_file_order {
-            $(
-                #[test]
-                fn $name() {
-                    super::check_sdk_folder($folder);
-                }
-            )*
-        }
-    };
+    sdk_folders!(folder_test);
+
+    /// The fixture beside the folders.
+    #[test]
+    fn alone() {
+        super::check_sdk_folder("");
+    }
 }
 
-// `alone` is the fixture beside the folders.
-sdk_folders! {
-    alone: "",
-    branches: "branches",
-    calls: "calls",
-    calls_and_types: "calls_and_types",
-    captures: "captures",
-    collections: "collections",
-    elements: "elements",
-    full_atomic: "full/atomic",
-    full_branches: "full/branches",
-    full_candidates: "full/candidates",
-    full_collections: "full/collections",
-    full_constraints: "full/constraints",
-    full_formatting: "full/formatting",
-    full_generics: "full/generics",
-    full_graph: "full/graph",
-    full_keyed: "full/keyed",
-    full_modules: "full/modules",
-    full_nullable: "full/nullable",
-    full_packs: "full/packs",
-    full_places: "full/places",
-    full_services: "full/services",
-    full_timing: "full/timing",
-    full_types: "full/types",
-    full_validity: "full/validity",
-    full_wakes: "full/wakes",
-    integration: "integration",
-    literals: "literals",
-    map_children: "map_children",
-    operators: "operators",
-    outputs: "outputs",
-    selection: "selection",
-    services: "services",
-    struct_connections: "struct_connections",
-    temporal: "temporal",
-    validity: "validity",
-    values: "values",
-    windows: "windows",
-}
-
-/// A new folder needs a line in `sdk_folders!`.
+/// A new folder needs a line in `hgl_cli/tests/hgraph/fixture_folders.rs`.
 #[test]
 fn every_sdk_folder_has_a_file_order_test() {
     let root = sdk_fixtures();
-    let mut folders = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for path in walk(&root) {
-        let path = path.strip_prefix(&root).unwrap();
-        let folder = path.parent().unwrap().to_str().unwrap().to_owned();
-        folders.entry(folder).or_default().push(path.to_owned());
+    let folders: std::collections::BTreeSet<_> = walk(&root)
+        .iter()
+        .map(|path| path.strip_prefix(&root).unwrap().parent().unwrap())
+        .map(|folder| folder.to_str().unwrap().to_owned())
+        .collect();
+    let mut listed = vec![""];
+    macro_rules! list {
+        ($name:ident, $folder:literal) => {
+            listed.push($folder);
+        };
     }
-    // parse_files supplies bundled core, which such a program replaces.
-    folders.retain(|_, files| !files.iter().any(|file| file.ends_with("core.hgl")));
-    let folders: Vec<_> = folders.keys().map(String::as_str).collect();
-    let mut listed = SDK_FOLDERS.to_vec();
+    sdk_folders!(list);
     listed.sort_unstable();
-    assert_eq!(listed, folders);
+    assert!(listed.iter().eq(&folders), "{listed:?}\n{folders:?}");
+    // The only folder without a test is the one that replaces core.
+    for folder in folders {
+        let core = root.join(&folder).join("core.hgl").exists();
+        assert_eq!(core, folder == "full/operators", "{folder}");
+    }
 }
 
 /// UNIT-1: each emitter fixture and the module it imports, if any.

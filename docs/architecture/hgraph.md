@@ -1094,8 +1094,9 @@ to run the exact names in `crates/hgl_cli/tests/hgraph/gate.txt`,
 at a time, or `--full` to run all SDK tests. By default the script selects the gate
 for plain builds and the full suite for sanitizer builds.
 
-Each suite in `crates/hgl_cli/tests/hgraph/fixtures.rs` runs one folder
-under `hgraph/fixtures/` as a single HGL program. Add related modules
+Each line of `crates/hgl_cli/tests/hgraph/fixture_folders.rs` is a suite that
+runs one folder under `hgraph/fixtures/` as a single HGL program. The file
+order tests of `hgl_hgraph` read the same list. Add related modules
 there, keeping candidates that change another test’s resolution in
 separate programs. The `full/` folders run outside the pull request gate.
 The harness lists the files independently and parses their explicit
