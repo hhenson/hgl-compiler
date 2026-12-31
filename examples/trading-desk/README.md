@@ -302,7 +302,8 @@ book in `state`, and with each order it accepts, asks its scheduler for a
 wake `good_for` later. The wake is asked under a tag, so a later order's
 replaces it ([CAP-4][core-capabilities]). A wake alone runs the first
 handler, which expires a working order ([TIME-3][temporal],
-[TIME-9][temporal]). The second names the inputs it needs valid, so it
+[TIME-9][temporal]). The first publishes the expiry itself when
+`modified([])` says no input ticked. The second names the inputs it needs valid, so it
 runs before the instrument's first order: under the left join below,
 `order` is not valid until one arrives ([TIME-3][temporal],
 [MAP-8][core-mapping]). Each publishes a `Row`, a flat line of the view
@@ -329,7 +330,7 @@ export fn book(
             held = expired(held)
             told = news(shown, held)
             shown = held
-            if !modified() {
+            if modified([]) {
                 let row = row_of(quote_at(mid, spread), average, told, shown, held)
                 told = ""
                 return row

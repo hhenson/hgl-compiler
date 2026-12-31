@@ -173,6 +173,17 @@ fn inspected(price: i64) -> bool {
     when { return seen }
 }
 
+# TIME-3, TIME-11. An alarm alone has no input modification.
+fn alarm_only() -> tuple<bool, bool> {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return (modified(), modified([])) }
+}
+
+test alarm_only_questions {
+    assert eval alarm_only() == [_, (false, true)]
+}
+
 fn switched(enabled: bool, price: i64) -> i64 {
     when {
         if modified(enabled) {
