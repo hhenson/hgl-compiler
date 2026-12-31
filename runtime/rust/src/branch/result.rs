@@ -202,14 +202,14 @@ impl<P: Retained> BranchResult for InPlace<P> {
         out: &mut Out<'_, Self>,
         told: &mut Told,
     ) {
-        let parts = &mut out.inside().0;
+        let parts = out.editing_parts();
         parts.retain(links, gave, at.inside().parts(), told);
         settle(out, told);
     }
 
     fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
         let now = out.now();
-        out.inside().0.vacate(now, at.inside().parts(), told);
+        out.editing_parts().vacate(now, at.inside().parts(), told);
         settle(out, told);
     }
 }
@@ -225,7 +225,7 @@ fn settle<P: Retained>(out: &mut Out<'_, InPlace<P>>, told: &Told) {
 
 /// The parts of a composite that is copied part by part (TYPE-5). Each may come from
 /// another node of the branch, or from outside it.
-pub trait Retained: Placed {
+pub trait Retained: crate::composite::SnapshotParts {
     /// [`BranchResult::retain`] for the parts at `at`.
     #[doc(hidden)]
     fn retain(&mut self, links: &Self::Links, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told);
