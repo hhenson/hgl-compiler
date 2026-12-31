@@ -133,3 +133,26 @@ test rows {
     let (outcomes, _) = recorded(&file, directory.path());
     assert_eq!(outcomes, [CaseOutcome::Passed]);
 }
+
+/// EXPR-2: a later call argument can rebind a local after an earlier argument
+/// has taken its connection.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_argument_keeps_its_connection_across_a_rebind() {
+    let source = "module m
+fn pick(first: list<i64, 2>, second: list<i64, 2>) -> i64 => first[0]
+fn run_pick(a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    var xs = a
+    return pick(xs, {
+        xs = b
+        xs
+    })
+}
+test order { assert eval run_pick([[1, 2]], [[3, 4]]) == [1] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}

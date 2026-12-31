@@ -3,13 +3,13 @@
 //! Expression operations and written admission stay in the parent module.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
 
-use super::{Declaration, builtin_operation, is_core_length};
+use super::{Declaration, builtin_operation, is_core_length, key_value};
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
     Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
@@ -75,8 +75,9 @@ pub(crate) struct Reader<'a> {
     pub(crate) helper_reads: usize,
     /// False where a call of a string helper stays unread.
     pub(crate) read_string_helpers: bool,
-    /// Only switch labels may follow configured value implementations.
-    pub(super) read_configured: bool,
+    /// CTRL-6: only a label follows configured implementations. For
+    /// a label, remember whether we found one through its declarations.
+    pub(super) configured_label: Option<bool>,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
     /// This read may keep collections with unread entries for projection.
     pub(super) composed: Option<&'a HashMap<*const Expr, Expr>>,
@@ -87,7 +88,7 @@ pub(crate) struct Reader<'a> {
     /// the frame, as a lambda numbers its own inputs from the first slot.
     pub(super) functions: Functions,
     /// What says of the calls such a read runs what only the call decides.
-    value_calls: Option<&'a dyn ValueCalls>,
+    pub(super) value_calls: Option<&'a dyn ValueCalls>,
     /// Set where the read stopped at what has no value whoever evaluates it:
     /// a failure (ERR-9), or a literal the run's provider checks (LEX-12).
     /// Unset, it stopped at what this reader does not run.
@@ -97,6 +98,10 @@ pub(crate) struct Reader<'a> {
 /// What a call run while a condition is read has that its callee's
 /// declaration alone does not say. The passes above this reader answer it.
 pub(crate) trait ValueCalls {
+    /// TYPE-1: whether a box's concrete payload type is stable as a key.
+    fn stable_key(&self, ty: &Type) -> Option<bool>;
+    /// TYPE-4: the field types of a concrete struct used in a key.
+    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>>;
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
@@ -140,7 +145,7 @@ impl<'a> Reader<'a> {
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
-            read_configured: false,
+            configured_label: None,
             composed: None,
             frame: None,
             value_calls: None,
@@ -216,7 +221,7 @@ impl<'a> Reader<'a> {
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
-            read_configured: self.read_configured,
+            configured_label: self.configured_label,
             ..Reader::new(self.program)
         };
         let read = scope.read(expression, depth, &[]);
@@ -572,7 +577,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// CTRL-12, EXPR-16: a loop over a range, or over the entries of a list.
+    /// CTRL-12, CTRL-17, EXPR-16: read the iterable once before the body
+    /// can rebind it. A dictionary supplies both locals on every pass.
     fn run_for(
         &mut self,
         names: &[LocalId],
@@ -583,10 +589,10 @@ impl<'a> Reader<'a> {
     ) -> Result<Option<Expr>, ConstInputFault> {
         use ConstInputFault::Unread;
 
-        let &[name] = names else {
-            return Err(Unread);
-        };
         if let ExprKind::Range { lower, upper } = &sequence.kind {
+            let &[name] = names else {
+                return Err(Unread);
+            };
             let (ConstantValue::Int(from), ConstantValue::Int(to)) = (
                 self.scalar(lower, depth, generics)?,
                 self.scalar(upper, depth, generics)?,
@@ -608,20 +614,32 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let read = self.read(sequence, depth, generics)?;
-        let (ExprKind::Sequence(entries), Type::List { .. }) = (read.kind, &read.ty) else {
-            return Err(Unread);
-        };
-        for entry in entries {
-            self.step()?;
-            self.bind(name, Some(entry));
-            if let Some(returned) = self.run(body, depth, generics)? {
-                return Ok(Some(returned));
+        match (names, collection_entries(read)?) {
+            (&[name], ExprKind::Sequence(entries)) => {
+                for entry in entries {
+                    self.step()?;
+                    self.bind(name, Some(entry));
+                    if let Some(returned) = self.run(body, depth, generics)? {
+                        return Ok(Some(returned));
+                    }
+                }
             }
+            (&[key, value], ExprKind::Pairs(entries)) => {
+                for (k, v) in entries {
+                    self.step()?;
+                    self.bind(key, Some(k));
+                    self.bind(value, Some(v));
+                    if let Some(returned) = self.run(body, depth, generics)? {
+                        return Ok(Some(returned));
+                    }
+                }
+            }
+            _ => return Err(Unread),
         }
         Ok(None)
     }
 
-    /// COLL-1: core's `len` of a list, and of a `str` by its characters.
+    /// COLL-1: count the entries a loop would visit, or characters of a string.
     fn length(
         &mut self,
         expression: &Expr,
@@ -635,10 +653,14 @@ impl<'a> Reader<'a> {
             return Err(Unread);
         };
         let read = self.read(&argument.value, depth, generics)?;
-        let count = match (&read.kind, &read.ty) {
-            (ExprKind::Literal(Value::Str(text)), _) => text.chars().count(),
-            (ExprKind::Sequence(entries), Type::List { .. }) => entries.len(),
-            _ => return Err(Unread),
+        let count = if let ExprKind::Literal(Value::Str(text)) = &read.kind {
+            text.chars().count()
+        } else {
+            match collection_entries(read)? {
+                ExprKind::Sequence(entries) => entries.len(),
+                ExprKind::Pairs(entries) => entries.len(),
+                _ => return Err(Unread),
+            }
         };
         let count = i64::try_from(count).map_err(|_| Unread)?;
         Ok(Expr::unsettled(
@@ -646,6 +668,35 @@ impl<'a> Reader<'a> {
             expression.ty.clone(),
             expression.at,
         ))
+    }
+}
+
+/// EXPR-9, CTRL-12: evaluate every entry before merging keys that coincide
+/// only at the call. A set or dictionary promises no iteration order.
+fn collection_entries(read: Expr) -> Result<ExprKind, ConstInputFault> {
+    use ConstInputFault::Unread;
+
+    match (read.kind, &read.ty) {
+        (sequence @ ExprKind::Sequence(_), Type::List { .. }) => Ok(sequence),
+        (ExprKind::Sequence(entries), Type::Set(_)) => {
+            let mut held = BTreeMap::new();
+            for entry in entries {
+                let mut key = String::new();
+                key_value(&entry, &mut key)?;
+                held.entry(key).or_insert(entry);
+            }
+            Ok(ExprKind::Sequence(held.into_values().collect()))
+        }
+        (ExprKind::Pairs(entries), Type::Dict { .. }) => {
+            let mut held = BTreeMap::new();
+            for (key, value) in entries {
+                let mut text = String::new();
+                key_value(&key, &mut text)?;
+                held.insert(text, (key, value));
+            }
+            Ok(ExprKind::Pairs(held.into_values().collect()))
+        }
+        _ => Err(Unread),
     }
 }
 

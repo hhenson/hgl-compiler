@@ -318,11 +318,32 @@ use {
 /// supply a label. A body with its own switch needs the ordinary flow
 /// pass and cannot be evaluated as a single return by the label reader.
 fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
+    use crate::body::{OwnerRole, Slot};
+
     let tree = &program.body_tree;
+    if !tree
+        .owners
+        .iter()
+        .any(|owner| control::switch_labels(owner).next().is_some())
+    {
+        return Default::default();
+    }
+    // UNIT-13, TYPE-5: labels and their implementations can both
+    // follow constants and omitted fields. Before name resolution of
+    // the bodies, include those initializer roots conservatively.
     let mut pending: Vec<_> = tree
         .owners
         .iter()
-        .flat_map(|owner| control::configured_symbols(owner, control::switch_labels(owner)))
+        .flat_map(|owner| {
+            let initializers = owner.roots.iter().filter_map(|&(slot, root)| {
+                matches!(
+                    (owner.declaration.role, slot),
+                    (OwnerRole::Constant, Slot::Value) | (OwnerRole::Struct, Slot::MemberValue(_))
+                )
+                .then_some(root)
+            });
+            control::configured_symbols(owner, control::switch_labels(owner).chain(initializers))
+        })
         .collect();
     let mut candidates = std::collections::BTreeMap::<usize, HashSet<usize>>::new();
     if pending.is_empty() {
@@ -1610,27 +1631,11 @@ fn settled_keys(
         settled.insert(*at, found.collect());
     }
     walk_declared_calls(&program.modules[module], declaration, &mut |call| {
-        let hir::ExprKind::Call {
-            callee:
-                hir::Callee::Function {
-                    module,
-                    declaration,
-                    generics,
-                    ..
-                },
-            ..
-        } = &call.kind
-        else {
+        let Some(arguments) = forwarded_packs::call_key_arguments(program, call) else {
             return;
         };
-        let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
-            return;
-        };
-        let found: Vec<_> = (callee.generics.iter().zip(generics))
-            .filter_map(|(generic, argument)| match argument {
-                crate::Argument::Type(ty) => in_instance(generic.at, ty),
-                _ => None,
-            })
+        let found: Vec<_> = arguments
+            .filter_map(|(at, ty)| in_instance(at, ty))
             .collect();
         // A body can hold several readings of one call. They have to agree.
         settled

@@ -130,7 +130,8 @@ impl<'a> BuildRequest<'a> {
         // A clean retires both inventories. Select production for runs
         // before discovery or SDK failure can withdraw the wrong stamp.
         if !self.clean
-            && let Some(previous) = super::PreviousBuild::read(&workspace)
+            && let Some(previous) = super::PreviousBuild::read_checked(&workspace.directory)
+                .map_err(|error| error.to_string())?
             && previous.includes_tests() == Some(!self.tests)
         {
             match workspace.other(self.tests, true) {
@@ -840,13 +841,28 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
 mod tests {
     use super::*;
 
+    fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
+        TestArgs {
+            roots: vec![],
+            debug_build: None,
+            optimisation: Optimisation::None,
+            keep: keep.map(Path::to_owned),
+            record: None,
+            results_json: None,
+            limits: LimitArgs {
+                nesting_limit: Default::default(),
+                tree_depth_limit: Default::default(),
+            },
+            denied: vec![],
+            jobs: None,
+            no_pch,
+        }
+    }
+
     #[test]
     fn build_and_test_requests_preserve_the_header_choice() {
-        let limits = LimitArgs {
-            nesting_limit: Default::default(),
-            tree_depth_limit: Default::default(),
-        };
         for no_pch in [false, true] {
+            let test = test_args(None, no_pch);
             let build = BuildArgs {
                 roots: vec![],
                 tests: true,
@@ -858,19 +874,7 @@ mod tests {
                 application: None,
                 arguments: vec![],
                 config: vec![],
-                limits,
-                denied: vec![],
-                jobs: None,
-                no_pch,
-            };
-            let test = TestArgs {
-                roots: vec![],
-                debug_build: None,
-                optimisation: Optimisation::None,
-                keep: None,
-                record: None,
-                results_json: None,
-                limits,
+                limits: test.limits,
                 denied: vec![],
                 jobs: None,
                 no_pch,
@@ -883,5 +887,57 @@ mod tests {
                 no_pch
             );
         }
+    }
+
+    /// Routing a test build and cleaning a manifestless child both need
+    /// readable ownership before either inventory can be changed (#4195).
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_stamps_stop_routing_and_child_cleanup() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let arguments = test_args(Some(root), false);
+        let request = BuildRequest::tests(&arguments);
+        let outer = request.lock().unwrap();
+        let child = outer.other(true, true).unwrap().unwrap();
+        let product = child.directory.join("debug-sources/core.hgl.source");
+        fs::create_dir_all(product.parent().unwrap()).unwrap();
+        fs::write(&product, "source").unwrap();
+        let stamp = serde_json::json!({
+            "version": 2, "key": "prior", "program": {"units": [], "applications": [], "tests": null},
+            "artifacts": [{"path": "debug-sources/core.hgl.source",
+                           "digest": blake3::hash(b"source").to_hex().to_string()}]
+        }).to_string();
+        let previous = child.directory.join(".hgl-previous-build.json");
+        fs::write(&previous, &stamp).unwrap();
+        drop(child);
+        fs::set_permissions(&previous, fs::Permissions::from_mode(0o000)).unwrap();
+        let Err(denied) = fs::read(&previous) else {
+            // A privileged process can bypass mode bits.
+            fs::set_permissions(&previous, fs::Permissions::from_mode(0o600)).unwrap();
+            return;
+        };
+        let error = super::super::clean::workspace(&outer, None).unwrap_err();
+        assert!(error.contains(&previous.display().to_string()), "{error}");
+        assert!(error.contains(&denied.to_string()), "{error}");
+        assert!(product.is_file());
+        drop(outer);
+
+        let active = root.join(".hgl-built.json");
+        fs::write(&active, &stamp).unwrap();
+        let history = root.join(".hgl-previous-build.json");
+        fs::set_permissions(&previous, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&history, &stamp).unwrap();
+        fs::set_permissions(&history, fs::Permissions::from_mode(0o000)).unwrap();
+        let Err(error) = request.lock() else {
+            panic!("selected an inventory despite an unreadable stamp");
+        };
+        assert!(error.contains(&history.display().to_string()), "{error}");
+        assert!(error.contains(&denied.to_string()), "{error}");
+        assert!(active.is_file());
+        fs::set_permissions(&history, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(request.lock().unwrap().directory, root.join(".hgl-tests"));
     }
 }

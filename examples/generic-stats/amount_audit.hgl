@@ -189,3 +189,20 @@ test an_audit_row_passes_a_check_of_its_cells {
     assert row_passes(complete<str, i64>, audit_row(before, after))
     assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
 }
+
+# GEN-10, FN-17c. Keep the warnings beside the cells a check returns.
+const fn check_cells<...Ts, ...Us>(
+    cells: tuple<...Ts>,
+    check: const fn(tuple<...Ts>) -> tuple<list<str>, ...Us>,
+) -> tuple<list<str>, ...Us> => check(cells)
+
+test missing_currency_keeps_the_amount {
+    let checked = check_cells(("", 250), fn(row) {
+        if row[0] == "" {
+            return if row[1] == 0 { ([], 0) } else { (["missing currency"], row[1]) }
+        }
+        return ([], row[1])
+    })
+    assert checked[0] == ["missing currency"]
+    assert checked[1] == 250
+}
