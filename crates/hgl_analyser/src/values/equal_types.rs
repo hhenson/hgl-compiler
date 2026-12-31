@@ -108,6 +108,24 @@ struct EqualClass {
 }
 
 impl EqualClass {
+    // Without a chosen shape the first parameter represents the others.
+    fn bind_names(
+        &self,
+        shape: Option<&Argument>,
+        include: impl Fn(&Location) -> bool,
+        reading: &mut Reading,
+    ) {
+        let Some((first, own)) = self.names.first() else {
+            return;
+        };
+        let given = shape.unwrap_or(own);
+        for (at, _) in &self.names {
+            if include(at) && (shape.is_some() || at != first) {
+                reading.push((*at, given.clone()));
+            }
+        }
+    }
+
     fn has(&self, argument: &Argument) -> bool {
         lone_parameter(argument).is_some_and(|at| self.names.iter().any(|(own, _)| *own == at))
             || self.others.iter().any(|own| same(own, argument))
@@ -276,6 +294,38 @@ impl EqualTypes {
         (self.classes.iter()).flat_map(|class| class.names.iter().map(|(at, _)| *at))
     }
 
+    /// GEN-6d.1: one substitution for each name whose class supplies a
+    /// shape or an earlier name. The result check composes these together.
+    pub(super) fn result_bindings(&self) -> Reading {
+        let mut bindings = Vec::new();
+        for class in &self.classes {
+            class.bind_names(class.others.first(), |_| true, &mut bindings);
+        }
+        bindings
+    }
+
+    /// GEN-6d.1, TYPE-14: B? and C? can denote the same type without
+    /// equating B and C. Keep whole forms together after substitution.
+    pub(super) fn result_forms(&self, map: &[(Location, &Argument)]) -> Vec<Vec<Type>> {
+        self.classes
+            .iter()
+            .filter(|class| class.others.len() > 1)
+            .filter_map(|class| {
+                let forms: Vec<_> = class
+                    .others
+                    .iter()
+                    .filter_map(|arg| {
+                        let Argument::Type(ty) = arg else { return None };
+                        let ty = crate::substitution::substitute_within(ty, map);
+                        matches!(ty, Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_))
+                            .then_some(ty)
+                    })
+                    .collect();
+                (forms.len() > 1).then_some(forms)
+            })
+            .collect()
+    }
+
     /// GEN-7d.1: project both sides together. A type can contain a long
     /// constant common to thousands of readings, so yield one at a time.
     pub(super) fn projections<const N: usize>(
@@ -345,16 +395,12 @@ impl EqualTypes {
             resolve_nested_shapes(&locations, &mut shapes);
             let mut reading = Reading::new();
             for (index, shape) in reached.iter().zip(shapes) {
-                let names = &self.classes[*index].names;
-                let (first, own) = &names[0];
                 // One too large to make says nothing of the parameter.
-                let shape = shape.filter(known);
-                let given = shape.as_ref().unwrap_or(own);
-                for (at, _) in names {
-                    if named.contains(at) && (shape.is_some() || at != first) {
-                        reading.push((*at, given.clone()));
-                    }
-                }
+                self.classes[*index].bind_names(
+                    shape.as_ref().filter(|arg| known(arg)),
+                    |at| named.contains(at),
+                    &mut reading,
+                );
             }
             reading
         })

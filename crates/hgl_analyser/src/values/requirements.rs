@@ -80,6 +80,7 @@ pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, condition_arms, declared_condition, matching_condition, matching_requirement,
+    proposal_arms,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;

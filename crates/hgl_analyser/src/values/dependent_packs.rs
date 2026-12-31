@@ -98,7 +98,7 @@ pub(super) fn given_generic(
 /// What the entries that a call writes are given to (FN-18, FN-19b).
 pub(super) struct WrittenEntries {
     /// EXPR-10: braced names also supplied by position.
-    duplicates: Vec<TokenSite>,
+    pub(super) duplicates: Vec<TokenSite>,
     /// The value written for each parameter of the callee.
     pub(super) inputs: Vec<Option<SourceUse>>,
     /// The entries with a name, and those with none, that are left for a pack.

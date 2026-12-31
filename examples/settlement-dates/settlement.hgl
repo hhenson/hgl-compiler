@@ -1,5 +1,8 @@
 module examples.settlement_dates
 
+# OPS-10: a date plus a duration starts from civil midnight.
+const first_settlement_cutoff: civil_datetime = @2026-12-29 + 16h
+
 export struct MarketCalendar {
     holidays: set<date>
 }
@@ -35,6 +38,7 @@ export fn replay_trades() -> date =>
 test settlement_skips_holidays_and_weekends {
     let market = MarketCalendar(holidays: {@2026-12-25, @2026-12-28})
     assert settles(@2026-12-23, market) == @2026-12-29
+    assert first_settlement_cutoff == @2026-12-29T16:00
     assert settles(@2026-12-23, market, lag: 1B) == @2026-12-24
 }
 
