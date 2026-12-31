@@ -116,7 +116,9 @@ impl Walk<'_> {
                 });
             }
             if let Some(invoked) = self.invoked {
-                for (target, value, supplied) in invoked.values_of_call(called, arguments) {
+                for (target, value, supplied) in
+                    invoked.of_made_call(self.program, value, called, arguments)
+                {
                     self.given(target, value, supplied, found);
                 }
             } else {
@@ -160,8 +162,8 @@ struct Reached<'a> {
     graph: DiGraph<Evaluated, ()>,
     /// The nodes of the instances.
     instances: HashMap<InstanceKey, NodeIndex>,
-    /// The instances, each with its declaration.
-    made: Vec<(Declared, Arc<Instance>)>,
+    /// The instances, in the order they are met.
+    made: Vec<Arc<Instance>>,
     /// The nodes of the defaults, by place, and written out as a call takes
     /// them: each generic argument may give another.
     defaults: HashMap<(Location, String), NodeIndex>,
@@ -225,7 +227,7 @@ impl<'a> Reached<'a> {
                     }
                     let node = self.add(declaration, None, calls);
                     self.instances.insert(key, node);
-                    self.made.push((declaration, instance));
+                    self.made.push(instance);
                     node
                 }
             };
@@ -308,4 +310,44 @@ impl<'a> Reached<'a> {
             }
         }
     }
+}
+
+/// UNIT-8, FN-17: along a chain of relays that the tests reach caller first, an
+/// instance is walked again only where a summary it reads has grown.
+#[test]
+fn a_chain_of_relays_in_a_test_is_walked_a_fixed_number_of_times() {
+    use std::fmt::Write;
+
+    let walks = |relays: usize| {
+        let mut text = String::from(
+            "module m\noperator kind<T>(value: T) -> i64\n\
+             impl const fn kind<T>(value: T) -> i64 => 0\n",
+        );
+        for relay in 0..relays {
+            let next = relay + 1;
+            writeln!(
+                text,
+                "const fn r{relay}(f: const fn(i64) -> i64) -> i64 => r{next}(f)"
+            )
+            .unwrap();
+        }
+        writeln!(
+            text,
+            "const fn r{relays}(f: const fn(i64) -> i64) -> i64 => f(kind(1))\n\
+             test t {{\n    impl const fn kind(value: i64) -> i64 => 1\n    \
+             assert r0(fn(x) => kind(x)) == 1\n}}"
+        )
+        .unwrap();
+        let (program, module) = super::callbacks::typed(&text);
+        let every = Walk {
+            program: &program,
+            invoked: None,
+        };
+        let reached = Reached::of(&program.modules[module], every);
+        assert!(reached.made.len() > relays, "{}", reached.made.len());
+        let invoked = CallbackUses::of(&program).in_instances(&program, &reached.made);
+        invoked.walks
+    };
+    let (fewer, more) = (walks(8), walks(16));
+    assert!(more - fewer <= 2 * 8, "{fewer} and {more} walks");
 }

@@ -187,7 +187,10 @@ impl Wiring {
     /// wiring goes on to its end, and then [`failure`](Self::failure) must be
     /// asked: [`plan`](Self::plan) panics for a graph that failed.
     pub fn fail(&mut self, fault: Fault) {
-        self.fault.get_or_insert(fault);
+        if self.fault.is_none() {
+            self.fault = Some(fault);
+            self.late = self.follows;
+        }
     }
 
     /// The first failure of the graph's construction.

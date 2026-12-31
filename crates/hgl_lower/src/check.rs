@@ -479,7 +479,7 @@ impl Checker {
             let last = number + 1 == choice.arms.len();
             let known = match (choice.form, &arm.key) {
                 (Form::If, Key::Condition(value)) => *value == (number == 0) && number < 2,
-                (Form::Switch, Key::Label(_)) => true,
+                (Form::Switch, Key::Label(..)) => true,
                 (Form::Switch, Key::Default | Key::Unmatched) => last,
                 _ => false,
             };

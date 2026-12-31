@@ -2261,6 +2261,34 @@ fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
     );
 }
 
+/// UNIT-8, FN-17, GEN-7: each instance of a generic relay selects its own
+/// candidate, so one that invokes the function it is given says nothing of
+/// another.
+#[test]
+fn each_instance_decides_whether_a_function_given_is_invoked() {
+    let checked = |recursive: &str, other: &str| {
+        module(&format!(
+            "{KIND}operator apply<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
+             impl const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => 1\n\
+             const fn relay<T>(f: const fn(i64) -> i64, x: T) -> i64 => apply(f, x)\n\
+             const fn taken(k: i64 = kind(7)) -> i64 => k\n\
+             test t {{\n    \
+             impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(1)\n    \
+             impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken(), {recursive})\n    \
+             assert taken() == 1\n    assert relay(fn(x) => x, {other}) == 1\n}}\n"
+        ))
+    };
+    let ends = checked("true", "1");
+    assert!(ends.summary().is_empty(), "{}", ends.report);
+    let cycle = checked("1", "true");
+    assert_eq!(
+        cycle.summary(),
+        ["m.hgl:7:25 name/default.cycle UNIT-8"],
+        "{}",
+        cycle.report
+    );
+}
+
 /// GEN-16, TST-1: a call that the `requires` answers has the answer that the
 /// tests' candidates give for the types of the call.
 #[test]
