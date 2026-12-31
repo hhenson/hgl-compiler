@@ -757,3 +757,26 @@ fn a_tuple_mismatch_in_a_nullable_result_place_reports_once() {
     assert_eq!(finding.code, "type/type.mismatch");
     assert_eq!(finding.primary, "(true, 2, 3)");
 }
+
+/// GEN-2b, ERR-12, ERR-5: an empty list that the place gives a generic value
+/// parameter has the type of its slot, also under a `?` or a `result`.
+#[test]
+fn an_inferred_empty_list_has_the_type_of_its_slot() {
+    let head = "\
+struct Held<T, const n: T> { v: i64 }
+const fn made<T, const k: list<i64>>() -> Held<T, k> => Held<T, k>(v: 1)
+const fn tried<T, const k: list<i64>>() -> result<Held<T, k>, error> => ok(Held<T, k>(v: 1))
+";
+    for (result, call) in [
+        ("Held<list<GIVEN>, []>", "made()"),
+        ("Held<list<GIVEN>, []>?", "made()"),
+        ("result<Held<list<GIVEN>, []>, error>", "tried()"),
+    ] {
+        let source = format!("{head}const fn given() -> {result} => {call}\n");
+        let checked = module(&source.replace("GIVEN", "str"));
+        assert_eq!(checked.findings.len(), 1, "{result}\n{}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/type.mismatch");
+        let checked = module(&source.replace("GIVEN", "i64"));
+        assert!(checked.findings.is_empty(), "{result}\n{}", checked.report);
+    }
+}

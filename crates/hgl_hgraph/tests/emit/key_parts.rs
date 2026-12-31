@@ -189,28 +189,27 @@ fn a_join_chooses_among_keys_that_hold_selected_keys() {
     }
 }
 
-/// TYPE-1, TYPE-25.5: a dictionary of scalars whose key has a selected key in it,
-/// a set or a struct with one, stages its writes as one whose key names parts
-/// does. One with a plain set as its key writes directly.
+/// MAP-5, TYPE-3, TYPE-25: the same of an abstract struct in the key where a
+/// struct that it can be has a selected key in it. One without such a struct
+/// keeps the plain join.
 #[test]
-fn a_dictionary_whose_key_holds_selected_keys_stages_its_writes() {
-    for (key, staged) in [
-        ("Bond with key {.id}", true),
-        ("set<Bond with key {.id}>", true),
-        ("Basket", true),
-        ("set<i64>", false),
+fn a_join_asks_what_an_abstract_key_can_hold() {
+    let unit = unit(concat!(
+        "abstract struct Holder { id: str }\n",
+        "abstract struct Bin : Holder {}\n",
+        "struct Tray : Bin { items: set<Bond with key {.id}> }\n",
+        "abstract struct Label { id: str }\n",
+        "struct Tag : Label { size: i64 }\n",
+        "struct Crate { what: Holder }\n",
+        "struct Named { what: Label }\n",
+        "fn total(a: i64, b: i64) -> i64 { when { return a + b } }\n",
+        "fn held(a: dict<Crate, i64>, b: dict<Crate, i64>) -> dict<Crate, i64> => map(total, a, b)\n",
+        "fn plain(a: dict<Named, i64>, b: dict<Named, i64>) -> dict<Named, i64> => map(total, a, b)\n",
+    ));
+    for (written, count) in [
+        ("::hglrt::joined_map_keys(", 2),
+        ("::hglrt::first_split_keys(", 2),
     ] {
-        let unit = unit(&format!(
-            "struct Basket {{ id: str\n    items: set<Bond with key {{.id}}> }}\n\
-             fn twice(what: atomic<{plain}>) -> dict<{key}, i64> {{\n    inject out\n    \
-             when {{\n        out = delta<dict<{key}, i64>>(removed: {{what,}})\n        \
-             out = delta<dict<{key}, i64>>(updated: {{what: 1}})\n    }}\n}}\n",
-            plain = key.strip_prefix("Bond").map_or(key, |_| "Bond"),
-        ));
-        assert_eq!(
-            unit.contains("::hglrt::KeyedEvaluation<"),
-            staged,
-            "{key}\n{unit}"
-        );
+        assert_eq!(unit.matches(written).count(), count, "{written}\n{unit}");
     }
 }

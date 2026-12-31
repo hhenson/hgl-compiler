@@ -867,3 +867,18 @@ test the_first_rate_stays {
     let held: set<Bond with key {type, .id}> = {low, high}
     assert held_rate(held) == 1.0
 }
+
+# OPS-2, UNIT-13: two structs are compared field by field, the collections in them too.
+struct Ladder {
+    top: i64
+    sizes: list<i64>
+    notes: dict<str, i64>
+}
+const fn ladder_of(top: i64) -> Ladder => Ladder(top: top, sizes: [top, top * 2], notes: {"a": 1, "b": 2})
+const FIRST_LADDER: Ladder = ladder_of(2 + 3)
+
+test a_struct_compared_with_a_computed_constant {
+    assert ladder_of(5) == FIRST_LADDER
+    assert ladder_of(6) != FIRST_LADDER
+    assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
+}

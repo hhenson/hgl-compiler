@@ -11,11 +11,14 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace hglrt_key_parts_test {
@@ -38,6 +41,53 @@ struct Leg {
     std::optional<Option> what;
 
     friend bool operator==(const Leg&, const Leg&) = default;
+};
+
+using ById = hglrt::key_by::parts<false, hglrt::key_by::path<0>>;
+using Key = hglrt::keyed<Option, ById>;
+/// A set of such keys, which names no parts of its own (TYPE-1).
+using Group = hglrt::set<Key>;
+
+/// `abstract struct Holder { items: set<Option with key {.id}> }`, as the compiler
+/// writes one.
+class Holder {
+  public:
+    struct of_ : hglrt::held_value {
+        [[nodiscard]] virtual hgraph::Value bundle_() const = 0;
+        [[nodiscard]] virtual const Group& items() const = 0;
+    };
+    template <class S>
+    struct as_ final : hglrt::held_as<of_, S> {
+        using hglrt::held_as<of_, S>::held_as;
+        [[nodiscard]] hgraph::Value bundle_() const override {
+            return hglrt::detail::leaf_bundle(this->held_);
+        }
+        [[nodiscard]] const Group& items() const override { return this->held_.items; }
+        [[nodiscard]] std::shared_ptr<hglrt::held_value> copy_() const override {
+            return std::make_shared<as_>(this->held_);
+        }
+    };
+
+    Holder() = default;
+    template <class S>
+        requires hglrt::inherits<S, Holder>
+    Holder(S value) : held_{std::make_shared<as_<S>>(std::move(value))} {
+        hglrt::detail::register_leaf<S>();
+    }
+
+    [[nodiscard]] const Group& items() const { return held_->items(); }
+    friend bool operator==(const Holder& lhs, const Holder& rhs) {
+        return lhs.held_ && rhs.held_ ? lhs.held_->equal_(*rhs.held_) : !lhs.held_ && !rhs.held_;
+    }
+
+    hglrt::shared_held<of_> held_;
+};
+
+/// `struct Tray : Holder {}`.
+struct Tray {
+    Group items;
+
+    friend bool operator==(const Tray&, const Tray&) = default;
 };
 
 } // namespace hglrt_key_parts_test
@@ -64,14 +114,55 @@ struct hglrt::type_named<t::Leg> {
     static constexpr std::array<std::string_view, 2> fields{"size", "what"};
     static constexpr bool delta = false;
 };
+template <>
+struct hglrt::parents<t::Tray> {
+    using type = std::tuple<t::Holder>;
+};
+template <>
+struct hglrt::abstract_fields<t::Holder> {
+    using types = std::tuple<t::Group>;
+    static constexpr auto members = std::tuple{&t::Holder::items};
+};
+template <>
+struct hglrt::fields<t::Tray> {
+    static constexpr auto members = std::tuple{&t::Tray::items};
+};
+template <>
+struct std::hash<t::Holder> {
+    std::size_t operator()(const t::Holder& value) const { return hglrt::hash_of(value); }
+};
+template <>
+struct std::hash<t::Tray> {
+    std::size_t operator()(const t::Tray& value) const { return hglrt::hash_of(value); }
+};
+template <>
+struct hgraph::value_schema_descriptor<t::Holder>
+    : hgraph::value_schema_descriptor<
+          hgraph::NominalBundle<"test.key_parts", "Holder", true, hgraph::BundleParents<>, hgraph::BundleArguments<>,
+                                hgraph::Field<"items", hgraph::Set<t::Key>>>> {};
+template <>
+struct hgraph::native_bundle<t::Tray> {
+    using schema = NominalBundle<"test.key_parts", "Tray", false, BundleParents<t::Holder>, BundleArguments<>,
+                                 Field<"items", Set<t::Key>>>;
+    static constexpr auto members = hglrt::fields<t::Tray>::members;
+};
+template <>
+struct hglrt::type_named<t::Holder> {
+    static constexpr std::string_view name = "test::Holder";
+    static constexpr std::array<std::string_view, 1> fields{"items"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<t::Tray> {
+    static constexpr std::string_view name = "test::Tray";
+    static constexpr std::array<std::string_view, 1> fields{"items"};
+    static constexpr bool delta = false;
+};
 
 namespace {
 
 using namespace hglrt_key_parts_test;
 namespace by = hglrt::key_by;
-
-using ById = by::parts<false, by::path<0>>;
-using Key = hglrt::keyed<Option, ById>;
 
 const Option low{"a", 1.0};
 const Option high{"a", 2.0};
@@ -141,6 +232,10 @@ TEST_CASE("a configuration is told apart by the value a key holds (TYPE-25.4, FN
     CHECK_FALSE(identity_hash(hglrt::set<Key>{low}) == identity_hash(hglrt::set<Key>{high}));
     static_assert(hglrt::detail::holds_key_parts<std::tuple<i64, hglrt::set<Key>>>);
     static_assert(!hglrt::detail::holds_key_parts<hglrt::set<str>>);
+    // What an abstract struct holds is not in its type (TYPE-3).
+    static_assert(hglrt::detail::holds_key_parts<hglrt::set<Holder>>);
+    CHECK(Holder{Tray{{low}}} == Holder{Tray{{high}}});
+    CHECK_FALSE(hglrt::same_identity(Holder{Tray{{low}}}, Holder{Tray{{high}}}));
 }
 
 TEST_CASE("a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
@@ -215,142 +310,155 @@ TEST_CASE("a change inside a trace's change names the value held of a key (TYPE-
 
 // ---- A dictionary written straight to hgraph, more than once in an evaluation ----
 
-/// The forms of a dictionary keyed by parts: `value` holds one entry under `key`, and
-/// `removal` takes it out.
+/// The key of the type `K` that `what` is, or that has it in it.
+template <class K>
+K key_with(const Option& what) {
+    if constexpr (std::is_same_v<K, Holder>) {
+        return Tray{{what}};
+    } else {
+        return K{what};
+    }
+}
+
+/// The forms of a dictionary with keys of the type `K`: `value` holds one entry under
+/// that of `what`, and `removal` takes it out.
+template <class K>
 struct Scalars {
-    using Schema = hgraph::TSD<Key, hgraph::TS<i64>>;
-    using Value = hglrt::dict<Key, i64>;
-    using Delta = hglrt::dict_delta<Key, i64>;
-    static Value value(const Option& key) { return {{key, 1}}; }
-    static Delta removal(const Option& key) { return {{}, {key}}; }
-    static Delta update(const Option& key) { return {{{key, 1}}, {}}; }
+    using Schema = hgraph::TSD<K, hgraph::TS<i64>>;
+    using Value = hglrt::dict<K, i64>;
+    using Delta = hglrt::dict_delta<K, i64>;
+    static Value value(const Option& what) { return {{key_with<K>(what), 1}}; }
+    static Delta removal(const Option& what) { return {{}, {key_with<K>(what)}}; }
+    static Delta update(const Option& what) { return {{{key_with<K>(what), 1}}, {}}; }
 };
+template <class K>
 struct Lists {
-    using Schema = hgraph::TSD<Key, hgraph::TSL<hgraph::TS<i64>>>;
-    using Value = hglrt::dict<Key, hglrt::list<i64>>;
-    using Delta = hglrt::dict_delta<Key, hglrt::list<i64>>;
-    static Value value(const Option& key) { return {{key, hglrt::list<i64>{1}}}; }
-    static Delta removal(const Option& key) { return {{}, {key}}; }
-    static Delta update(const Option& key) {
+    using Schema = hgraph::TSD<K, hgraph::TSL<hgraph::TS<i64>>>;
+    using Value = hglrt::dict<K, hglrt::list<i64>>;
+    using Delta = hglrt::dict_delta<K, hglrt::list<i64>>;
+    static Value value(const Option& what) { return {{key_with<K>(what), hglrt::list<i64>{1}}}; }
+    static Delta removal(const Option& what) { return {{}, {key_with<K>(what)}}; }
+    static Delta update(const Option& what) {
         hglrt::list_delta<hglrt::list<i64>> change;
         change.updated.emplace(0, 1);
         Delta made;
-        made.updated.emplace(key, change);
+        made.updated.emplace(key_with<K>(what), change);
         return made;
     }
 };
 struct Nested {
-    using Schema = hgraph::TSD<str, Scalars::Schema>;
-    using Value = hglrt::dict<str, Scalars::Value>;
-    using Delta = hglrt::dict_delta<str, Scalars::Value>;
-    static Value value(const Option& key) { return {{"x", Scalars::value(key)}}; }
+    using Schema = hgraph::TSD<str, Scalars<Key>::Schema>;
+    using Value = hglrt::dict<str, Scalars<Key>::Value>;
+    using Delta = hglrt::dict_delta<str, Scalars<Key>::Value>;
+    static Value value(const Option& what) { return {{"x", Scalars<Key>::value(what)}}; }
     static Delta removal(const Option&) { return {{}, {"x"}}; }
-    static Delta update(const Option& key) { return {{{"x", Scalars::update(key)}}, {}}; }
-};
-
-/// The same with a set of such keys as the key (TYPE-1), which has none of its own.
-using Group = hglrt::set<Key>;
-struct Groups {
-    using Schema = hgraph::TSD<Group, hgraph::TS<i64>>;
-    using Value = hglrt::dict<Group, i64>;
-    using Delta = hglrt::dict_delta<Group, i64>;
-    static Value value(const Option& key) { return {{Group{key}, 1}}; }
-    static Delta removal(const Option& key) { return {{}, {Group{key}}}; }
-    static Delta update(const Option& key) { return {{{Group{key}, 1}}, {}}; }
-};
-struct GroupLists {
-    using Schema = hgraph::TSD<Group, hgraph::TSL<hgraph::TS<i64>>>;
-    using Value = hglrt::dict<Group, hglrt::list<i64>>;
-    using Delta = hglrt::dict_delta<Group, hglrt::list<i64>>;
-    static Value value(const Option& key) { return {{Group{key}, hglrt::list<i64>{1}}}; }
-    static Delta removal(const Option& key) { return {{}, {Group{key}}}; }
-    static Delta update(const Option& key) {
-        hglrt::list_delta<hglrt::list<i64>> change;
-        change.updated.emplace(0, 1);
-        Delta made;
-        made.updated.emplace(Group{key}, change);
-        return made;
-    }
+    static Delta update(const Option& what) { return {{{"x", Scalars<Key>::update(what)}}, {}}; }
 };
 /// A set of such keys, and a dictionary of one.
+template <class K>
 struct Members {
-    using Schema = hgraph::TSS<Key>;
-    using Value = Group;
-    using Delta = hglrt::set_delta<Key>;
-    static Value value(const Option& key) { return {key}; }
-    static Delta removal(const Option& key) { return {{}, {key}}; }
-    static Delta update(const Option& key) { return {{key}, {}}; }
+    using Schema = hgraph::TSS<K>;
+    using Value = hglrt::set<K>;
+    using Delta = hglrt::set_delta<K>;
+    static Value value(const Option& what) { return {key_with<K>(what)}; }
+    static Delta removal(const Option& what) { return {{}, {key_with<K>(what)}}; }
+    static Delta update(const Option& what) { return {{key_with<K>(what)}, {}}; }
 };
+template <class K>
 struct Rows {
-    using Schema = hgraph::TSD<str, Members::Schema>;
-    using Value = hglrt::dict<str, Group>;
-    using Delta = hglrt::dict_delta<str, Group>;
-    static Value value(const Option& key) { return {{"x", Members::value(key)}}; }
-    static Delta removal(const Option& key) { return row(Members::removal(key)); }
-    static Delta update(const Option& key) { return row(Members::update(key)); }
+    using Schema = hgraph::TSD<str, typename Members<K>::Schema>;
+    using Value = hglrt::dict<str, hglrt::set<K>>;
+    using Delta = hglrt::dict_delta<str, hglrt::set<K>>;
+    static Value value(const Option& what) { return {{"x", Members<K>::value(what)}}; }
+    static Delta removal(const Option& what) { return row(Members<K>::removal(what)); }
+    static Delta update(const Option& what) { return row(Members<K>::update(what)); }
 
   private:
-    static Delta row(const Members::Delta& change) {
+    static Delta row(const typename Members<K>::Delta& change) {
         Delta made;
         made.updated.emplace(str{"x"}, change);
         return made;
     }
 };
 
-f64 strike_of(const Group& group) {
-    f64 total = 0;
-    for (const Key& key : group) {
-        total += key.value.strike;
-    }
-    return total;
-}
-
-template <class K, class V>
-f64 strike_of(const hglrt::dict<K, V>& book) {
-    f64 total = 0;
-    for (const auto& [key, entry] : book) {
-        if constexpr (hglrt::is_keyed<K>::value) {
-            total += key.value.strike;
-        } else if constexpr (std::is_same_v<K, Group>) {
-            total += strike_of(key);
-        } else {
-            total += strike_of(entry);
+/// The strikes of the options in `value`, wherever in it they are.
+template <class T>
+f64 strike_of(const T& value) {
+    if constexpr (std::is_same_v<T, Key>) {
+        return value.value.strike;
+    } else if constexpr (std::is_same_v<T, Holder>) {
+        return strike_of(value.items());
+    } else if constexpr (hglrt::detail::is_set<T>::value) {
+        f64 total = 0;
+        for (const auto& member : value) {
+            total += strike_of(member);
         }
+        return total;
+    } else if constexpr (hglrt::detail::is_dict<T>::value) {
+        f64 total = 0;
+        for (const auto& [key, entry] : value) {
+            total += strike_of(key) + strike_of(entry);
+        }
+        return total;
+    } else {
+        return 0;
     }
-    return total;
 }
 
 const Option last{"a", 4.0};
 
-template <class Form>
+/// What an evaluation writes to `out` in each step.
+template <class Form, class O>
+void rewrite(O& out, i64 step) {
+    switch (step) {
+    case 0:
+        hglrt::publish(out, Form::value(low));
+        break;
+    case 1:
+        // Held before the evaluation, so it has not gone.
+        hglrt::publish(out, Form::removal(high));
+        hglrt::publish(out, Form::value(high));
+        break;
+    case 2:
+    case 4:
+        hglrt::publish(out, Form::removal(high));
+        break;
+    case 3:
+        hglrt::publish(out, Form::value(high));
+        hglrt::publish(out, Form::removal(low));
+        hglrt::publish(out, Form::value(last));
+        break;
+    case 5:
+        hglrt::publish(out, Form::update(high));
+        hglrt::publish(out, Form::removal(low));
+        hglrt::publish(out, Form::update(last));
+        // There now, so another value changes the entry alone.
+        hglrt::publish(out, Form::update(low));
+        break;
+    case 6:
+        // TIME-7: a value given whole is a change from what is held, so a key that
+        // is there and in it has not gone.
+        hglrt::publish(out, Form::update(low));
+        hglrt::publish(out, Form::value(high));
+        break;
+    default:
+        hglrt::publish(out, Form::value(low));
+        hglrt::publish(out, Form::value(high));
+        hglrt::publish(out, Form::value(last));
+    }
+}
+
+/// `Staged`: the evaluation holds its writes, and otherwise each goes to hgraph.
+template <class Form, bool Staged>
 struct Rewrites {
-    static constexpr auto name = "test::key_parts_rewrites";
+    static constexpr auto name = Staged ? "test::key_parts_staged" : "test::key_parts_rewrites";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<typename Form::Schema> out) {
-        switch (step.value()) {
-        case 0:
-            hglrt::publish(out, Form::value(low));
-            break;
-        case 1:
-            // Held before the evaluation, so it has not gone.
-            hglrt::publish(out, Form::removal(high));
-            hglrt::publish(out, Form::value(high));
-            break;
-        case 2:
-        case 4:
-            hglrt::publish(out, Form::removal(high));
-            break;
-        case 3:
-            hglrt::publish(out, Form::value(high));
-            hglrt::publish(out, Form::removal(low));
-            hglrt::publish(out, Form::value(last));
-            break;
-        default:
-            hglrt::publish(out, Form::update(high));
-            hglrt::publish(out, Form::removal(low));
-            hglrt::publish(out, Form::update(last));
-            // There now, so another value changes the entry alone.
-            hglrt::publish(out, Form::update(low));
+        if constexpr (Staged) {
+            hglrt::KeyedEvaluation<decltype(out)> evaluation{out};
+            evaluation.run([&](auto& out_) { rewrite<Form>(out_, step.value()); });
+        } else {
+            rewrite<Form>(out, step.value());
         }
     }
 };
@@ -367,29 +475,59 @@ struct Strikes {
     }
 };
 
-template <class Form>
+template <class Form, bool Staged>
 std::vector<f64> rewritten(const hglrt::testing::Dense<i64>& steps) {
     strikes_seen.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
         const auto step = hglrt_test::replayed(wiring, steps);
-        hgraph::wire<Strikes<Form>>(wiring, step, hgraph::wire<Rewrites<Form>>(wiring, step));
+        hgraph::wire<Strikes<Form>>(wiring, step, hgraph::wire<Rewrites<Form, Staged>>(wiring, step));
     });
     return strikes_seen;
 }
 
-TEST_CASE("an evaluation that takes a key out and back holds the right value (TYPE-25.5, END-5)") {
+/// The strikes after the steps of `rewrite`, one after another and each from empty.
+template <class Form, bool Staged = false>
+void check_rewrites() {
     using Steps = hglrt::testing::Dense<i64>;
-    CHECK(rewritten<Scalars>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
-    CHECK(rewritten<Lists>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
-    CHECK(rewritten<Groups>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
-    CHECK(rewritten<GroupLists>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
-    CHECK(rewritten<Members>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
-    CHECK(rewritten<Rows>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
-    // Also with nothing held before the evaluation.
-    CHECK(rewritten<Groups>(Steps{5}) == std::vector<f64>{4.0});
-    CHECK(rewritten<Members>(Steps{5}) == std::vector<f64>{4.0});
-    // The row around the key leaves and comes back too.
-    CHECK(rewritten<Nested>(Steps{0, 2, 3, 4, 5}) == std::vector<f64>{1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Form, Staged>(Steps{0, 1, 2, 3, 4, 5}) == std::vector<f64>{1.0, 1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Form, Staged>(Steps{5}) == std::vector<f64>{4.0});
+    CHECK(rewritten<Form, Staged>(Steps{6}) == std::vector<f64>{1.0});
+    CHECK(rewritten<Form, Staged>(Steps{7}) == std::vector<f64>{1.0});
+}
+
+TEST_CASE("an evaluation that takes a key out and back holds the right value (TYPE-25.5, END-5, TIME-7)") {
+    check_rewrites<Scalars<Key>>();
+    check_rewrites<Scalars<Group>>();
+    check_rewrites<Lists<Key>>();
+    check_rewrites<Lists<Group>>();
+    check_rewrites<Members<Key>>();
+    check_rewrites<Rows<Key>>();
+}
+
+TEST_CASE("an evaluation that holds its writes keeps the same keys (TYPE-25.5, END-5, TIME-7)") {
+    check_rewrites<Scalars<Key>, true>();
+    check_rewrites<Scalars<Group>, true>();
+    check_rewrites<Members<Key>, true>();
+    check_rewrites<Rows<Key>, true>();
+}
+
+TEST_CASE("a key inside an abstract struct is the one that last came (TYPE-1, TYPE-3, END-5)") {
+    check_rewrites<Scalars<Holder>>();
+    check_rewrites<Lists<Holder>>();
+    check_rewrites<Members<Holder>>();
+    check_rewrites<Rows<Holder>>();
+    check_rewrites<Scalars<Holder>, true>();
+    check_rewrites<Rows<Holder>, true>();
+}
+
+TEST_CASE("the keys of a row that leaves and comes back are those that last came (TYPE-25.5, TIME-7)") {
+    using Steps = hglrt::testing::Dense<i64>;
+    CHECK(rewritten<Nested, false>(Steps{0, 2, 3, 4, 5}) == std::vector<f64>{1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Nested, true>(Steps{0, 2, 3, 4, 5}) == std::vector<f64>{1.0, 0.0, 4.0, 0.0, 4.0});
+    CHECK(rewritten<Nested, false>(Steps{6}) == std::vector<f64>{1.0});
+    CHECK(rewritten<Nested, true>(Steps{6}) == std::vector<f64>{1.0});
+    CHECK(rewritten<Nested, false>(Steps{7}) == std::vector<f64>{1.0});
+    CHECK(rewritten<Nested, true>(Steps{7}) == std::vector<f64>{1.0});
 }
 
 TEST_CASE("a part that is not compared can hold an f64 (TYPE-25.3)") {

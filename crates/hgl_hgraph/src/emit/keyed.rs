@@ -13,6 +13,7 @@
 //! | `all_valid(book)` (TIME-9) | `::hglrt::fn_all_valid(book)` |
 //! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::checked_whole(::hglrt::keyed_child(book, key))`, with `read_as::result` for a result: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
 //! | `valid(book[key])`, `modified`, `last_modified`, `delta_value` of an entry (TIME-9) | `::hglrt::keyed_entry_valid(book, key)` and the like: an entry the dictionary does not hold is not valid |
+//! | Handlers that can write `out` more than once in one evaluation (TIME-7, END-5) | `::hglrt::KeyedEvaluation`, which stands for `out_` in them: it holds the writes, gives a read of `out` what they have made, and publishes their net change once |
 //! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms; no write follows it in one evaluation (TIME-7) |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
@@ -36,10 +37,10 @@
 //! family's, a designation of the entry.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
-use hgl_analyser::{NamedKind, Program, Scalar, Type};
+use hgl_analyser::{Detail, NamedKind, Program, Scalar, StructType, Type};
 use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
-use hgl_lower::types::{fields_of, has_key_parts, key_by};
+use hgl_lower::types::{ancestors, fields_of, has_key_parts, key_by};
 use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
@@ -174,9 +175,9 @@ pub(super) fn holds_dictionary(program: &Program, ty: &Type) -> bool {
 }
 
 /// True where `ty` has a key in it, at any depth, that goes by its parts
-/// (TYPE-25.9), also inside another key, a `result` or a nullable. Which of
-/// these a connection holds apart, and so has to take after a switch, the
-/// library's `HeldKeys` asks of the form.
+/// (TYPE-25.9), also inside another key, a `result` or a nullable, or in a struct
+/// that an abstract one can be (TYPE-3). Which of these a connection holds apart,
+/// and so has to take after a switch, the library's `HeldKeys` asks of the form.
 pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
     fn more(ty: &Type) -> Vec<&Type> {
         match ty {
@@ -186,7 +187,57 @@ pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
             _ => Vec::new(),
         }
     }
-    has_part(program, ty, has_key_parts, more, &mut Vec::new())
+    let mut seen = Vec::new();
+    if has_part(program, ty, has_key_parts, more, &mut seen) {
+        return true;
+    }
+    // `seen` has each struct in `ty`. One that inherits from it is asked too, as
+    // it is declared, and so are the structs that this one has in it.
+    let mut at = 0;
+    while at < seen.len() {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = seen[at]
+        else {
+            unreachable!("only structs are noted");
+        };
+        at += 1;
+        for detail in descendants(program, (module, declaration)) {
+            for member in &detail.members {
+                if has_part(program, &member.ty, has_key_parts, more, &mut seen) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The structs of the program that inherit from `parent`, at any depth (TYPE-3).
+fn descendants(program: &Program, parent: (usize, usize)) -> Vec<&StructType> {
+    let is_parent = |above: &Type| match above {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => (*module, *declaration) == parent,
+        _ => false,
+    };
+    let mut found = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, detail) in unit.details.iter().enumerate() {
+            if let Detail::Struct(read) = detail
+                && ancestors(program, (module, declaration))
+                    .iter()
+                    .any(is_parent)
+            {
+                found.push(read);
+            }
+        }
+    }
+    found
 }
 
 /// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,
@@ -270,10 +321,9 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-// Keyed deltas can cancel inside a keyed child. A tuple, struct or list child
-// publishes each write through its own form, and is not staged.
-// A child that is one endpoint, an atomic, an enum, a result, an error or a
-// nullable, stages as a scalar's does (TIME-7).
+// The results whose writes one evaluation holds (TIME-7). A dictionary of
+// tuples, structs, lists or windows, at any depth, still publishes each write
+// through its entry's own form (#2026).
 fn staged_shape(ty: &Type) -> bool {
     match ty {
         Type::Dict { value, .. } => staged_shape(value),
@@ -288,6 +338,20 @@ fn staged_shape(ty: &Type) -> bool {
         } => true,
         _ => super::nullables::entry(ty),
     }
+}
+
+/// Whether `value` is an entry, at any depth, of a dictionary `out` whose
+/// writes an evaluation can hold: `out["a"]`, `out["a"]["b"]` (TIME-1, TIME-7).
+pub(super) fn out_entry(emitter: &Emitter, value: &Expr) -> bool {
+    path(value).is_some_and(|path| {
+        path.steps
+            .iter()
+            .all(|step| matches!(step.base.ty, Type::Dict { .. }))
+    }) && emitter
+        .temporal
+        .as_ref()
+        .and_then(|context| context.result.as_ref())
+        .is_some_and(staged_shape)
 }
 
 impl Family for Keyed {
@@ -317,18 +381,8 @@ impl Family for Keyed {
         schema(emitter, ty)?;
         let context = emitter.temporal.as_ref()?;
         let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // TIME-7, END-5, SET-1: keep direct replay for top-level scalar
-        // dictionaries, whose add/remove deltas cancel quietly (hgraph#2009).
-        // Restoring an empty nested entry can tick (#1070). Sets and atomic
-        // dictionaries needed staging up to hgraph 0.9.36 (hgraph#2188,
-        // hgraph#2198, hgraph#2199) and keep it.
-        // TYPE-25.5: one whose key has parts, or has such a key in it, is
-        // staged, which keeps the value that last brought a key.
-        let direct = matches!(ty, Type::Dict { key, value }
-            if matches!(**value, Type::Scalar(_))
-                && !holds_selected_keys(emitter.program, key));
-        if direct
-            || !staged_shape(ty)
+        // An evaluation that can write once publishes at the write.
+        if !staged_shape(ty)
             || context
                 .signature
                 .as_ref()

@@ -425,27 +425,25 @@ fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     );
 }
 
-/// GEN-13d, FN-7: a local anonymous function makes the same instances
-/// as a direct call, even though execution stops after three steps.
+/// GEN-13d, FN-7: an anonymous function called where it is written makes
+/// the instances of its body, even though execution stops after three steps.
 #[test]
-fn a_let_bound_function_cannot_hide_unbounded_instances() {
+fn an_anonymous_function_cannot_hide_unbounded_instances() {
     let checked = module(concat!(
         "const fn climb<const N: i64>(x: i64) -> i64 {\n",
-        "    let next = fn(y: i64) => climb<N + 1>(y)\n",
-        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "    return if x <= 0 { N } else { (fn(y: i64) => climb<N + 1>(y))(x - 1) }\n",
         "}\n",
         "test endless { assert climb<0>(3) == 3 }\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:23 type/generic.instance_limit GEN-13"],
+        ["m.hgl:5:23 type/generic.instance_limit GEN-13"],
         "{}",
         checked.report
     );
     let finite = module(concat!(
         "const fn turn<const N: i64>(x: i64) -> i64 {\n",
-        "    let next = fn(y: i64) => turn<((N + 1) % 4)>(y)\n",
-        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "    return if x <= 0 { N } else { (fn(y: i64) => turn<((N + 1) % 4)>(y))(x - 1) }\n",
         "}\n",
         "test bounded { assert turn<0>(3) == 3 }\n",
     ));
@@ -455,18 +453,18 @@ fn a_let_bound_function_cannot_hide_unbounded_instances() {
 /// FN-7, GEN-13d: a test has no lexical caller. The initializer is
 /// the only place that starts the unbounded chain of instances.
 #[test]
-fn a_test_reaches_a_generic_root_in_a_local_function() {
+fn a_test_reaches_a_generic_root_in_an_anonymous_function() {
     let checked = module(concat!(
         "const fn climb<const N: i64>(x: i64) -> i64 =>\n",
         "    if x <= 0 { N } else { climb<N + 1>(x - 1) }\n",
         "test endless {\n",
-        "    let next = fn(y: i64) => climb<0>(y)\n",
-        "    assert next(3) == 3\n",
+        "    let next = (fn(y: i64) => climb<0>(y))(3)\n",
+        "    assert next == 3\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:30 type/generic.instance_limit GEN-13"],
+        ["m.hgl:5:31 type/generic.instance_limit GEN-13"],
         "{}",
         checked.report
     );

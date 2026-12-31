@@ -27,6 +27,7 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/given.h>
+#include <hglrt/key_parts.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/nullables.h>
 #include <hglrt/traces.h>
@@ -55,6 +56,12 @@
 #include <variant>
 #include <vector>
 
+namespace hglrt::keyed_detail {
+/// The key that hgraph stores becomes an equal one (keyed.h, TYPE-25.5).
+template <class K, class Held>
+bool take_key(const Held& held, const K& wanted);
+} // namespace hglrt::keyed_detail
+
 // TYPE-3, TYPE-9: map the ordinary HGL class at the C++ boundary just as
 // nullables.h maps an optional. The endpoint and nested fields contain
 // HGraph's polymorphic bundle. Only an ordinary HGL read needs the C++
@@ -69,6 +76,15 @@ struct hgraph::native_value_detail::container<A> {
     static auto& readers() {
         static std::unordered_map<const ValueTypeMetaData*, Reader> constructors;
         return constructors;
+    }
+
+    /// `take_key` of a key of the type `A`, for each struct with such keys in it
+    /// that `A` can be: given the struct as hgraph stores it and the value.
+    using Taker = bool (*)(const ValueView&, const A&);
+
+    static auto& takers() {
+        static std::unordered_map<const ValueTypeMetaData*, Taker> known;
+        return known;
     }
 
     // The canonical exact binding has only the declared fields. An owning
@@ -185,6 +201,14 @@ inline const bool bundle_reader = [] {
     using Mapping = hgraph::native_value_detail::container<A>;
     Mapping::readers().emplace(hgraph::scalar_descriptor<S>::value_meta(),
                                +[](const hgraph::ValueView& leaf) -> A { return leaf.checked_as<S>(); });
+    if constexpr (holds_key_parts<S>) {
+        Mapping::takers().emplace(
+            hgraph::scalar_descriptor<S>::value_meta(), +[](const hgraph::ValueView& leaf, const A& wanted) {
+                using Interface = std::remove_cvref_t<decltype(*wanted.held_)>;
+                const auto* of = dynamic_cast<const held_as<Interface, S>*>(wanted.held_.get());
+                return of != nullptr && keyed_detail::take_key<S>(leaf, of->held_);
+            });
+    }
     return true;
 }();
 
@@ -464,6 +488,35 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
     return hgraph::Port<Field>{
         port.wiring(),
         detail::projected_child(port.erased(), I, schema, "hglrt::field_port: the connection is not bound")};
+}
+
+/// A held result read as its nullable (ERR-15). A node, a source or a lifted
+/// call publishes a result as a bundle, the outcome whole at position 0 and as
+/// its nullable at the last one, and `Forms` is a `std::tuple` of the bundles
+/// that such a producer of this result has. Where `whole` is that first field,
+/// the read is the last one, as a call that takes the nullable is given, so
+/// that a consumer of either has equal inputs (FN-3). Of any other connection
+/// the read is the node `Reader`.
+template <class Reader, class Forms, class S>
+auto result_nullable(hgraph::Wiring& wiring, const hgraph::Port<S>& whole) {
+    using Read = decltype(::hglrt::shared_node<Reader>(wiring, whole));
+    std::optional<Read> published;
+    const auto take = [&]<class Form>(std::type_identity<Form>) {
+        constexpr std::size_t last = detail::field_count<Form> - 1;
+        if constexpr (std::is_same_v<typename detail::field_of<last, Form>::schema, typename Read::schema>) {
+            const auto* type = whole.node()->builder.type().schema();
+            if (type != nullptr && type->output_schema == hgraph::schema_descriptor<Form>::ts_meta()) {
+                published = field_port<last>(hgraph::Port<Form>{wiring, whole.node(), std::vector<std::size_t>{}});
+            }
+        }
+    };
+    if (whole.node() != nullptr && whole.path() == std::vector<std::size_t>{0} &&
+        whole.output_kind() == hgraph::GraphEdgeSourceKind::Output) {
+        [&]<class... Form>(std::type_identity<std::tuple<Form...>>) {
+            (take(std::type_identity<Form>{}), ...);
+        }(std::type_identity<Forms>{});
+    }
+    return published ? *std::move(published) : ::hglrt::shared_node<Reader>(wiring, whole);
 }
 
 /// `whole` with its `I`-th field from `part`, a new connection of a struct
@@ -1468,7 +1521,7 @@ template <class Part, class Path, class D, class Key>
 hgraph::Port<Part> atomic_entry(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<D>>& whole,
                                 const hgraph::Port<Key>& key,
                                 std::source_location where = std::source_location::current()) {
-    return hgraph::wire<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
+    return ::hglrt::shared_node<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and

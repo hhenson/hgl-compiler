@@ -30,11 +30,14 @@ namespace hglrt {
 namespace detail {
 struct key_parts_tag {};
 
+/// What an `any` or an abstract struct holds can have such a key in it, though
+/// its type does not say so (TYPE-3, TYPE-8).
 template <class T>
-struct trait_base<key_parts_tag, T> : is_keyed<T> {};
+struct trait_base<key_parts_tag, T>
+    : std::bool_constant<is_keyed<T>::value || std::same_as<T, any> || abstract_value<T>> {};
 
-/// Whether `T` is a key with parts or has one in it, so that two values of it
-/// that are `==` can differ (TYPE-25.2).
+/// Whether `T` is a key with parts or can have one in it, so that two values of
+/// it that are `==` can differ (TYPE-25.2).
 template <class T>
 inline constexpr bool holds_key_parts =
     trait_reach<true>(&trait_node_holder<key_parts_tag, std::remove_cvref_t<T>>::value);

@@ -164,8 +164,10 @@ hgl-rust: partial
 
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
-- Left: a field left to its default in a node, a generic or an abstract struct, and
-  a struct in a tuple or a list.
+- Value code puts together and reads a struct or a tuple of any ordinary values, a
+  generic struct too, and a node gives one that a function made (#4683).
+- Left: a field left to its default, a write of a field of a local, and in a connection
+  a generic or an abstract struct and a struct in a tuple or a list.
 
 ## TYPE-6
 
@@ -570,8 +572,9 @@ hgl-rust: partial
 - A fixed list of scalars, tuples or fixed lists is a connection for each element,
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
-- Left: an empty fixed list, a growing one and one of structs, `len` of a fixed list, and
-  a list held in a local as a node's result.
+- Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
+- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one and one
+  of structs, `len` of a fixed list, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -806,7 +809,8 @@ hgl-rust: partial
 
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
-- Left: nullable temporal interfaces, temporal widening and collection key checks.
+- Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
+- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -1037,9 +1041,9 @@ hgraph: partial
 
 - A key with parts is the whole value, compared and hashed by those parts alone (`hglrt::keyed`, `key_parts.h`). The `==` of the struct does not change. A loop, a callback's key and a client's argument have the plain value.
 - A key with parts that selects an entry of a temporal dictionary, to read or to write it, is asked for an `f64` in those parts before it is looked up, also in an empty dictionary (condition 3).
-- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it, and of a key that it did not hold the value that last brought it (condition 5). So it is of a key without parts of its own that has such keys inside, a set of them or a struct with a field `items: set<Option with key {.id}>` (TYPE-1). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
+- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it, and of a key that it did not hold the value that last brought it (condition 5). So it is of a key without parts of its own that has such keys inside, a set of them, a struct with a field `items: set<Option with key {.id}>`, or an abstract struct that is such a struct (TYPE-1, TYPE-3). A value written whole leaves the value held of each key that is there and in it, whatever wrote it before (TIME-7, condition 4). Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
 - A joined map takes the key of a child from the first split argument that has it as the child starts (core's MAP-5). Clients of a `subscribe` share a stream by the parts (SVC-5). Tests: `examples.key_parts`, `examples.key_places` and `demo.selected_keys` of the fixtures, `key_parts_tests.cpp`.
-- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written. A plain abstract struct as a key, whose actual struct has such keys inside: an evaluation that brings it twice can hold the first value (condition 5).
+- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written.
 
 hgl-rust: partial
 

@@ -717,4 +717,88 @@ test a_read_between_the_writes_keeps_the_same_keys {
     assert eval rebasketed_read_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 23 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# TIME-7, TYPE-25.4: a value written whole is a change from what is held. A key that
+# is there and in it has not gone, whether a delta or another whole value brought it.
+fn overwritten(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        if step == 0 { out = delta<dict<set<Option with key {.id}>, f64>>(updated: {low: 1.0}) } else { out = {low: 1.0} }
+        out = {high: 2.0}
+    }
+}
+fn overwritten_read(step: i64) -> dict<set<Option with key {.id}>, f64> {
+    inject out
+    when {
+        let low: set<Option with key {.id}> = {Option(id: "a", strike: 1.0),}
+        let high: set<Option with key {.id}> = {Option(id: "a", strike: 2.0),}
+        if step == 0 { out = delta<dict<set<Option with key {.id}>, f64>>(updated: {low: 1.0}) } else { out = {low: 1.0} }
+        if len(out) > 9 { return }
+        out = {high: 2.0}
+    }
+}
+# Its strike and, times ten, its value.
+const fn strike_and_value(book: dict<set<Option with key {.id}>, f64>) -> f64 {
+    var total = group_strikes(book)
+    for what, count in book { total += 10.0 * count }
+    return total
+}
+fn overwritten_total(step: i64) -> f64 => strike_and_value(overwritten(step))
+fn overwritten_read_total(step: i64) -> f64 => strike_and_value(overwritten_read(step))
+
+test a_whole_value_keeps_the_keys_that_are_there {
+    assert eval overwritten_total(step: [0]) == [21.0]
+    assert eval overwritten_total(step: [1]) == [21.0]
+    assert eval overwritten_read_total(step: [0]) == [21.0]
+    assert eval overwritten_read_total(step: [1]) == [21.0]
+}
+
+# TYPE-1, TYPE-3: a key inside a struct that is known by its abstract parent. A
+# dictionary of lists writes each change to hgraph at once.
+abstract struct Holder { items: set<Option with key {.id}> }
+struct Tray : Holder {}
+struct Crate { what: Holder }
+fn reheld(step: i64) -> dict<Crate, list<i64>> {
+    inject out
+    when {
+        let low = Crate(what: Tray(items: {Option(id: "a", strike: 1.0),}))
+        let high = Crate(what: Tray(items: {Option(id: "a", strike: 2.0),}))
+        if step == 0 { return {low: [1]} }
+        out = {low: [1]}
+        out = delta<dict<Crate, list<i64>>>(removed: {low,})
+        out = {high: [2]}
+    }
+}
+fn reheld_rows(step: i64) -> dict<str, set<Holder>> {
+    inject out
+    when {
+        let low: Holder = Tray(items: {Option(id: "a", strike: 1.0),})
+        let high: Holder = Tray(items: {Option(id: "a", strike: 2.0),})
+        if step == 0 { return {"x": {low,}} }
+        out = delta<dict<str, set<Holder>>>(updated: {"x": delta<set<Holder>>(added: {low,})})
+        out = delta<dict<str, set<Holder>>>(updated: {"x": delta<set<Holder>>(removed: {low,})})
+        out = delta<dict<str, set<Holder>>>(updated: {"x": delta<set<Holder>>(added: {high,})})
+    }
+}
+const fn crate_strikes(book: dict<Crate, list<i64>>) -> f64 {
+    var total = 0.0
+    for held, values in book { total += strikes(held.what.items) }
+    return total
+}
+const fn row_strikes(rows: dict<str, set<Holder>>) -> f64 {
+    var total = 0.0
+    for name, row in rows { for what in row { total += strikes(what.items) } }
+    return total
+}
+fn reheld_strikes(step: i64) -> f64 => crate_strikes(reheld(step))
+fn reheld_row_strikes(step: i64) -> f64 => row_strikes(reheld_rows(step))
+
+test a_key_inside_an_abstract_struct_is_the_one_that_last_came {
+    assert eval reheld_strikes(step: [1]) == [2.0]
+    assert eval reheld_strikes(step: [0, 1]) == [1.0, 1.0]
+    assert eval reheld_row_strikes(step: [1]) == [2.0]
+    assert eval reheld_row_strikes(step: [0, 1]) == [1.0, 1.0]
+}
+
+# eval-run: compiler, 25 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
