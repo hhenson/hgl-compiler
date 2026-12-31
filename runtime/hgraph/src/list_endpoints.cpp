@@ -162,10 +162,13 @@ void clear_silent_sizes(const hgraph::TSOutputView& part) {
         return;
     }
     const auto size = part.data_view().indexed_child_count();
+    // END-7: a struct or a tuple that lost every value stays valid to hgraph,
+    // and so does a list of them. Asked before the parts lose their sizes.
+    const bool vacant = schema->is_unbounded_tsl() && size != 0 && !holds_value(part);
     for (std::size_t index = 0; index < size; ++index) {
         clear_silent_sizes(part.indexed_child_at(index));
     }
-    if (!schema->is_unbounded_tsl() || size == 0 || part.valid()) {
+    if (!vacant) {
         return;
     }
     const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
