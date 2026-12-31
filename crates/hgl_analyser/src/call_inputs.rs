@@ -6,7 +6,7 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::instance::{InstanceDefaults, InstanceReads};
+use crate::instance::{DefaultInputs, InstanceDefaults, InstanceReads};
 use crate::layout_queries::LayoutChecks;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
@@ -904,8 +904,11 @@ fn default_for_parameter<'p>(
         let default = program.specialize_operator_default(
             default,
             *operator,
-            operator_generics,
-            operator_type_packs,
+            DefaultInputs {
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                test_candidates: callee.test_candidates(),
+            },
             parameter,
             &mut diagnostics,
         );
@@ -937,16 +940,23 @@ fn default_for_parameter<'p>(
                 default.names_generic_parameter(&own)
             })
         };
-        if !callee.generics().is_empty()
-            && (default.needs_contextual_specialization(&parameter.ty) || names_generics())
+        let given = DefaultInputs {
+            generics: callee.generics(),
+            type_packs: callee.type_packs(),
+            test_candidates: callee.test_candidates(),
+        };
+        // TST-1: the default is part of the function a test calls, so its
+        // calls select among the candidates of the module's tests too.
+        if (given.tests_view(default).is_some()
+            || !callee.generics().is_empty()
+                && (default.needs_contextual_specialization(&parameter.ty) || names_generics()))
             && let Some(owner) = callee.declaration()
         {
             let mut diagnostics = hgl_diagnostics::Diagnostics::new();
             let default = program.specialize_parameter_default(
                 default,
                 owner,
-                callee.generics(),
-                callee.type_packs(),
+                given,
                 parameter,
                 &mut diagnostics,
             );

@@ -138,6 +138,64 @@ impl InstanceArguments<'_> {
     }
 }
 
+/// What a call that leaves a default out gives the declaration that writes it.
+#[derive(Clone, Copy, Default)]
+pub struct DefaultInputs<'a> {
+    /// The generic arguments of that declaration.
+    pub generics: &'a [Argument],
+    /// The types of its packs (GEN-10).
+    pub type_packs: &'a [TypePackArgument],
+    /// The view of the program's candidates that the call has. A default is
+    /// part of the function a test calls, so its calls select among the
+    /// candidates of the module's tests too (TST-1).
+    pub test_candidates: Option<crate::TestCandidateScope>,
+}
+
+impl DefaultInputs<'_> {
+    /// TST-1: the tests' view in which `default` is read again: it may select
+    /// another candidate there. An application's view gives none. Its
+    /// defaults have one value for the whole program (UNIT-14,
+    /// `values/application_views.rs`).
+    pub(crate) fn tests_view(&self, default: &DefaultExpr) -> Option<crate::TestCandidateScope> {
+        self.test_candidates
+            .filter(|view| view.is_tests() && default.may_select())
+    }
+}
+
+/// GEN-16: the calls of `default` that the declaration's `requires` answers.
+fn required_uses_in(default: &DefaultExpr) -> Vec<(usize, Location)> {
+    let mut uses = Vec::new();
+    default.value.walk(&mut |value| match &value.kind {
+        ExprKind::Call { callee, .. } => required_uses(callee, value.at, &mut uses),
+        ExprKind::StaticCallable(callee) => required_uses(callee, value.at, &mut uses),
+        _ => {}
+    });
+    uses
+}
+
+/// TYPE-8: whether a place of type `ty` boxes what it is given.
+fn boxes_any(ty: &Type) -> bool {
+    let any = |ty: &Type| matches!(ty, Type::Scalar(Scalar::Any));
+    any(ty) || matches!(ty, Type::Nullable(inner) if any(inner))
+}
+
+/// Whether evaluating `default` selects anything but what the declaration's
+/// `requires` answers (GEN-16).
+fn selects_beside_required(default: &DefaultExpr) -> bool {
+    let (mut answered, mut selects) = (false, false);
+    default.value.walk(&mut |value| match &value.kind {
+        ExprKind::Call {
+            callee: Callee::Required { .. },
+            ..
+        } => answered = true,
+        ExprKind::Call { .. } | ExprKind::StaticCallable(_) | ExprKind::Binary { .. } => {
+            selects = true;
+        }
+        _ => {}
+    });
+    selects || !answered
+}
+
 /// Defaults with an instance's arguments in place.
 #[ext(InstanceDefaults)]
 impl Program {
@@ -148,20 +206,16 @@ impl Program {
         &self,
         default: &DefaultExpr,
         operator: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[TypePackArgument],
+        given: DefaultInputs<'_>,
         parameter: &Parameter,
         diagnostics: &mut Diagnostics,
     ) -> DefaultExpr {
-        let packs = self.operator_default_packs(operator, generics, type_packs);
-        self.specialize_parameter_default(
-            default,
-            operator,
-            generics,
-            &packs,
-            parameter,
-            diagnostics,
-        )
+        let packs = self.operator_default_packs(operator, given.generics, given.type_packs);
+        let given = DefaultInputs {
+            type_packs: &packs,
+            ..given
+        };
+        self.specialize_parameter_default(default, operator, given, parameter, diagnostics)
     }
 
     /// GEN-6g: the operator's default that a call of the candidate `callee`
@@ -187,8 +241,11 @@ impl Program {
             self.specialize_operator_default(
                 default,
                 *operator,
-                operator_generics,
-                operator_type_packs,
+                DefaultInputs {
+                    generics: operator_generics,
+                    type_packs: operator_type_packs,
+                    test_candidates: callee.test_candidates(),
+                },
                 parameter,
                 &mut reports,
             );
@@ -205,16 +262,22 @@ impl Program {
     /// Places a default in its defining callable's scope and fits it
     /// against the selected parameter type (UNIT-7, UNIT-8). A cold type
     /// query or pack-key guard receives the call's bound type packs
-    /// (GEN-10, TYPE-18, CTRL-16).
+    /// (GEN-10, TYPE-18, CTRL-16). In a test's view the default is read
+    /// again with the candidates of the module's tests (TST-1).
     pub fn specialize_parameter_default(
         &self,
         default: &DefaultExpr,
         operator: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[TypePackArgument],
+        given: DefaultInputs<'_>,
         parameter: &Parameter,
         diagnostics: &mut Diagnostics,
     ) -> DefaultExpr {
+        let tests = given.tests_view(default);
+        let DefaultInputs {
+            generics,
+            type_packs,
+            ..
+        } = given;
         let Detail::Callable(signature) = &self.modules[operator.0].details[operator.1] else {
             return default.clone();
         };
@@ -224,12 +287,7 @@ impl Program {
             .map(|generic| generic.at)
             .zip(generics)
             .collect();
-        let mut uses = Vec::new();
-        default.value.walk(&mut |value| match &value.kind {
-            ExprKind::Call { callee, .. } => required_uses(callee, value.at, &mut uses),
-            ExprKind::StaticCallable(callee) => required_uses(callee, value.at, &mut uses),
-            _ => {}
-        });
+        let uses = required_uses_in(default);
         // UNIT-8, EXPR-5: a literal's declaration-time type is provisional
         // when the omitted parameter was generic. Read its default root again
         // once the selected parameter supplies a concrete context.
@@ -238,7 +296,9 @@ impl Program {
         // EXPR-7: keep settled packs even when placing the default without
         // a second reading. They supply the length for a tuple index.
         // GEN-16: a call that the declaration's `requires` answers keeps
-        // that answer, which a second reading would select anew.
+        // that answer, which a second reading would select anew. In a test's
+        // view the answers are the tests' already, and any other call is read
+        // again for what it selects there (TST-1).
         let named = |given: &dyn Fn(&crate::GenericParameter) -> bool| -> Vec<Location> {
             (signature.generics.iter().filter(|generic| given(generic)))
                 .map(|generic| generic.at)
@@ -263,7 +323,9 @@ impl Program {
         let names_packs = settled && default.names_generic_parameter(&packs);
         let reread = default.needs_contextual_specialization(&parameter.ty)
             || settled
-                && (uses.is_empty() && (default.names_generic_parameter(&values) || names_packs)
+                && (tests.is_some() && selects_beside_required(default)
+                    || uses.is_empty()
+                        && (default.names_generic_parameter(&values) || names_packs)
                     || deferred());
         let type_packs = if reread || names_packs {
             type_packs
@@ -276,7 +338,7 @@ impl Program {
         } else {
             crate::values::operator_default_answers(
                 self,
-                operator,
+                (operator, tests),
                 generics,
                 &uses,
                 &mut reports.borrow_mut(),
@@ -292,7 +354,7 @@ impl Program {
             type_packs,
             pack_inputs: &[],
             constants: &[],
-            test_candidates: None,
+            test_candidates: tests,
             requirements: &requirements,
             selections: self.modules[operator.0]
                 .default_selecting
@@ -312,29 +374,26 @@ impl Program {
         // when the candidate only boxes it into `any` / `any?`, preserving
         // the operator's concrete aggregate type (e.g. `list<i64> = []`,
         // `list<f64> = [1]`).
-        let boxes_any = matches!(&parameter.ty, Type::Scalar(Scalar::Any))
-            || matches!(
-                &parameter.ty,
-                Type::Nullable(inner) if matches!(**inner, Type::Scalar(Scalar::Any))
-            );
-        let mut body = if reread && (!generics.is_empty() || !boxes_any) {
-            crate::values::reread_parameter_default(
-                self,
-                operator,
-                default,
-                crate::values::ParameterDefaultRead::Specialization {
-                    arguments: generics,
-                    type_packs,
-                    expected: &parameter.ty,
-                    project: &|ty| instance.project(ty),
-                },
-                &mut reports.borrow_mut(),
-            )
-            .unwrap_or_else(|| default.clone())
-        } else {
-            default.clone()
-        }
-        .into_body();
+        let mut body =
+            if reread && (!generics.is_empty() || !boxes_any(&parameter.ty) || tests.is_some()) {
+                crate::values::reread_parameter_default(
+                    self,
+                    operator,
+                    default,
+                    crate::values::ParameterDefaultRead::Specialization {
+                        arguments: generics,
+                        type_packs,
+                        test_candidates: tests,
+                        expected: &parameter.ty,
+                        project: &|ty| instance.project(ty),
+                    },
+                    &mut reports.borrow_mut(),
+                )
+                .unwrap_or_else(|| default.clone())
+            } else {
+                default.clone()
+            }
+            .into_body();
         self.place_body(&mut body, &instance, &[]);
         crate::values::record(self, &mut body, false);
         let mut default = DefaultExpr::from_body(body);
@@ -347,7 +406,7 @@ impl Program {
         if !reports.has_errors() {
             default.value = crate::values::fit_operator_default(
                 self,
-                operator,
+                (operator, tests),
                 default.value,
                 parameter,
                 diagnostics,

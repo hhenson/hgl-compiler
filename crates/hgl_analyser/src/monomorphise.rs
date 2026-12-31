@@ -975,8 +975,12 @@ impl Monomorphised {
         }
         found.extend(self.call_requests(program, callee, arguments, value.at));
         // A taken default can introduce concrete calls and layouts that
-        // do not exist in the declaration's open expression (UNIT-8, GEN-6g).
-        if !generics.is_empty() || matches!(callee, Callee::Candidate { .. }) {
+        // do not exist in the declaration's open expression (UNIT-8, GEN-6g),
+        // and one read in a test's view the instances of that view (TST-1).
+        if !generics.is_empty()
+            || matches!(callee, Callee::Candidate { .. })
+            || callee.test_candidates().is_some()
+        {
             let map: Vec<(Location, &GenericArgument)> = signature
                 .generics
                 .iter()
