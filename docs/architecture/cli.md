@@ -70,8 +70,9 @@ ignoring case.
 ## The hgl-rust target
 
 `--target hgl-rust` is accepted, and neither the help nor the list of possible
-values names it. Its transpiler writes scalar nodes with `when` handlers
-and graphs with core's native arithmetic between connections. Tests can run an
+values names it. Its transpiler writes nodes with `when` handlers over scalars,
+sets and dictionaries of scalars, windows and fixed composites, and graphs with
+core's native arithmetic between connections. Tests can run an
 `eval`, compare its result with a literal
 [trace](runner.md#a-trace-on-the-hgl-rust-target) or check an escaping failure.
 The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
