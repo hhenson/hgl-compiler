@@ -392,24 +392,22 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
             "{path} is both a gate input and an exclusion"
         );
     }
-    for path in tree.files("runtime/rust") {
-        assert!(
-            gate.has(&path) || excluded.contains(path.as_str()),
-            "{path}"
-        );
-    }
-
     let steps = [&build, &tests].map(|plan| plan["step"].as_array().unwrap());
     let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
     let known: Vec<_> = filters.map(Filter::new).collect();
+    let is_known = |path: &str| inert.has(path) || known.iter().any(|filter| filter.has(path));
+    for path in tree.files("runtime/rust") {
+        assert!(
+            gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
+            "{path} is known to the planner but does not start the native gates"
+        );
+    }
     for path in [
         "runtime/rust/tests/graph/new_test.rs",
         "unknown-input/new-file",
+        ".gitignore",
     ] {
-        assert!(
-            !inert.has(path) && !known.iter().any(|filter| filter.has(path)),
-            "{path}"
-        );
+        assert!(!is_known(path), "{path}");
     }
 
     // The Rust pack embeds what its build script names, including whole folders.
@@ -418,18 +416,34 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     assert!(carried.contains("runtime/rust/tests/common/mod.rs"));
     gate.covers("native gates", &carried);
 
-    // Check Rust test paths named by the native pack readers and their scripts.
-    // Treat a named folder as reading everything below it, as records.rs does.
-    let readers = [
-        "crates/hgl_cli/tests/hgraph.rs",
-        "crates/hgl_cli/tests/hgraph",
-        "crates/hgl_build_tool/src/packed.rs",
-        "crates/hgl_build_tool/src/packed",
-        "crates/hgl_build_tool/src/test_pack/sdk_fixtures.rs",
-        "scripts",
-    ];
+    // Follow the SDK harness, packed Core verifier and CLI entry point.
+    let mut read = BTreeSet::new();
+    for (krate, entry, tests) in [
+        ("crates/hgl_cli", "tests/hgraph.rs", true),
+        ("crates/hgl_cli", "src/main.rs", false),
+        ("crates/hgl_build_tool", "src/main.rs", false),
+        ("crates/hgl_hgraph", "build.rs", false),
+        ("crates/hgl_hgraph_driver", "build.rs", false),
+    ] {
+        read.extend(sources::cross_tree_inputs(
+            &tree,
+            krate,
+            &format!("{krate}/{entry}"),
+            tests,
+            "runtime/rust/tests",
+        ));
+    }
+    assert!(read.contains("runtime/rust/tests/baseline/hgraph.txt"));
+    for path in read {
+        assert!(
+            !excluded.contains(path.as_str()),
+            "native pack reads {path}"
+        );
+    }
+
+    // Shell commands can name a Rust test directory independently of the readers.
     let named = Regex::new(r"runtime/(?:rust|engine)/tests(?:/[\w.-]+)*").unwrap();
-    for reader in readers.into_iter().flat_map(|path| tree.files(path)) {
+    for reader in tree.files("scripts") {
         let Ok(source) = fs::read_to_string(tree.0.join(&reader)) else {
             continue;
         };
@@ -569,6 +583,24 @@ fn each_way_to_name_an_input_is_found() {
             "extra/in.txt",
         ]
     );
+}
+
+#[test]
+fn the_native_reader_follows_external_modules_and_split_joins() {
+    let library = r#"
+        #[path = "../../extra/reader.rs"]
+        mod reader;
+        fn contents() {
+            let file = workspace().join("extra").join("in.txt");
+            fs::read(file);
+        }
+    "#;
+    let (_root, tree) = crate_with(library, "");
+    fs::write(tree.0.join("extra/reader.rs"), "").unwrap();
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("extra/reader.rs"));
+    assert!(found.contains("extra/in.txt"));
+    assert!(!found.contains("extra/other.txt"));
 }
 
 #[test]

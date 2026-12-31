@@ -308,10 +308,9 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 name = "gate-core"
 on = ["main", "workflow-dispatch"]
 paths = [
-    ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "Cargo.lock", "Cargo.toml",
-    "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG", "LICENSE", "README.md",
-    "clippy.toml", "python-allowlist.txt", "recipe.toml", "rust-toolchain.toml", "tests.toml",
-    ".github/**", ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
     "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
     "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
@@ -346,11 +345,11 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 [[step]]
 name = "gate-sdk"
 on = ["main", "workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
 paths = [
-    ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "Cargo.lock", "Cargo.toml",
-    "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG", "LICENSE", "README.md",
-    "clippy.toml", "python-allowlist.txt", "recipe.toml", "rust-toolchain.toml", "tests.toml",
-    ".github/**", ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
     "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
     "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
@@ -370,6 +369,7 @@ paths = [
     "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
     "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
 ]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -401,11 +401,11 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 [[step]]
 name = "sdk-integration"
 on = ["workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
 paths = [
-    ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "Cargo.lock", "Cargo.toml",
-    "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG", "LICENSE", "README.md",
-    "clippy.toml", "python-allowlist.txt", "recipe.toml", "rust-toolchain.toml", "tests.toml",
-    ".github/**", ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
     "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
     "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
@@ -425,6 +425,7 @@ paths = [
     "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
     "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
 ]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -523,11 +524,11 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "macos-gate-core"
 on = ["main", "workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
 paths = [
-    ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "Cargo.lock", "Cargo.toml",
-    "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG", "LICENSE", "README.md",
-    "clippy.toml", "python-allowlist.txt", "recipe.toml", "rust-toolchain.toml", "tests.toml",
-    ".github/**", ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
     "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
     "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
@@ -547,6 +548,7 @@ paths = [
     "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
     "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
 ]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-core"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -562,11 +564,11 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "macos-gate-sdk"
 on = ["main", "workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
 paths = [
-    ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "Cargo.lock", "Cargo.toml",
-    "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG", "LICENSE", "README.md",
-    "clippy.toml", "python-allowlist.txt", "recipe.toml", "rust-toolchain.toml", "tests.toml",
-    ".github/**", ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
     "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
     "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
@@ -586,6 +588,7 @@ paths = [
     "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
     "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
 ]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk gate-sdk"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -617,11 +620,11 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 [[step]]
 name = "macos-sdk-integration"
 on = ["workflow-dispatch"]
+# Generated paths from gate-core by hgl_build_tool generate-pr-steps.
 paths = [
-    ".gitattributes", ".gitignore", ".gitmodules", "AGENTS.md", "Cargo.lock", "Cargo.toml",
-    "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG", "LICENSE", "README.md",
-    "clippy.toml", "python-allowlist.txt", "recipe.toml", "rust-toolchain.toml", "tests.toml",
-    ".github/**", ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
+    "Cargo.lock", "Cargo.toml", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "HGRAPH_TAG",
+    "README.md", "rust-toolchain.toml", "tests.toml",
+    ".cargo/**", "docs/**", "examples/**", "native/**", "spec/**",
     "crates/*/Cargo.toml", "crates/*/src/**", "crates/*/tests/**", "crates/*/ci/**",
     "crates/hgl_analyser/**", "crates/hgl_program/**", "crates/hgl_release_notes/**",
     "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs", "crates/hgl_hgraph/build.rs",
@@ -641,6 +644,7 @@ paths = [
     "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
     "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
 ]
+# End of generated paths.
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }

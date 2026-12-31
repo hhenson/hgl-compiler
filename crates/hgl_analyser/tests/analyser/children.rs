@@ -1449,7 +1449,7 @@ fn a_cell_and_a_yield_record_whole_or_delta() {
         "    when all_valid(quote) { return quote }\n",
         "}\n",
         "fn maybe(quote: Quote?) -> Quote? {\n",
-        "    when { return quote }\n",
+        "    when all_valid(quote) { return quote }\n",
         "}\n",
         "fn quotes() -> Quote {\n",
         "    yield 1s: Quote(bid: 1.0, ask: 2.0)\n",
@@ -2697,6 +2697,87 @@ fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
         "{}",
         rejected.report
     );
+}
+
+/// TYPE-9, TIME-1, TIME-9, ERR-12 (#1605): a `V?` has V's children. A test
+/// against null proves no child valid, and needs no `all_valid` itself.
+#[test]
+fn a_nullable_with_children_is_guarded_as_its_payload() {
+    let quote = "struct Quote {\n    bid: i64\n    ask: i64\n}\n";
+    let summary = |body: &str| module(&format!("{quote}{body}\n")).summary();
+    for accepted in [
+        "fn f(q: Quote?) -> i64 { when valid(q.ask) { return q.ask } }",
+        "fn f(q: Quote?) -> i64 { when all_valid(q) && q != null { return q.ask } }",
+        "fn f(q: Quote?) -> bool { when { return q != null } }",
+        "fn f(q: Quote?) -> bool { when { return null == q } }",
+        "fn f(q: tuple<i64, i64>?) -> i64 { when valid(q[1]) { return q[1] } }",
+        "fn f(q: list<i64>?) -> bool { when all_valid(q) { return true } }",
+        "fn f(q: dict<str, i64>?) -> bool { when all_valid(q) { return true } }",
+        "fn f(q: list<Quote?, 2>) -> bool { when all_valid(q[0]) {\n var held: Quote? = q[0]\n return held == null } }",
+        "fn f(x: i64) -> Quote? { inject out\n when { invalidate(out.bid) } }",
+        "fn f<T>(q: T?) -> i64 requires T in struct { when all_valid(q) { return 1 } }\nfn used(q: Quote?) -> i64 => f(q)",
+        "fn f<T>(q: T?) -> bool requires T in struct { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
+        "fn f<T>(q: T?) -> bool { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
+        "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: i64?) -> bool => f(q)",
+    ] {
+        assert_eq!(summary(accepted), NONE, "{accepted}");
+    }
+    for (rejected, code) in [
+        (
+            "fn f(q: Quote?) -> i64 { when q != null { return q.ask } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> i64 { when valid(q.bid) { return q.ask } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> i64 { when {\n if q == null { return -1 }\n return q.ask } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> Quote? { when { return q } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> bool { when valid([]) { return q == null } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: list<Quote?, 2>) -> bool { when all_valid(q) {\n var held: Quote? = q[0]\n return held == null } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: set<str>?) -> bool { when all_valid(q) { return true } }",
+            "endpoint.argument",
+        ),
+        // GEN-7q.4: the `requires` makes `T?` a type with children, so its
+        // declaration is judged.
+        (
+            "fn f<T>(q: T?) -> bool requires T in struct { when {\n var held: T? = q\n return held == null } }",
+            "payload.unguarded",
+        ),
+        // GEN-7q.3: the instance is judged where nothing says what `T` is.
+        (
+            "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: Quote?) -> bool => f(q)",
+            "payload.unguarded",
+        ),
+        (
+            "fn f<T>(q: dict<str, T?>) -> bool { when all_valid(q) {\n var held: T? = q[\"a\"]\n return held == null } }\nfn used(q: dict<str, Quote?>) -> bool => f(q)",
+            "payload.unguarded",
+        ),
+        // GEN-7q: nothing in the declaration makes `T` a type with children.
+        (
+            "fn f<T>(q: T?) -> i64 { when all_valid(q) { return 1 } }",
+            "endpoint.argument",
+        ),
+    ] {
+        let found = summary(rejected);
+        assert!(
+            found.len() == 1 && format!("{found:?}").contains(code),
+            "{rejected}: {found:?}"
+        );
+    }
 }
 
 /// GEN-7q (I12), TIME-1: "`all_valid(rows)`, one level deep, does not give"

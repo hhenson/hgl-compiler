@@ -57,7 +57,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
-    /// Generate the pull-request pack producer and its checks in both recipes.
+    /// Generate the native gate paths and any active pull-request pack steps.
     GeneratePrSteps,
     /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
     #[cfg(unix)]

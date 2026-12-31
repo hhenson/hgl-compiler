@@ -7,6 +7,7 @@
 //! the rest. What the walk cannot tell is an error and never left out.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use proc_macro2::{TokenStream, TokenTree};
 use syn::parse::Parser;
@@ -81,10 +82,32 @@ type List<T> = Punctuated<T, Token![,]>;
 /// The files that Cargo reads to compile `entry` of the crate in `krate`, the
 /// file itself too. With `tests`, those of its unit tests and what they open.
 pub(super) fn compiled(tree: &Tree, krate: &str, entry: &str, tests: bool) -> BTreeSet<String> {
+    inputs(tree, krate, entry, tests, None)
+}
+
+/// Follow the program's modules and reads into a particular repository folder.
+pub(super) fn cross_tree_inputs(
+    tree: &Tree,
+    krate: &str,
+    entry: &str,
+    tests: bool,
+    folder: &str,
+) -> BTreeSet<String> {
+    inputs(tree, krate, entry, tests, Some(folder))
+}
+
+fn inputs(
+    tree: &Tree,
+    krate: &str,
+    entry: &str,
+    tests: bool,
+    reads_from: Option<&str>,
+) -> BTreeSet<String> {
     let mut walk = Walk {
         tree,
         krate,
         tests,
+        reads_from,
         inputs: BTreeSet::new(),
         walked: BTreeSet::new(),
     };
@@ -96,6 +119,7 @@ struct Walk<'a> {
     tree: &'a Tree,
     krate: &'a str,
     tests: bool,
+    reads_from: Option<&'a str>,
     inputs: BTreeSet<String>,
     walked: BTreeSet<String>,
 }
@@ -283,7 +307,7 @@ impl File<'_, '_> {
 
     fn embed(&mut self, kind: &str, tokens: TokenStream) {
         let shown = tokens.to_string();
-        let arguments = List::<Expr>::parse_terminated.parse2(tokens).ok();
+        let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
         let first = arguments.as_ref().and_then(List::first);
         match first.and_then(|first| self.named(first)) {
             Some(Named::Here(file)) if kind == "include" => self.walk.file(&file, true),
@@ -291,12 +315,49 @@ impl File<'_, '_> {
                 self.walk.inputs.insert(file);
             }
             Some(Named::Generated) => {}
+            None if self.walk.reads_from.is_some() && self.embed_folder(&tokens) => {}
             None => panic!(
                 "{}: cannot tell what {kind}!({shown}) reads. Give it a literal, or a concat! \
                  of CARGO_MANIFEST_DIR or OUT_DIR and literals.",
                 self.path
             ),
         }
+    }
+
+    /// A macro may supply the filename after a fixed directory in concat!.
+    fn embed_folder(&mut self, tokens: &TokenStream) -> bool {
+        let mut tokens = tokens.clone().into_iter();
+        let (
+            Some(TokenTree::Ident(name)),
+            Some(TokenTree::Punct(bang)),
+            Some(TokenTree::Group(parts)),
+        ) = (tokens.next(), tokens.next(), tokens.next())
+        else {
+            return false;
+        };
+        if name != "concat" || bang.as_char() != '!' {
+            return false;
+        }
+        let Some(TokenTree::Literal(first)) = parts.stream().into_iter().next() else {
+            return false;
+        };
+        let Ok(first) = syn::parse_str::<syn::LitStr>(&first.to_string()) else {
+            return false;
+        };
+        let prefix = first.value();
+        let Some(folder) = prefix
+            .strip_suffix('/')
+            .and_then(|folder| resolve(&self.folder, folder))
+        else {
+            return false;
+        };
+        let scope = self.walk.reads_from.unwrap();
+        if Path::new(scope).starts_with(&folder) {
+            self.open(scope);
+        } else {
+            self.open(&folder);
+        }
+        true
     }
 
     fn named(&self, expression: &Expr) -> Option<Named> {
@@ -347,19 +408,31 @@ impl File<'_, '_> {
                 let variable = first_text(read.mac.tokens.clone())?;
                 (variable == "CARGO_MANIFEST_DIR").then(|| self.walk.krate.to_owned())
             }
+            Expr::Lit(_) if self.walk.reads_from.is_some() => resolve("", text_of(expression)?),
             // `Path::new(…)` and `PathBuf::from(…)`.
-            Expr::Call(call) if call.args.len() == 1 => {
+            Expr::Call(call) => {
                 let Expr::Path(function) = &*call.func else {
                     return None;
                 };
-                ["from", "new"]
-                    .contains(&last_name(&function.path).as_str())
-                    .then(|| self.place(call.args.first()?))?
+                match last_name(&function.path).as_str() {
+                    "workspace" if call.args.is_empty() && self.walk.reads_from.is_some() => {
+                        Some(String::new())
+                    }
+                    "from" | "new" if call.args.len() == 1 => self.place(call.args.first()?),
+                    _ => None,
+                }
             }
             Expr::MethodCall(call) => {
                 let place = self.place(&call.receiver)?;
                 match plain(&call.method).as_str() {
                     "join" => match text_of(call.args.first()?) {
+                        Some(name)
+                            if name == "../.."
+                                && place == self.walk.krate
+                                && self.walk.reads_from.is_some() =>
+                        {
+                            Some(String::new())
+                        }
                         Some(name) => resolve(&place, &name),
                         None => Some(place),
                     },
@@ -372,6 +445,11 @@ impl File<'_, '_> {
 
     /// Take a file that a test opens, or all of a folder.
     fn open(&mut self, place: &str) {
+        if let Some(folder) = self.walk.reads_from
+            && !Path::new(place).starts_with(folder)
+        {
+            return;
+        }
         if self.walk.tree.exists(place) {
             let files = self.walk.tree.files(place);
             self.walk.inputs.extend(files);
@@ -380,6 +458,15 @@ impl File<'_, '_> {
 
     /// A text that leads out of the crate and is no part of a path read above.
     fn text(&mut self, text: &str) {
+        if self.walk.reads_from.is_some() {
+            if let Some(place) = resolve("", text) {
+                self.open(&place);
+            }
+            if let Some(place) = resolve(self.walk.krate, text) {
+                self.open(&place);
+            }
+            return;
+        }
         if self.walk.tests
             && text.starts_with("../")
             && let Some(place) = resolve(self.walk.krate, text)
@@ -492,7 +579,9 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             _ => None,
         };
         let place = match &local.init {
-            Some(init) if self.walk.tests && name.is_some() => self.place(&init.expr),
+            Some(init) if (self.walk.tests || self.walk.reads_from.is_some()) && name.is_some() => {
+                self.place(&init.expr)
+            }
             _ => None,
         };
         if let (Some(name), Some(place)) = (&name, place) {
@@ -506,7 +595,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
     }
 
     fn visit_expr(&mut self, expression: &'ast Expr) {
-        if self.walk.tests
+        if (self.walk.tests || self.walk.reads_from.is_some())
             && let Some(place) = self.place(expression)
         {
             self.open(&place);

@@ -2,6 +2,7 @@
 
 analyser: partial
 
+- A `V?` of a struct, a tuple or a fixed list is read whole under its `all_valid`, and a child of one under the child's own guard. A comparison with null needs `valid` alone (TYPE-9, TIME-9, ERR-12, #1605).
 - A temporal input's payload is read where its `when` header or a guard proves it valid, and nowhere else: unguarded in a `when` or in `stop` (`payload.unguarded`, TIME-4, TIME-5), in `start` (`input.lifecycle`), in a `state`'s initialiser (`state.input_read`) and in a `cache`'s, which runs on every start (`cache.input_read`, TIME-5 and TIME-6)
 - A read in an anonymous function is held to the admission where the function is written (FN-14), the callee of a call among them, which is read as any expression is
 - An endpoint operation observes an invalid endpoint with no guard

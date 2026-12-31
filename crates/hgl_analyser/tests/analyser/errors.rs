@@ -391,6 +391,10 @@ fn a_nullables_payload_is_read_with_or_without_a_presence_guard() {
         [
             "m.hgl:7:67 type/result.required_variant ERR-3",
             "m.hgl:10:46 type/type.mismatch EXPR-5",
+            // TIME-9, TYPE-9: a temporal field needs its own guard, and a null
+            // test is none.
+            "m.hgl:20:16 phase/payload.unguarded TIME-1",
+            "m.hgl:24:19 phase/payload.unguarded TIME-1",
         ]
     );
 }
