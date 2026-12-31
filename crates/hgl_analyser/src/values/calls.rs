@@ -2061,8 +2061,11 @@ impl<'a> Typer<'a> {
     /// GEN-2 and GEN-12: settled argument types can complete a named
     /// call that the source pass could not infer. Keep arguments already
     /// decided by the source and apply the usual checks when all are known.
-    /// A construction settles the fields it kept.
+    /// A construction settles the fields it kept, and a dictionary its values.
     pub(super) fn settle_function_call(&mut self, call: &mut Expr) -> bool {
+        if let (ExprKind::Pairs(entries), Type::Dict { value, .. }) = (&mut call.kind, &call.ty) {
+            return self.replay_entries(entries, value);
+        }
         if matches!(call.kind, ExprKind::Construct { .. }) {
             return self.settle_fields(call);
         }
@@ -2721,8 +2724,13 @@ impl<'a> Typer<'a> {
     /// where the retained argument was written, and gives what is known
     /// here, for the caller to restore once the argument is read.
     fn replay_facts(&mut self, source: &hir::ContextualArgument) -> Vec<Fact> {
+        self.known_facts(&source.facts)
+    }
+
+    /// [`Typer::replay_facts`] of the `known` facts alone.
+    fn known_facts(&mut self, known: &[hir::ArgumentFact]) -> Vec<Fact> {
         let local = |at: &Location| self.flow.declared().get(at).copied();
-        let facts = source.facts.iter().filter_map(|fact| match fact {
+        let facts = known.iter().filter_map(|fact| match fact {
             hir::ArgumentFact::Struct(at, ty) => local(at).map(|id| Fact::Struct(id, ty.clone())),
             hir::ArgumentFact::Present(at) => local(at).map(Fact::Present),
             hir::ArgumentFact::Valid(at) => local(at).map(Fact::Valid),
@@ -2731,6 +2739,47 @@ impl<'a> Typer<'a> {
         });
         let facts = facts.collect();
         self.flow.replace_facts(facts)
+    }
+
+    /// GEN-2b, EXPR-5, EXPR-9: reads each kept value among the `entries` of a
+    /// dictionary again in `place`, the type that its column has settled as,
+    /// also where the type it has alone fits: the place decides the generic
+    /// arguments of its calls. True where one now has another type.
+    fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], place: &Type) -> bool {
+        let Some(kept) = self.sources.entries.clone() else {
+            return false;
+        };
+        let owner = self.env.read_root().owner;
+        let mut changed = false;
+        for (_, value) in entries {
+            if !whole(&value.ty) || value.ty == *place {
+                continue;
+            }
+            let Some(facts) = kept.get(&(owner, value.at)) else {
+                continue;
+            };
+            let Some(node) = self.contextual_source(value.at) else {
+                continue;
+            };
+            if !self.may_reread() {
+                return changed;
+            }
+            self.index_instance_locals();
+            let mark = self.mark();
+            let read = self.replay_in_place(facts, place, |typer| {
+                let read = typer.read_source(&node, Some(place));
+                typer.fit_parts(read, place, "a dictionary's value")
+            });
+            // One whose type does not turn on the place, as what `id<i64>(1)`
+            // gives, stays as it is: each pass would read it again.
+            if read.ty == value.ty || !whole(&read.ty) {
+                self.take_back(mark, false);
+            } else {
+                *value = read;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// GEN-2, GEN-7, EXPR-9: reads each retained argument whose graph values
@@ -2887,7 +2936,8 @@ impl<'a> Typer<'a> {
 
     /// GEN-2, TYPE-5: a struct so built can have another type than `slot` has
     /// there, which is reported. One that decides nothing, or takes a type from
-    /// its place, is read in that place instead (GEN-2e).
+    /// its place, is read in that place instead (GEN-2e). True where it is not
+    /// to be read again, also as it keeps its own type (GEN-1c).
     fn report_own_constructor(
         &mut self,
         argument: &mut hir::Argument,
@@ -2899,10 +2949,13 @@ impl<'a> Typer<'a> {
         let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
             return false;
         };
+        let keeps = !source.ordered
+            && argument.value.ty == *offer
+            && self.keeps_own_struct((pattern, given.0), (&slot.ty, offer));
         // EXPR-8, EXPR-9: an aggregate is read again as the type of its place,
         // and so is every constructor among its entries.
         if super::candidates::typed_by_place(node)
-            || !self.builds_another(pattern, (&slot.ty, offer), given)
+            || !keeps && !self.builds_another(pattern, (&slot.ty, offer), given)
             || has_ordered_block(node)
             || super::inference::contains_contextual_leaf(self.env.program, node)
         {
@@ -2914,15 +2967,17 @@ impl<'a> Typer<'a> {
         };
         let place = format!("the {of} `{}`", slot.name);
         argument.value.ty.clone_from(offer);
-        self.fit_input(argument.value.clone(), &slot.ty, &place);
+        let fitted = self.fit_input(argument.value.clone(), &slot.ty, &place);
+        if keeps {
+            argument.value = fitted;
+            return true;
+        }
         argument.value.kind = ExprKind::Unread;
         argument.value.ty.clone_from(&slot.ty);
         true
     }
 
     /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
-    /// One that reports is not judged again with the graph's destinations
-    /// (ERR-9).
     fn replay_argument(
         &mut self,
         argument: &mut hir::Argument,
@@ -2930,20 +2985,33 @@ impl<'a> Typer<'a> {
         slot: &Slot,
         takes: Takes,
     ) {
+        let parameter = argument.parameter;
+        argument.value = self.replay_in_place(&source.facts, &slot.ty, |typer| {
+            (typer.argument(parameter, node, Some((slot, false)), takes)).value
+        });
+    }
+
+    /// ERR-2, ERR-9, FN-17: what `read` gives with the `facts` known where the
+    /// source was written. One that reports is not judged again with the
+    /// graph's destinations: it is unread, and of the type of its `place`.
+    fn replay_in_place(
+        &mut self,
+        facts: &[hir::ArgumentFact],
+        place: &Type,
+        read: impl FnOnce(&mut Self) -> Expr,
+    ) -> Expr {
         let before = self.results.diagnostics.len();
-        let previous = self.replay_facts(source);
-        argument.value = self
-            .argument(argument.parameter, node, Some((slot, false)), takes)
-            .value;
+        let previous = self.known_facts(facts);
+        let mut value = read(self);
         self.flow.replace_facts(previous);
-        let reports = &self.results.diagnostics.as_slice()[before..];
-        if reports
+        if self.results.diagnostics.as_slice()[before..]
             .iter()
             .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            argument.value.kind = ExprKind::Unread;
-            argument.value.ty.clone_from(&slot.ty);
+            value.kind = ExprKind::Unread;
+            value.ty.clone_from(place);
         }
+        value
     }
 
     /// GEN-2b (item 4), GEN-8, ERR-9: every input has settled and the
