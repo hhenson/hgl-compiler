@@ -519,6 +519,36 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
     ));
 }
 
+/// CTRL-5, CTRL-14 (#4425): what follows a `return` is not reached, so a
+/// branch that returns before a dead tail does not go on with what follows.
+#[test]
+fn a_branch_that_returns_before_a_dead_tail_does_not_go_on() {
+    for arm in [
+        "return if c {\n return 3\n 0\n } else {\n return 4\n 0\n }",
+        "if c {\n return 3\n 0\n } else {\n return 4\n 0\n }",
+        "switch c {\n case true: return 3\n case false: return 4\n }\n 0",
+    ] {
+        let source = format!(
+            "module m\nfn guarded(const c: bool, open: bool, x: i64) -> i64 {{\n\
+             if open {{\n {arm}\n }}\n return x\n}}\n"
+        );
+        let program = program(&[("m.hgl", source.as_str())]);
+        let at = At::new(&program, "guarded", 0);
+        let arms = continuation_arms(&program, &at.body.statements[0]).expect("it returns");
+        assert!(crate::graphs::always_returns(&program, &arms[0]), "{arm}");
+        assert!(!crate::graphs::always_returns(&program, &arms[1]), "{arm}");
+        let (selection, ends) = selection(at.lower(0));
+        assert!(ends, "{arm}");
+        // The branch has its own statements alone, and the other has `return x`.
+        assert_eq!(
+            selection.branches[0].body.body.len(),
+            arms[0].len(),
+            "{arm}"
+        );
+        assert_eq!(selection.branches[1].body.body.len(), 1, "{arm}");
+    }
+}
+
 /// CTRL-5, CTRL-14: a `return` in a branch makes the selection the
 /// graph's result; each branch goes on with what follows it.
 #[test]

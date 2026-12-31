@@ -555,21 +555,23 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
     }
 }
 
-/// CTRL-5: a graph path is complete when its final statement returns or
-/// each path through its final block or selection returns. CTRL-6: a
+/// CTRL-5: a graph path is complete when one of its statements returns or
+/// each path through a block or a selection among them returns. What is
+/// written after that, a block's tail too, is not reached. CTRL-6: a
 /// `switch` with no `default` qualifies where its resolved labels cover
 /// the selector's type ([`switch_cases_cover`]) and every case returns,
 /// since no other value can reach its end.
 pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
-    match statements.last() {
-        Some(Stmt::Return { .. }) => true,
-        Some(Stmt::Expr(expr)) => expression_always_returns(program, expr),
-        Some(Stmt::Switch {
+    // Most often it is the last one.
+    statements.iter().rev().any(|statement| match statement {
+        Stmt::Return { .. } => true,
+        Stmt::Expr(expr) => expression_always_returns(program, expr),
+        Stmt::Switch {
             selector,
             cases,
             default,
             ..
-        }) => {
+        } => {
             cases.iter().all(|case| always_returns(program, &case.body))
                 && match default {
                     Some(default) => always_returns(program, default),
@@ -577,7 +579,7 @@ pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
                 }
         }
         _ => false,
-    }
+    })
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
@@ -585,10 +587,10 @@ pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool 
     match &expr.kind {
         ExprKind::Block {
             statements, value, ..
-        } => match value {
-            Some(tail) => expression_always_returns(program, tail),
-            None => always_returns(program, statements),
-        },
+        } => {
+            always_returns(program, statements)
+                || (value.as_deref()).is_some_and(|tail| expression_always_returns(program, tail))
+        }
         ExprKind::If {
             then,
             otherwise: Some(otherwise),
