@@ -6,6 +6,7 @@ use super::Typer;
 use super::constants::bound_constant_type;
 use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
+use super::type_queries::holds_type_query;
 use super::unification::type_pack;
 use crate::body::{
     Term,
@@ -457,30 +458,59 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            match self.selected_pack_entry(entry.ungrouped(), (binding, &argument)) {
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
-                Err((condition, Fault::NotConstant)) => {
-                    self.reads_runtime_binding(&condition, &[(binding, &argument)])
+            let mut runtime_read = None;
+            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+                if !holds_type_query(condition) {
+                    return self.read_pack_condition(condition, Some((binding, &argument)));
                 }
+                // TYPE-18: probe in the same lexical pass as the eventual read.
+                // A readiness check must leave no queries or diagnostics behind.
+                self.report_probe(|reader| {
+                    reader.flow.enter_pack_pass(
+                        (binding, argument.clone()),
+                        name.text.as_ref().to_string(),
+                        key.clone(),
+                    );
+                    let result = reader.queried_pack_guard(condition);
+                    if matches!(result, Err(Fault::NotConstant)) {
+                        // FN-19: an inner query can select the only runtime read.
+                        // Its answer is available only inside this probe.
+                        runtime_read = Some(reader.reads_runtime_binding(condition, &[]));
+                    }
+                    result
+                })
+            });
+            match selected {
+                Ok(_)
+                | Err((
+                    _,
+                    Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum | Fault::Reported,
+                )) => true,
+                Err((condition, Fault::NotConstant)) => runtime_read.unwrap_or_else(|| {
+                    self.reads_runtime_binding(&condition, &[(binding, &argument)])
+                }),
                 Err(_) => false,
             }
         })
     }
 
+    /// CTRL-16, TYPE-18: ordinary expression dispatch selects nested branches
+    /// before typing their cold operands. Only the chosen arm supplies queries.
+    fn queried_pack_guard(&mut self, condition: &SourceUse) -> Result<bool, Fault> {
+        self.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
+        self.read_pack_condition(condition, None)
+    }
+
     /// Find the selected expression of an `if` chain, or omit this key.
     fn selected_pack_entry(
-        &self,
         mut entry: SourceUse,
-        key: (Location, &Argument),
+        mut select: impl FnMut(&SourceUse) -> Result<bool, Fault>,
     ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
         while entry.conditional() {
             let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
                 return Ok(None);
             };
-            if self
-                .pack_condition(&condition, key)
-                .map_err(|fault| (condition, fault))?
-            {
+            if select(&condition).map_err(|fault| (condition, fault))? {
                 return Ok(Some(then));
             }
             let Some(otherwise) = entry.branch(false) else {
@@ -489,14 +519,6 @@ impl<'a> Typer<'a> {
             entry = ungrouped(otherwise);
         }
         Ok(Some(entry))
-    }
-
-    fn pack_condition(
-        &self,
-        condition: &SourceUse,
-        key: (Location, &Argument),
-    ) -> Result<bool, Fault> {
-        self.read_pack_condition(condition, Some(key))
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
@@ -695,13 +717,20 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
             };
-            match self.selected_pack_entry(entry.ungrouped(), (key_binding, &argument)) {
+            let outer = self.flow.enter_pack_pass(
+                (key_binding, argument),
+                name.text.as_ref().to_string(),
+                key.clone(),
+            );
+            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+                if holds_type_query(condition) {
+                    self.queried_pack_guard(condition)
+                } else {
+                    self.read_pack_condition(condition, None)
+                }
+            });
+            match selected {
                 Ok(Some(source)) => {
-                    let outer = self.flow.enter_pack_pass(
-                        (key_binding, argument),
-                        name.text.as_ref().to_string(),
-                        key.clone(),
-                    );
                     self.report_pack_branch(&source);
                     let value = given_whole(self.read_source(&source, None));
                     forwarded.push(ForwardedArgument {
@@ -710,11 +739,8 @@ impl<'a> Typer<'a> {
                         source,
                         value,
                     });
-                    self.flow.leave_pack_pass(outer);
-                    // TYPE-18: the next entry may give the same query a different type.
-                    self.restore_type_queries(type_queries);
                 }
-                Ok(None) => {}
+                Ok(None) | Err((_, Fault::Reported)) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
@@ -723,6 +749,9 @@ impl<'a> Typer<'a> {
                     "FN-19",
                 )),
             }
+            // TYPE-18: even an omitted entry can have queried this key.
+            self.flow.leave_pack_pass(outer);
+            self.restore_type_queries(type_queries);
         }
     }
 
