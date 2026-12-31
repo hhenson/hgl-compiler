@@ -93,10 +93,15 @@ all = { level = "warn", priority = -1 }
 too_many_lines = "warn"
 
 # Every build of the `dev` profile, which `cargo test` uses too, builds
-# the dependencies (every package that is not a workspace member) with
-# optimisation: the tests take about half the time, and a dependency is
-# built once and kept. The workspace's own crates stay at level 0 for
-# incremental work. The test recipes use level 1 for workspace crates.
-# Debug assertions and overflow checks stay on at both levels.
+# the workspace's own crates at level 1, as the builders do: for
+# `hgl_analyser` a rebuild after one changed line takes about 16 s of
+# processor time at level 0 and at level 1, and the test program
+# `analyser_generic_instances` runs for 3,942 s at level 0 and 559 s at
+# level 1 (#4731). Debug assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
+# The dependencies (every package that is not a workspace member) are
+# built once and kept, so they get more optimisation.
 [profile.dev.package."*"]
 opt-level = 3

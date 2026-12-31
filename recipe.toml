@@ -172,7 +172,6 @@ name = "test-programs"
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
-export CARGO_PROFILE_DEV_OPT_LEVEL=1
 export CARGO_PROFILE_DEV_STRIP=symbols
 set --
 if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
@@ -194,7 +193,6 @@ name = "test-full-programs"
 on = ["nightly", "release"]
 run = '''
 set -eu
-export CARGO_PROFILE_DEV_OPT_LEVEL=1
 export CARGO_PROFILE_DEV_STRIP=symbols
 set --
 if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
