@@ -1,0 +1,4 @@
+module a4
+
+operator solo<R>(f: fn(i64) -> R, a: i64) -> R
+impl fn solo<R>(a: i64, f: fn(i64) -> R) -> R => f(a + 100)

@@ -1422,9 +1422,9 @@ fn a_named_configuration_option_is_held_to_its_requirement() {
             ["value pick<>(i64?, bool, i64)"]
         );
     }
-    // A candidate's own configuration type, where the operator has another.
+    // A candidate's own configuration type, where the operator's is generic.
     let checked = module(concat!(
-        "operator pick<T>{fallback: bool = false}(value: T) -> i64\n",
+        "operator pick<T, F>{fallback: F = false}(value: T) -> i64\n",
         "impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback\n",
         "const fn forward<T>(value: T) -> i64 requires pick{fallback: i64}(T) -> i64 =>\n",
         "    pick{fallback: 7}(value)\n",

@@ -31,6 +31,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 mod adapting;
 pub(super) use adapting::undecided;
 mod binding;
+mod declared_inputs;
+pub(super) use declared_inputs::{InputMismatch, input_mismatch};
 mod defaults;
 pub(super) use defaults::{
     FailedDefault, Implementation, Read, TakenDefault, reads_open_value, settled_operator_error,

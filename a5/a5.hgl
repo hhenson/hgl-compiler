@@ -1,0 +1,6 @@
+module a5
+
+operator first<const N: i64>(xs: list<i64, N>) -> i64
+impl const fn first(xs: list<i64>) -> i64 => xs[0]
+operator second<T>(xs: list<T>) -> T
+impl const fn second(xs: list<i64, 2>) -> i64 => xs[0]

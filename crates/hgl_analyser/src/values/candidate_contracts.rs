@@ -3,7 +3,7 @@
 //! index read that no read selects (GEN-19). The signature pass runs these
 //! before bodies are typed.
 
-use super::candidates::{parameter_types, payload_fits};
+use super::candidates::{InputMismatch, input_mismatch, parameter_types, payload_fits};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
@@ -17,7 +17,7 @@ use crate::declared::{
     MemberTypes, lone_parameter, mentions, result_types_differ, substitute_within,
     symbolic_argument,
 };
-use crate::program::{Declaration, OperatorRef, Program};
+use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
     Signature, Type,
@@ -100,6 +100,14 @@ pub(crate) fn check_candidate_contracts(
             }
             if let Some(problem) =
                 core_read(program, (index, candidate, signature), operator, declared)
+            {
+                diagnostics.emit(problem);
+                continue;
+            }
+            // A dispatch and a mesh compare the types in `bound_inputs`.
+            if choice.is_none()
+                && let Some(problem) =
+                    other_input(program, (candidate, signature), (declared, public), role)
             {
                 diagnostics.emit(problem);
                 continue;
@@ -520,6 +528,72 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6b, GEN-23: the first parameter that a candidate of an operator leaves
+/// out or takes as another type than its operator gives it.
+fn other_input(
+    program: &Program,
+    (candidate, signature): (&Declaration, &Signature),
+    (declared, public): (&Declaration, &Signature),
+    role: Role,
+) -> Option<Diagnostic> {
+    let equated = equated_generics(program, candidate);
+    let (at, message, related) = match input_mismatch(public, signature, role, &equated)? {
+        InputMismatch::Missing(parameter) => (
+            candidate.at,
+            format!(
+                "this candidate must take the operator's parameter `{}: {}`",
+                parameter.name, parameter.ty
+            ),
+            parameter.at,
+        ),
+        InputMismatch::Type {
+            parameter,
+            given,
+            expected,
+        } => (
+            given.at,
+            format!(
+                "parameter `{}: {}` must have the type `{expected}` of the operator's `{}`",
+                given.name, given.ty, parameter.name
+            ),
+            parameter.at,
+        ),
+    };
+    Some(
+        error(
+            Category::Operator,
+            codes::IMPL_PARAMETER,
+            at,
+            message,
+            "GEN-6",
+        )
+        .with_related(related, "the operator's parameter")
+        .with_related(declared.at, "the operator's declaration"),
+    )
+}
+
+/// GEN-3: the generic parameters that a candidate's `requires` makes equal to
+/// another type or value, `U == i64` or `U in {i64}`. Written in a parameter,
+/// such a `U` can be the operator's type.
+fn equated_generics(program: &Program, candidate: &Declaration) -> Vec<Location> {
+    let Some(condition) = candidate.written_condition(program) else {
+        return Vec::new();
+    };
+    let mut terms = Vec::new();
+    conjoined_terms(&condition, &|term| term.relation(), &mut terms);
+    terms
+        .iter()
+        .filter(|term| match term.predicate() {
+            Some(Predicate::Equal) => true,
+            Some(Predicate::Membership) => term
+                .predicate_pair()
+                .is_some_and(|(_, set)| set.constraint_set() && set.parts().count() == 1),
+            _ => false,
+        })
+        .flat_map(|term| term.generic_reads(program))
+        .collect()
 }
 
 /// GEN-6d: compare both sides in the candidate's scope. A public B in

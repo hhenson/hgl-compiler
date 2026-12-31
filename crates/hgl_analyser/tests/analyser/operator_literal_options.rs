@@ -366,10 +366,10 @@ fn inherited_configuration_defaults_keep_the_fitted_literal_type() {
 operator seed<T>() -> list<T>
 impl const fn seed() -> list<i64> => [5]
 impl const fn seed() -> list<f64> => [2.5]
-operator plain<T>{initial: list<T> = seed<T>()}(item: T) -> i64
+operator plain<T>{initial: list<T> = seed<T>()}(item: T?) -> i64
     requires seed() -> list<T>
 impl const fn plain{initial: list<i64>}(item: i64?) -> i64 => initial[0]
-operator widened<T, const on: bool = true>{initial: list<T> = seed<T>()}(item: T) -> f64
+operator widened<T, const on: bool = true>{initial: list<T> = seed<T>()}(item: T?) -> f64
     requires seed() -> list<T>
 impl const fn widened<const on: bool = true>{initial: list<f64>}(item: f64?) -> f64 requires on => initial[0]
 const fn wrap<U>(unused: U) -> f64 => widened(1)
@@ -1324,16 +1324,16 @@ fn callback_context_keeps_independent_tuple_parameters() {
 
 /// GEN-2b, GEN-5, EXPR-5, EXPR-9, FN-17: an integer literal for public U
 /// cannot undo the peer's T when checking a partly literal tuple.
-/// The candidates take the earlier integer separately, so the tuple
+/// The candidates take the earlier integer as an `any` (GEN-6b.4), so the tuple
 /// decides their own U in declared parameter order.
 #[test]
 fn callback_context_keeps_the_peer_despite_a_provisional_sibling_type() {
     let checked = module(concat!(
         "operator pick<T, U>(f: const fn(T) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
-        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: any, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
         "const fn picked() -> bool => pick(fn(a) => true, 1, (1, 2.5), 2.5)\n",
         "operator pick_pack<T, U, ...Ps>(f: const fn(T, ...{Ps}) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
-        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool => f(y)\n",
+        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: any, x: tuple<T, U>, y: T) -> bool => f(y)\n",
         "const fn reflected() -> bool => pick_pack(fn(a) => a == 2.5, 1, (1, 2.5), 2.5)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);

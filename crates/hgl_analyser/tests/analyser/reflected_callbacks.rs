@@ -6,13 +6,13 @@ use common::{Checked, module};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 use hgl_analyser::{FunctionType, Pack, Scalar, Type};
 
-/// FN-17, TYPE-8: a public any leaves selection to the forwarded
+/// FN-17, GEN-6b.3: a public type parameter leaves selection to the forwarded
 /// argument. An actual box cannot supply either concrete input.
 #[test]
-fn forwarded_arguments_select_a_public_any_input() {
+fn forwarded_arguments_select_a_public_generic_input() {
     let declarations = r#"fn forward<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
     f(...args)
-operator choose<R>(value: any) -> R
+operator choose<R, T>(value: T) -> R
 impl fn choose(value: i64) -> i64 => value + 1
 impl fn choose(value: f64) -> i64 => 7
 "#;

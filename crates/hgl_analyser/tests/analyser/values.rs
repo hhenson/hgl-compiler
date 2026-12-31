@@ -5238,13 +5238,13 @@ fn tagged_braces_keep_the_public_schema_and_the_candidate_extent() {
     let checked = module(
         r#"
 struct Point { x:i64 }
-operator quotes<T>(v:result<list<T>,error>)->i64
+operator quotes<T,const N:i64>(v:result<list<T,N>,error>)->i64
 impl const fn quotes(v:result<list<Point,2>,error>)->i64=>2
-operator fails<T>(v:result<bool,list<T>>)->i64
+operator fails<T,const N:i64>(v:result<bool,list<T,N>>)->i64
 impl const fn fails(v:result<bool,list<Point,2>>)->i64=>3
-const fn right()->i64=>quotes<Point>(ok([{x:4},{x:7}]))
-const fn wrong_extent()->i64=>fails<Point>(err([{x:4},{x:7},{x:9}]))
-const fn wrong_field()->i64=>quotes<Point>(ok([{x:"wrong"},{x:7}]))
+const fn right()->i64=>quotes<Point,2>(ok([{x:4},{x:7}]))
+const fn wrong_extent()->i64=>fails<Point,2>(err([{x:4},{x:7},{x:9}]))
+const fn wrong_field()->i64=>quotes<Point,2>(ok([{x:"wrong"},{x:7}]))
 "#,
     );
     let codes: Vec<_> = checked

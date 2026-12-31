@@ -702,10 +702,10 @@ analyser: done
 
 ## GEN-23
 
-analyser: partial
+analyser: done
 
 - Proposed rule (#1356): rejects a candidate that omits `const` or `var` on a parameter or callback type (`impl.parameter`, GEN-6c), including a temporal candidate that omits `const` on a declared configuration parameter (#2288, `signatures.rs`). Tested in `forms.rs`.
-- Left: rejecting a candidate whose parameter writes a type other than its operator's (`GEN-6b`, #812, #1052).
+- Proposed rule: rejects a candidate that takes a parameter as another type than its operator gives it, or leaves one out (`impl.parameter`, GEN-6b, #812). The operator's generic parameters are bound by all of the candidate's inputs together. A list's extent is part of its type (TYPE-10). A nullable taken as required, and any type taken as `any` or `any?`, are accepted. Unit: `values/candidates/declared_inputs`. Tested in `forms.rs`.
 
 ## GEN-24
 

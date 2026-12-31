@@ -1756,10 +1756,8 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
         "operator pick_required<T, C>(value: T, by: C = [1]) -> i64\n",
         "impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10\n",
         "impl const fn pick_required(value: str, by: str) -> i64 => 10\n",
-        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
-        // narrowing `any?` to `list<f64>?`; this checks default specialization
-        // for that non-generic operator path rather than GEN-6b.2 conformance.
-        "operator pick_any(value: i64, by: any? = [1]) -> i64\n",
+        // Only the parameter with the default is generic (GEN-6b.3).
+        "operator pick_any<C>(value: i64, by: C? = [1]) -> i64\n",
         "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "const fn generic_float_list() -> i64 => pick_list(7)\n",
         "const fn generic_empty_list() -> i64 => empty_list(7)\n",
@@ -1955,10 +1953,8 @@ fn monomorphise_substitutes_generic_candidate_parameter_for_inherited_default() 
         "impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "operator reject_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64\n",
         "impl const fn reject_generic<U>(value: U, by: U?) -> i64 => if by == null { -1 } else { 10 }\n",
-        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
-        // narrowing `any?` to `list<f64>?`; this exercises monomorphisation of
-        // a non-generic operator's specialized default rather than GEN-6b.2.
-        "operator pick_any(value: i64, by: any? = [tag(1)]) -> i64\n",
+        // Only the parameter with the default is generic (GEN-6b.3).
+        "operator pick_any<C>(value: i64, by: C? = [tag(1)]) -> i64\n",
         "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "const fn picks() -> i64 => pick_generic(1.5) + pick_any(7)\n",
         "const fn falls_back() -> i64 => reject_generic(\"hi\")\n",
@@ -1995,6 +1991,6 @@ fn monomorphise_substitutes_generic_candidate_parameter_for_inherited_default() 
     let tag_instances = instances_of("tag");
     assert!(
         tag_instances.contains(&&hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64)),
-        "expected tag<f64> from non-generic pick_any(7), got {tag_instances:?}"
+        "expected tag<f64> from pick_any(7), got {tag_instances:?}"
     );
 }

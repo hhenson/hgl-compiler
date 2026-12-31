@@ -1275,7 +1275,7 @@ const TIED_EQ: &str = "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\
 
 /// An operator of the module's own whose candidates tie on a `Grade`
 /// beside a `str?`, and `describe`, whose candidates each test gives.
-const TIED_MARK: &str = "operator marked<T>(a: T, b: T) -> bool\n\
+const TIED_MARK: &str = "operator marked<A, B>(a: A, b: B) -> bool\n\
      operator describe<T>(value: T) -> bool\n\
      impl const fn marked<T>(a: Grade, b: T) -> bool => true\n\
      impl const fn marked<T>(a: T, b: str?) -> bool => false\n";

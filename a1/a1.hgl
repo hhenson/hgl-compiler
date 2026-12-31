@@ -1,0 +1,4 @@
+module a1
+
+operator p(value: i64) -> i64
+impl fn p(value: str) -> i64 => 1

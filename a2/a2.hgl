@@ -1,0 +1,4 @@
+module a2
+
+operator pick<R>(value: any) -> R
+impl fn pick(value: i64) -> i64 => value + 1

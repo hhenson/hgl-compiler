@@ -47,7 +47,7 @@ fn result_in_candidate(
 }
 
 /// GEN-10d: a tuple or struct binds a sequence, including any forwarded packs.
-fn captured_types(
+pub(super) fn captured_types(
     public: &Signature,
     captured: &[hir::TypePackArgument],
     at: Location,
@@ -59,7 +59,7 @@ fn captured_types(
 }
 
 /// Bound the cost of substituting the largest captured sequence.
-fn captured_weight(captured: &[hir::TypePackArgument]) -> usize {
+pub(super) fn captured_weight(captured: &[hir::TypePackArgument]) -> usize {
     captured
         .iter()
         .map(|pack| pack.types.iter().map(weight).fold(1, usize::saturating_add))

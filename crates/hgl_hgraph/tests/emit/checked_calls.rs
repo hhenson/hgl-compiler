@@ -67,9 +67,7 @@ operator empty_list<T, C>(value: T, by: C? = []) -> i64
 impl const fn empty_list(value: i64, by: list<i64>?) -> i64 => if by == null { 0 } else { 10 }
 operator pick_required<T, C>(value: T, by: C = [1]) -> i64
 impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10
-# Known validation limit (#812, GEN-6b.2): `main` currently accepts narrowing
-# `any?` to `list<f64>?`; this checks non-generic default emission only.
-operator pick_any(value: i64, by: any? = [1]) -> i64
+operator pick_any<C>(value: i64, by: C? = [1]) -> i64
 impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { 0 } else { 10 }
 operator pick_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64
 impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { 0 } else { 10 }

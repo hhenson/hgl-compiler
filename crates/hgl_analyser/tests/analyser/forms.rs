@@ -394,6 +394,135 @@ fn a_candidate_keeps_the_operators_parameter_modifiers() {
     );
 }
 
+/// GEN-6b.1, GEN-6b.2, GEN-23: a candidate that takes a parameter as another
+/// type than its operator gives it rejects where it is declared, uncalled.
+#[test]
+fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
+    for (text, at) in [
+        // A type written by the operator, and an `any` that is narrowed.
+        (
+            "operator p(value: i64) -> i64\nimpl fn p(value: str) -> i64 => 1\n",
+            "3:11",
+        ),
+        (
+            "operator pick<R>(value: any) -> R\nimpl fn pick(value: i64) -> i64 => value + 1\n",
+            "3:14",
+        ),
+        (
+            "operator pick<R>(value: any) -> R\nimpl fn pick<T>(value: T) -> T => value\n",
+            "3:17",
+        ),
+        // An operator of core.
+        (
+            "struct Flag { on: bool }\nimpl const fn and_(lhs: Flag, rhs: Flag) -> bool => lhs.on && rhs.on\n",
+            "3:20",
+        ),
+        // The operator's parameters in another order.
+        (
+            "operator solo<R>(f: fn(i64) -> R, a: i64) -> R\nimpl fn solo<R>(a: i64, f: fn(i64) -> R) -> R => f(a + 100)\n",
+            "3:17",
+        ),
+        // TYPE-10: an extent is part of the type, in both directions.
+        (
+            "operator first<const N: i64>(xs: list<i64, N>) -> i64\nimpl const fn first(xs: list<i64>) -> i64 => xs[0]\n",
+            "3:21",
+        ),
+        (
+            "operator first<T>(xs: list<T>) -> T\nimpl const fn first(xs: list<i64, 2>) -> i64 => xs[0]\n",
+            "3:21",
+        ),
+        // One generic parameter bound to two types (#679).
+        (
+            "operator q<T>(a: T, b: T) -> str\nimpl const fn q(a: i64, b: str) -> str => b\n",
+            "3:25",
+        ),
+        (
+            "operator q<T>(a: T, b: T) -> i64 requires T in {i64}\nimpl const fn q(a: i64, b: str) -> i64 => a\n",
+            "3:25",
+        ),
+        (
+            "operator q<T>(a: T, b: T) -> i64\nimpl const fn q<U, V>(a: U, b: V) -> i64 => 1\n",
+            "3:29",
+        ),
+        (
+            "operator q<T>(pair: tuple<T, T>) -> i64\nimpl const fn q(pair: tuple<i64, str>) -> i64 => 1\n",
+            "3:17",
+        ),
+        (
+            "operator q<T>(xs: list<T>) -> i64\nimpl const fn q(xs: i64) -> i64 => xs\n",
+            "3:17",
+        ),
+        // A nullable that the operator does not declare.
+        (
+            "operator p(value: i64) -> i64\nimpl const fn p(value: i64?) -> i64 => 1\n",
+            "3:17",
+        ),
+        // The input and the result of a function type.
+        (
+            "operator act(f: const fn(i64) -> i64) -> i64\nimpl const fn act(f: const fn(str) -> i64) -> i64 => 1\n",
+            "3:19",
+        ),
+        (
+            "operator act(f: const fn(i64) -> i64) -> i64\nimpl const fn act(f: const fn(i64) -> str) -> i64 => 1\n",
+            "3:19",
+        ),
+        // A configuration parameter, and a pack's element.
+        (
+            "operator set_to<T>{to: bool = false}(value: T) -> i64\nimpl const fn set_to{to: i64}(value: i64) -> i64 => to\n",
+            "3:22",
+        ),
+        (
+            "operator total(values: ...i64) -> i64\nimpl const fn total(values: ...str) -> i64 => 1\n",
+            "3:21",
+        ),
+        // A parameter that the candidate leaves out.
+        (
+            "operator two(a: i64, b: i64) -> i64\nimpl const fn two(a: i64) -> i64 => a\n",
+            "3:15",
+        ),
+    ] {
+        let checked = module(text);
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{at} operator/impl.parameter GEN-6")],
+            "{text}{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-6b.3, GEN-6b.4, GEN-6c.2, GEN-6d.2: what a candidate may write that
+/// is no other type than its operator's.
+#[test]
+fn a_candidate_binds_the_operators_generic_parameters() {
+    let checked = module(concat!(
+        "operator pick<T, R>(value: T) -> R\n",
+        "impl fn pick(value: i64) -> i64 => value\n",
+        "impl fn pick(value: any) -> i64 => 1\n",
+        "impl fn pick<V>(value: list<V>) -> V => value[0]\n",
+        "operator fixed(value: i64) -> i64\n",
+        "impl const fn fixed(value: any) -> i64 => 2\n",
+        // A nullable taken as required, and two readings of one `T`.
+        "operator choose<T>(value: T, zero: T? = null) -> T\n",
+        "impl const fn choose(value: i64, zero: i64) -> i64 => zero\n",
+        "impl const fn choose(value: f64?, zero: f64?) -> f64? => zero\n",
+        // An `any` beside the type that the other parameter binds.
+        "operator same<T>(a: T, b: T) -> i64\n",
+        "impl const fn same(a: any, b: i64) -> i64 => b\n",
+        "impl const fn same<U, V>(a: U, b: V) -> i64 requires U == str && V == str => 1\n",
+        "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
+        "impl fn visit(f: fn(i64), a: i64) { f(a) }\n",
+        "operator single(values: ...i64) -> i64\n",
+        "impl const fn single(values: ...i64{1}) -> i64 => values[0]\n",
+        "operator bump<T>(value: T, by: i64) -> i64\n",
+        "impl const fn bump(var value: i64, const by: i64, twice: bool = false) -> i64 {\n",
+        "    value += by\n",
+        "    return value\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// FN-15: an operator cannot declare var. That syntax has one
 /// declaration error before any candidate configuration is considered.
 #[test]
@@ -699,6 +828,7 @@ fn a_result_contract_checks_repeated_bindings_beside_reflected_packs() {
         checked.summary(),
         [
             "m.hgl:3:70 operator/impl.result GEN-6",
+            "m.hgl:7:38 operator/impl.parameter GEN-6",
             "m.hgl:9:53 operator/impl.result GEN-6",
             "m.hgl:13:89 operator/impl.result GEN-6",
         ],
@@ -896,10 +1026,14 @@ fn a_result_contract_leaves_unbound_sizes_open() {
         "operator generic<const N: i64>(x: list<i64, N>) -> list<i64, N>\n",
         "impl const fn generic<const M: i64>(x: list<i64, M>) -> list<i64> => []\n",
     ));
-    // TYPE-10: M is fixed by the input even though its numeric value is symbolic.
+    // GEN-6b, TYPE-10: a list without an extent is not the operator's.
+    // M is fixed by the input even though its numeric value is symbolic.
     assert_eq!(
         checked.summary(),
-        ["m.hgl:7:57 operator/impl.result GEN-6"],
+        [
+            "m.hgl:3:27 operator/impl.parameter GEN-6",
+            "m.hgl:7:57 operator/impl.result GEN-6",
+        ],
         "{}",
         checked.report
     );
