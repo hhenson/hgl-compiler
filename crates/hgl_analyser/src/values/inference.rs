@@ -3261,7 +3261,10 @@ impl<'a> Typer<'a> {
                 at: node.at(),
                 facts,
                 partial: Vec::new(),
-                offers: Some(argument.value.ty.clone()),
+                // GEN-7: a tuple fitted to a provisional parent must offer
+                // its own type once its last entry settles.
+                offers: (!waiting_for_part(self, &argument.value))
+                    .then(|| argument.value.ty.clone()),
                 last: false,
                 ordered: false,
             });
@@ -3859,7 +3862,8 @@ pub(super) struct Inferred {
     /// The parameters that the tuples among the arguments decided together (GEN-3, GEN-10).
     pub(super) by_tuples: Vec<usize>,
     /// True when an argument other than `null` and `.member`, which
-    /// have no type of their own, has no whole type.
+    /// have no type of their own, has no whole type or can still widen
+    /// a binding in the instance (GEN-7).
     pub(super) unknown: bool,
     /// What the `requires` and the defaults resolved of `found`.
     pub(super) omitted: Omitted,

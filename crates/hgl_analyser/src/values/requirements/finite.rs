@@ -205,7 +205,7 @@ impl Typer<'_> {
 
     /// Read one condition. A disjunction branch supplies the pack bounds
     /// it has already collected, so named keys use evidence from that branch.
-    fn domains_in(
+    pub(super) fn domains_in(
         &self,
         condition: &SourceUse,
         exact: bool,

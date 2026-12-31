@@ -688,7 +688,13 @@ const fn repeated(x: Round, xs: list<Shape>) -> i64 => pair(x, (x, xs))
 const fn by_operator(x: Round, xs: list<Shape>) -> i64 => tag(x, xs)
 "
     ));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // EXPR-9 (#4062): keep the bracketed pair as well as the braced dictionary.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:60 local:warning/sequence.braces_expected EXPR-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2b.7, GEN-5: operator input inference cannot widen a written
