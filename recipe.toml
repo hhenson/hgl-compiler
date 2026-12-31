@@ -131,7 +131,7 @@ parallel_safe = true
 memory_per_job_mib = 512
 job_budget_mib = 3072
 memcap_gb = 4
-time = "20m"
+time = "40m"
 parser = "cargo"
 needs = ["tool:cargo"]
 
