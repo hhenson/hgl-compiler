@@ -3,7 +3,7 @@
 
 use hgl_analyser::{CORE_FILES, Program};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_hgraph::{CALLABLE_LIMITS, runtime, transpile_for};
+use hgl_hgraph::{CALLABLE_LIMITS, Output, runtime, transpile_for};
 use hgl_source::SourceMap;
 
 /// Supply each pending declaration only until the pin carries it. Exercise
@@ -64,6 +64,29 @@ native impl fn difference<T>(a: set<T>, b: set<T>) -> set<T>",
     super::read_program(files.chain([("private.hgl", core_part), ("m.hgl", user)]))
 }
 
+/// What the target writes for the program of [`read`], which has no finding.
+fn emitted(core_part: &str, user: &str) -> Output {
+    let (sources, program, mut diagnostics) = read(core_part, user);
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
+    assert!(
+        diagnostics.is_empty(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    output
+}
+
 /// DBG-3, FMT-9, GEN-7: a bad mark and the graph clock reject through
 /// forwarded packs. IDX-4 still checks the public fallback's type.
 /// CAP-6, TIME-8: a private write binds the key's type
@@ -115,7 +138,7 @@ const fn bad_default(book: dict<str, i64>) { let wrong = get(book, "a", "bad") }
 /// CAP-6, CRUN-8: only the recorder bypasses the runtime key check.
 #[test]
 fn private_calls_bind_the_value_providers() {
-    let (sources, program, mut diagnostics) = read(
+    let output = emitted(
         r#"module core part private_checks
 export const fn keys_held<K, V>(book: dict<K, V>) -> set<K> => _dict_keys(book)
 export const fn rolling_code(rule: Rolling) -> i64 => rolling_number(rule)
@@ -140,23 +163,6 @@ test providers {
     assert eval saved(input: [1]) == [1]
 }
 "#,
-    );
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
-    assert!(
-        diagnostics.is_empty(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
     );
     let test = output
         .tests
@@ -214,7 +220,7 @@ test providers {
 /// call is captured (ERR-7).
 #[test]
 fn a_difference_binds_its_value_and_its_temporal_provider() {
-    let (sources, program, mut diagnostics) = read(
+    let output = emitted(
         "module core part private_checks\n",
         r#"module m
 const fn apart(a: set<str>, b: set<str>) -> set<str> => difference(a, b)
@@ -235,23 +241,6 @@ export fn ordinary(tick: i64) -> set<str> {
 }
 test values { assert apart({"mon", "sat"}, {"sat",}) == {"mon",} }
 "#,
-    );
-    assert!(
-        !diagnostics.has_errors(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
-    );
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        hgl_hgraph::RETURNING_PASSES,
-        &mut diagnostics,
-    );
-    let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
-    assert!(
-        diagnostics.is_empty(),
-        "{}",
-        render::to_string(&sources, &diagnostics)
     );
     let text: String = output
         .files

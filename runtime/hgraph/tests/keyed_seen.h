@@ -12,6 +12,7 @@
 #include <chrono>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace hglrt_keyed_test {
 
@@ -45,6 +46,29 @@ auto seen_of(datetime at, const E& endpoint) {
     }
     return Seen<typename Form::type, Delta>{at, hglrt::fn_valid(endpoint), hglrt::fn_modified(endpoint),
                                             std::move(value), std::move(delta)};
+}
+
+/// A reader of a `set<T>` that requires nothing valid and keeps what it saw at
+/// each of its wakes.
+template <class T>
+struct ReadSet {
+    static constexpr auto name = "test::read_set";
+    using Trace = std::vector<Seen<hglrt::set<T>, hglrt::set_delta<T>>>;
+    static inline Trace seen;
+
+    static void eval(hgraph::In<"members", hgraph::TSS<T>, hgraph::InputValidity::Unchecked> members,
+                     hgraph::DateTime now) {
+        seen.push_back(seen_of(now, members));
+    }
+};
+
+/// What a reader of the `set<T>` that `made` wires sees in a simulation.
+template <class T, class Made>
+typename ReadSet<T>::Trace watch_set(Made made) {
+    ReadSet<T>::seen.clear();
+    (void)hglrt::testing::run(
+        [&](hgraph::Wiring& wiring, datetime) { hgraph::wire<ReadSet<T>>(wiring, made(wiring)); });
+    return ReadSet<T>::seen;
 }
 
 } // namespace hglrt_keyed_test

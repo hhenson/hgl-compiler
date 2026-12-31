@@ -161,7 +161,7 @@ pub use channel_sites::ChannelSiteChecks;
 pub use const_inputs::ConstInputs;
 pub use constant::ConstantTypes;
 pub use core_base::CoreBase;
-pub use instance::InstanceDefaults;
+pub use instance::{DefaultInputs, InstanceDefaults};
 pub use layout_queries::LayoutChecks;
 pub use obligations::Obligations;
 pub use service_instances::ServiceInstances;

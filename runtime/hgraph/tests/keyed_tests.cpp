@@ -33,8 +33,6 @@ using hglrt_test::replayed;
 
 // ---- A set -----------------------------------------------------------------
 
-std::vector<Seen<Members, MembersDelta>> members_seen;
-
 /// `fn write_members(command: i64) -> set<i64>`: 0 a delta that names no
 /// change, 1 `[1]` whole, 2 `[1, 2]` whole, 3 the removal of 9, 4
 /// `invalidate(out)`, 5 two deltas, the addition of 2 and 3 and then the
@@ -72,21 +70,10 @@ struct WriteMembers {
     }
 };
 
-struct ReadMembers {
-    static constexpr auto name = "test::read_members";
-
-    static void eval(hgraph::In<"members", MembersSchema, hgraph::InputValidity::Unchecked> members,
-                     hgraph::DateTime now) {
-        members_seen.push_back(seen_of(now, members));
-    }
-};
-
 std::vector<Seen<Members, MembersDelta>> watch_members(const Dense<i64>& commands) {
-    members_seen.clear();
-    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<ReadMembers>(wiring, hgraph::wire<WriteMembers>(wiring, replayed(wiring, commands)));
+    return watch_set<i64>([&](hgraph::Wiring& wiring) {
+        return hgraph::wire<WriteMembers>(wiring, replayed(wiring, commands));
     });
-    return members_seen;
 }
 
 TEST_CASE("a set's delta that names no change ticks only where it makes the set valid (TIME-7, END-4)") {
