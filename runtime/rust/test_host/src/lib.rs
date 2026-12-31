@@ -252,7 +252,16 @@ struct Results {
 /// written, whatever they say, and 2 where the command line is not the one
 /// above or the results cannot be written.
 pub fn main(tests: &[Test]) -> ExitCode {
-    match run(std::env::args_os().skip(1), tests) {
+    // FN-3, RUN-4. Give generated wiring a known stack on every host.
+    // A scoped thread can borrow the test table until it joins.
+    let result = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(Wiring::HOST_STACK_BYTES)
+            .spawn_scoped(scope, || run(std::env::args_os().skip(1), tests))
+            .map_err(|error| format!("cannot start the test thread: {error}"))?;
+        worker.join().unwrap_or_else(|panic| resume_unwind(panic))
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("{reason}");

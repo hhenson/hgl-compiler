@@ -5,7 +5,9 @@
 //! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
-use super::braces::AsWritten;
+use super::braces::{
+    AsWritten, contains_braced_literal, contains_field_literal, supplies_field_schema,
+};
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
@@ -745,8 +747,9 @@ impl<'a> Typer<'a> {
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
         let braced_left = if read.is_none()
-            && super::braces::contains_braced_literal(left.view())
-            && !super::braces::contains_braced_literal(right.view())
+            && contains_braced_literal(left.view())
+            // EXPR-19, TYPE-5: a set or dictionary can itself give evidence.
+            && (!contains_braced_literal(right.view()) || contains_field_literal(left.view()))
             && let Some(identity) = identity
         {
             // The configuration and the right operand are evidence alone here,
@@ -861,7 +864,7 @@ impl<'a> Typer<'a> {
         entries: &[Given],
         place: Option<&Type>,
     ) -> Given {
-        if super::braces::contains_braced_literal(right.view())
+        if contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
         {
             let evidence = |_: &mut Self| (entries.to_vec(), left.clone());
@@ -925,6 +928,9 @@ impl<'a> Typer<'a> {
     ) -> Option<Type> {
         let mark = self.mark();
         let (mut given, other) = evidence(self);
+        // EXPR-13: the left operand may assign a local before the real
+        // right read. Its declared type is evidence even if this trial
+        // reports it unassigned. Roll back the trial before reading in order.
         let schema = if whole(other.ty()) && !open(other.ty()) {
             let target = given.len() + position;
             given.push(other);
@@ -935,7 +941,12 @@ impl<'a> Typer<'a> {
             None
         };
         self.take_back(mark, false);
-        schema
+        // TYPE-5, EXPR-9: only field names take a struct schema. Keep
+        // concrete collection places for a single reading of their entries.
+        schema.filter(|ty| {
+            !ty.any_part(&super::held::plain_struct, &|_| false)
+                || supplies_field_schema(node.view(), ty)
+        })
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the

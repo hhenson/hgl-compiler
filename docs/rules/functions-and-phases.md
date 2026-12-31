@@ -6,6 +6,7 @@
 
 analyser: partial
 
+- A required value call (GEN-16b) and a result constructor (ERR-2) take fixed arguments to a fixed value. Tests in `constant_parts`.
 - A value function's parameters and result, and a `const` parameter, are ordinary value types; each signature recorded; a value function holds no `state`, `cache`, `inject`, `start`, `when` or `stop`
 - A named parameter or result with a window in an instantiated own, inherited or nested field outside a `delta` argument rejects with `type.not_ordinary` (TYPE-12).
 - A value function cannot `yield` (FN-2, SOURCE-1), with `yield.outside_source`.
@@ -59,8 +60,8 @@ analyser: partial
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - The `graph.recursive` check excludes dispatch calls. The program checks dispatch rounds separately, including calls through function parameters (GEN-39g, tests in `dispatch.rs`).
-- A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383). A module's calls are those it selects as it is released, so no application's candidate hides a round of its own (#2514).
-- A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, hgraph below).
+- A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). Arguments are scanned before the enclosing call (EXPR-2), so a return there can skip the call. A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383). A module's calls are those it selects as it is released, so no application's candidate hides a round of its own (#2514).
+- A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, targets below).
 - Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10).
 
 lowering: partial
@@ -114,6 +115,21 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Before each graph call, wiring reports `graph.depth_limit` if 64 calls are
+  active or the stack has grown by 1 MiB from the first active call (RUN-4).
+  Child wiring shares both bounds. A completed call releases its slot.
+  The generated test host reserves a 16 MiB stack. Tested in
+  `wiring_bounds_active_graph_calls`, `large_graph_frames_stop_before_the_call_limit`
+  and `a_child_shares_the_graph_call_bound`.
+- Graphs borrow fixed-list and tuple inputs and their parts (EXPR-7).
+  Forwarding the same row many times, directly or by index, uses one
+  array. Named list and tuple bindings and newly built temporaries use
+  heap storage. An ordinary choice or block (CTRL-1, CTRL-10) gives its
+  enclosing graph a box so the array survives its scope. Graph results
+  remain owned. Tested in `graphs_borrow_composite_arguments`,
+  `choices_and_blocks_store_composite_arguments`,
+  `composite_arguments_outlive_their_scopes` and
+  `one_call_can_forward_a_large_input_many_times`.
 - Within one graph, equal lifted scalar calls share the first call's output
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
@@ -131,6 +147,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- The selected role decides the type of a written generic value argument (GEN-8, GEN-14a). Tested in `declaration_calls`.
 - A temporal and a value definition may share a name
 - A call in a graph takes the temporal definition of a pair when given a connection, and the value definition when all arguments are ordinary (FN-6, GEN-5)
 - A temporal function name, or an anonymous function that captures a connection or calls a temporal function, selects the temporal definition (FN-17, GEN-6). A callable both roles admit directly leaves the choice to the other arguments. The selected definition checks its template's input types.
@@ -281,6 +298,7 @@ hgraph: partial
 
 analyser: partial
 
+- A value callback in a value function cannot inject `run_config` (RUN-6). Tested in `declaration_calls`.
 - An `inject` in a `const fn`, a value candidate, or an anonymous function written in a node is rejected (`node.in_value_function`); one in the contract of a native value function is `native.const_inject` (NATIVE-3); a value function is given a capability by a parameter of its type (TIME-8)
 - A node's construct, an `inject` among them, in an anonymous function written in composition or in a test — a graph or a test, however deep the callback nests, or the call an eval takes (TST-5) — is rejected too: `node.in_value_function` where a `const fn` is expected, and `node.in_composition` where a `fn` is, which injects `global_state` alone. The function type gives the callback its kind (FN-17)
 - An application injects `global_state`, for the statements before its run statement (UNIT-14), and `run_config` (RUN-6), and no other
@@ -309,7 +327,7 @@ hgraph: partial
   branch's own work, a failure too, comes before what follows. Every graph call and
   ordinary operation counts as one that may fail, but for the few forms that cannot
   (CTRL-5, DBG-2, `hglrt/continuation.h`, `demo.shared_continuation`, #4096).
-- Left: several split growing lists (#370).
+- A map with several split growing lists wires its child once. Each position in the join shares the run’s store (MAP-6, `demo.map_no_result.hgl`).
 
 ## FN-10
 
@@ -590,6 +608,7 @@ parser: done
 
 analyser: partial
 
+- Before forwarding a pack, braces reserve no positional slots (EXPR-10). Only declarations in the same test scope can form a pair (TST-2). Tested in `declaration_calls`.
 - Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes. An entry the list recovered, such as a pack's ellipsis, keeps its origin and its `ref`, `var` or pack report.
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
@@ -629,6 +648,7 @@ analyser: partial
 - Follows concrete calls in parameter and field defaults and anonymous bodies. Struct fields bind by name, and positional entries reject (TYPE-5). An enum constructor with a spread reports the argument during analysis (TYPE-7).
 - The forwarding validation walk memoizes typed callable source graphs, retaining generic, constant, pack, selected-target and capture contexts. Repeated runtime copies of the same checked callback graph add no type obligation; the complete callable HIR remains available to later stages (GEN-7, FN-14/17).
 - Checks where a pack comprehension is held and requires its iterable to name a type pack's keys. At the declaration it checks condition chains for runtime bindings, including those read through projections and through call arguments, assignments to the iteration key, and ordinary reads of a type pack or callback. In an instance an inline computed spread visits the concrete keys, reads only each selected branch, and omits keys whose chain selects no entry (GEN-7, CTRL-16).
+- A direct guard or an `else if` in a computed spread resolves `type(items[k])` separately for each key before selecting arguments (FN-19, CTRL-16, TYPE-18). Tests include `instances` and `is_tests.conditions`.
 - A guard that reads a runtime binding rejects with `type.mismatch` in a spread or a `let` comprehension. When the guard contains a conditional, only its selected arm contributes to the guard's value. Selection that needs the key waits for the concrete pass (FN-19, CTRL-16, tested in `reflected_packs.rs`). Every other part counts, whether or not the value uses it: each entry of a literal, each statement of a block and the value it stores, what selects the place it stores to (`q[c] = false`), a loop, a `switch`, the value an `is` tests or an `as` casts, and the body of an anonymous function that the guard calls, where the arguments it is given select an `if` as the key does. An `if` whose condition is not evaluated counts when both arms read a runtime binding (FN-1, #4387, tested in `pack_key_loops.rs`). Left: a guard that is a constant by a value function's call, a block or an entry of a literal, `pos(1)`, is accepted but not evaluated, so its spread stays unread (#4776).
 - A standalone `for key in arg_keys(Ps)` is read the same way: the iterable names a type pack, and each instance unrolls one pass per key in the pack's order, with the key as its constant and `Ps[key]` as the member type (GEN-7, GEN-17).
 - Reads a declared function's written arguments, including its configuration, through their parameter types before the computed entries are known.
@@ -664,6 +684,8 @@ analyser: partial
 - A line with no `raises` or no code is the parser's report alone: the analyser reads the missing code as a gap (`body/build/declarations.rs`, tested in `tests/analyser/expectations.rs`).
 - `hgl check` follows the calls of a line as it follows a body's (GEN-7, #1915): the instance only a line asks for is made, and a fault in it is told at the line's call or at the call that makes the line's own instance (GEN-7p). It reads an instance's lines for what only they leave to it: a generic `result<U, E>`'s `result.propagation_type`, a generic value's `switch.duplicate_label` (CTRL-6), a dependent pattern (FMT-3) or index (GEN-21), and a pack read or given on (FN-19). A store key that a generic helper of a line uses is compared with its other uses (TIME-12). Tested in `tests/analyser/expectations.rs`.
 - In a generic declaration, a call of a line that takes nothing of the generic parameters is judged where it is written (GEN-7a).
+- A non-const temporal input in braces follows the same omission rule as one
+  in parentheses (FN-18, UNIT-8). Tested in `expected_calls`.
 - Rejects a call by name or by symbol whose compile-time constants make a line false: `constraint`, with the listed code, at the call, the first false line in written order, its condition and its place in the report. A default that is a value counts as given; an optional temporal input left out, or given the `null` that leaves it out, does not. A call in a generic body is judged there where its callee and constants are known (GEN-7 D1), and else in each instance, at the call outside it that makes it (I2, I8). A line that needs a provider (NATIVE-7), whose evaluation fails (ERR-9) or that reads what the call gives no constant rejects nothing (`expected_calls.rs`, tested in `tests/analyser/expected_calls.rs`).
 - An open capture or forwarded callable leaves its line without a constant value. So does calling a supplied native callback that requires a provider, through any number of helpers. One that the helpers only hand on, and none calls, asks no provider (NATIVE-7). Later lines are still checked. A condition can run a supplied HGL value function or closed lambda with the arguments the condition gives it. A lambda that a helper writes keeps the functions that helper was given (FN-14). A callback takes its configuration defaults separately from its ordinary arguments. A supplied argument skips its default, including when a helper supplies a fixed input of the callback template (FN-17, FN-18, UNIT-8, #4477). Core’s `len` still returns an `i64` through a callback (COLL-1).
 - A condition is evaluated by the bounded reader of `known_constants.rs`: core's symbols on scalars, `==` and `!=` of enum members and with `null`, `len` of a list or a `str`, fields and entries, and value functions written in HGL, as their instance has them (GEN-7) and with the defaults the call leaves out (UNIT-8), with their locals, assignments, `if`, `switch`, `for` over a range or a list, `while` and `return`. A recursive function, or several that call each other, run until they end (UNIT-13). A default that a generic argument makes concrete is judged at the call or constructor that leaves the argument out (GEN-7 I8, TYPE-5).
@@ -680,6 +702,13 @@ hgraph: partial
 - hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built, one in a temporal branch that is never selected among them (FN-3, #2429); a source's, and a node's that reads no input, in `start` after the state and caches are initialised and before the hook's own statements; a node's that reads an input in `eval` before the first `when`, after active-`ref` startup callback filtering (TIME-3, TIME-10, #2050), which a start-cycle initial designation passes through the designation prologue and failure-watched wake guards too (#2098), where each input it reads is valid, and one with children is `all_valid` where it is a struct, a tuple, a fixed list or a window, and holds no such child, however deep, that is valid and not all valid (`hglrt/admitted.h`, `fn_admitted`, core's LIFT-11). The line then reads each input's value whole, as a lifted argument is passed (FN-12), an input given through a reader (a `result`, or a nullable for a required parameter) converted once by it (ERR-12, ERR-15): a key the dictionary does not hold fails with `value.missing_key`, and a position of an unsized list that holds no value does not hold the line back but is read as TIME-1's table has it: NaN for an `f64`, null for a `T?`, and for any other element type the whole read fails with `value.unset_read`. A condition's grouping is kept in the message (EXPR-1), its block's bindings follow the copy rule (EXPR-3), and a contextual failure in a result function's condition is its `err` (ERR-5). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads, the inputs a function it calls captures among them (TIME-4, FN-17, `hgl_lower::nodes::Input::required`). A condition's calls are finished as a body's are, callback captures given as arguments, and asked for instances (`values.rs`, `monomorphise`). An instance of a generic declaration, and one written by instance for a function or pack parameter, writes its lines with its arguments in place, in a value function, a node, a graph and a source (GEN-2, FN-17, FN-8, #1871) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/fixtures/calls_and_types/audit.expect_instances.hgl`).
 - A condition may call a native value function of the program's own that has a provider (NATIVE-7, tested on the SDK in `hgl_cli`'s `hgraph/providers.rs`).
 - Left: an instance whose line does not read in it is declined (`EXPECT_INSTANCE`), so no line is left unchecked; the analyser reports why. A condition that calls a native with no provider runs nowhere (NATIVE-7, #519).
+
+hgl-rust: partial
+
+- A failed value function check reports its code, place and `expect` with the
+  written condition, including on a lifted call. Tested in
+  `a_lifted_expect_reports_the_condition` and `a_value_fault_reports_the_expectation`.
+- Left: checks on graph and node declarations and result-valued functions.
 
 ## FN-21
 

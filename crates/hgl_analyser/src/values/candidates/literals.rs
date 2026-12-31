@@ -676,10 +676,37 @@ impl<'a> Typer<'a> {
     /// `selected` is the tied candidates, and is left as it is where
     /// they differ in anything else, or no one of them widens every
     /// literal.
-    pub(super) fn prefer_widened(&self, selected: &mut Vec<Chosen<'a>>, given: &[Given]) {
+    pub(super) fn prefer_widened(
+        &self,
+        public: &Signature,
+        selected: &mut Vec<Chosen<'a>>,
+        given: &[Given],
+    ) {
         if selected
             .iter()
             .any(|chosen| chosen.taken.result != selected[0].taken.result)
+        {
+            return;
+        }
+        // GEN-5h.4, GEN-6g: omitted public slots have no literal to
+        // distinguish them. Configuration parameters map by name.
+        fn omitted<'s>(public: &Signature, chosen: &'s Chosen<'_>) -> Vec<Option<&'s Type>> {
+            let mut supplied = vec![false; chosen.taken.parameters.len()];
+            for slot in chosen.bound.iter().filter_map(|place| place.parameter()) {
+                supplied[slot] = true;
+            }
+            public
+                .candidate_parameters(&chosen.taken)
+                .map(|slot| {
+                    let slot = slot?;
+                    (!supplied[slot]).then_some(&chosen.taken.parameters[slot].ty)
+                })
+                .collect()
+        }
+        let first = omitted(public, &selected[0]);
+        if selected[1..]
+            .iter()
+            .any(|chosen| omitted(public, chosen) != first)
         {
             return;
         }
@@ -789,7 +816,8 @@ impl<'a> Typer<'a> {
             given,
         );
         let operator = (reading.operator.module, reading.operator.declaration);
-        let told = self.types_told(operator, reading.public, (&arguments, &packs), &[]);
+        let laws = self.public_laws(reading, tried);
+        let told = self.types_told(operator, reading.public, (&arguments, &packs), &laws);
         matches!(told, TypeCondition::Holds | TypeCondition::Open)
     }
 
@@ -818,7 +846,7 @@ impl<'a> Typer<'a> {
         let shown = told != TypeCondition::Untold
             && search.literals.iter().zip(reading).all(|(literal, ty)| {
                 let argument = &search.given[literal.position];
-                group.reads_alike(self.env.program, argument, Some(ty))
+                !group.requires_reading() || group.reads_alike(self.env.program, argument, Some(ty))
             });
         found.unproven |= !shown;
         shown
@@ -834,7 +862,7 @@ impl<'a> Typer<'a> {
             (search.module, search.declaration),
             search.signature,
             (search.generics, type_packs),
-            &[],
+            &search.laws,
         )
     }
 
@@ -856,7 +884,22 @@ impl<'a> Typer<'a> {
         };
         let options: Vec<_> = option_locations(signature).collect();
         let mark = self.mark();
-        let told = self.type_condition_part(callee, generics, &condition, &options, laws);
+        // GEN-5i, GEN-18b: keep each assignment through the whole Boolean
+        // expression, even where options split the two sites of a law.
+        let told = self
+            .consistent_laws(
+                callee,
+                laws,
+                |typer, answers| {
+                    Some(typer.type_condition_part(callee, generics, &condition, &options, answers))
+                },
+                |result| match result {
+                    TypeCondition::Fails => Some(false),
+                    TypeCondition::Untold => None,
+                    TypeCondition::Open | TypeCondition::Holds => Some(true),
+                },
+            )
+            .unwrap_or(TypeCondition::Untold);
         self.take_back(mark, false);
         told
     }

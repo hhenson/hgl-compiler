@@ -2988,3 +2988,95 @@ const fn d() -> i64 => changes(1, 2, type(1)) #! shape/delta.unsupported_shape T
 "#,
     )]);
 }
+
+/// TYPE-4, GEN-17: a wrapper and a function pass on the whole pack even
+/// when the shared field kept the concrete parent's type.
+#[test]
+fn forwarded_packs_settle_parent_agreements() {
+    for arguments in ["1,", "1, true", "1, 2"] {
+        let checked = module(&format!(
+            "const SECOND: i64 = 1
+abstract struct Left<...Ts> {{ value: Ts[SECOND] }}
+abstract struct Right {{ value: bool }}
+struct Both<...Us> : Right, Left<...Us, str> {{}}
+struct Wrap<...Vs> {{ inner: Both<...Vs>? }}
+const fn hidden<...Vs>(items: tuple<...Vs>) {{ let held: Wrap<...Vs>? = null }}
+const fn call() {{ hidden(({arguments})) }}"
+        ));
+        if arguments == "1, true" {
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        } else {
+            assert!(
+                checked.judging().any(|f| f.code == "type/field.conflict"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// TYPE-6, TYPE-1, TYPE-10, GEN-10c: types supplied after a forwarded
+/// pack still contribute recursive edges, keys, sizes and applications.
+#[test]
+fn inherited_pack_sequences_keep_structural_checks() {
+    for (declaration, application, code) in [
+        (
+            "Cycle<...Us> : Base<...Us, Cycle<...Us>>",
+            "Cycle<i64>",
+            "field.recursive",
+        ),
+        (
+            "Growing<...Us> : Optional<...Us, Growing<...list<Us>>>",
+            "Growing<i64>",
+            "field.recursive",
+        ),
+        (
+            "Keys<T, ...Us> : Base<...Us, set<T>>",
+            "Keys<f64, i64>",
+            "key.unstable",
+        ),
+        (
+            "Sized<const N: i64, ...Us> : Base<...Us, list<i64, N>>",
+            "Sized<-1, i64>",
+            "list.size",
+        ),
+        (
+            "Arity<...Us> : Base<...Us, Pair<...Us>>",
+            "Arity<i64>",
+            "generic.argument_count",
+        ),
+    ] {
+        let checked = module(&format!(
+            "const SECOND: i64 = 1
+abstract struct Base<...Ts> {{ second: Ts[SECOND] }}
+abstract struct Optional<...Ts> {{ next: Ts[SECOND]? = null }}
+struct Pair<A, B> {{ a: A
+    b: B }}
+struct {declaration} {{}}
+const fn use_field(x: {application}?) -> i64 => 0"
+        ));
+        assert!(
+            checked.judging().any(|f| f.code == format!("type/{code}")),
+            "{application}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10d, GEN-17, TYPE-6: an optional selected type can end a cycle and an
+/// entry beyond the index cannot make one.
+#[test]
+fn only_selectable_recursive_fields_need_an_exit() {
+    let checked = module(
+        "const SECOND: i64 = 1
+abstract struct Base<...Ts> { second: Ts[SECOND] }
+struct Link<...Us> : Base<...Us, Link<...Us>?> {}
+struct Last<...Us> : Base<...Us, i64, bool, Last<...Us>> {}
+struct Repeated<...Us> : Base<...Us, ...Us, Repeated<...Us>, bool> {}
+abstract struct Snapshot<...Ts> { next: atomic<Ts[SECOND]> }
+struct Boxed<...Us> : Snapshot<...Us, Boxed<...Us>?> {}
+abstract struct Optional<...Ts> { next: Ts[SECOND]? = null }
+struct Stable<...Us> : Optional<...Us, Stable<...Us>, bool, Stable<...list<Us>>> {}",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

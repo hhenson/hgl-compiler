@@ -1137,8 +1137,13 @@ impl<'a> Typer<'a> {
                 None
             };
         }
-        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
-            self.source_constant(node, ty).ok()
+        let map: Vec<_> = generics
+            .iter()
+            .map(|parameter| parameter.at)
+            .zip(arguments.iter())
+            .collect();
+        let constant = |node: &SourceUse, ty: Option<&Type>| {
+            self.requirement_constant(node, ty, generics, &map)
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             equal_operands((left, right), generics, given, (program, &self.constants))
@@ -1429,7 +1434,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|argument| match argument {
                         Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in(program, argument, &given, &own),
+                        _ => given_in((program, &self.constants), argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
                 let placed_packs = type_packs
@@ -1698,48 +1703,16 @@ impl<'a> Typer<'a> {
         arguments: &[hir::Argument],
     ) -> (Vec<LawAnswer>, Vec<Vec<crate::body::Site>>) {
         let mut laws = self.function_laws(callee, arguments);
-        let module = &self.env.program.modules[callee.0];
-        let Detail::Callable(signature) = &module.details[callee.1] else {
-            return (laws, Vec::new());
-        };
-        let Some(condition) = module.declarations[callee.1].requirement(self.env.program) else {
-            return (laws, Vec::new());
-        };
-        // Each law asked, and beside it the sites that ask it.
-        let mut asked: Vec<(usize, crate::laws::Law)> = Vec::new();
-        let mut sites: Vec<Vec<(crate::body::Site, bool)>> = Vec::new();
-        for (node, wanted) in super::law_calls::wanted(&condition) {
-            let Some((law, name)) =
-                crate::laws::query(module, (node.owner, node.body()), node.used)
-            else {
-                continue;
-            };
-            let Some(parameter) = crate::laws::parameter(signature, &name) else {
-                continue;
-            };
-            if arguments
-                .iter()
-                .any(|argument| argument.parameter == Some(parameter))
-            {
-                continue;
-            }
-            for (_, answer) in laws.iter_mut().filter(|(site, _)| *site == node.site()) {
-                *answer = Some(wanted);
-            }
-            let site = (node.site(), wanted);
-            match asked.iter().position(|of| *of == (parameter, law)) {
-                Some(of) => sites[of].push(site),
-                None => {
-                    asked.push((parameter, law));
-                    sites.push(vec![site]);
+        let both_ways =
+            super::law_calls::paired_sites(self.env.program, callee, |site, parameter, wanted| {
+                if arguments.iter().any(|arg| arg.parameter == Some(parameter)) {
+                    return None;
                 }
-            }
-        }
-        let both_ways = sites
-            .iter()
-            .filter(|sites| sites.iter().any(|(_, wanted)| *wanted != sites[0].1))
-            .map(|sites| sites.iter().map(|(site, _)| *site).collect())
-            .collect();
+                for (_, answer) in laws.iter_mut().filter(|(at, _)| *at == site) {
+                    *answer = Some(wanted);
+                }
+                Some(wanted)
+            });
         (laws, both_ways)
     }
 

@@ -1331,7 +1331,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
 };
 template <>
 struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
-    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Base", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>>> {};
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Base", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>>> {
+    using silent_storage = ::hgraph::NominalBundle<"demo.composites.$silent", "Base", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>>;
+};
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
 {
@@ -1369,7 +1371,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
 };
 template <>
 struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
-    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Shape", true, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>>> {};
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Shape", true, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>>> {
+    using silent_storage = ::hgraph::NominalBundle<"demo.composites.$silent", "Shape", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"id", ::hgraph::Int>, ::hgraph::Field<"name", ::hgraph::Str>>;
+};
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
 {
@@ -1491,7 +1495,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
 };
 template <>
 struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
-    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Noted", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>> {};
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Noted", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>> {
+    using silent_storage = ::hgraph::NominalBundle<"demo.composites.$silent", "Noted", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>, ::hgraph::BundleArguments<>, ::hgraph::Field<"note", ::hgraph::Optional<::hgraph::Str>>>;
+};
 template <>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
 {
@@ -1570,7 +1576,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
 };
 template <class T_p_>
 struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
-    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Holder", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"value", ::hglrt::bundle_value<T_p_>>>> {};
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Holder", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"value", ::hglrt::bundle_value<T_p_>>>> {
+    using silent_storage = ::hgraph::NominalBundle<"demo.composites.$silent", "Holder", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"value", ::hglrt::bundle_value<T_p_>>>;
+};
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
 {
@@ -1610,7 +1618,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
 };
 template <::hgraph::Int n_p_>
 struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
-    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", ::hglrt::nominal_struct_name<"Sized", ::hglrt::value_arg<n_p_>>, true, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::bundle_value<::std::array<::hgraph::Int, n_p_>>>>> {};
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", ::hglrt::nominal_struct_name<"Sized", ::hglrt::value_arg<n_p_>>, true, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<::std::array<::hgraph::Int, n_p_>>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::bundle_value<::std::array<::hgraph::Int, n_p_>>>>> {
+    using silent_storage = ::hgraph::NominalBundle<"demo.composites.$silent", ::hglrt::nominal_struct_name<"Sized", ::hglrt::value_arg<n_p_>>, false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>, ::hgraph::BundleArguments<>, ::hgraph::Field<"value", ::hglrt::bundle_value<::std::array<::hgraph::Int, n_p_>>>>;
+};
 template <::hgraph::Int n_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
 {
@@ -1813,7 +1823,9 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>
 };
 template <class T_p_>
 struct hgraph::value_schema_descriptor<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
-    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Slot", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"held", ::hglrt::bundle_value<::std::optional<T_p_>>>>> {};
+    : ::hgraph::value_schema_descriptor<::hgraph::NominalBundle<"demo.composites", "Slot", true, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"held", ::hglrt::bundle_value<::std::optional<T_p_>>>>> {
+    using silent_storage = ::hgraph::NominalBundle<"demo.composites.$silent", "Slot", false, ::hgraph::BundleParents<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>, ::hgraph::BundleArguments<::hglrt::bundle_value<T_p_>>, ::hgraph::Field<"held", ::hglrt::bundle_value<::std::optional<T_p_>>>>;
+};
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
 {

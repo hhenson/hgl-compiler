@@ -206,8 +206,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     })
 }
 
-/// A checked map over split dictionaries and sets, or over one split growing
-/// list (MAP-1, MAP-2).
+/// A checked map over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 pub struct KeyedMap<'e> {
     /// Whether the map gives a result. MAP-10: "Where `f` gives no result,
     /// `map` gives none".
@@ -228,6 +227,8 @@ pub struct KeyedMap<'e> {
     /// Each bound argument's source, in the callback call's argument order. The
     /// `path` of a service and the options of a mesh follow with none.
     pub inputs: Vec<KeyedMapInput>,
+    /// MAP-2, TIME-10: written positions passed whole to a ref parameter.
+    pub whole_refs: Vec<usize>,
 }
 
 /// How a checked map argument is delivered to one child.
@@ -495,6 +496,7 @@ pub fn keyed_map_call<'e>(
     let mut functions: Vec<(usize, usize)> = Vec::new();
     let mut matched = 0;
     let mut splits = 0;
+    let mut whole_refs = Vec::new();
     for binding in bindings {
         let item = binding.item;
         // TYPE-12, TYPE-14: a struct's fields can say that a `?` marks omission.
@@ -559,6 +561,11 @@ pub fn keyed_map_call<'e>(
                 KeyedMapInput::Split(source)
             }
         };
+        if let KeyedMapInput::Whole(source) = input
+            && item.declared().is_some_and(|parameter| parameter.reference)
+        {
+            whole_refs.push(source);
+        }
         let local = inputs.len();
         inputs.push(input);
         bound.push(Argument {
@@ -635,8 +642,8 @@ pub fn keyed_map_call<'e>(
         pack: None,
         value: arguments[source].value.clone(),
     }));
-    // MAP-6: the join of several growing lists' lengths awaits #370.
-    if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
+    // MAP-3, MAP-6: keep every split in parameter order for the length join.
+    if splits == 0 || supplied.len() != matched {
         return None;
     }
     let callback = Expr {
@@ -661,6 +668,7 @@ pub fn keyed_map_call<'e>(
         target,
         callback,
         inputs,
+        whole_refs,
     }))
 }
 
