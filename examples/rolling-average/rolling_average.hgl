@@ -172,7 +172,11 @@ const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hal
 
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
 
+/** GEN-5c, FN-12. Give the hall window to the same helper by name. */
+fn recent_hall(reading: f64) -> f64 => hall_mean({"hall": recent(reading)})
+
 test the_average_waits_for_two_readings {
+    assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 

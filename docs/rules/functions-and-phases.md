@@ -73,7 +73,8 @@ hgraph: partial
 
 - Within a wiring lifetime, equal declared nodes, sources, sinks, lifts and constants
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
-  capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
+  capture, fixed reduction or live map child gets a table of its own. Fixed map
+  positions share the caller’s table (MAP-7, #4818). The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
@@ -130,6 +131,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- The selected role decides the type of a written generic value argument (GEN-8, GEN-14a). Tested in `declaration_calls`.
 - A temporal and a value definition may share a name
 - A call in a graph takes the temporal definition of a pair when given a connection, and the value definition when all arguments are ordinary (FN-6, GEN-5)
 - A temporal function name, or an anonymous function that captures a connection or calls a temporal function, selects the temporal definition (FN-17, GEN-6). A callable both roles admit directly leaves the choice to the other arguments. The selected definition checks its template's input types.
@@ -280,6 +282,7 @@ hgraph: partial
 
 analyser: partial
 
+- A value callback in a value function cannot inject `run_config` (RUN-6). Tested in `declaration_calls`.
 - An `inject` in a `const fn`, a value candidate, or an anonymous function written in a node is rejected (`node.in_value_function`); one in the contract of a native value function is `native.const_inject` (NATIVE-3); a value function is given a capability by a parameter of its type (TIME-8)
 - A node's construct, an `inject` among them, in an anonymous function written in composition or in a test — a graph or a test, however deep the callback nests, or the call an eval takes (TST-5) — is rejected too: `node.in_value_function` where a `const fn` is expected, and `node.in_composition` where a `fn` is, which injects `global_state` alone. The function type gives the callback its kind (FN-17)
 - An application injects `global_state`, for the statements before its run statement (UNIT-14), and `run_config` (RUN-6), and no other
@@ -308,13 +311,14 @@ hgraph: partial
   branch's own work, a failure too, comes before what follows. Every graph call and
   ordinary operation counts as one that may fail, but for the few forms that cannot
   (CTRL-5, DBG-2, `hglrt/continuation.h`, `demo.shared_continuation`, #4096).
-- Left: several split growing lists (#370).
+- A map with several split growing lists wires its child once. Each position in the join shares the run’s store (MAP-6, `demo.map_no_result.hgl`).
 
 ## FN-10
 
 parser: done
 
 - Where an arrow body ends
+- List recovery preserves a named function starting on the next line.
 - An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
@@ -588,6 +592,7 @@ parser: done
 
 analyser: partial
 
+- Before forwarding a pack, braces reserve no positional slots (EXPR-10). Only declarations in the same test scope can form a pair (TST-2). Tested in `declaration_calls`.
 - Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes. An entry the list recovered, such as a pack's ellipsis, keeps its origin and its `ref`, `var` or pack report.
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
@@ -627,6 +632,7 @@ analyser: partial
 - Follows concrete calls in parameter and field defaults and anonymous bodies. Struct fields bind by name, and positional entries reject (TYPE-5). An enum constructor with a spread reports the argument during analysis (TYPE-7).
 - The forwarding validation walk memoizes typed callable source graphs, retaining generic, constant, pack, selected-target and capture contexts. Repeated runtime copies of the same checked callback graph add no type obligation; the complete callable HIR remains available to later stages (GEN-7, FN-14/17).
 - Checks where a pack comprehension is held and requires its iterable to name a type pack's keys. At the declaration it checks condition chains for runtime bindings, including those read through projections and through call arguments, assignments to the iteration key, and ordinary reads of a type pack or callback. In an instance an inline computed spread visits the concrete keys, reads only each selected branch, and omits keys whose chain selects no entry (GEN-7, CTRL-16).
+- A direct guard or an `else if` in a computed spread resolves `type(items[k])` separately for each key before selecting arguments (FN-19, CTRL-16, TYPE-18). Tests include `instances` and `is_tests.conditions`.
 - A guard that reads a runtime binding rejects with `type.mismatch` in a spread or a `let` comprehension. When the guard contains a conditional, only its selected arm contributes to the guard's value. Selection that needs the key waits for the concrete pass (FN-19, CTRL-16, tested in `reflected_packs.rs`). Every other part counts, whether or not the value uses it: each entry of a literal, each statement of a block and the value it stores, what selects the place it stores to (`q[c] = false`), a loop, a `switch`, the value an `is` tests or an `as` casts, and the body of an anonymous function that the guard calls, where the arguments it is given select an `if` as the key does. An `if` whose condition is not evaluated counts when both arms read a runtime binding (FN-1, #4387, tested in `pack_key_loops.rs`). Left: a guard that is a constant by a value function's call, a block or an entry of a literal, `pos(1)`, is accepted but not evaluated, so its spread stays unread (#4776).
 - A standalone `for key in arg_keys(Ps)` is read the same way: the iterable names a type pack, and each instance unrolls one pass per key in the pack's order, with the key as its constant and `Ps[key]` as the member type (GEN-7, GEN-17).
 - Reads a declared function's written arguments, including its configuration, through their parameter types before the computed entries are known.

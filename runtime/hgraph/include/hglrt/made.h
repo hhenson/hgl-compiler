@@ -37,6 +37,10 @@ namespace hglrt {
 
 namespace detail {
 
+/// MAP-6: index a complete split by position, independently of the join.
+hgraph::WiringPortRef index_positions(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list,
+                                      const hgraph::WiringPortRef* moved);
+
 /// The structural port of `S` whose children are `children`, in order.
 template <class S>
 hgraph::Port<S> structural(hgraph::Wiring& wiring, std::vector<hgraph::WiringPortRef> children) {
@@ -319,6 +323,23 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
     return made;
 }
 
+/// MAP-2, SET-1: a dictionary within a position can gain a key without a
+/// value tick on the list. Watch those changes while copying the split.
+template <class V>
+hgraph::WiringPortRef position_entries(hgraph::Wiring& wiring, const hgraph::WiringPortRef& list) {
+    using List = hgraph::TSL<V>;
+    if constexpr (key_ticks::KeyTicks<List>::any) {
+        const auto moved = key_ticks::KeyTicks<List>::of(wiring, hgraph::Port<List>{wiring, list}).erased();
+        return detail::index_positions(wiring, list, &moved);
+    } else {
+        return detail::index_positions(wiring, list, nullptr);
+    }
+}
+
+/// MAP-6, MAP-10: restore list order from the children of a positional join.
+hgraph::WiringPortRef position_list(hgraph::Wiring& wiring, const hgraph::WiringPortRef& children,
+                                   const hgraph::WiringPortRef& positions);
+
 /// MAP-6, END-10: a map's result over positions, published by HGL's own writer.
 /// hgraph drops the end of its own list and tells no reader, so a reader of a
 /// saved position would use the dropped value for that cycle.
@@ -478,6 +499,28 @@ hgraph::Port<part_schema_t<S>> fixed_part(const hgraph::Port<S>& collection, con
     return select();
 }
 } // namespace detail
+
+/// MAP-6, MAP-7, TIME-10: a selector can first designate a list whose
+/// positions are all vacant. Wake the copy on that designation too, so the
+/// positional map sees a resize on its own input even without a value tick.
+/// A direct list already reports its own resizes.
+template <class V>
+hgraph::WiringPortRef map_list_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& source) {
+    using List = hgraph::TSL<V>;
+    const hgraph::Port<List> list{wiring, source};
+    const auto* node = list.node();
+    const auto* type = node ? node->builder.type().schema() : nullptr;
+    if (!type || !type->output_schema || type->output_schema->kind != hgraph::TSTypeKind::REF) {
+        return source;
+    }
+    const auto selected = hgraph::wire<detail::SelectedEntryPresent<List>>(wiring, list);
+    std::vector<hgraph::Port<void>> ticks{{wiring, selected.erased()}};
+    if constexpr (key_ticks::KeyTicks<List>::any) {
+        ticks.push_back(key_ticks::KeyTicks<List>::of(wiring, list));
+    }
+    const auto moved = key_ticks::all_key_ticks(wiring, ticks).erased();
+    return detail::copied_positions(wiring, source, &moved);
+}
 
 /// `xs[index]` in a graph of a growing list whose elements have a plain abstract
 /// struct in them, as [`given_entry`]. `index` is null for a live one.

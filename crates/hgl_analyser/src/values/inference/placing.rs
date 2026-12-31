@@ -132,7 +132,19 @@ impl<'a> Typer<'a> {
         } else {
             Vec::new()
         };
+        let forwards = |types: &[Type]| {
+            #[cfg(test)]
+            super::PACK_INSPECTIONS.set(super::PACK_INSPECTIONS.get() + types.len());
+            forwards_caller_pack(types, &self.env.signature.generics)
+        };
         let placing = Placing {
+            written_forwards: places
+                .written_pack
+                .is_some_and(|(_, types)| forwards(types)),
+            bound_forwards: type_packs
+                .iter()
+                .map(|pack| forwards(&pack.types))
+                .collect(),
             places,
             settled,
             assigned: &given.assigned,
@@ -168,6 +180,7 @@ impl<'a> Typer<'a> {
             let contextual = placed.contextual.len();
             let value = given.values[position].take();
             let argument = match (assigned.slot, value) {
+                _ if assigned.omitted => None,
                 (Some(index), value) => {
                     // EXPR-9, ERR-9: read_without_place already discarded
                     // readings to repeat. Keep a literal that reported a
@@ -408,11 +421,10 @@ impl<'a> Typer<'a> {
         // under `...Us{2}`. One whose place a pack of unknown
         // length may move is not known; the count is held at the
         // call (`pack.cardinality`).
-        let enclosing = &self.env.signature.generics;
         let program = self.env.program;
-        let at_place = |types: &[Type]| {
+        let at_place = |types: &[Type], forwards: bool| {
             let position = pack.as_ref()?.0;
-            if forwards_caller_pack(types, enclosing) {
+            if forwards {
                 Some(
                     i64::try_from(position)
                         .ok()
@@ -430,13 +442,14 @@ impl<'a> Typer<'a> {
         places
             .written_pack
             .filter(|(written, _)| *written == generic)
-            .and_then(|(_, types)| at_place(types))
+            .and_then(|(_, types)| at_place(types, placing.written_forwards))
             .or_else(|| {
                 placing
                     .type_packs
                     .iter()
-                    .filter(|bound| bound.parameter == generic)
-                    .find_map(|bound| at_place(&bound.types))
+                    .zip(&placing.bound_forwards)
+                    .filter(|(bound, _)| bound.parameter == generic)
+                    .find_map(|(bound, &forwards)| at_place(&bound.types, forwards))
             })
     }
 

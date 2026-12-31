@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
                         .flow
                         .stated_structs()
                         .iter()
-                        .any(|(of, _)| Self::stated_subject(of, part, None));
+                        .any(|(of, _)| self.stated_subject(of, part, None));
                     let finite = match part {
                         Type::Parameter { at, .. } if own.contains(at) => {
                             condition.as_ref().is_some_and(|condition| {
@@ -972,36 +972,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-7d.1: a written equality can supply a literal's context even
-    /// when the type on its other side still names an open parameter. One
-    /// type for each equality, in the order written; none where `ty` names
-    /// no parameter that one bounds.
-    pub(super) fn symbolic_conversion_types(&self, ty: &Type) -> Vec<Type> {
-        (self.symbolic_readings([ty]).into_iter())
-            .map(|[ty]| ty)
-            .collect()
-    }
-
-    /// `types` under each reading of the equalities that bounds one of them
-    /// (GEN-7d.1), both sides of a conversion under the same reading.
-    fn symbolic_readings<const N: usize>(&self, types: [&Type; N]) -> Vec<[Type; N]> {
-        let mut readings: Vec<[Type; N]> = Vec::new();
-        let Some(equal) = self.flow.equal_types() else {
-            return readings;
-        };
-        let named: Vec<_> = (equal.names())
-            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
-            .collect();
-        for reading in equal.readings(&named) {
-            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
-            let read = types.map(|ty| substitute_within(ty, &map));
-            if !readings.contains(&read) {
-                readings.push(read);
-            }
-        }
-        readings
-    }
-
     /// GEN-7d: check each admitted finite trial with the exact type
     /// relationships in place. The relationships may introduce parameters
     /// that the original types did not name. A successful proof is revisited
@@ -1012,28 +982,55 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
         let [left, right] = types;
-        let readings = self.symbolic_readings(types);
-        let mut named = self.env.generic_locations();
-        // GEN-10h: a selected field participates like a type parameter.
-        named.extend(self.flow.fields().iter().map(|field| field.at));
-        named.retain(|at| {
-            (types.into_iter().chain(readings.iter().flatten())).any(|ty| mentions(ty, &[*at]))
-        });
-        let holds_symbolically = |map: &[(Location, &Argument)]| {
-            readings.iter().any(|reading| {
-                let [left, right] = reading.each_ref().map(|ty| substitute_within(ty, map));
-                whole(&left) && whole(&right) && holds(&left, &right)
-            })
-        };
+        let equal = self.flow.equal_types();
+        let readings = || equal.iter().flat_map(|equal| equal.projections(types));
+        // GEN-10h: selected fields also occur in the finite trials. Find
+        // the trials a projection can introduce without retaining the types.
+        let (mut named, mut pending): (Vec<_>, Vec<_>) = self
+            .flow
+            .trial_parameters()
+            .partition(|at| types.iter().any(|ty| mentions(ty, &[*at])));
+        if !pending.is_empty() {
+            for reading in readings() {
+                named.extend(
+                    pending.extract_if(.., |at| reading.iter().any(|ty| mentions(ty, &[*at]))),
+                );
+                if pending.is_empty() {
+                    break;
+                }
+            }
+        }
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
-                holds(
-                    &substitute_within(left, &map),
-                    &substitute_within(right, &map),
-                ) || holds_symbolically(&map)
-            }),
-            None => holds_symbolically(&[]),
+            Some(trials) => {
+                // One projection may settle several trials. Only keep the
+                // maps for those that still need a different equality.
+                let mut pending: Vec<Vec<_>> = trials
+                    .iter()
+                    .map(|trial| {
+                        trial
+                            .iter()
+                            .map(|(at, given)| (*at, given.as_ref()))
+                            .collect()
+                    })
+                    .collect();
+                pending.retain(|map| {
+                    !holds(
+                        &substitute_within(left, map),
+                        &substitute_within(right, map),
+                    )
+                });
+                pending.is_empty()
+                    || readings().any(|reading| {
+                        pending.retain(|map| {
+                            let [left, right] =
+                                reading.each_ref().map(|ty| substitute_within(ty, map));
+                            !whole(&left) || !whole(&right) || !holds(&left, &right)
+                        });
+                        pending.is_empty()
+                    })
+            }
+            None => readings()
+                .any(|[left, right]| whole(&left) && whole(&right) && holds(&left, &right)),
         };
         if proven {
             self.results.defer_type_fit();
@@ -1137,14 +1134,15 @@ impl<'a> Typer<'a> {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });
         self.flow.stated_structs().iter().any(|(of, stated)| {
-            Self::stated_subject(of, ty, over)
+            self.stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
         })
     }
 
     /// Match a retained struct fact to its subject, including a pack
-    /// element whose position is guaranteed by the minimum (GEN-10).
-    fn stated_subject(of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
+    /// element whose position is guaranteed by the minimum (GEN-10), or
+    /// that the operator being read is given (GEN-17).
+    fn stated_subject(&self, of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
         match (of, over, ty) {
             (StatedOf::Type(of), None, Type::Parameter { .. } | Type::PackMember { .. }) => {
                 same_type(of, ty) == Some(true)
@@ -1154,6 +1152,13 @@ impl<'a> Typer<'a> {
                 Some(Type::Parameter { at: over, .. }),
                 Type::Parameter { .. } | Type::PackMember { .. },
             ) => at == over,
+            (
+                StatedOf::PackElements { pack, .. },
+                None,
+                Type::PackMember {
+                    pack: read, key, ..
+                },
+            ) if pack == read && self.env.program.gives_entry(*pack, &key.value) => true,
             (
                 StatedOf::PackElements {
                     pack,
@@ -2440,8 +2445,8 @@ fn fit_float_arms(program: &Program, float: &mut Expr, integer: &mut Expr) -> Op
     Some(ty)
 }
 
-/// EXPR-5: true when every value `branch` gives is an integer literal, so
-/// that it is an `f64` where one is expected.
+/// EXPR-5, TYPE-14: every non-null tail must be an integer literal.
+/// An explicit null keeps the same path as an omitted else.
 ///
 /// It looks at the value tails alone and copies nothing: the returns of an
 /// anonymous function are each compared with the ones before.
@@ -2463,6 +2468,7 @@ pub(super) fn may_be_float(branch: &Expr) -> bool {
                 && (*inference == IfInference::Then
                     || otherwise.as_deref().is_none_or(may_be_float))
         }
+        ExprKind::Literal(Value::Null) => true,
         _ => is_integer_literal(branch),
     }
 }
@@ -2515,6 +2521,7 @@ fn widened_branch(program: &Program, branch: &Expr) -> Expr {
             },
             inference: *inference,
         },
+        ExprKind::Literal(Value::Null) => ExprKind::Literal(Value::Null),
         _ => ExprKind::Widen(Box::new(branch.clone())),
     };
     Expr {

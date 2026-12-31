@@ -6,7 +6,7 @@
 
 parser: done
 
-- A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
+- A documentation comment attaches to the declaration after it; repeated or unattached ones rejected. An unclosed comment gets only the lexer error (LEX-2).
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
 - A code in a module's `errors` block (ERR-16) takes the comment before it
 - A mesh takes a comment on its declaration (MESH-1).
