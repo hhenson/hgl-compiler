@@ -32,6 +32,10 @@ hgraph: done
 
 - Builds timestamped replay entries from literal traces, using the run start, dense
   offsets, and silent cells with no event.
+- Replays the timestamps and deltas from the recording selected by an `if`, including
+  when the branches hold different types with the same delta type. The selected
+  recording is checked against the replay start (CTRL-10, TST-5, #4763).
+  Tests: `demo.delta_results`.
 
 ## CEVAL-3
 

@@ -926,6 +926,50 @@ impl Typer<'_> {
         if source? != local(&own_pack)? {
             return Some(false);
         }
+        self.same_bound_body(callee, own, given, by_key)
+    }
+
+    /// GEN-3, GEN-10a: repeated questions about the same reflected pack
+    /// have one answer, even if they rename the bound entry.
+    pub(super) fn same_reflected_predicate(&self, left: &SourceUse, right: &SourceUse) -> bool {
+        let same =
+            |a: &SourceUse, b: &SourceUse| crate::values::written::same_operand(a.view(), b.view());
+        if left.quantifier().is_none() || left.quantifier() != right.quantifier() {
+            return same(left, right);
+        }
+        let domain = |node: &SourceUse| pack_view(node.iteration_domain()?);
+        let (Some((view, pack)), Some((other, source))) = (domain(left), domain(right)) else {
+            return false;
+        };
+        if view.bare_name() != other.bare_name() || !same(&pack, &source) {
+            return false;
+        }
+        if left.quantifier_name().map(|n| &n.text) == right.quantifier_name().map(|n| &n.text)
+            && let Some((a, b)) = left.iteration_body().zip(right.iteration_body())
+            && same(&a, &b)
+        {
+            return true;
+        }
+        let given = Given {
+            program: self.env.program,
+            parameters: &[],
+            generics: &[],
+            type_packs: &[],
+            names: Vec::new(),
+            follows: false,
+            field: None,
+        };
+        self.same_bound_body(left, right, &given, view.bare_name() == Some("arg_keys"))
+            == Some(true)
+    }
+
+    fn same_bound_body(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+        by_key: bool,
+    ) -> Option<bool> {
         let bound = |node: &SourceUse| {
             let name = node.quantifier_name()?;
             let at = Location::new(node.view().at().file, name.span);
@@ -1452,6 +1496,9 @@ enum Question {
     Inherits,
     /// Whether it is that one.
     Equal,
+    /// Whether the other type can be this type or one of its descendants.
+    /// Only an exclusion travels down an unknown number of parent links.
+    Contains,
 }
 
 /// The questions that one leads to: what `T == U` says of a T is what is said
@@ -1541,6 +1588,8 @@ impl<'a> Questions<'a> {
         let answer = match asked {
             Question::Inherits => self.told(&ty, &other),
             Question::Equal => self.stated(&ty, &other, asked),
+            Question::Contains => is_or_inherits(self.program, &other, &ty)
+                .or_else(|| self.stated(&ty, &other, asked)),
         };
         self.asked.borrow_mut()[index].answer = answer;
         answer.is_some()
@@ -1694,7 +1743,12 @@ impl Subject<'_> {
         let names = |node: &SourceUse| written(node).is_some_and(|ty| self.is_subject(ty));
         // GEN-7c: which one type it is, a call is tried for with each that an
         // equality or a membership lists ([`Typer::admitted_trials`]).
-        if self.asked == Question::Equal && relation != Predicate::Is {
+        if self.asked != Question::Inherits
+            && !matches!(
+                relation,
+                Predicate::Is | Predicate::Equal | Predicate::NotEqual
+            )
+        {
             return None;
         }
         match relation {
@@ -1705,6 +1759,9 @@ impl Subject<'_> {
                 let parent = written(&right)?;
                 if positive {
                     self.under(parent)
+                } else if self.asked == Question::Contains {
+                    // A descendant may have another parent.
+                    None
                 } else {
                     // Where it is no S, it is nothing that is one.
                     let within = (self.questions).ask(self.other, parent, Question::Inherits);
@@ -1721,6 +1778,9 @@ impl Subject<'_> {
                 };
                 if positive == (relation == Predicate::Equal) {
                     self.of(other)
+                } else if self.asked == Question::Contains {
+                    // U != Round still allows U == Shape.
+                    None
                 } else {
                     self.excluded(known_same(self.other, other)?)
                 }
@@ -1770,8 +1830,13 @@ impl Subject<'_> {
             return None;
         }
         match self.asked {
-            Question::Inherits => (self.questions).ask(ty, self.other, Question::Inherits),
-            Question::Equal => known_same(ty, self.other),
+            Question::Inherits | Question::Contains => {
+                self.questions.ask(ty, self.other, self.asked)
+            }
+            // GEN-7c: follow T == U through U's own bounds. Questions
+            // remembers pending pairs so a cycle gives no proof.
+            Question::Equal => known_same(ty, self.other)
+                .or_else(|| self.questions.ask(ty, self.other, Question::Equal)),
         }
     }
 
@@ -1781,6 +1846,16 @@ impl Subject<'_> {
             && (self.questions).ask(parent, self.other, Question::Inherits) == Some(true)
         {
             return Some(true);
+        }
+        // GEN-7c.2: T is U and U is Flat exclude Round, but U != Round
+        // alone does not. Ask about descendants separately from equality.
+        if self.asked == Question::Contains
+            || (self.asked == Question::Equal && abstract_struct(self.program, parent).is_none())
+        {
+            return self
+                .questions
+                .ask(parent, self.other, Question::Contains)
+                .filter(|possible| !possible);
         }
         if !abstract_struct(self.program, parent)? {
             // GEN-3e, condition 3: "the relation holds for that type alone".
@@ -1995,9 +2070,12 @@ fn declared_condition_with_field(
         arguments,
         condition,
         &Told {
+            named_types: &[],
             reads: None,
             field,
             stated: &[],
+            deferred: &[],
+            reflected_views: &[],
             value_types,
             used_value_type: None,
             options: &[],

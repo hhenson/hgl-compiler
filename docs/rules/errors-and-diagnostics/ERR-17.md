@@ -23,6 +23,11 @@ hgraph: partial
 - ERR-4, FN-3: constant connections compare error provenance when sharing
   nodes, including errors in tuples, fixed lists and nested structs. Tested
   by `demo.constant_connections` and `sources_tests`.
+- Left (#5032): hgraph replaces a failure inside the node that threw it, and
+  drops its place. Where hand-written C++ holds a failure and equal ones from
+  other places can account for the one thrown, the error says that its place is
+  not known. An `ExecutionFailure` thrown without `count_failure`, against its
+  contract, can still have the place of an equal failure that is held.
 - Left: user native temporal functions are unsupported by this target.
   Cross-target coverage still depends on the other targets.
 

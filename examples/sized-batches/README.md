@@ -30,6 +30,8 @@ missing or of any length, and are totalled too.
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]).
+- The requested size of `flat_prices(1)` determines the unit of the
+  price ([GEN-5c][generics], [GEN-5j][generics]).
 - A comparison of a constant as a generic argument,
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
@@ -417,17 +419,48 @@ test a_batch_size_is_computed_from_the_venues {
 }
 ```
 
+For a pair of prices, `flat_prices(1)` takes `1` as an integer count of
+ticks. Each tick is worth `0.125`. Asking for three prices sets `N` to
+`3` from the result type ([GEN-5c][generics]). The condition `N == 2`
+then rules out the integer candidate before the compiler settles the
+literal's type ([GEN-5j][generics]). The other candidate takes `1` as
+an `f64` and repeats it three times.
+
+```hgl
+/** A pair of prices in ticks or three prices in currency units. */
+operator flat_prices<T, R>(price: T) -> R
+impl const fn flat_prices<const N: i64>(ticks: i64) -> list<f64, N> requires N == 2 =>
+    flat_batch<N>(convert<f64>(ticks) * 0.125)
+impl const fn flat_prices(price: f64) -> list<f64, 3> => [price, price, price]
+
+test the_requested_size_selects_the_price_unit {
+    # GEN-5c, GEN-5j. Only the result type supplies N.
+    let pair: list<f64, 2> = flat_prices(1)
+    let trio: list<f64, 3> = flat_prices(1)
+    assert pair == [0.125, 0.125]
+    assert trio == [1.0, 1.0, 1.0]
+}
+```
+
 `report_label` picks its heading from a comparison of the same constant.
 The first `>` closes the argument list, so the `<` after `VENUES` compares,
 with or without spaces ([GEN-14][generics]). A greater-than comparison there
-needs parentheses.
+needs parentheses. After the call, `>(1)` compares its result with one.
 
 ```hgl
 /** Label a desk's report. `single` is settled as the program is compiled. */
 const fn report_label<const single: bool>() -> str =>
     if single { "one page" } else { "page per venue" }
 
+/** Count the pages needed for the report. */
+const fn report_pages<const single: bool>() -> i64 =>
+    if single { 1 } else { VENUES }
+
 test a_report_is_labelled_by_its_venue_count {
+    # GEN-14c, LEX-27: the second > compares the page count.
+    assert report_pages<VENUES<2>() >(1)
+    # EXPR-1: include the cover before comparing the total.
+    assert report_pages<VENUES<2>() + 1 >(2)
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }

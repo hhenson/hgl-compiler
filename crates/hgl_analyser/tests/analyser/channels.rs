@@ -1580,6 +1580,67 @@ fn configured_labels_follow_implementation_dependencies() {
     }
 }
 
+/// CTRL-6, UNIT-13, EXPR-13: naming the configured result preserves
+/// its value for both the return check and the duplicate diagnostic.
+#[test]
+fn configured_labels_follow_named_constants() {
+    channels(
+        r#"const FIRST: bool = 0 =={forced: true} 0
+const SECOND: bool = 0 =={forced: false} 0
+const ALIAS: bool = SECOND
+const fn covered(fast: bool) -> i64 {
+    switch fast {
+        case FIRST: return 1
+        case false: return 2
+    }
+}
+const fn repeated(fast: bool) -> i64 {
+    switch fast {
+        case ALIAS: return 1
+        case false: return 2 #! type/switch.duplicate_label CTRL-6
+        default: return 3
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+"#,
+    );
+}
+
+/// CTRL-6, GEN-5, UNIT-13, TYPE-5: the second implementation is
+/// reached only through an initializer, after the first switch.
+#[test]
+fn configured_labels_follow_initializers_in_implementations() {
+    for (declaration, step) in [
+        ("const STEP: i64 = 0 +{offset: 0} 0", "STEP"),
+        ("struct Cfg { step: i64 = 0 +{offset: 0} 0 }", "Cfg().step"),
+    ] {
+        check_configured_labels_at_declaration(&format!(
+            "{declaration}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => ((lhs + rhs + {step}) < 1) && forced
+impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset"
+        ));
+    }
+}
+
+/// UNIT-8, CTRL-6: reading the label reaches the same field default
+/// through the implementation. The ordinary cycle check owns the error.
+#[test]
+fn configured_label_in_a_cyclic_field_default() {
+    channels(
+        r#"struct Cfg {
+    step: bool = { #! name/default.cycle UNIT-8
+        switch true {
+            case 0 =={forced: true} 0: {}
+            default: {}
+        }
+        true
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => Cfg().step
+"#,
+    );
+}
+
 /// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
 /// (coverage) and when placing a body that has a returning default.
 #[test]

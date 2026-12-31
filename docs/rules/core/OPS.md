@@ -290,9 +290,9 @@ hgl-rust: partial
 
 hgraph: partial
 
-- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
+- Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); the abstract-struct candidate is native.
 - A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1); an application's types count in its own comparisons alone, and not in those that a module's own code makes (UNIT-14). A part that candidates take, with no one selected, is reported at each comparison, `operator.ambiguous` for a tie (GEN-5). A list, tuple or concrete struct with a part that has no order counts by its `==`, wherever that part stands. Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
-- Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
+- Core supplies list, tuple, set and dictionary candidates in `collection_order.hgl`. The concrete struct candidate still awaits core (hgl_core#957).
 
 hgl-rust: partial
 
@@ -315,3 +315,16 @@ hgl-rust: partial
 
 - The value helper returns an already contiguous `Vec<u8>` with its existing
   allocation, as checked by the shared cases. Byte storage and emission still wait.
+
+## OPS-17
+
+analyser: partial
+
+- Core supplies the window conversions. Written sizes select the result
+  even in an untyped binding (`written_selection`). Atomic inputs and
+  partially valid composites still need coverage.
+
+hgraph: partial
+
+- The SDK case in `window_values` checks a tick window and its eviction.
+  Duration windows through `convert` still need coverage.

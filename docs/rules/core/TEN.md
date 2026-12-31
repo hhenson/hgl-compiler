@@ -115,16 +115,18 @@ hgl-rust: partial
 
 ## TEN-10
 
-hgraph: planned
+hgraph: partial
 
-- `end_of_month`. Core declares none yet (hgl_core#744).
+- Writes core's `end_of_month` for dates, UTC instants and civil datetimes
+  in value code. Lifted calls still need coverage.
 
 ## TEN-11
 
 hgraph: partial
 
 - Writes core's `day_of_week` of a `date`, a `datetime` and a `civil_datetime`, in value code and lifted. Core writes it in HGL.
-- Left: a `zoned_datetime`. Core declares no candidate for it yet (hgl_core#744).
+- Core also supplies the weekday in a `zoned_datetime`'s own zone.
+  Lifted calls for that type still need coverage.
 
 ## TEN-12
 

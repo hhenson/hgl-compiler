@@ -98,7 +98,8 @@ Not listed: `TEST-1` to `TEST-4` and `WRITE-1` to `WRITE-12` of the
 specification. They say who owns what and how the documents are written;
 no compiler stage implements them.
 
-The Rust test host compares literal scalar traces and checks escaping
+The Rust test host compares literal traces of scalars, nullable scalars,
+fixed lists, tuples, structs and supported collections. It checks escaping
 execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
 supported forms and [CRUN-2](rules/core/CRUN.md#crun-2) for simulation bounds.
 
@@ -161,7 +162,8 @@ The parser reads `value_type` and its variants as `type`. Which types are
 value types is the analyser's to check (TYPE-12, TYPE-14). Both tuple
 productions accept type expansions, as do generic argument lists (GEN-10).
 When both readings of `name<…>(…)` parse, the parser retains both trees
-and the analyser selects one by name binding (GEN-14). Overlapping
+and the analyser selects one by name binding (GEN-14). The name inside an argument can decide whether
+a later `>` compares the call result (GEN-14c, #5004). Overlapping
 choices are subject to the local `generic.choice_limit` during lowering.
 
 ## Chapters
@@ -180,7 +182,9 @@ different lines.
 
 The units and names chapter records nearest lexical binding and callable
 shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
-anonymous capture (CTRL-6, FN-14).
+anonymous capture (CTRL-6, FN-14). The control flow chapter covers
+configured switch labels reached through module constants and field
+defaults (CTRL-6, UNIT-13, TYPE-5).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)
@@ -347,7 +351,7 @@ the runtime case counts.
 | A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
 | A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; an entry that is a struct, a tuple or a list published through its own form; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-3, END-4, END-5, END-6, SET-1, ERR-14, TST-5, TST-9 | `keyed.h`, `key_sets.h` | the `keyed` tests |
 | An enum as a value of the library and of the test host: its HGL name, its members' text, its schema with hgraph; core's `CmpResult`, `ZeroPolicy`, `Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`, `ClosedEnds` | TYPE-7, TST-4, TST-5, OPS-3 | `values.h`, `traces.h` | `traces_tests.cpp` |
-| The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp` |
+| The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp`, `demo.yield_order.hgl` |
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |
 | A source's body as a coroutine, `generator<T>`: run on to each `yield` as it is resumed, in loops and branches, giving what it yields; what it lets out thrown again where it was resumed; its frame and the locals in it destroyed wherever it stopped | SOURCE-1 | `generator.h` | `generator_tests.cpp` |
 | Tests registered by name and run as named, from an entry unit that includes no hgraph or C++ standard library header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `host_entry.cpp`, `host_tests.cpp`, `testing_tests.cpp` |

@@ -111,12 +111,12 @@ hgraph: partial
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - The joined length starts and stops children. A position that returns starts a new child.
 - A stopping child sees the current value of a longer split when the join shrinks (TIME-5). A nested list keeps its positions while all are invalid (TYPE-16). Tests in `demo.map_no_result.hgl` cover both. A dictionary in a split list sends key-only changes through `KeyTicks` (SET-1, `demo.map_boundaries.hgl`).
-- A direct scalar dictionary input in `stop` sees the current entry,
-  including a first arrival before gather. A continuing binding keeps
-  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- A direct scalar split in `stop` reads the current dictionary entry or list
+  position, including a first arrival before gather. A continuing binding
+  keeps the child's own sample time (MAP-8, TIME-5, END-6, #2151, #4998).
   A switch to another dictionary in that cycle changes the designation
   even when the price is equal (END-10, `probe.engine_order::equal_switch`).
-- Left: checking first arrivals of composite entries in `stop`, and sampling a list position that first arrives before a failure prevents the map from gathering (#4998).
+- First arrivals of composite entries in `stop` remain unchecked.
 
 hgl-rust: partial
 
