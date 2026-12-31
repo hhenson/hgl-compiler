@@ -521,6 +521,16 @@ impl Typer<'_> {
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
     pub(in crate::values) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+        self.admits_trial_in(trial, &[])
+    }
+
+    /// [`Self::admits_trial`] where the relations of `arm` hold too, one of
+    /// [`condition_arms`].
+    pub(in crate::values) fn admits_trial_in(
+        &self,
+        trial: &[(Location, Argument)],
+        arm: &[ArmTerm],
+    ) -> bool {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let own = program.modules.iter().enumerate().find_map(|(at, module)| {
@@ -577,6 +587,13 @@ impl Typer<'_> {
             constants: &self.constants,
         };
         if declared_requirement(&scope, own, (&arguments, &[]), &value_types) == Some(false) {
+            return false;
+        }
+        let given = (&arguments[..], &[][..]);
+        if arm.iter().any(|(term, holds)| {
+            declared_condition_with_field(&scope, own, given, (term, None), &value_types)
+                == Some(!holds)
+        }) {
             return false;
         }
         // GEN-10h: S itself may still be open. Its selected field has a
@@ -751,7 +768,82 @@ impl Typer<'_> {
         callee.quantifier() == Some(CollectionMode::Any)
             && own.quantifier() == Some(CollectionMode::All)
             && entry() == Some(true)
-            && self.same_pack_test(&callee, &own, given) == Some(true)
+            && (self.same_pack_test(&callee, &own, given) == Some(true)
+                || self.witness_by_key(&callee, &own, given) == Some(true))
+    }
+
+    /// GEN-7c, GEN-10a: an equality to one literal can excuse at most
+    /// one key. With two entries, another key must satisfy the other arm.
+    fn witness_by_key(
+        &self,
+        callee: &SourceUse,
+        own: &SourceUse,
+        given: &Given<'_>,
+    ) -> Option<bool> {
+        let (view, pack) = pack_view(callee.iteration_domain()?)?;
+        if self.binding(&view).is_some() || view.bare_name() != Some("types") {
+            return None;
+        }
+        let Binding::Local { at, .. } = self.binding(&pack)? else {
+            return None;
+        };
+        let source = given.pack_given(*at)?;
+        let each = self.pack_predicate(own)?;
+        if each.of_types || each.pack != source || self.given_pack(source).fewest < 2 {
+            return None;
+        }
+        let body = each.body.condition_term();
+        if body.predicate() != Some(Predicate::Or) {
+            return None;
+        }
+        let (left, right) = body.predicate_pair()?;
+        let except_one = |arm: &SourceUse| {
+            let arm = arm.condition_term();
+            if arm.predicate() != Some(Predicate::Equal) {
+                return false;
+            }
+            let Some((a, b)) = arm.predicate_pair() else {
+                return false;
+            };
+            [(&a, &b), (&b, &a)].into_iter().any(|(key, value)| {
+                matches!(self.binding(key), Some(Binding::Local { at, .. }) if *at == each.bound)
+                    && matches!(
+                        self.source_constant(value, None),
+                        Ok(ConstantValue::Int(_) | ConstantValue::Str(_))
+                    )
+            })
+        };
+        let other = if except_one(&left) {
+            right
+        } else if except_one(&right) {
+            left
+        } else {
+            return None;
+        };
+        let bound = Location::new(callee.view().at().file, callee.quantifier_name()?.span);
+        let member = Type::PackMember {
+            pack: source,
+            name: self
+                .env
+                .signature
+                .generics
+                .iter()
+                .find(|p| p.at == source)?
+                .name
+                .clone(),
+            key: Constant {
+                text: each.name.clone(),
+                value: ConstantValue::Parameter {
+                    name: each.name,
+                    at: each.bound,
+                },
+            },
+            by_position: false,
+            sequence: None,
+        };
+        let mut given = given.clone();
+        given.names.push((bound, Argument::Type(member)));
+        Some(self.same_condition(&callee.iteration_body()?, &other, &given))
     }
 
     /// GEN-10: two quantifiers over the fields of one type whose bodies are
@@ -1816,6 +1908,53 @@ pub(in crate::values) fn declared_condition(
     condition: &SourceUse,
 ) -> Option<bool> {
     declared_condition_with_field(scope, owner, given, (condition, None), &[])
+}
+
+/// A relation of a condition, and whether it holds or is denied.
+pub(in crate::values) type ArmTerm = (SourceUse, bool);
+
+/// GEN-7 D1: the ways in which `condition` can hold (or, where not
+/// `positive`, fail), each with all the relations that then hold. A
+/// disjunction has those of each side, and what is conjoined with it is in
+/// each. Past the limit on combinations facts are left out, never added.
+pub(in crate::values) fn condition_arms(
+    condition: &SourceUse,
+    positive: bool,
+) -> Vec<Vec<ArmTerm>> {
+    let condition = &condition.condition_term();
+    let sides = || {
+        let (left, right) = condition.predicate_pair()?;
+        Some((
+            condition_arms(&left, positive),
+            condition_arms(&right, positive),
+        ))
+    };
+    match condition.predicate() {
+        Some(Predicate::Not) => match condition.operand(Operand::Sole) {
+            Some(inner) => condition_arms(&inner, !positive),
+            None => vec![Vec::new()],
+        },
+        Some(joined @ (Predicate::And | Predicate::Or)) => {
+            let Some((mut left, right)) = sides() else {
+                return vec![Vec::new()];
+            };
+            if (joined == Predicate::And) != positive {
+                left.extend(right);
+                return if left.len() > crate::INSTANCES {
+                    vec![Vec::new()]
+                } else {
+                    left
+                };
+            }
+            if left.len().saturating_mul(right.len()) > crate::INSTANCES {
+                return left;
+            }
+            left.iter()
+                .flat_map(|one| right.iter().map(move |other| [&one[..], other].concat()))
+                .collect()
+        }
+        _ => vec![vec![(condition.clone(), positive)]],
+    }
 }
 
 /// GEN-10h: a field trial binds the quantified type in the same

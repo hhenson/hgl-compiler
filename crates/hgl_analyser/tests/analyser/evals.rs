@@ -1437,8 +1437,8 @@ test placements {
     const TEST_RUN: i64 = run pass(value: [7])
     const fn helper_eval() -> i64 => eval pass(value: [7])
     const fn helper_run() -> i64 => run pass(value: [7])
-    let anonymous_eval = fn() -> i64 => eval pass(value: [7])
-    let anonymous_run = fn() -> i64 => run pass(value: [7])
+    let anonymous_eval = (fn() -> i64 => eval pass(value: [7]))()
+    let anonymous_run = (fn() -> i64 => run pass(value: [7]))()
     assert true
 }
 "#,
@@ -1458,8 +1458,8 @@ test placements {
             "m.hgl:14:27 phase/run.position RUN-3",
             "m.hgl:15:38 phase/run.position RUN-3",
             "m.hgl:16:37 phase/run.position RUN-3",
-            "m.hgl:17:41 phase/run.position RUN-3",
-            "m.hgl:18:40 phase/run.position RUN-3",
+            "m.hgl:17:42 phase/run.position RUN-3",
+            "m.hgl:18:41 phase/run.position RUN-3",
         ],
         "{}",
         checked.report

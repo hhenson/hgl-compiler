@@ -2,9 +2,9 @@
 //! core, the examples, the documents and the fixtures.
 //!
 //! A file with a syntax error must be rejected. For every other this checks
-//! that the result has the source's lines but for blank lines, and that a
-//! second run changes nothing. `hgl_format::format` compares the tokens, the
-//! comments and the tree itself, and gives a fault where they differ.
+//! that a second run changes nothing, for a narrow, a middling and the usual
+//! width. `hgl_format::format` compares the tokens, the comments and the tree
+//! itself, and gives a fault where they differ.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,24 +30,16 @@ fn sources_under(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The lines of `text` that hold anything, without their whitespace.
-fn lines(text: &str) -> Vec<String> {
-    text.split(['\n', '\r'])
-        .map(|line| line.split_whitespace().collect::<String>())
-        .filter(|line| !line.is_empty())
-        .collect()
-}
-
-/// Checks one file. `Ok(true)` where it was formatted, `Ok(false)` where it
+/// Checks one file at one width. `Ok(true)` where it was formatted, `Ok(false)` where it
 /// has a syntax error.
-fn check(path: &Path) -> Result<bool, String> {
-    let at = |problem: &str| format!("{}: {problem}", path.display());
+fn check(path: &Path, width: usize) -> Result<bool, String> {
+    let at = |problem: &str| format!("{} at {width}: {problem}", path.display());
     let bytes = fs::read(path).map_err(|error| at(&error.to_string()))?;
     let mut sources = SourceMap::new();
     let mut run = |bytes: Vec<u8>| -> Result<Outcome, String> {
         let file = sources.add_bytes("test.hgl", bytes).expect("a small file");
         let mut diagnostics = Diagnostics::new();
-        let options = Options::default();
+        let options = Options { width };
         let outcome = format(&sources, file, options, Limits::default(), &mut diagnostics)
             .map_err(|fault| at(&fault.to_string()))?;
         if (outcome == Outcome::Rejected) != diagnostics.has_errors() {
@@ -55,23 +47,19 @@ fn check(path: &Path) -> Result<bool, String> {
         }
         Ok(outcome)
     };
-    let changed = match run(bytes.clone())? {
+    let changed = match run(bytes)? {
         Outcome::Rejected => return Ok(false),
         Outcome::Unchanged => return Ok(true),
         Outcome::Changed(text) => text,
     };
-    // The lexer took the bytes, so they are UTF-8 (LEX-16).
-    if lines(&String::from_utf8_lossy(&bytes)) != lines(&changed) {
-        return Err(at("a line break moved"));
-    }
     if run(changed.into_bytes())? != Outcome::Unchanged {
         return Err(at("a second run changes it"));
     }
     Ok(true)
 }
 
-#[test]
-fn every_source_keeps_its_program_and_a_second_run_changes_nothing() {
+/// Checks every file at one width.
+fn check_all(width: usize) {
     let workspace = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
     let mut paths = Vec::new();
     for root in ROOTS {
@@ -84,7 +72,12 @@ fn every_source_keeps_its_program_and_a_second_run_changes_nothing() {
         let workers: Vec<_> = paths
             .chunks(paths.len().div_ceil(threads))
             .map(|share| {
-                scope.spawn(move || share.iter().map(|path| check(path)).collect::<Vec<_>>())
+                scope.spawn(move || {
+                    share
+                        .iter()
+                        .map(|path| check(path, width))
+                        .collect::<Vec<_>>()
+                })
             })
             .collect();
         workers
@@ -102,4 +95,21 @@ fn every_source_keeps_its_program_and_a_second_run_changes_nothing() {
         formatted > rejected && rejected > 0,
         "{formatted}, {rejected}"
     );
+}
+
+// A test for each width: they run at the same time.
+
+#[test]
+fn every_source_keeps_its_program_at_width_40() {
+    check_all(40);
+}
+
+#[test]
+fn every_source_keeps_its_program_at_width_80() {
+    check_all(80);
+}
+
+#[test]
+fn every_source_keeps_its_program_at_width_120() {
+    check_all(120);
 }

@@ -1406,7 +1406,7 @@ impl<'a> Typer<'a> {
             &mut equalities,
         );
         let slot = |node: SourceUse| {
-            let at = self.bound_type_name(&node.ungrouped())?;
+            let at = self.bound_type_name(&node)?;
             own.iter().position(|other| *other == at)
         };
         for equality in equalities {
@@ -1425,13 +1425,10 @@ impl<'a> Typer<'a> {
 
     /// GEN-3c: only a bare type parameter can stand for another parameter.
     fn bound_type_name(&self, node: &SourceUse) -> Option<Location> {
-        node.bare_name()?;
-        let Binding::Local { at, .. } = self.binding(node)? else {
-            return None;
-        };
+        let at = self.named_parameter(node)?;
         self.env.signature.generics.iter().find_map(|generic| {
-            (generic.at == *at && matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
-                .then_some(*at)
+            (generic.at == at && matches!(generic.kind, GenericKind::Type | GenericKind::Plain))
+                .then_some(at)
         })
     }
 
@@ -1527,43 +1524,38 @@ impl<'a> Typer<'a> {
         quantified: Option<Location>,
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
-        // EXPR-1, GEN-3: grouping a parameter preserves its binding.
-        let left = left.ungrouped();
-        let right = right.ungrouped();
-        let Binding::Local { at, .. } = left.bare_name().and_then(|_| self.binding(&left))? else {
-            return None;
-        };
-        let kind = if quantified == Some(*at) {
+        let predicate = relation.predicate();
+        let (at, written) = self.relation_members(predicate, &left, &right)?;
+        let kind = if quantified == Some(at) {
             &GenericKind::Type
         } else {
             let generics = &self.env.signature.generics;
-            &generics.iter().find(|generic| generic.at == *at)?.kind
+            &generics.iter().find(|generic| generic.at == at)?.kind
         };
-        let within = relation.predicate() == Some(Predicate::Membership) && right.constraint_set();
+        let within = predicate == Some(Predicate::Membership);
         // A set can name other ordinary parameters, alone or in a type
         // written with them, `list<U>`. Its alternatives are supplied by
         // those parameters' own finite domains (GEN-3, GEN-7).
         // GEN-3e.3: `T is S` names S as its one member. The caller tells
         // whether a struct that inherits from it is another.
-        let is = dependent_types && relation.predicate() == Some(Predicate::Is);
+        let is = predicate == Some(Predicate::Is);
+        if is && !dependent_types {
+            return None;
+        }
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
             let ordinary = dependent_types && (within || is) && !self.names_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };
-        let equal = relation.predicate() == Some(Predicate::Equal);
         let members: Vec<Argument> = match kind {
-            GenericKind::Type | GenericKind::Plain if within => right
-                .parts()
-                .map(|member| type_at(&member).map(Argument::Type))
+            GenericKind::Type | GenericKind::Plain => written
+                .iter()
+                .map(|member| type_at(member).map(Argument::Type))
                 .collect::<Option<Vec<_>>>()?,
-            GenericKind::Type | GenericKind::Plain if equal || is => {
-                vec![Argument::Type(type_at(&right)?)]
-            }
-            GenericKind::Value(ty) if within => right
-                .parts()
+            GenericKind::Value(ty) if within => written
+                .iter()
                 .map(|member| {
-                    let value = self.source_constant(&member, Some(ty)).ok()?;
+                    let value = self.source_constant(member, Some(ty)).ok()?;
                     (crate::constant::worked_out(&value) && !value.names_one_of(own)).then(|| {
                         Argument::Constant(Constant {
                             text: member.text().trim().to_string(),
@@ -1574,7 +1566,39 @@ impl<'a> Typer<'a> {
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
-        (!members.is_empty()).then_some((*at, members))
+        (!members.is_empty()).then_some((at, members))
+    }
+
+    /// GEN-3: the parameter that `left` names in a relation, and what
+    /// `right` says it is: each member of a written set, or the one operand
+    /// of `==` and `is`.
+    pub(super) fn relation_members(
+        &self,
+        predicate: Option<Predicate>,
+        left: &SourceUse,
+        right: &SourceUse,
+    ) -> Option<(Location, Vec<SourceUse>)> {
+        let at = self.named_parameter(left)?;
+        let right = right.ungrouped();
+        let members = match predicate? {
+            Predicate::Membership if right.constraint_set() => right.parts().collect(),
+            Predicate::Equal | Predicate::Is => vec![right],
+            _ => return None,
+        };
+        Some((at, members))
+    }
+
+    /// The parameter that an operand of a relation names alone.
+    pub(super) fn named_parameter(&self, operand: &SourceUse) -> Option<Location> {
+        // EXPR-1, GEN-3: grouping a parameter preserves its binding.
+        let operand = operand.ungrouped();
+        if !operand.named_type() && operand.bare_name().is_none() {
+            return None;
+        }
+        match self.binding(&operand)? {
+            Binding::Local { at, .. } => Some(*at),
+            _ => None,
+        }
     }
 }
 

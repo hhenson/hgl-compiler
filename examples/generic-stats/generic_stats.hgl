@@ -341,7 +341,21 @@ operator closing_reading<T>(bounds: T) -> f64
 impl const fn closing_reading(bounds: ReadingBounds<f64, i64>) -> f64 => 0.0
 impl const fn closing_reading(bounds: ReadingBounds<f64, f64>) -> f64 => bounds.closing
 
+# CTRL-16, GEN-10c. Only an interval needs opening and closing types.
+const CLOSING: i64 = 1
+struct Interval<...Ts> { bounds: ReadingBounds<...Ts> }
+
+const fn reading_kind<...Ts>(values: ...Ts) -> str {
+    if CLOSING in arg_keys(Ts) {
+        let pending: Interval<...Ts>? = null
+        return "interval"
+    }
+    return "point"
+}
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert reading_kind(2.0) == "point"
+    assert reading_kind(2.0, 5.0) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
@@ -473,6 +487,22 @@ test forward_trades_go_to_the_forwards_desk {
     assert booking_desk(ForwardTrade(book: "metals", quantity: 5, months: 1)) == "forwards"
 }
 
+/** A one-lot trade of the kind that a new book starts with. */
+const FIRST_TRADE: SpotTrade =
+    SpotTrade(book: "new", quantity: 1, price: Money(currency: "GBP", minor: 100))
+
+/** A book and its desk: the one that takes its first trade, unless another is given. */
+const fn book_and_desk(
+    book: str, desk: str = booking_desk(FIRST_TRADE)
+) -> tuple<str, str> => (book, desk)
+
+# TST-1: the omitted `desk` is chosen among this test's candidates too.
+test a_new_book_can_try_another_desk {
+    impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
+    assert book_and_desk("rates") == ("rates", "spot")
+    assert book_and_desk("metals", "forwards") == ("metals", "forwards")
+}
+
 /** The months until a trade of any kind settles. */
 export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
     if T is ForwardTrade { return trade.months }
@@ -483,6 +513,20 @@ test a_forward_trade_alone_has_months {
     let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
     assert months_to_settle(spot) == 0
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+
+/** A trade's book, and whether the trade settles now or later. */
+const fn settlement_label<T>(
+    trade: T, later: bool = T is DeferredTrade
+) -> str requires T is Trade =>
+    if later { trade.book + " later" } else { trade.book + " now" }
+
+test the_kind_of_a_trade_says_when_it_settles {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let forward = ForwardTrade(book: "metals", quantity: 5, months: 6)
+    assert settlement_label(spot) == "rates now"
+    assert settlement_label(forward) == "metals later"
+    assert settlement_label(forward, false) == "metals now"
 }
 
 # GEN-6d, FN-17: the integer candidate always supplies the promised value.
@@ -613,6 +657,23 @@ test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
 
+/** The reading that leads a batch. */
+operator lead_reading<T>(readings: list<T>) -> T
+impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
+
+/** Publish the first venue's reading of each pair, whatever its type. */
+fn first_venue<T>(venues: list<T, 2>) -> T requires T in {i64, f64} {
+    when all_valid(venues) {
+        let first = venues[0]
+        return lead_reading([first])
+    }
+}
+
+test the_first_venue_leads {
+    assert eval first_venue(venues: [[3, 5], _, [4, 6]]) == [3, _, 4]
+    assert eval first_venue(venues: [[2.5, 1.0]]) == [2.5]
+}
+
 /** No running totals yet, for readings that come in pairs. */
 operator opening_totals<Pair, Reading>(pair: Pair) -> list<Reading>
     requires Pair == list<Reading, 2>
@@ -650,6 +711,16 @@ const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..
 test a_batch_size_is_computed_from_the_venues {
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+}
+
+# GEN-14c: the first `>` closes the list, so the `<` in `VENUES<3` compares.
+/** Label a desk's report. `single` is settled as the program is compiled. */
+const fn report_label<const single: bool>() -> str =>
+    if single { "one page" } else { "page per venue" }
+
+test a_report_is_labelled_by_its_venue_count {
+    assert report_label<VENUES<3>() == "one page"
+    assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }
 
 /** The leading label of an audit row: the name of its first value. */
@@ -733,4 +804,16 @@ test a_scaled_reading_takes_every_factor {
     assert eval reading_size(sample: [
         ReadingBounds<atomic<Count>, atomic<Count>>(opening: count, closing: count).closing
     ]) == [3.0]
+}
+
+# GEN-7c, GEN-13b. An audit count has an integer value and a string label.
+const fn count_row<T, Name>(value: T) -> tuple<str, T>
+    requires T == i64 && type(Name) == str => (Name, value)
+
+const fn audit_count<U, Label>(value: U) -> tuple<str, U>
+    requires U in {i64} && type(Label) == str => count_row<U, Label>(value)
+
+test labels_an_audit_count {
+    let row = audit_count<i64, "fills">(3)
+    assert row[0] == "fills" && row[1] == 3
 }

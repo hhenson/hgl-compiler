@@ -827,6 +827,154 @@ fn typed(a: i64) -> i64 {
     ]);
 }
 
+/// ERR-14, FN-16, TYPE-12: an inferred `let` "holds a whole `ref` parameter
+/// and a `signal` so too: a use of the name that requires a value rejects at
+/// that use, as the parameter's own name does there" (#2463).
+#[test]
+fn an_inferred_let_holds_a_ref_parameter_and_a_signal() {
+    let checked = common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+fn ref_whole(ref x: i64, b: i64, first: bool) -> ref i64 {
+    when valid(first) {
+        let y = x
+        if first { return y }
+        return b
+    }
+}
+fn ref_only(ref x: i64) -> ref i64 {
+    when valid([]) {
+        let y = x
+        return y
+    }
+}
+fn ref_asked(ref x: i64) -> bool {
+    when valid([]) {
+        let y = x
+        return valid(y)
+    }
+}
+fn ref_child(ref xs: list<i64, 2>) -> ref i64 {
+    when valid([]) {
+        let y = xs
+        return y[0]
+    }
+}
+fn sig_hook(tick: signal, a: i64) -> bool {
+    when valid(a) {
+        let s = tick
+        return modified(s)
+    }
+}
+fn sig_direct(tick: signal) -> i64 {
+    when valid(tick) {
+        return tick + 1 #! type/type.not_ordinary TYPE-12; operator/operator.no_candidate OPS-1
+    }
+}
+fn sig_read(tick: signal) -> i64 {
+    when valid(tick) {
+        let s = tick
+        return s + 1 #! type/type.not_ordinary TYPE-12; operator/operator.no_candidate OPS-1
+    }
+}
+fn ref_read(ref x: i64) -> i64 {
+    when valid([]) {
+        let y = x
+        return y + 1 #! phase/ref.read FN-16
+    }
+}
+fn ref_typed(ref x: i64) -> bool {
+    when valid([]) {
+        let y: i64 = x #! phase/ref.read FN-16
+        return true
+    }
+}
+fn ref_mutable(ref x: i64) -> bool {
+    when valid([]) {
+        var y = x #! phase/ref.read FN-16
+        return true
+    }
+}"#,
+        ),
+    ]);
+    assert_eq!(returned(&checked, "ref_only").kind, ExprKind::EndpointOf(0));
+}
+
+/// ERR-14, GEN-7: an instance that reads the operand of an operator call
+/// again reads a `let` that holds a child as that child, as it reads the
+/// child written out, and as a node of one type does (#2454). ERR-12: what a
+/// null test of the name proves holds there too.
+#[test]
+fn an_instance_reads_a_held_child_given_to_an_operator() {
+    common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+struct Quote<T> { bid: T
+    ask: T }
+operator pick<T>(xs: list<T>, d: T?) -> T
+impl const fn pick<T>(xs: list<T>, d: T?) -> T requires T in {i64, str} => xs[0]
+fn direct<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) { return pick([a[0]], null) }
+}
+fn bound<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        return pick([x], null)
+    }
+}
+fn again<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        let y = x
+        return pick([y], null)
+    }
+}
+fn at_index<T>(a: list<T, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        return pick([x], null)
+    }
+}
+fn field<T>(q: Quote<T>) -> T requires T in {i64, str} {
+    when all_valid(q) {
+        let x = q.bid
+        return pick([x], null)
+    }
+}
+fn present<T>(a: list<T?, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        if x != null { return pick([x], null) }
+    }
+}
+fn present_at<T>(a: list<T?, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        if x != null { return pick([x], null) }
+    }
+}
+fn plain(a: list<i64, 2>) -> i64 {
+    when all_valid(a) {
+        let x = a[0]
+        return pick([x], null)
+    }
+}
+fn direct_one(a: list<i64, 2>) -> i64 => direct(a)
+fn bound_one(a: list<i64, 2>) -> i64 => bound(a)
+fn bound_text(a: list<str, 2>) -> str => bound(a)
+fn again_one(a: list<i64, 2>) -> i64 => again(a)
+fn at_index_one(a: list<i64, 2>, i: i64) -> i64 => at_index(a, i)
+fn field_one(q: Quote<i64>) -> i64 => field(q)
+fn present_one(a: list<i64?, 2>) -> i64 => present(a)
+fn present_at_one(a: list<i64?, 2>, i: i64) -> i64 => present_at(a, i)"#,
+        ),
+    ]);
+}
+
 /// ERR-3, ERR-14: the tag of a result is a fact of the name that was tested,
 /// and an input and the `let` that holds it are two names.
 #[test]

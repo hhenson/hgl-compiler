@@ -271,9 +271,9 @@ impl Typer<'_> {
                     .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
             // UNIT-8: a call not closed into a callee keeps none, so keep
             // the body for the cycle check. A dependency in an arm that never runs counts.
-            // FN-7, GEN-13d: an inferred local keeps no callable in
-            // the expression tree. Retain its checked body at the
-            // initializer so the instance walk can follow its calls.
+            // FN-7, GEN-13d: an operand whose place is not known keeps
+            // no callable in the expression tree. Retain its checked body
+            // where it is written so the instance walk can follow its calls.
             if typer.modes.holding_function() == Some(function.at())
                 && direct_call.is_none()
                 && specialization.is_none()
@@ -531,6 +531,7 @@ impl Typer<'_> {
                     pack_pass_keys: self.anonymous_pass_keys(),
                     ..Default::default()
                 },
+                given: false,
             }))
         } else if result.is_none() {
             // FN-7, FN-17c: a graph's call that keeps no callee still
@@ -768,8 +769,10 @@ fn inputs_first(
         // ERR-14: an enclosing `let` that holds a captured input, whose name
         // an instance may read here again.
         .chain((0..first).filter(|&local| {
-            let input = body.locals[local].holds;
-            input.is_some_and(|at| captures.iter().any(|&held| body.locals[held].at == at))
+            let Some(crate::hir::Held::Input(at)) = body.locals[local].holds else {
+                return false;
+            };
+            captures.iter().any(|&held| body.locals[held].at == at)
         }));
     body.locals = order
         .enumerate()
