@@ -499,7 +499,12 @@ pub(super) fn read_out(
         }
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
-            return ConstantValue::Binary(*operator, boxed(left), boxed(right));
+            let read = ConstantValue::Binary(*operator, boxed(left), boxed(right));
+            // TYPE-8, OPS-2: reading an operand drops its mark.
+            return match value.required_boxes() {
+                Some(_) => read.with_required_boxes(),
+                None => read,
+            };
         }
         ConstantValue::Choice(parts) => {
             let [guard, then, otherwise] = &**parts;

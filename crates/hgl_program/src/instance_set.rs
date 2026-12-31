@@ -433,6 +433,66 @@ impl ConstantValue {
         }
     }
 
+    /// TYPE-8, TYPE-14: whether this box is known to be present before its
+    /// contents are evaluated, so that a required read of it checks nothing.
+    pub fn is_present_box(&self) -> bool {
+        match self {
+            Self::Named { nullable, .. } => !nullable,
+            Self::Entry(_, _, source) | Self::Field(_, _, source) => {
+                source.boxed && !source.nullable
+            }
+            Self::Boxed(_, _, lifted) => !lifted,
+            _ => false,
+        }
+    }
+
+    /// TYPE-8, OPS-2: this deferred comparison, marked as one of two `any`.
+    /// A value does not say whether a present box was declared `any` or
+    /// `any?`, and the equality a program declares may be for one alone. The
+    /// mark is a further required read around each operand, which the
+    /// analyser's `box_read` never leaves around a present box or another
+    /// read. A comparison without it is of two `any?`. Any other value is
+    /// unchanged.
+    pub fn with_required_boxes(self) -> Self {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let takes_mark =
+            |value: &Self| matches!(value, Self::BoxRead(true, _)) || value.is_present_box();
+        match self {
+            Self::Binary(op @ (Equal | NotEqual), left, right)
+                if takes_mark(&left) && takes_mark(&right) =>
+            {
+                Self::Binary(
+                    op,
+                    Box::new(Self::BoxRead(true, left)),
+                    Box::new(Self::BoxRead(true, right)),
+                )
+            }
+            value => value,
+        }
+    }
+
+    /// What the mark of [`Self::with_required_boxes`] is around.
+    pub fn marked_box(&self) -> Option<&Self> {
+        match self {
+            Self::BoxRead(true, inner)
+                if matches!(**inner, Self::BoxRead(..)) || inner.is_present_box() =>
+            {
+                Some(inner)
+            }
+            _ => None,
+        }
+    }
+
+    /// The operands of a comparison that [`Self::with_required_boxes`]
+    /// marked, without their marks.
+    pub fn required_boxes(&self) -> Option<(&Self, &Self)> {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let Self::Binary(Equal | NotEqual, left, right) = self else {
+            return None;
+        };
+        left.marked_box().zip(right.marked_box())
+    }
+
     /// TYPE-8, TYPE-14: a comparison whose boxes depend on a declaration
     /// can be named and evaluated even though its Boolean is still unknown.
     pub fn boxed_comparison(
@@ -490,6 +550,24 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
         // comparison in the instance key.
         ConstantValue::Unary(hir::UnaryOperator::Not, operand) => {
             Some(format!("not({})", declared_text(program, operand)?))
+        }
+        // EXPR-6, GEN-8, GEN-13: so does each connective, its operands in the
+        // order they are evaluated.
+        ConstantValue::Binary(
+            operator @ (hir::BinaryOperator::And | hir::BinaryOperator::Or),
+            left,
+            right,
+        ) => {
+            let operation = if *operator == hir::BinaryOperator::And {
+                "and"
+            } else {
+                "or"
+            };
+            Some(format!(
+                "{operation}({}, {})",
+                declared_text(program, left)?,
+                declared_text(program, right)?
+            ))
         }
         ConstantValue::Binary(..) => {
             let (operator, left, right) = value.boxed_comparison(program)?;

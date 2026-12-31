@@ -1515,12 +1515,38 @@ impl Program {
                     operand: Box::new(element(operand, ty)?),
                 })
             }
+            // EXPR-6, GEN-8: a connective of such operands keeps their order,
+            // and evaluates the right one only where the left does not settle it.
+            ConstantValue::Binary(
+                operator @ (crate::hir::BinaryOperator::And | crate::hir::BinaryOperator::Or),
+                left,
+                right,
+            ) if *ty == Type::Scalar(Scalar::Bool) => Some(ExprKind::Binary {
+                operator: *operator,
+                left: Box::new(element(left, ty)?),
+                right: Box::new(element(right, ty)?),
+                test_candidates: None,
+            }),
             ConstantValue::Binary(..) if *ty == Type::Scalar(Scalar::Bool) => {
                 let (operator, left, right) = value.boxed_comparison(self)?;
+                let mut left = self.box_operand(left, at)?;
+                let right = self.box_operand(right, at)?;
+                // TYPE-8, OPS-2: a comparison of two `any?` stays one where
+                // each operand is a required read forwarded to it.
+                let any = Type::Scalar(Scalar::Any);
+                if value.required_boxes().is_none() && left.ty == any && right.ty == any {
+                    left = Expr {
+                        kind: ExprKind::NullableValue(Box::new(left)),
+                        ty: Type::Nullable(Box::new(any)),
+                        at,
+                        category: ValueCategory::Unsettled,
+                        widened: false,
+                    };
+                }
                 Some(ExprKind::Binary {
                     operator,
-                    left: Box::new(self.box_operand(left, at)?),
-                    right: Box::new(self.box_operand(right, at)?),
+                    left: Box::new(left),
+                    right: Box::new(right),
                     test_candidates: None,
                 })
             }

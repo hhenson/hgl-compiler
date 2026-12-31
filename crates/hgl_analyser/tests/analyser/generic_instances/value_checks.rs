@@ -150,6 +150,72 @@ fn a_tuple_index_that_fails_is_a_constant_failure() {
     );
 }
 
+/// EXPR-6, GEN-8, GEN-13: `&&` and `||` of deferred comparisons each have an
+/// instance of their own, which keeps the operator and its operands' order.
+#[test]
+fn connected_boxed_comparisons_keep_their_key_and_order() {
+    use super::{NONE, body, first_call, instance_called_by};
+    use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt};
+    use hgl_analyser::instance_set::GenericArg;
+
+    let checked = module(
+        r#"const fn missing<T>() -> T? => null
+const I: i64? = missing<i64>()
+const S: str? = missing<str>()
+const A: any? = I
+const B: any? = S
+const C: any? = 1
+const fn get_flag<const X: bool>() -> bool => X
+const fn negated() -> bool => get_flag<(!(A == B))>()
+const fn other() -> bool => get_flag<(A != C)>()
+const fn both() -> bool => get_flag<(!(A == B) && (A != C))>()
+const fn either() -> bool => get_flag<(!(A == B) || (A != C))>()
+const fn turned() -> bool => get_flag<((A != C) && !(A == B))>()"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let key = |name| {
+        let (_, _, arguments, _) = first_call(body(&checked, name));
+        GenericArg::of(&checked.program, &arguments[0])
+            .text()
+            .unwrap_or_else(|| panic!("missing key for {name}"))
+    };
+    let (negated, other) = (key("negated"), key("other"));
+    assert_eq!(key("both"), format!("and({negated}, {other})"));
+    assert_eq!(key("either"), format!("or({negated}, {other})"));
+    assert_eq!(key("turned"), format!("and({other}, {negated})"));
+
+    for (name, expected) in [
+        ("both", BinaryOperator::And),
+        ("either", BinaryOperator::Or),
+    ] {
+        let instance = instance_called_by(&checked, body(&checked, name));
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = instance.statements.last()
+        else {
+            panic!("expected a return from {name}");
+        };
+        let ExprKind::Binary {
+            operator,
+            left,
+            right,
+            ..
+        } = &value.kind
+        else {
+            panic!("expected a connective, got {:?}", value.kind);
+        };
+        assert_eq!(*operator, expected);
+        assert!(matches!(left.kind, ExprKind::Unary { .. }));
+        assert!(matches!(
+            right.kind,
+            ExprKind::Binary {
+                operator: BinaryOperator::NotEqual,
+                ..
+            }
+        ));
+    }
+}
+
 /// EXPR-6, GEN-8, GEN-13, TYPE-14: both calls must read the lifted
 /// comparison, with a separate instance for its negation.
 #[test]

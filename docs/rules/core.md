@@ -313,9 +313,10 @@ hgraph: partial
   descendants constructed in value and graph callbacks, specialized
   defaults and `expect` conditions in its selected definitions
   (TYPE-8, TST-1, UNIT-14, FN-17, FN-20, UNIT-8, TYPE-4, TYPE-5, #2083, #4393, #4467).
-- Compares two `any?` constants that a compile-time argument leaves to the run by the
-  box's own equality. Declines it for each test or application that sees a declared
-  equality for `any` or `any?` (TYPE-8, GEN-8, TST-1, UNIT-14, #4510).
+- Compares two boxes that a compile-time argument leaves to the run by the box's own
+  equality. Two required `any` are compared as `any`, and any other two as `any?`.
+  Declines it for each test or application that sees a declared equality for `any`, or
+  for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 

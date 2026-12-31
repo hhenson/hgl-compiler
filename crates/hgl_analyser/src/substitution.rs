@@ -1681,14 +1681,22 @@ fn with_simplest_parts(
             })
         }
         ConstantValue::Binary(operator, left, right) => {
+            // TYPE-8, OPS-2: work with the operands without their marks, and
+            // mark a comparison that is still deferred again.
+            let required = value.required_boxes();
+            let (left, right) = required.unwrap_or((&**left, &**right));
             let Some([left, right]) = simplest_pair(left, right, rules, room)? else {
                 return Ok(None);
             };
             let folded = folded_within_bound(*operator, &left, &right);
-            Some(if failed(&folded) {
+            let folded = if failed(&folded) {
                 ConstantValue::Binary(*operator, boxed(left), boxed(right))
             } else {
                 folded
+            };
+            Some(match required {
+                Some(_) => folded.with_required_boxes(),
+                None => folded,
             })
         }
         ConstantValue::Entry(of, key, projection) => {

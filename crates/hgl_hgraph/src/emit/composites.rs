@@ -346,7 +346,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         let by_parts = if Self::compares_argument_boxes(left, right) {
-            if !self.check_argument_boxes(left.at) {
+            if !self.check_argument_boxes(left, right) {
                 return Some("0".to_string());
             }
             None
