@@ -228,3 +228,12 @@ test each_sensor_warms_up_independently {
 test a_call_writes_the_sizes_of_its_window {
     assert eval average_of_four(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 2.5, 4.25]
 }
+
+/** Publish a single reading after a delay or at an absolute time (SOURCE-2, GEN-7). */
+fn sample_at<T>(const t: T, const reading: f64) -> f64 requires duration == T || datetime == T {
+    yield t: reading
+}
+
+test a_delayed_sample {
+    assert eval sample_at(t: 1us, reading: 2.0) == [_, 2.0]
+}

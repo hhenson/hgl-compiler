@@ -1579,7 +1579,16 @@ impl<'a> Typer<'a> {
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
         let predicate = relation.predicate();
-        let (at, written) = self.relation_members(predicate, &left, &right)?;
+        // GEN-3b.5: either side of equality can name the parameter.
+        let (at, written) = self
+            .relation_members(predicate, &left, &right)
+            .or_else(|| {
+                if predicate == Some(Predicate::Equal) {
+                    self.relation_members(predicate, &right, &left)
+                } else {
+                    None
+                }
+            })?;
         let kind = if quantified == Some(at) {
             &GenericKind::Type
         } else {

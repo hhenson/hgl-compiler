@@ -579,9 +579,82 @@ impl<'a> Typer<'a> {
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {
+        // GEN-3b.5: use the combinations checked at body entry. Another
+        // parameter's finite choices can rule out a candidate here.
+        if self.flow.nothing_left() {
+            return None;
+        }
         let condition = self.env.declaration.written_condition(self.env.program)?;
-        let own: Vec<Location> = self.env.generic_locations();
-        self.type_bound(&condition, parameter, &own)
+        let own = self.env.generic_locations();
+        let related =
+            self.related_parameters(&condition, &self.env.signature.generics, [parameter]);
+        let named: Vec<_> = own
+            .iter()
+            .copied()
+            .filter(|at| related.contains(at))
+            .collect();
+        let trials = self
+            .flow
+            .stated_trials(&named)
+            .unwrap_or_else(|| vec![Vec::new()]);
+
+        // A positive disjunction can bound a parameter without supplying
+        // a trial at body entry. Complete only the missing finite choices.
+        // Each trial of a group binds the same parameters.
+        let first = trials.first()?;
+        let mut extra = Vec::new();
+        for at in named {
+            if first.iter().any(|(given, _)| *given == at) {
+                continue;
+            }
+            if let Some(types) = self.type_bound(&condition, at, &own) {
+                let choices: Vec<_> = types.into_iter().map(Argument::Type).collect();
+                extra.push((at, choices));
+            } else if at == parameter {
+                return None;
+            }
+        }
+        let left = self.flow.types_left(parameter);
+        if extra.is_empty() {
+            return Some(left);
+        }
+        // Borrow each argument so the product only copies references.
+        let borrowed: Vec<_> = extra
+            .iter()
+            .map(|(at, choices)| (*at, choices.iter().collect()))
+            .collect();
+        let choices = combinations(&borrowed);
+        if trials.len().saturating_mul(choices.len()) > crate::INSTANCES {
+            // An incomplete product supplies no extra evidence. Only
+            // discard choices that the requirement excludes on their own.
+            if !left.is_empty() {
+                return Some(left);
+            }
+            let mut types = self.type_bound(&condition, parameter, &own)?;
+            types.retain(|ty| self.admits_trial(&[(parameter, Argument::Type(ty.clone()))]));
+            return Some(types);
+        }
+        let mut types = Vec::new();
+        let mut trial: Vec<(Location, &Argument)> = Vec::new();
+        for stated in &trials {
+            trial.clear();
+            for (at, argument) in stated {
+                trial.push((*at, argument));
+            }
+            let given = trial.len();
+            for choice in &choices {
+                trial.truncate(given);
+                trial.extend_from_slice(choice);
+                if self.admits_trial(&trial)
+                    && let Some((_, Argument::Type(ty))) =
+                        trial.iter().find(|(at, _)| *at == parameter)
+                    && !types.contains(ty)
+                {
+                    types.push(ty.clone());
+                }
+            }
+        }
+        Some(types)
     }
 
     /// Reports a `requires` that does not hold where a function is

@@ -271,3 +271,15 @@ test in_a_graph {
     eval noted_list(prices: [[1], [1, 3]])
     assert eval spreads(quotes: [{"a": Quote(bid: 5), "b": Quote(bid: 8)}], reference: [Quote(bid: 3)]) == [{"a": 2, "b": 5}]
 }
+
+# CTRL-16, EXPR-17. The index and field name select the same arm together.
+fn bid_at_zero(row: Quote, x: i64) -> i64 {
+    var result = x
+    for i in 0..<1 {
+        let xs = [for name in row: if i == 0 && name == "bid" { x } else { x + 1 }]
+        result = xs[0]
+    }
+    return result
+}
+
+test a_range_and_a_field { assert eval bid_at_zero(row: [Quote(bid: 3)], x: [5]) == [5] }
