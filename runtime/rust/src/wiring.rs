@@ -40,6 +40,7 @@ pub use branch::{BranchScalar, Cases};
 pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
+pub use mesh::{Asks, Implementations};
 pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
