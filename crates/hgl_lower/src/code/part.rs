@@ -182,7 +182,10 @@ impl Values<'_> {
             endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
                 Step::Key(Box::new(self.apart(key)))
             }
-            endpoints::Read::Position(_) | endpoints::Read::Key(_) => return None,
+            // TIME-9: a null on the way fails the read, which no plan says.
+            endpoints::Read::Position(_)
+            | endpoints::Read::Key(_)
+            | endpoints::Read::Payload(_) => return None,
         })
     }
 

@@ -95,9 +95,9 @@ TEST_CASE("a trace replayed to an input is its publications' instants (CEVAL-2)"
     CHECK(hglrt::testing::replay_items(Dense<i64>{std::nullopt, std::nullopt}, start).empty());
     CHECK(hglrt::testing::replay_items(Timed<i64>{{{0s, 1}, {start + 1s, 2}}}, start) ==
           Recorded<i64>{{start, 1}, {start + 1s, 2}});
-    // "an input replay cannot publish before its run starts".
+    // TST-7, ERR-19: fail construction at the resolved start.
     CHECK(code_raised([&] { (void)hglrt::testing::replay_items(Timed<i64>{{{start - 1us, 1}}}, start); }) ==
-          "(no code)");
+          "trace.before_start");
 }
 
 TEST_CASE("a delta is T for a scalar, and a value of its own for a nullable and a list (TYPE-16)") {

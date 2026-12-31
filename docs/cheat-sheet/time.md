@@ -36,6 +36,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum. Read the same way of a `rolling_window<...>?` parameter, `prices[-1]`: never, if it is left out | [TYPE-11][types], [GEN-21][gen] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
 | `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field, `out[name].bid = price` a field of an entry. On both targets for fixed positions, fields, dictionary entries and fields of entries | [TIME-7][time] |
+| `delta<list<i64, 2>>(size_modified: n)` | The size stays 2 by default. A constant change reports `delta.size_mismatch`. Publishing a computed change raises `value.size_mismatch` | [TYPE-16e][types] |
 | `out[0] = delta<list<i64>>(size_modified: 2)` | In a `dict<i64, list<i64>>` result, the list at key 0 shrinks from `[1, 2, 3]` to `[1, 2]`. Other entries stay unchanged. Omitting `size_modified` here leaves the size unchanged | [TIME-7][time], [TYPE-16e][types] |
 | `out = delta<set<str>>(added: {name,})`<br>`if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }` | A result read between its writes: `len(out)` counts the name just added | [TIME-1][time], [TIME-7][time], [END-5][end] |
 | `out[name] = price`<br>`out["double"] = out[name] * 2.0` | One entry of a dictionary read after its write: `out[name]` is `price` | [TIME-1][time], [TIME-7][time] |
@@ -43,6 +44,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `out = price`<br>`if out == null { invalidate(out) }` | On hgraph the test sees the price just written. A null normally publishes a value. This handler clears it instead. | [TIME-1][time], [TIME-7][time], [END-4][end], [TYPE-15][types] |
 | `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | On both targets a field or fixed position loses its value. The others stay. Clearing an absent field wakes nobody | [END-11][end] |
+| `fn first_only(x: i64) -> Pair? {`<br>&nbsp;&nbsp;`if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }` | On hgraph only, a field or position of a nullable result loses its value alone. After `Pair(a: 2, b: 2)` it publishes `delta<Pair>(removed: {"b",})` | [END-11][end], [TYPE-9][types] |
 | `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
 
 | Write | Get | In hgraph | Rule |

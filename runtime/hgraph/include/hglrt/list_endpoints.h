@@ -131,7 +131,7 @@ std::optional<V> hole() {
 template <class C, class V>
 std::optional<schema_value_t<C>> part(const V& child) {
     if constexpr (nullable_schema<C>::value) {
-        if (!child.valid()) {
+        if (!fn_valid(child)) {
             return schema_value_t<C>{};
         }
     }
@@ -156,7 +156,7 @@ struct whole<hgraph::TSL<C, N>> {
             out.reserve(view.size());
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto element = view[index];
-                std::optional<V> read = element.valid() ? whole<C>::read(element) : detail::hole<V>();
+                std::optional<V> read = fn_valid(element) ? whole<C>::read(element) : detail::hole<V>();
                 if (!read.has_value()) {
                     return std::nullopt;
                 }
@@ -793,7 +793,7 @@ auto written_position(const O& out, std::size_t index) {
 }
 
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
-/// The catalogue assigns no code to this size change.
+/// TYPE-16e, ERR-18: position checks precede this failure.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
 
 } // namespace detail
@@ -883,7 +883,8 @@ struct publisher<hgraph::TSL<C, N>> {
             size = Shape::size;
             // TYPE-16e.3, TYPE-16f.3,7, END-3: updates must fit both the
             // declared size and the size after any reduction.
-            const auto bound = std::min(size, detail::list_size_after(size, delta));
+            const auto after = detail::list_size_after(size, delta);
+            const auto bound = std::min(size, after);
             for (const auto& [index, element] : delta.updated) {
                 static_cast<void>(element);
                 detail::check_absolute_index(index, bound, where);
@@ -891,13 +892,9 @@ struct publisher<hgraph::TSL<C, N>> {
             for (const i64 index : delta.removed) {
                 detail::check_absolute_index(index, size, where);
             }
-            if (delta.size_modified.has_value()) {
-                const i64 written = *delta.size_modified;
-                const bool kept = written >= 0 && static_cast<std::uint64_t>(written) == size;
-                if (!kept) {
-                    detail::refused_delta(
-                        std::format("a list of {} keeps its size, which the delta moves", size), where);
-                }
+            if (after != size) {
+                detail::refused_delta(
+                    std::format("a list of {} keeps its size, which the delta moves", size), where);
             }
             if constexpr (Shape::size == 0) {
                 publish_empty(out);

@@ -659,9 +659,9 @@ hgraph: partial
 - Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
 - Casts keep the target even when `S?` flattens to `S` (TYPE-14). Lifted tests and casts wait for admission, then read the operand whole, including list gaps (FN-11, FN-12, `demo.lifted_admission.hgl`, #4829).
 - A test, a cast and a proof of a plain connection as the graph is built.
-- A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9). In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
-- A branch can read a cast held by a `let`. A cast to a plain abstract struct can give a complete nullable value (#4724).
-- Left on hgraph (#1605, #4746) is a cast given on while only some fields are valid. The target holds `S?` whole at one endpoint (TYPE-9).
+- A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9): the struct's own fields, which may be valid alone (TYPE-9), and no node. In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
+- A branch can read a cast held by a `let`. A cast to a plain abstract struct can give a complete nullable value (#4724): the target holds an `S?` of such a struct whole, so the cast publishes nothing while only some fields are valid, and loses its value where the struct is no longer `all_valid` (TYPE-9, FN-11). Tests: `given.boundaries`.
+- Left: in a graph, a part of a connection of `S?` whose S is an abstract struct, and that connection where a null test has proved it, are declined. A hook reads its fields of the whole value.
 
 hgl-rust: partial
 
@@ -687,5 +687,5 @@ hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
-- A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice forwards invalid children while the tuple holds null (#3771). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
-- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351), and wiring a nullable tuple slice without a runtime projection (#3935).
+- A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice selects the tuple's own positions with no node, which are invalid while it holds null (#3771, #3935). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
+- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351).

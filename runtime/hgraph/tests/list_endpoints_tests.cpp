@@ -535,7 +535,7 @@ struct FixedContradiction {
     }
 };
 
-/// TYPE-16: a fixed list keeps its size. A size change alone has no code.
+/// TYPE-16e, ERR-18: a fixed list keeps its size even with no positions named.
 struct FixedResize {
     static constexpr auto name = "test::fixed_resize";
 
@@ -586,7 +586,7 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
     } catch (const std::exception& failure) {
         const auto error = hglrt::carried_error(failure);
         REQUIRE(error.has_value());
-        CHECK_FALSE(error->code.has_value());
+        CHECK(error->code == "value.size_mismatch");
         CHECK(error->message == "a list of 2 keeps its size, which the delta moves");
     }
 }

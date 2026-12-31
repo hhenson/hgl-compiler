@@ -416,7 +416,7 @@ impl<'p, 'd> Scan<'p, 'd> {
                     Selector::Followed { key, .. } | Selector::Entry { key, .. } => {
                         found |= self.mark_result(key);
                     }
-                    Selector::Member { .. } => {}
+                    Selector::Member { .. } | Selector::Payload => {}
                 }
                 found
             }

@@ -295,7 +295,7 @@ analyser: partial
 
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
-- Left: admit `when { invalidate(out.b) }` for a node returning `Pair?` (TYPE-9, END-7, END-8, #1605, #3908).
+- A part of a `Pair?` result is named as one of a `Pair`: `invalidate(out.b)` (TYPE-9, END-8, #3908).
 - Left: a place in an input is `endpoint.argument`, as an input is (END-4); the text has `binding.immutable`.
 
 hgraph: partial
@@ -303,7 +303,8 @@ hgraph: partial
 - A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::before_cycle`, CTRL-2, #2049). CTRL-13 has the removals of one that moves from another source (#3021).
 - A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published.
 - A list position may be known only when the program runs. One past a growing list's end is not valid: nothing happens.
-- Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
+- For a `Pair?` result `invalidate(out.b)` withdraws `b` alone, and `a` keeps its value. Tests: `review.lost_children` (#3908).
+- Left: a dictionary's entry.
 
 hgl-rust: partial
 
