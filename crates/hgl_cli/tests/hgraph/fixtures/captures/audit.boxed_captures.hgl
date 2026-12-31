@@ -30,8 +30,14 @@ const fn same(x: i64, a: any, b: any) -> bool => a == b
 fn negated(x: i64) -> i64 => signed(x, "neg")
 fn whole(x: i64, const n: i64?) -> bool => same(x, n, boxed(null))
 
+# UNIT-8: a default that the call leaves out is boxed whole too.
+const NONE: i64? = null
+fn defaulted(x: i64, const n: any = NONE) -> bool => same(x, n, boxed(null))
+
 test a_lifted_call_boxes_its_configuration {
     assert eval negated(x: [1, 2]) == [-1, -2]
     assert eval whole(x: [1], n: null) == [true]
     assert eval whole(x: [1], n: 3) == [false]
+    assert eval defaulted(x: [1]) == [true]
+    assert eval defaulted(x: [1], n: 3) == [false]
 }

@@ -1548,100 +1548,170 @@ fn temporal_boxes_are_refused_at_each_boundary() {
     }
 }
 
-/// FN-14, RED-5, TYPE-8, TYPE-14 (#2082): an ordered fold's callback holds a
-/// captured box as the configuration it is. A connection of one has no form.
+/// FN-14, RED-5, TYPE-8, TYPE-14 (#2082): an ordered fold holds a captured
+/// box as the configuration it is. A captured connection of one is refused at
+/// the callback, in a graph that has no such input of its own.
 #[test]
 fn an_ordered_fold_captures_a_box_as_configuration() {
     for (ty, held) in [
         ("any", "::hglrt::any"),
         ("any?", "::std::optional<::hglrt::any>"),
     ] {
-        let fold = |mark: &str| {
-            format!(
-                "module m\n\
-                 const fn weigh(acc: i64, member: i64, p: {ty}) -> i64 => acc + member\n\
-                 fn fold(xs: list<i64>, {mark}p: {ty}) -> i64 =>\n    \
-                 reduce(fn(acc: i64, member: i64) => weigh(acc, member, p), xs, 0)\n"
-            )
-        };
-        let unit = module(&fold("const "));
+        let weigh =
+            format!("const fn weigh(acc: i64, member: i64, p: {ty}) -> i64 => acc + member\n");
+        let callback = "fn(acc: i64, member: i64) => weigh(acc, member, p)";
+        let unit = module(&format!(
+            "module m\n{weigh}\
+             fn fold(xs: list<i64>, const p: {ty}) -> i64 => reduce({callback}, xs, 0)\n"
+        ));
         assert!(
             unit.contains(&format!("::hglrt::captures<{held}>")),
             "{unit}"
         );
-        let emitted = emit_with(&[("m.hgl", &fold(""))], &hgl_hgraph::runtime::provides);
-        let reason = format!("a temporal value of `{ty}`");
+        let source = format!(
+            "module m\n{weigh}\
+             fn made(x: i64) -> {ty} {{ when {{ return x }} }}\n\
+             fn fold(xs: list<i64>, x: i64) -> i64 {{\n    \
+             let p = made(x)\n    \
+             return reduce({callback}, xs, 0)\n}}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let refusal = format!(
+            "{} the hgraph target does not write a temporal value of `{ty}` yet",
+            place_of(&source, callback)
+        );
         assert!(
-            emitted
-                .reported
-                .iter()
-                .any(|report| report.contains(&reason)),
-            "{:?}",
+            emitted.reported.contains(&refusal),
+            "{refusal}\n{:?}",
             emitted.reported
         );
     }
 }
 
-/// RUN-1, RUN-6, TYPE-8, TYPE-14, GEN-5k (#2082): a field of `run_config` is
-/// a `T?`, which an `any` boxes whole, wired inline or held first.
+/// Where `part` first begins in `source`, the file `m.hgl`, as
+/// `file:line:column`. Both are ASCII.
+fn place_of(source: &str, part: &str) -> String {
+    let before = &source[..source.find(part).expect("the part is written")];
+    let line = before.matches('\n').count() + 1;
+    let column = before.len() - before.rfind('\n').map_or(0, |end| end + 1) + 1;
+    format!("m.hgl:{line}:{column}")
+}
+
+/// TYPE-8, TYPE-14, GEN-5k, UNIT-8 (#2082): the default of an `any` that a
+/// call leaves out is boxed whole, in a graph, an eval and an application.
 #[test]
-fn an_application_boxes_a_run_configuration_field_whole() {
-    for argument in [
-        "run_config.length",
-        "{ let length = run_config.length\n length }",
+fn an_omitted_default_is_boxed_whole() {
+    let default = "const NONE: i64? = null\n";
+    for (kind, text) in [
+        (
+            "module",
+            "fn g(x: i64, const n: any = NONE) -> i64 { when { return x } }\n\
+             fn wired(x: i64) -> i64 => g(x)\n\
+             test t { assert eval g(x: [1]) == [1] }\n",
+        ),
+        (
+            "application",
+            "fn g(const n: any = NONE) -> i64 { yield 1s: 1 }\neval g()\n",
+        ),
     ] {
-        let source = format!(
-            "application m\n\
-             fn ticks(const len: any) -> i64 {{ yield 1s: 1 }}\n\
-             inject run_config{{length: 3s}}\n\
-             eval ticks(len: {argument})\n"
-        );
+        let source = format!("{kind} m\n{default}{text}");
         let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported, Vec::<String>::new(), "{argument}");
-        assert!(emitted.output.applications[0].blocked.is_none());
-        let unit = emitted.module_cpp("m");
-        assert!(unit.contains("::hglrt::any::box_nullable("), "{unit}");
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{kind}");
+        let written: String = (emitted.output.files.iter())
+            .map(|file| file.text.as_str())
+            .collect();
+        assert!(
+            written.contains("::hglrt::any::box_nullable("),
+            "{kind}\n{written}"
+        );
     }
 }
 
-/// TYPE-8, TYPE-14, EXPR-5, EXPR-20, RUN-6, UNIT-8 (#2082): the analyser
-/// refuses a box where a concrete configuration, a packed `bool` or a bound of
-/// the run is expected, and a `null` where an `any` is.
+/// TYPE-8, TYPE-14, EXPR-5, EXPR-20, GEN-5, RUN-6, UNIT-8 (#2082): the
+/// analyser refuses a box where a concrete configuration, a packed `bool` or a
+/// bound of the run is expected, and a `null` where an `any` is. Each program
+/// is accepted with a value of the type its place expects.
 #[test]
 fn boundaries_reject_boxes_during_analysis() {
-    let boolean = "fn f(x: bool, y: bool, const p: any) -> bool => ";
-    for (kind, declarations) in [
-        ("module", format!("{boolean}p && x && y")),
-        ("module", format!("{boolean}x && y && p")),
-        ("module", format!("{boolean}all_(p, x, y)")),
+    const MISMATCH: &str = "type/type.mismatch EXPR-5";
+    const NULL: &str = "type/type.mismatch TYPE-14";
+    const NO_CANDIDATE: &str = "operator/operator.no_candidate GEN-5";
+    // `@` stands before the place reported, and `VALUE` for what is given.
+    for (text, bad, good, finding) in [
         (
-            "module",
-            "fn g(x: i64, const n: i64) -> i64 => x\n\
-             test t { assert eval g(x: [1], n: boxed()) == [1] }"
-                .to_string(),
+            "module m\nfn f(x: bool, y: bool, const p: any) -> bool => @VALUE && x && y\n",
+            "p",
+            "x",
+            MISMATCH,
         ),
         (
-            "module",
-            "fn g(x: i64, const n: any) -> i64 => x\n\
-             test t { assert eval g(x: [1], n: null) == [1] }"
-                .to_string(),
+            "module m\nfn f(x: bool, y: bool, const p: any) -> bool => x && y && @VALUE\n",
+            "p",
+            "x",
+            MISMATCH,
         ),
         (
-            "module",
-            "fn g(x: i64, const n: any = null) -> i64 => x".to_string(),
+            "module m\nfn f(x: bool, y: bool, const p: any) -> bool => @all_(VALUE, x, y)\n",
+            "p",
+            "x",
+            NO_CANDIDATE,
         ),
         (
-            "application",
-            "fn g(const n: i64) -> i64 { yield 1s: n }\neval g(n: boxed())".to_string(),
+            "module m\nfn g(x: i64, const n: i64) -> i64 => x\n\
+             test t { assert eval g(x: [1], n: @VALUE) == [1] }\n",
+            "boxed()",
+            "1",
+            MISMATCH,
         ),
         (
-            "application",
-            "fn g() -> i64 { yield 1s: 1 }\ninject run_config{length: boxed()}\neval g()"
-                .to_string(),
+            "module m\nfn g(x: i64, const n: any) -> i64 => x\n\
+             test t { assert eval g(x: [1], n: @VALUE) == [1] }\n",
+            "null",
+            "1",
+            NULL,
+        ),
+        (
+            "module m\nfn g(x: i64, const n: any = @VALUE) -> i64 => x\n\
+             test t { assert eval g(x: [1]) == [1] }\n",
+            "null",
+            "1",
+            NULL,
+        ),
+        (
+            "application m\nfn g(const n: i64) -> i64 { yield 1s: n }\neval g(n: @VALUE)\n",
+            "boxed()",
+            "1",
+            MISMATCH,
+        ),
+        (
+            "application m\nfn g() -> i64 { yield 1s: 1 }\n\
+             inject run_config{length: @VALUE}\neval g()\n",
+            "boxed()",
+            "3s",
+            MISMATCH,
         ),
     ] {
-        let source = format!("{kind} m\nconst fn boxed() -> any => 1\n{declarations}\n");
-        let (_, _, diagnostics) = read_bundled_program(&[("m.hgl", &source)]);
-        assert!(diagnostics.has_errors(), "{declarations}");
+        let text = text.replacen("m\n", "m\nconst fn boxed() -> any => 1\n", 1);
+        let place = place_of(&text, "@");
+        let findings = |value: &str| -> Vec<String> {
+            let source = text.replace('@', "").replace("VALUE", value);
+            let (sources, _, diagnostics) = read_bundled_program(&[("m.hgl", &source)]);
+            (diagnostics.as_slice().iter())
+                .filter(|report| report.severity == Severity::Error)
+                .map(|report| {
+                    let file = sources.file(report.primary.file);
+                    format!(
+                        "{}:{} {}/{} {}",
+                        file.name(),
+                        file.line_col(report.primary.span.start),
+                        report.category.as_str(),
+                        report.code.as_str(),
+                        report.rule.unwrap_or_default()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(findings(bad), [format!("{place} {finding}")], "{text}");
+        assert_eq!(findings(good), Vec::<String>::new(), "{text}");
     }
 }

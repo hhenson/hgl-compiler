@@ -6820,24 +6820,32 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
 
 /// UNIT-14, RUN-1, RUN-6 (#1950, #2069): the entry argument and bounds
 /// read the same configuration even when a comprehension binds
-/// `run_config` first and the store disambiguates the injection.
+/// `run_config` first and the store disambiguates the injection. TYPE-8,
+/// GEN-5k (#2082): an `any` boxes the field, a `T?`, whole.
 #[test]
 fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
     // EXPR-2: the first case is wired inline. The second is
     // held before wiring because the block runs a statement.
-    for (argument, read) in [
+    let inline = "run_config.length";
+    let block = "{ let length = run_config.length\n length }";
+    let held = "length_hgl = (run_config_hgl).length();";
+    for (ty, argument, read) in [
         (
-            "run_config.length",
+            "duration?",
+            inline,
             "ticks_hgl(wiring_, (run_config_hgl).length())",
         ),
+        ("duration?", block, held),
         (
-            "{ let length = run_config.length\n length }",
-            "length_hgl = (run_config_hgl).length();",
+            "any",
+            inline,
+            "::hglrt::any::box_nullable((run_config_hgl).length())",
         ),
+        ("any", block, held),
     ] {
         let source = format!(
             "application m\n\
-             fn ticks(const len: duration?) -> i64 {{ yield 1s: 1 }}\n\
+             fn ticks(const len: {ty}) -> i64 {{ yield 1s: 1 }}\n\
              inject run_config{{length: [for run_config in 3..<5: run_config * 1s][0]}}\n\
              eval ticks(len: {argument})\n"
         );
@@ -6875,6 +6883,11 @@ fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
                 "{bounds}\n{text}"
             );
         }
+        assert_eq!(
+            text.contains("::hglrt::any::box_nullable("),
+            ty == "any",
+            "{text}"
+        );
     }
 }
 
