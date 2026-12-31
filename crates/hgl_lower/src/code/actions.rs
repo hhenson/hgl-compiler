@@ -2,7 +2,7 @@
 
 use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
 use hgl_analyser::LocalKind;
-use hgl_analyser::hir::{ExprKind, LocalId, Stmt};
+use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
 
 /// What follows a call in statement position.
@@ -56,10 +56,22 @@ pub enum Otherwise {
 }
 
 impl Lower<'_> {
+    /// The first value of a `state` or a `cache` (TIME-5, TIME-6). As in
+    /// [`hook_action`](Self::hook_action), no call in it is the one that the
+    /// target itself lowers.
+    pub(crate) fn initial(&self, value: &Expr) -> Value {
+        let pending = self.calls.pending;
+        let (selected, updating) = (pending.selected.take(), pending.updating.take());
+        let value = self.values().value(value);
+        pending.selected.set(selected);
+        pending.updating.set(updating);
+        value
+    }
+
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
-    /// what assigns it, and a loop (EXPR-3, CTRL-12), and a write or an
+    /// what assigns it or a cell, and a loop (EXPR-3, CTRL-12, TIME-6), and a write or an
     /// `invalidate` of a dictionary's entry (TIME-7, END-11). `None` for another
-    /// assignment of `out` or of a cell, for a `switch` and for a binding of an
+    /// assignment of `out`, for a `switch` and for a binding of an
     /// endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
@@ -69,7 +81,12 @@ impl Lower<'_> {
         // call inside this plan is that.
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
-        let var = |local: LocalId| self.body.locals[local].kind == LocalKind::Var;
+        let var = |local: LocalId| {
+            matches!(
+                self.body.locals[local].kind,
+                LocalKind::Var | LocalKind::State | LocalKind::Cache
+            )
+        };
         let action = match statement {
             Stmt::Assign {
                 local,
