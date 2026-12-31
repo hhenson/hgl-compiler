@@ -1084,8 +1084,9 @@ hgraph: partial
   including a valid empty position at the end of the writer's evaluation (`detail::withdraw_leaving`,
   `detail::withdraw_tail`, #3196). An active ordinary reader of a saved reference
   is woken once and sees no value or time; the reference is not written, so a `ref` follower stays quiet
-  (END-4, TIME-10, hgl_core#690, #2342). This includes the keys of a dropped empty dictionary.
-  Tests: `saved_entries`. Left: a collection that a node of hgraph's own writes.
+  (END-4, TIME-10, hgl_core#690, #2342). This includes the keys of a dropped empty dictionary,
+  and the size of a list in it that holds no value, a list of structs or tuples among them (#4388).
+  Tests: `saved_entries`, `list_endpoints_tests.cpp`. Left: a collection that a node of hgraph's own writes.
 - A keyed map's `ref` reader observes a change of the selected entry's designation.
   Writing a value to the same entry leaves that reader quiet (MAP-2, #2061).
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
