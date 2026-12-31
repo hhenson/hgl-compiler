@@ -253,6 +253,24 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-8, EXPR-9: a bare key in dictionary braces can look like
+    /// a struct field. Keep the kind of a dependent slot while its
+    /// key and value types are still open.
+    pub(super) fn dependent_dictionary(
+        &self,
+        node: &SourceUse,
+        pattern: &Type,
+    ) -> Option<Result<Typed, Fault>> {
+        if !matches!(crate::constant::non_null(pattern), Type::Dict { .. }) {
+            return None;
+        }
+        let braces = node.ungrouped();
+        braces
+            .view()
+            .keyed()
+            .then(|| self.value_scope(braces.view(), crate::constant::computed_dictionary))
+    }
+
     /// [`Self::typed_value`], with the value functions the constant calls
     /// evaluated (UNIT-13): what a call gives a generic value parameter may
     /// be written so (GEN-8c).
@@ -1561,7 +1579,16 @@ impl<'a> Typer<'a> {
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
         let predicate = relation.predicate();
-        let (at, written) = self.relation_members(predicate, &left, &right)?;
+        // GEN-3b.5: either side of equality can name the parameter.
+        let (at, written) = self
+            .relation_members(predicate, &left, &right)
+            .or_else(|| {
+                if predicate == Some(Predicate::Equal) {
+                    self.relation_members(predicate, &right, &left)
+                } else {
+                    None
+                }
+            })?;
         let kind = if quantified == Some(at) {
             &GenericKind::Type
         } else {
@@ -1575,11 +1602,15 @@ impl<'a> Typer<'a> {
         // GEN-3e.3: `T is S` names S as its one member. The caller tells
         // whether a struct that inherits from it is another.
         let is = predicate == Some(Predicate::Is);
-        if is && !dependent_types {
-            return None;
-        }
         let type_at = |node: &SourceUse| -> Option<Type> {
             let ty = self.env.written_of(node.owner, node.used)?;
+            // GEN-3e: only a concrete right operand closes the domain.
+            if is
+                && !dependent_types
+                && super::requirements::abstract_struct(self.env.program, ty) != Some(false)
+            {
+                return None;
+            }
             let ordinary = dependent_types && (within || is) && !self.names_a_pack(ty);
             (whole(ty) && (ordinary || !mentions(ty, own))).then(|| (*ty).clone())
         };

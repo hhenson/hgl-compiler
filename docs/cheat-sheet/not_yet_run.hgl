@@ -10,16 +10,6 @@ test values_of_a_dictionary {
     assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
-fn twice(value: i64) -> i64 => value * 2
-
-# TST-4, CTRL-10: each branch gives a recorded trace.
-test a_trace_chosen_by_an_if {
-    let first = true
-    let seen = eval twice(value: [7, _])
-    let other = eval twice(value: [8, _])
-    assert (if first { seen } else { other }) == [14, _]
-}
-
 fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
     when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
 }

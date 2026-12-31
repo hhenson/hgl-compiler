@@ -77,7 +77,7 @@ use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
-use crate::instance_set::{Instance, InstanceId, InstanceKey, InstanceState};
+use crate::instance_set::{ConstKey, GenericArg, Instance, InstanceId, InstanceKey, InstanceState};
 use crate::pack_slots::{Captures, Slot};
 use crate::signals::is_signal;
 use crate::{
@@ -1401,39 +1401,85 @@ pub enum Missing {
 /// Once bodies are available, use its computed value for both the request
 /// and the lookup. Borrow unchanged arguments on the ordinary path.
 fn instance_generics<'a>(program: &Program, callee: &'a Callee) -> Cow<'a, [GenericArgument]> {
+    resolve_defaults(program, callee, &mut Vec::new())
+}
+
+/// GEN-2d.3: stop a recursive chain at a repeated default slot. A call
+/// supplying that slot explicitly can still be evaluated.
+fn resolve_defaults<'a>(
+    program: &Program,
+    callee: &'a Callee,
+    active: &mut Vec<(usize, usize, usize)>,
+) -> Cow<'a, [GenericArgument]> {
     let mut arguments = Cow::Borrowed(callee.generics());
-    let (Callee::Function { defaulted, .. } | Callee::Candidate { defaulted, .. }) = callee else {
+    let (Callee::Function {
+        module,
+        declaration,
+        defaulted,
+        ..
+    }
+    | Callee::Candidate {
+        module,
+        declaration,
+        defaulted,
+        ..
+    }) = callee
+    else {
         return arguments;
     };
-    // GEN-2d.3: an earlier default can depend on a later one. Each
-    // successful read removes one unknown, so a cycle cannot keep us here.
+    if active.len() >= crate::known_constants::INPUT_DEPTH {
+        return arguments;
+    }
+    // A list, box or other composite may contain an unknown sibling.
+    // Only a whole replacement counts as progress, in either slot order.
     loop {
         let mut changed = false;
         for &index in defaulted {
-            let Some(GenericArgument::Constant(constant)) = arguments.get(index) else {
+            let slot = (*module, *declaration, index);
+            let Some(argument @ GenericArgument::Constant(constant)) = arguments.get(index) else {
                 continue;
             };
-            if !matches!(
-                constant.value,
-                ConstantValue::Unknown | ConstantValue::Unevaluated
-            ) {
+            if active.contains(&slot)
+                || !matches!(
+                    GenericArg::of(program, argument),
+                    GenericArg::Value(ConstKey::Open(_))
+                )
+            {
                 continue;
             }
             let _apart = program.read_apart();
-            let Some(expression) =
+            let Some(mut expression) =
                 crate::values::instance_default(program, callee, &arguments, index)
             else {
                 continue;
             };
+            // UNIT-13: the evaluator asks for each nested call's instance
+            // and reads its generic bindings from this same expression.
+            active.push(slot);
+            expression.walk_mut(&mut |part| {
+                if let ExprKind::Call { callee, .. } = &mut part.kind
+                    && let Cow::Owned(resolved) = resolve_defaults(program, callee, active)
+                    && let (Callee::Function { generics, .. } | Callee::Candidate { generics, .. }) = callee
+                {
+                    *generics = resolved;
+                }
+            });
+            active.pop();
             let crate::known_constants::Evaluated::Value(value) =
                 crate::expected_calls::evaluated_argument(program, &expression)
             else {
                 continue;
             };
-            if let Some(value) = default_value(&value) {
-                let text = constant.text.clone();
-                arguments.to_mut()[index] =
-                    GenericArgument::Constant(crate::Constant { text, value });
+            let Some(value) = default_value(program, &value) else {
+                continue;
+            };
+            let text = constant.text.clone();
+            let replacement = GenericArgument::Constant(crate::Constant { text, value });
+            if matches!(
+                GenericArg::of(program, &replacement),
+                GenericArg::Value(ConstKey::Whole(_))
+            ) {
+                arguments.to_mut()[index] = replacement;
                 changed = true;
             }
         }
@@ -1446,19 +1492,42 @@ fn instance_generics<'a>(program: &Program, callee: &'a Callee) -> Cow<'a, [Gene
 /// GEN-13: the evaluated constructor has all fields in declaration order.
 /// The parameter's specialized type supplies the struct identity when the
 /// instance reads this tuple of field values.
-fn default_value(value: &Expr) -> Option<ConstantValue> {
-    let parts = |values: &[Expr]| values.iter().map(default_value).collect::<Option<Vec<_>>>();
+fn default_value(program: &Program, value: &Expr) -> Option<ConstantValue> {
+    let part = |value: &Expr| default_value(program, value);
+    let parts = |values: &[Expr]| values.iter().map(part).collect::<Option<Vec<_>>>();
     Some(match &value.kind {
         ExprKind::Literal(value) => value.clone().into(),
+        ExprKind::EnumMember {
+            module,
+            declaration,
+            member,
+        } => crate::constant::enum_values(program, (*module, *declaration))?
+            .get(*member)?
+            .clone(),
         ExprKind::Construct { arguments, .. } => ConstantValue::Tuple(
             arguments
                 .iter()
-                .map(|argument| default_value(&argument.value))
+                .map(|argument| part(&argument.value))
                 .collect::<Option<_>>()?,
         ),
         ExprKind::Tuple(values) => ConstantValue::Tuple(parts(values)?),
+        ExprKind::Sequence(values) if matches!(value.ty, Type::Set(_)) => {
+            ConstantValue::set(parts(values)?, values.iter().map(|item| item.at).collect())
+        }
         ExprKind::Sequence(values) => ConstantValue::List(parts(values)?),
-        ExprKind::NullableValue(inner) => return default_value(inner),
+        // EXPR-9: preserve the key sites alongside the canonical entries.
+        ExprKind::Pairs(entries) => ConstantValue::dictionary(
+            entries
+                .iter()
+                .map(|(key, value)| Some(ConstantValue::Tuple(vec![part(key)?, part(value)?])))
+                .collect::<Option<_>>()?,
+            entries.iter().map(|(key, _)| key.at).collect(),
+        ),
+        // TYPE-8: the evaluator already performed numeric widening.
+        ExprKind::Widen(inner) if value.ty.is_any_box() => {
+            ConstantValue::Boxed(Box::new(inner.ty.clone()), Box::new(part(inner)?), false)
+        }
+        ExprKind::NullableValue(inner) => return part(inner),
         _ => return None,
     })
 }
@@ -2038,7 +2107,9 @@ mod tests {
              const fn three() -> i64 => 3\n\
              const fn called<const x: i64 = three()>() -> i64 => x\n\
              const fn omitted() -> i64 => called()\n\
-             const fn written() -> i64 => called<three()>()\n",
+             const fn written() -> i64 => called<three()>()\n\
+             const fn outer<const y: i64 = called()>() -> i64 => y\n\
+             const fn nested() -> i64 => outer()\n",
         );
         let mut diagnostics = Diagnostics::new();
         let limits = CallableLimits {
@@ -2060,8 +2131,21 @@ mod tests {
                 }
             });
         }
-        assert_eq!(positions.len(), 2);
+        assert_eq!(positions.len(), 3);
         assert_eq!(positions[0], positions[1]);
+        // GEN-2d: the nested call supplies the value of outer's own y.
+        let outer = &pass.instances()[positions[2]];
+        assert_eq!(outer.key.generics[0].text().as_deref(), Some("3"));
+        assert!(matches!(
+            outer.body.statements.as_slice(),
+            [Stmt::Return {
+                value: Some(Expr {
+                    kind: ExprKind::Literal(crate::hir::Value::Int(3)),
+                    ..
+                }),
+                ..
+            }]
+        ));
     }
 
     /// FN-17: gathering a batch of requests must not copy their bodies,

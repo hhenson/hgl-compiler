@@ -355,7 +355,7 @@ pub fn by_key<'a, K: Eq + Hash, V>(
 }
 
 /// The text of a change, then `, holding ` and that of what is held, if it is there.
-fn holding(change: String, held: Option<String>) -> String {
+pub(crate) fn holding(change: String, held: Option<String>) -> String {
     match held {
         Some(held) => format!("{change}, holding {held}"),
         None => change,

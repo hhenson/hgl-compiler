@@ -53,6 +53,21 @@ test an_audit_row_is_led_by_its_first_name {
     assert first_position(7) == 0
 }
 
+# GEN-10a, GEN-17a: a row with cells has a key for the heading.
+const fn row_heading<...Ts>(cells: ...{Ts}) -> str
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } {
+    var heading = ""
+    for key in arg_keys(Ts) { heading += key }
+    return heading
+}
+
+const fn audit_columns<...Us>(cells: ...{Us}) -> str => row_heading(...cells)
+
+test audit_columns_allow_an_empty_row {
+    assert audit_columns() == ""
+    assert audit_columns(currency: "GBP", minor: 500) == "currencyminor"
+}
+
 operator audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
 
 impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str

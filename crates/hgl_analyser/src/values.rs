@@ -319,11 +319,32 @@ use {
 /// supply a label. A body with its own switch needs the ordinary flow
 /// pass and cannot be evaluated as a single return by the label reader.
 fn label_candidates(program: &Program) -> std::collections::BTreeMap<usize, HashSet<usize>> {
+    use crate::body::{OwnerRole, Slot};
+
     let tree = &program.body_tree;
+    if !tree
+        .owners
+        .iter()
+        .any(|owner| control::switch_labels(owner).next().is_some())
+    {
+        return Default::default();
+    }
+    // UNIT-13, TYPE-5: labels and their implementations can both
+    // follow constants and omitted fields. Before name resolution of
+    // the bodies, include those initializer roots conservatively.
     let mut pending: Vec<_> = tree
         .owners
         .iter()
-        .flat_map(|owner| control::configured_symbols(owner, control::switch_labels(owner)))
+        .flat_map(|owner| {
+            let initializers = owner.roots.iter().filter_map(|&(slot, root)| {
+                matches!(
+                    (owner.declaration.role, slot),
+                    (OwnerRole::Constant, Slot::Value) | (OwnerRole::Struct, Slot::MemberValue(_))
+                )
+                .then_some(root)
+            });
+            control::configured_symbols(owner, control::switch_labels(owner).chain(initializers))
+        })
         .collect();
     let mut candidates = std::collections::BTreeMap::<usize, HashSet<usize>>::new();
     if pending.is_empty() {

@@ -56,6 +56,8 @@ pub(crate) struct GraphDestinations {
     /// checks its arguments there, before any implicit success read.
     projections: HashSet<Location>,
     captures: HashSet<Location>,
+    /// EXPR-18: an unassigned compound read awaits its binding category.
+    compound_reads: bool,
     unsettled_arguments: HashSet<Location>,
     /// GEN-7: calls whose inference will itself judge their requirements.
     inferring: HashSet<Location>,
@@ -86,7 +88,7 @@ fn pending_captures(body: &Body) -> HashSet<Location> {
 
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
-    pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
+    pub(crate) fn pending(body: &Body, sources: super::ReadSources, compound_reads: bool) -> Self {
         let mut expressions = HashSet::new();
         let mut replay_source = false;
         let mut projections = HashSet::new();
@@ -221,6 +223,7 @@ impl GraphDestinations {
             expressions,
             projections,
             captures: pending_captures(body),
+            compound_reads,
             unsettled_arguments,
             inferring,
             index_bases,
@@ -389,6 +392,9 @@ impl GraphDestinations {
                     }
                 }
             });
+        }
+        if self.compound_reads {
+            check_compound_reads(&mut typer, body, &mut HashSet::new());
         }
         check_control(
             &mut typer,
@@ -1503,6 +1509,41 @@ fn connection_payload_error(node: &Node<'_>) -> Option<hgl_diagnostics::Diagnost
         }
         _ => None,
     }
+}
+
+/// EXPR-3, EXPR-18: a connection needs its binding before the right
+/// operand. FN-7, FN-14: each lexical graph has its own local indices.
+/// A callback supplied by a caller is checked where it was written.
+fn check_compound_reads(typer: &mut Typer<'_>, body: &Body, reported: &mut HashSet<Location>) {
+    hir::walk_statement_nodes(&body.statements, &mut |node| match node {
+        Node::Statement(Stmt::Assign {
+            local,
+            operator: Some(_),
+            at,
+            ..
+        }) => {
+            let binding = &body.locals[*local];
+            if binding.category == ValueCategory::Connection
+                && let Some(place) = typer.retained_operand(super::Read::UnassignedPlace, *at)
+                && reported.insert(place.at())
+            {
+                typer
+                    .results
+                    .diagnostics
+                    .emit(super::expressions::unassigned(binding, place.at()));
+            }
+        }
+        Node::Expression(value) => {
+            if let Some(Callee::Anonymous(function)) =
+                crate::instance_set::called_or_referenced(value)
+                && !function.given
+                && !function.template.value
+            {
+                check_compound_reads(typer, &function.body, reported);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// CTRL-14: a deferred selector can move writes or returns into a

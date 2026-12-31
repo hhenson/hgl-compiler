@@ -4191,6 +4191,25 @@ fn angle_readings_respect_the_expression_slot() {
         let tree = declarations(source);
         assert!(tree.contains("TypedConstructor"), "{tree}");
     }
+    // EXPR-16, GEN-14c: the shorter call would put a comparison in
+    // the upper bound. Only parentheses admit that reading.
+    for (source, allowed) in [
+        ("for i in 0..<f<n<3>() >(y) {}", false),
+        ("for i in 0..<(f<n<3>() >(y)) {}", true),
+    ] {
+        let parsed = run(Entry::Statements, source);
+        assert!(parsed.findings.is_empty(), "{}", parsed.report);
+        let inner = parsed
+            .tree
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::TypedConstructor && node.text() == "n<3>()")
+            .expect("nested call");
+        assert_eq!(
+            parsed.comparisons.fork(&inner).is_some(),
+            allowed,
+            "{source}"
+        );
+    }
     // Parentheses reset the grammar. A plain iterable is unrestricted.
     for source in ["for i in 0..<(a<b>(c)) {}", "for i in a<b>(c) {}"] {
         assert!(statements(source).contains("UndecidedConstructor"));
