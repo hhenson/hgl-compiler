@@ -67,8 +67,14 @@ type Id = (usize, usize);
 /// [`Module::details`]: crate::Module::details
 pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics) {
     let constants = Constants::default();
-    let mut details = Vec::with_capacity(program.modules.len());
-    for module in &program.modules {
+    // TYPE-7, NUM-12: a module constant used as a division policy needs
+    // Core's enum members while numbering, including for implicit successors.
+    let core = program.core();
+    // Keep other modules independent of their order in the program.
+    let mut pending = Vec::new();
+    let others = (0..program.modules.len()).filter(|&index| Some(index) != core);
+    for index in core.into_iter().chain(others) {
+        let module = &program.modules[index];
         let numbered: Vec<Detail> = module
             .declarations
             .iter()
@@ -97,10 +103,14 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                 ))
             })
             .collect();
-        details.push(numbered);
+        if Some(index) == core {
+            program.modules[index].details = numbered;
+        } else {
+            pending.push((index, numbered));
+        }
     }
-    for (module, details) in program.modules.iter_mut().zip(details) {
-        module.details = details;
+    for (index, numbered) in pending {
+        program.modules[index].details = numbered;
     }
 }
 
@@ -401,7 +411,8 @@ fn left_out_number(
     }
 }
 
-fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
+/// TYPE-7: reject a non-integer during numbering or after call selection.
+pub(crate) fn not_an_integer(at: Location, what: &str, diagnostics: &mut Diagnostics) {
     diagnostics.emit(error(
         Category::Type,
         codes::ENUM_VALUE,

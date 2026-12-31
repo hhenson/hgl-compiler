@@ -69,16 +69,21 @@ impl Writer<'_> {
             ports.shape
         );
         let args = ports.arguments.join(", ");
-        if natives::boolean_equality(self.lowered.program, id.0, id.1, call.callee.generics()) {
+        if natives::boolean_equality(
+            self.names.core == Some(id.0),
+            &self.lowered.program.modules[id.0].declarations[id.1],
+            call.callee.generics(),
+        ) {
             let body =
                 nodes::boolean_equality(self.lowered, self.names, self.module, function, &args);
             let result_text = self.piece.expression(body);
             return self.adapt(ports, name, &key, at, result, &result_text);
         }
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
         let path = self.names.path(self.module, id, instance);
         self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
     }
