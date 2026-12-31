@@ -290,7 +290,9 @@ impl<'a> Typer<'a> {
             return;
         }
         for (key, written) in written.types {
-            if let Some(ty) = self.env.written_at(key) {
+            if let Some(ty) = self.env.written_at(key)
+                && self.composes_in_branch(site, key)
+            {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
                 if sized {
@@ -309,6 +311,9 @@ impl<'a> Typer<'a> {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };
+            if !self.composes_in_branch(site, key) {
+                continue;
+            }
             for (at, argument) in &call.arguments {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
