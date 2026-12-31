@@ -339,7 +339,9 @@ where each output is assigned. `values::services` types what a body reads
 call's options, and those of a service given as a function, to their
 rules. `values::member_captures` binds each member that an anonymous
 function reads to a `let` of the body, which the function captures: an
-instance given the function takes it as an input (FN-17).
+instance given the function takes it as an input (FN-17). Until the body is
+typed, `lifting::captured_category` counts such a read as the connection it
+will capture (FN-6).
 
 A channel is an interface that an adaptor calls. `channels` judges its
 shape, the types it carries, a native adaptor and its implementation, and

@@ -2124,6 +2124,28 @@ pub struct AnonymousSpecialization {
 }
 
 impl AnonymousFunction {
+    /// Whether its body, or that of a function written in it, still reads a
+    /// member of an interface by name (SVC-10). Once an adaptor's body is
+    /// typed, each such read is one of `captures` instead.
+    pub fn reads_member(&self) -> bool {
+        let mut reads = false;
+        walk_statements(&self.body.statements, &mut |value| {
+            reads |= match &value.kind {
+                ExprKind::ServiceMember { .. } => true,
+                ExprKind::Call {
+                    callee: Callee::Anonymous(inner),
+                    ..
+                } => !reads && inner.reads_member(),
+                ExprKind::StaticCallable(callee) => match callee.as_ref() {
+                    Callee::Anonymous(inner) => !reads && inner.reads_member(),
+                    _ => false,
+                },
+                _ => false,
+            };
+        });
+        reads
+    }
+
     /// The type of the captured input in this function's local table.
     pub fn capture_type(&self, index: usize) -> &Type {
         &self.body.locals[self.template.parameters.len() + index].ty
