@@ -433,8 +433,21 @@ impl Typer<'_> {
             if !whole(resolved) {
                 return None;
             }
+            // GEN-13: an own default names the candidate's parameters, of the
+            // types this trial gives them. One the operator writes names the
+            // operator's (GEN-6g), which its own reading judges.
+            let (named, given): (&[GenericParameter], Vec<_>) =
+                if candidate.owner == Some(default.owner) {
+                    let own = signature.generics.iter().map(|generic| generic.at);
+                    (
+                        signature.generics.as_slice(),
+                        own.zip(trial.generics).collect(),
+                    )
+                } else {
+                    (&[][..], Vec::new())
+                };
             let fits = |ty: &Type| {
-                self.typed_value(default.view(), Some(ty))
+                self.typed_default(&default, Some(ty), (named, &given))
                     .and_then(|read| crate::constant::fit(read, Some(ty), program))
             };
             let calls = || {

@@ -275,6 +275,40 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
+    /// one of `generics`, in the scope of the declaration that writes it.
+    /// Each parameter it names stays itself, of the type that `given`, what
+    /// the call resolved so far, makes of its declared one. Nothing of the
+    /// caller is in scope, which can be an instance of the same declaration.
+    pub(super) fn typed_default(
+        &self,
+        default: &SourceUse,
+        expected: Option<&Type>,
+        (generics, given): (&[GenericParameter], &[(Location, &Argument)]),
+    ) -> Result<Typed, Fault> {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let parameter = |at| match given_value_type(generics, given, at)? {
+            // GEN-13b: one written without a type is of its argument's.
+            Type::Unknown => bound_constant_type(self.env.program, at, given.iter().copied()),
+            // The call has yet to say what a part of the type is.
+            ty if !whole(&ty) || mentions(&ty, &own) => None,
+            // ERR-12: an ordinary `T?` that holds a value is read as its T,
+            // but a box takes the whole `T?` (TYPE-8).
+            Type::Nullable(payload)
+                if expected.is_some_and(|ty| !ty.is_any_box())
+                    && !given.iter().any(|(given, argument)| {
+                        *given == at
+                            && matches!(argument, Argument::Constant(constant)
+                                if matches!(constant.value, ConstantValue::Null))
+                    }) =>
+            {
+                Some(*payload)
+            }
+            ty => Some(ty),
+        };
+        self.typed_in_scope(default.view(), expected, &parameter, &[])
+    }
+
     /// [`Self::typed_value`] as the declaration writes it: a generic
     /// value parameter stays itself, and the caller substitutes what its
     /// instance gives it.
@@ -627,8 +661,11 @@ impl<'a> Typer<'a> {
             GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
             _ => None,
         };
+        // GEN-2d: nothing that the caller is given is in the default's scope.
+        let expected = expected.filter(|expected| whole(expected));
         let value = self
-            .read_value(default, expected)
+            .typed_in_scope(default, expected, &|_| None, &[])
+            .and_then(|read| crate::constant::fit(read, expected, self.env.program))
             .unwrap_or(ConstantValue::Unknown);
         Some(Constant {
             text: default.text().trim().to_owned(),

@@ -1119,7 +1119,11 @@ impl<'a> Typer<'a> {
                     changed = true;
                     continue;
                 }
-                match self.unfit_default(&default, &expected, declared) {
+                let fitted = {
+                    let given = known_arguments(generics, found, None);
+                    self.unfit_default(&default, &expected, declared, (generics, &given))
+                };
+                match fitted {
                     Some(Ok(value)) => {
                         // The default as a value of the type the call
                         // resolves (EXPR-5): the `f64` 2 where `T` is one.
@@ -1128,8 +1132,9 @@ impl<'a> Typer<'a> {
                             value,
                         };
                         let places = (declared, &expected);
+                        let given = (generics, &*found);
                         let failure =
-                            self.fitted_default_failure(&default, places, &constant, (&own, found));
+                            self.fitted_default_failure(&default, places, &constant, given);
                         if let Some(failure) = failure {
                             found[index] =
                                 Some(self.refused_default(&generic.name, &default, failure, at));
@@ -1196,23 +1201,25 @@ impl<'a> Typer<'a> {
 
     /// GEN-2d: why `default`, which comes to `constant` in the type `expected`
     /// that the call gives its parameter, declared of type `declared`, has no
-    /// value for a call that has `found` for the parameters at `own`.
+    /// value for a call that has `found` for the parameters `generics`.
     fn fitted_default_failure(
         &self,
         default: &SourceUse,
         (declared, expected): (&Type, &Type),
         constant: &Constant,
-        (own, found): (&[Location], &[Option<Argument>]),
+        (generics, found): (&[GenericParameter], &[Option<Argument>]),
     ) -> Option<NoDefault> {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        let scope = known_arguments(generics, found, None);
         // UNIT-8: a default of a type the call decides was not judged where it
         // is declared.
         if names_parameter(declared)
-            && (self.typed_value(default.view(), Some(expected)))
+            && (self.typed_default(default, Some(expected), (generics, &scope)))
                 .is_ok_and(|read| read.evaluation_failed())
         {
             return Some(NoDefault::Fails);
         }
-        let given = crate::constant::given_to(own, found);
+        let given = crate::constant::given_to(&own, found);
         let known = (self.env.program, &self.constants);
         crate::constant::default_failure(&constant.value, &given, known)
     }
@@ -1385,12 +1392,14 @@ impl<'a> Typer<'a> {
     /// is of another type and of the one declared, or what it repeats in the
     /// type the call gives (EXPR-9). `None` where that is
     /// not known, and where it is not of the type declared, which is
-    /// reported where it is declared.
+    /// reported where it is declared. `scope` has the parameters it can name
+    /// and what the call gives them ([`Typer::typed_default`]).
     pub(super) fn unfit_default(
         &self,
         default: &SourceUse,
         resolved: &Type,
         declared: &Type,
+        scope: (&[GenericParameter], &[(Location, &Argument)]),
     ) -> Option<Result<ConstantValue, Misfit>> {
         if !whole(resolved) {
             return None;
@@ -1403,7 +1412,7 @@ impl<'a> Typer<'a> {
         // the call's to tell; otherwise it is reported where declared.
         let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
         let as_written = || -> Option<Result<ConstantValue, Misfit>> {
-            let read = self.typed_value(default.view(), None).ok()?;
+            let read = self.typed_default(default, None, scope).ok()?;
             Some(Err(Misfit::Type(crate::constant::described(&read))))
         };
         // One of a type that names no parameter is reported where declared.
@@ -1411,7 +1420,7 @@ impl<'a> Typer<'a> {
             let repeated = Repeated::of(fault).filter(|_| names_parameter(declared))?;
             Some(Err(Misfit::Repeats(repeated)))
         };
-        let read = match self.typed_value(default.view(), Some(resolved)) {
+        let read = match self.typed_default(default, Some(resolved), scope) {
             Ok(read) => read,
             Err(fault) if no_member(&fault) && names_parameter(declared) => return as_written(),
             Err(fault) => return repeats(&fault),

@@ -575,16 +575,36 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 type_packs: &[],
                 constants: &constants,
             };
+            // GEN-13, GEN-2d: a default that names another parameter is of
+            // that one's type. One whose type a call decides is judged there,
+            // and so is a `T?`, which is read as a T where it is no null
+            // (ERR-12).
+            let sibling = |at: Location| {
+                let generic = generics.iter().find(|generic| generic.at == at)?;
+                match &generic.kind {
+                    GenericKind::Value(ty)
+                        if !names_parameter(ty)
+                            && !matches!(ty, Type::Unknown | Type::Nullable(_)) =>
+                    {
+                        Some(ty.clone())
+                    }
+                    _ => None,
+                }
+            };
+            let siblings = Scope {
+                parameter: &sibling,
+                ..scope
+            };
             let span = |used: Use| body.origin(used.at).span;
-            // What is wrong with the constant `used` as a value of `ty`,
-            // `place` named for the message.
-            let check = |used: Use,
+            // What is wrong with the constant `used`, read in `scope`, as a
+            // value of `ty`, `place` named for the message.
+            let check = |(used, scope): (Use, &Scope<'_>),
                          ty: &Type,
                          place: &str,
                          comparison: bool,
                          diagnostics: &mut Diagnostics| {
                 let at = Location::new(file, span(used));
-                let read = match crate::constant::typed((owner, used), Some(ty), &scope) {
+                let read = match crate::constant::typed((owner, used), Some(ty), scope) {
                     Ok(read) => read,
                     Err(fault) => {
                         if let Some(report) = fault.report(at, place, ty) {
@@ -709,7 +729,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     }
                     continue;
                 }
-                check(default, ty, &place, false, diagnostics);
+                check((default, &siblings), ty, &place, false, diagnostics);
                 // LEX-12: one computed from a zoned datetime with no offset
                 // is no compile-time constant whatever a call gives. GEN-2d,
                 // item 7: one that reads a parameter is judged at the call.
@@ -890,11 +910,11 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 if body.origin(compared.at).form == WrittenForm::ConstraintSet {
                     if let Term::Apply { inputs, .. } = body.term(compared.term) {
                         for member in inputs {
-                            check(member.value, ty, &place, false, diagnostics);
+                            check((member.value, &scope), ty, &place, false, diagnostics);
                         }
                     }
                 } else if matches!(predicate, Predicate::Equal | Predicate::NotEqual) {
-                    check(*compared, ty, &place, true, diagnostics);
+                    check((*compared, &scope), ty, &place, true, diagnostics);
                 }
             }
         }

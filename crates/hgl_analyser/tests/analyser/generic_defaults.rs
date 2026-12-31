@@ -865,3 +865,96 @@ fn the_requested_result_fixes_an_inferred_candidates_slot_type() {
         checked.report
     );
 }
+
+/// GEN-2d, GEN-13: a default that names another parameter is of that one's
+/// type, which the call gives, and so is no value of every type (#2077).
+#[test]
+fn a_default_has_the_type_of_the_parameter_it_names() {
+    for (generics, good, bad) in [
+        (
+            "T, const x: i64, const y: T = x",
+            "f<i64, 1>()",
+            "f<str, 1>()",
+        ),
+        (
+            "T, const y: T = x, const x: i64",
+            "f<i64>(x: 1)",
+            "f<str>(x: 1)",
+        ),
+        (
+            "T, U, const x: U, const y: T = x",
+            "f<i64, i64, 1>()",
+            "f<str, i64, 1>()",
+        ),
+    ] {
+        let source = |ty: &str, call: &str| {
+            format!(
+                "const fn f<{generics}>() -> T => y\n\
+                 const fn use_it() -> {ty} => {call}\n"
+            )
+        };
+        let checked = module(&source("i64", good));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let checked = module(&source("str", bad));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:29 type/type.mismatch GEN-13"],
+            "{generics}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-13, ERR-9: where no call decides either type, the declaration is
+/// wrong, whether a call takes the default or not.
+#[test]
+fn a_default_of_a_known_type_is_judged_where_it_is_declared() {
+    let declaration = "const fn f<const x: i64, const y: str = x>() -> str => y\n";
+    for call in ["", "const fn use_it() -> str => f<1>()\n"] {
+        let checked = module(&format!("{declaration}{call}"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:41 type/type.mismatch GEN-13"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, GEN-13: a `T?` that holds a value is read as its T, and a null
+/// is no T.
+#[test]
+fn a_default_reads_the_nullable_parameter_it_names() {
+    let declaration = "const fn f<T, const x: T?, const y: T = x>() -> T => y\n";
+    let checked = module(&format!(
+        "{declaration}const fn use_it() -> i64 => f<i64, 1>()\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = module(&format!(
+        "{declaration}const fn use_it() -> i64 => f<i64, null>()\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:29 type/type.mismatch GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-5, GEN-13: a candidate whose default is of another type than the call
+/// gives its parameter is not admitted.
+#[test]
+fn a_candidates_default_has_the_type_of_the_parameter_it_names() {
+    let checked = module(concat!(
+        "operator pick<T, const x: i64>(v: T) -> T\n",
+        "impl const fn pick<T, const x: i64, const y: T = x>(v: T) -> T => y\n",
+        "const fn good() -> i64 => pick(2, x: 1)\n",
+        "const fn bad() -> str => pick(\"a\", x: 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
