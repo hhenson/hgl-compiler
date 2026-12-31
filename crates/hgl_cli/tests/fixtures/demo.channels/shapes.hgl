@@ -285,4 +285,47 @@ integration_test collections_of_an_empty_enum {
     assert texts(run{length: 30s} channels::listened()) == ["0"]
 }
 
+# CSVC-20.7, TYPE-16a: the next take gives the very delta sent.
+channel echo_numbers(send: delta<set<i64>>) -> delta<set<i64>>
+export native adaptor relay_numbers serves echo_numbers
+fn check_numbers(change: delta<set<i64>>) -> str {
+    when { return if change == delta<set<i64>>(added: {7,}) { "same" } else { "different" } }
+}
+adaptor sending_numbers serves channels::heard {
+    channels::heard = check_numbers(echo_numbers(delta<set<i64>>(added: {7,})))
+}
+integration_test echoing_numbers {
+    bind sending_numbers
+    bind relay_numbers
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["same"]
+}
+
+# CSVC-20.7, TYPE-16i: convert the nested enum set in both directions
+# and keep the name of the field that lost its value.
+struct Grades {
+    levels: set<Level>
+    note: str
+}
+channel echo_grades(send: delta<Grades>) -> delta<Grades>
+export native adaptor relay_grades serves echo_grades
+const fn changed_grades() -> delta<Grades> =>
+    delta<Grades>(levels: delta<set<Level>>(added: {Level.high,}), removed: {"note",})
+fn check_grades(change: delta<Grades>) -> str {
+    when { return if change == changed_grades() { "same" } else { "different" } }
+}
+adaptor sending_grades serves channels::heard {
+    channels::heard = check_grades(echo_grades(changed_grades()))
+}
+integration_test echoing_grades {
+    bind sending_grades
+    bind relay_grades
+    bind channels::hearing
+    bind channels::ear{answers: "1"}
+    bind channels::rest
+    assert texts(run{length: 30s} channels::listened()) == ["same"]
+}
+
 # eval-run: compiler, 0 tests: Emitted conversions, at any depth, of what crosses between a call and a native provider, and its offers of deltas (SVC-30, TYPE-16, CSVC-20, #2483)

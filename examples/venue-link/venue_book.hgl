@@ -2,7 +2,7 @@ module examples.venue_book
 
 # What crosses to the venue and back: the symbols asked for, and a price for
 # each, of which the venue sends only what changes.
-channel book(symbols: atomic<set<str>>) -> dict<str, f64>
+channel book(symbols: delta<set<str>>) -> dict<str, f64>
 
 # In C++: native/hgraph/examples/venue_book.cpp.
 export native adaptor simulated_book{first: f64} serves book
@@ -17,7 +17,7 @@ fn sum_of(prices: dict<str, f64>) -> f64 {
     }
 }
 
-export adaptor summed{symbols: set<str>} serves total { total = sum_of(book(symbols)) }
+export adaptor summed{symbols: set<str>} serves total { total = sum_of(book(delta<set<str>>(added: symbols))) }
 
 export fn totals() -> f64 => total()
 
