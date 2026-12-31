@@ -286,6 +286,19 @@ fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
 }
 ```
 
+The node that averages one window gives the dictionary a second name with
+`let`. That reads nothing: the guard and the read each ask for the one
+window they name ([ERR-14][errors]).
+
+```hgl
+fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> f64 {
+    when modified(readings) {
+        let windows = readings
+        if all_valid(windows[name]) { return mean_of(windows[name]) }
+    }
+}
+```
+
 A function that reads the whole dictionary waits until every valid
 window has two readings ([FN-12][functions]). The function receives each window as
 a list. With readings from hall, lab, hall, lab, the hall average first
@@ -331,6 +344,7 @@ ran examples.rolling_average.replay on hgraph: 7 publications
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

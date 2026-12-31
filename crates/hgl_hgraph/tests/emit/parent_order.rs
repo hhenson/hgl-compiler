@@ -177,3 +177,156 @@ fn a_part_that_candidates_take_equally_is_ambiguous() {
     // One candidate of the two takes the part.
     assert_eq!(rejected(compared, "Pair<Side, i64>"), [] as [&str; 0]);
 }
+
+/// Two generic `compare_` that take a `Pair<i64, i64>` equally.
+const TIED: &str = "struct Pair<A, B> {
+    a: A
+    b: B
+}
+impl const fn compare_<A>(lhs: Pair<A, i64>, rhs: Pair<A, i64>) -> CmpResult => CmpResult.less
+impl const fn compare_<B>(lhs: Pair<i64, B>, rhs: Pair<i64, B>) -> CmpResult => CmpResult.greater
+";
+
+/// OPS-14, GEN-5: a struct with a field that has no order counts by its `==`,
+/// whichever field is first, so a tie of `compare_` for another is not its
+/// fault. With no such field its order is what the tie leaves open.
+#[test]
+fn the_order_of_fields_does_not_decide_what_compares_a_part() {
+    let read = |fields: &str| {
+        let text = format!(
+            "module m\n{TIED}enum Side {{ buy, sell }}\nstruct Lot {{\n{fields}\n}}\n\
+             impl const fn eq_(lhs: Lot, rhs: Lot) -> bool => true\n\
+             abstract struct Leg {{}}\nstruct Trade : Leg {{ lot: Lot }}\n\
+             const fn order(a: Leg, b: Leg) -> CmpResult => a <=> b\n"
+        );
+        emit_with(&[("m.hgl", &text)], &hgl_hgraph::runtime::provides)
+    };
+    for fields in [
+        "side: Side\npair: Pair<i64, i64>",
+        "pair: Pair<i64, i64>\nside: Side",
+    ] {
+        let emitted = read(fields);
+        assert_eq!(emitted.reported, [] as [&str; 0], "{fields}");
+        let tables = tables(&emitted);
+        assert_eq!(tables.len(), 1, "{fields}: {tables:#?}");
+        assert!(tables[0].contains("equal_by<"), "{fields}: {tables:#?}");
+        assert!(!tables[0].contains("ordered_by<"), "{fields}: {tables:#?}");
+    }
+    for fields in [
+        "count: i64\npair: Pair<i64, i64>",
+        "pair: Pair<i64, i64>\ncount: i64",
+    ] {
+        let reported = read(fields).reported;
+        assert_eq!(reported.len(), 1, "{fields}: {reported:#?}");
+        assert!(
+            reported[0].contains("a part of type `Pair<i64, i64>` by `compare_`"),
+            "{fields}: {reported:#?}"
+        );
+    }
+}
+
+/// Two applications, `p` and `q`, that each compare two values of the `Leg` of
+/// one module, and declare the types that `private` gives for each.
+fn applications(private: impl Fn(&str) -> &'static str) -> Emitted {
+    let library = format!(
+        "module lib\nexport {}export struct Crate<T> {{ value: T }}\n\
+         impl const fn compare_<T>(lhs: Crate<T>, rhs: Crate<T>) -> CmpResult => CmpResult.less\n\
+         export abstract struct Leg {{}}\n\
+         export const fn order(a: Leg, b: Leg) -> CmpResult => a <=> b\n",
+        TIED
+    );
+    let application = |name: &str| {
+        format!(
+            "application {name}\nuse lib::{{Crate, Leg, Pair, order}}\n{}\n\
+             const fn same() -> CmpResult => order(made(), made())\n\
+             fn run_it() -> CmpResult => same()\neval run_it()\n",
+            private(name)
+        )
+    };
+    emit_with(
+        &[
+            ("lib.hgl", &library),
+            ("p.hgl", &application("p")),
+            ("q.hgl", &application("q")),
+        ],
+        &hgl_hgraph::runtime::provides,
+    )
+}
+
+/// UNIT-14, OPS-14: an application's declarations are private, so what it
+/// compares names no type of another, though neither declares a candidate.
+#[test]
+fn a_comparison_names_no_type_of_another_application() {
+    let emitted = applications(|name| match name {
+        "p" => {
+            "enum Red { a, b }\nstruct Own : Leg { held: Crate<Red> }\n\
+             const fn made() -> Leg => Own(held: Crate<Red>(value: Red.a))"
+        }
+        _ => {
+            "enum Blue { a, b }\nstruct Own : Leg { held: Crate<Blue> }\n\
+             const fn made() -> Leg => Own(held: Crate<Blue>(value: Blue.a))"
+        }
+    });
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let tables = tables(&emitted);
+    for (own, other) in [("Red", "Blue"), ("Blue", "Red")] {
+        assert!(
+            tables
+                .iter()
+                .any(|table| table.contains(own) && !table.contains(other)),
+            "{own}: {tables:#?}"
+        );
+    }
+    assert!(
+        !tables
+            .iter()
+            .any(|table| table.contains("Red") && table.contains("Blue")),
+        "{tables:#?}"
+    );
+}
+
+/// UNIT-14, GEN-5: a tie for a field of one application's struct rejects no
+/// comparison of the other application, whichever of them is first.
+#[test]
+fn a_tie_in_one_application_does_not_reject_another() {
+    for tied in ["p", "q"] {
+        let reported = applications(|name| {
+            if name == tied {
+                "struct Own : Leg { held: Pair<i64, i64> }\n\
+                 const fn made() -> Leg => Own(held: Pair<i64, i64>(a: 1, b: 2))"
+            } else {
+                "struct Own : Leg { held: i64 }\nconst fn made() -> Leg => Own(held: 1)"
+            }
+        })
+        .reported;
+        // Each call that reaches the comparison is told (GEN-7).
+        let other = if tied == "p" { "q.hgl" } else { "p.hgl" };
+        assert!(!reported.is_empty(), "{tied}");
+        for report in &reported {
+            assert!(report.contains("`Pair<i64, i64>`"), "{tied}: {reported:#?}");
+            assert!(!report.starts_with(other), "{tied}: {reported:#?}");
+        }
+    }
+}
+
+/// GEN-5, GEN-7: each comparison that a tie leaves open is reported, at each
+/// call outside every instance that makes the instance it is written in.
+#[test]
+fn each_comparison_of_a_tied_part_is_reported() {
+    let text = format!(
+        "module m\n{TIED}abstract struct Leg {{}}\n\
+         struct Trade : Leg {{ held: Pair<i64, i64> }}\n\
+         const fn first<T>(a: Leg, b: Leg, by: T) -> CmpResult => a <=> b\n\
+         const fn second<T>(a: Leg, b: Leg, by: T) -> CmpResult => a <=> b\n\
+         const fn one(a: Leg, b: Leg) -> CmpResult => first(a, b, 1)\n\
+         const fn two(a: Leg, b: Leg) -> CmpResult => second(a, b, 1)\n\
+         const fn own(a: Leg, b: Leg) -> CmpResult => a <=> b\n"
+    );
+    let reported = emit_with(&[("m.hgl", &text)], &hgl_hgraph::runtime::provides).reported;
+    let mut lines: Vec<&str> = reported
+        .iter()
+        .map(|report| report.split(':').nth(1).unwrap())
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["12", "13", "14"], "{reported:#?}");
+}

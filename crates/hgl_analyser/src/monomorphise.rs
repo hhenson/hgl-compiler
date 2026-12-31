@@ -146,9 +146,13 @@ pub struct Monomorphised {
     /// (interior mutability).
     declined: std::cell::RefCell<Vec<(Location, CallableLimit)>>,
     /// Each abstract struct that core's `compare_` compares two values of
-    /// (OPS-14), with the test candidates in view and the first such call. A
+    /// (OPS-14), with the test candidates in view and the first such call: one
+    /// search of what orders its parts serves every call. A
     /// `RefCell` for the reason `declined` is one.
     parents: std::cell::RefCell<Vec<ComparedParent>>,
+    /// Each such call, with the position in `parents` of what it compares and
+    /// where it is written: each rejects at its own place.
+    comparisons: std::cell::RefCell<Vec<(usize, Location)>>,
     /// What the program declares for the types that each comparison of
     /// `parents` reaches, in the same order.
     orders: Vec<PartOrders>,
@@ -160,6 +164,8 @@ struct ComparedParent {
     parent: Type,
     scope: Option<crate::TestCandidateScope>,
     at: Location,
+    /// The position of that call in [`Monomorphised::comparisons`].
+    first: usize,
 }
 
 /// A call that a use of a generic binding makes of its adaptor, which no
@@ -240,7 +246,8 @@ pub fn monomorphise_with(
             // that asking makes.
             if set.order_parents(program, &mut structs) {
                 set.compared_roots(&mut comparing, &mut roots);
-                for (index, &(root, parent, from)) in comparing.iter().enumerate() {
+                for index in 0..set.orders.len() {
+                    let (root, parent, from) = comparing[set.parents.borrow()[index].first];
                     for asked in set.order_requests(program, &mut layouts, index) {
                         waiting.push_back((asked, root, parent, from));
                     }
@@ -375,7 +382,7 @@ pub fn monomorphise_with(
                 .chain(set.asked(program, &mut layouts, &conditions))
                 .map(|asked| (asked, root, parent, Some(index))),
         );
-        comparing.resize(set.parents.borrow().len(), (root, parent, Some(index)));
+        comparing.resize(set.comparisons.borrow().len(), (root, parent, Some(index)));
         set.by_key.insert(key.clone(), index);
         reached.push(BTreeSet::from([root]));
         set.names.push(crate::values::instance_name(
@@ -399,10 +406,15 @@ pub fn monomorphise_with(
         set.edge(from, next.at, index);
     }
     // OPS-14: a comparison is rejected as the instance it is written in is.
-    let faults = (comparing.iter().zip(&set.orders))
-        .filter(|(_, orders)| !orders.faults.is_empty())
-        .map(|(&(_, _, from), orders)| (from, orders.faults.as_slice()));
-    set.report_faults(program, (&roots, &reached), faults.collect(), diagnostics);
+    let mut faults = Vec::new();
+    for (&(_, _, from), &(index, at)) in comparing.iter().zip(set.comparisons.borrow().iter()) {
+        for fault in &set.orders[index].faults {
+            let mut fault = fault.clone();
+            fault.primary = at;
+            faults.push((from, fault));
+        }
+    }
+    set.report_faults(program, (&roots, &reached), faults, diagnostics);
     set
 }
 
@@ -456,9 +468,9 @@ impl Monomorphised {
         comparing: &mut Vec<(usize, Option<usize>, Option<usize>)>,
         roots: &mut Vec<Root>,
     ) {
-        for compared in &self.parents.borrow()[comparing.len()..] {
+        for &(_, at) in &self.comparisons.borrow()[comparing.len()..] {
             comparing.push((roots.len(), None, None));
-            roots.push(Root::at(compared.at));
+            roots.push(Root::at(at));
         }
     }
 
@@ -502,16 +514,20 @@ impl Monomorphised {
         {
             let scope = callee.test_candidates();
             let mut parents = self.parents.borrow_mut();
-            if !parents
+            let mut comparisons = self.comparisons.borrow_mut();
+            let known = parents
                 .iter()
-                .any(|known| known.parent == *parent && known.scope == scope)
-            {
+                .position(|known| known.parent == *parent && known.scope == scope);
+            let index = known.unwrap_or_else(|| {
                 parents.push(ComparedParent {
                     parent: parent.clone(),
                     scope,
                     at: value.at,
+                    first: comparisons.len(),
                 });
-            }
+                parents.len() - 1
+            });
+            comparisons.push((index, value.at));
         }
     }
 
@@ -590,14 +606,14 @@ impl Monomorphised {
     /// instance is related, and so is each call between them that
     /// makes an instance, named. `reached` holds the roots whose
     /// request makes each instance.
-    /// `comparisons` holds the reports of each comparison of two values of an
-    /// abstract struct that rejects (OPS-14), with the instance whose body
+    /// `comparisons` holds each report of a comparison of two values of an
+    /// abstract struct (OPS-14), with the instance whose body
     /// makes it, if one does.
     fn report_faults(
         &self,
         program: &Program,
         (roots, reached): (&[Root], &[BTreeSet<usize>]),
-        comparisons: Vec<(Option<usize>, &[Diagnostic])>,
+        comparisons: Vec<(Option<usize>, Diagnostic)>,
         diagnostics: &mut Diagnostics,
     ) {
         let mut rejected: Vec<(usize, Vec<Diagnostic>)> = Vec::new();
@@ -609,14 +625,11 @@ impl Monomorphised {
                 }
             }
         }
-        for (from, reports) in comparisons {
+        for (from, report) in comparisons {
             match from {
-                Some(index) => rejected.push((index, reports.to_vec())),
-                None => {
-                    for report in reports {
-                        diagnostics.emit(report.clone());
-                    }
-                }
+                Some(index) => rejected.push((index, vec![report])),
+                None if diagnostics.as_slice().contains(&report) => {}
+                None => diagnostics.emit(report),
             }
         }
         if rejected.is_empty() {

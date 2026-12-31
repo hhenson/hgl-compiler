@@ -120,6 +120,11 @@ pub(crate) fn part_orders(
     walk.found
 }
 
+/// What an operator selects for two values of a type, with the most specific
+/// candidates that take them, each by its module and declaration. With no
+/// answer, they tell a failed selection from a type with no candidate.
+type Selection = (Answer, Vec<(usize, usize)>);
+
 /// One walk of the types a comparison reaches ([`part_orders`]).
 struct Walk<'a> {
     program: &'a Program,
@@ -131,7 +136,7 @@ struct Walk<'a> {
     at: Location,
     structs: &'a [Type],
     /// What `compare_` selects for each type asked so far.
-    selected: Vec<(Type, Answer)>,
+    selected: Vec<(Type, Selection)>,
     /// The types reached, each looked at once (TYPE-6).
     seen: Vec<Type>,
     found: PartOrders,
@@ -141,13 +146,13 @@ impl Walk<'_> {
     /// The fields of each concrete struct that a value of `parent` can hold.
     /// Such a struct compares by its fields "whatever candidate of `compare_`
     /// or `eq_` the struct itself has". A struct of a test counts in the runs of
-    /// its module's tests alone, which have a view of their own wherever the
-    /// program declares a candidate (TST-1): an application, which has no such
-    /// struct, makes the other comparisons too.
+    /// its module's tests alone (TST-1), and one of an application in that
+    /// application alone (UNIT-14): each has a view of its own wherever the
+    /// program declares a candidate ([`TestCandidateScope::of`]).
     fn held(&mut self, parent: &Type) {
         self.seen.push(parent.clone());
         for held in self.structs {
-            if self.visible(held)
+            if TestCandidateScope::sees_type(self.program, self.scope, held)
                 && super::fit::is_or_inherits(self.program, held, parent) == Some(true)
             {
                 for field in self.fields(held) {
@@ -155,23 +160,6 @@ impl Walk<'_> {
                 }
             }
         }
-    }
-
-    /// True unless `ty` names a type of a test that is not in view.
-    fn visible(&self, ty: &Type) -> bool {
-        let program = self.program;
-        let tests = self.scope.filter(|scope| {
-            let module = &program.modules[scope.module()];
-            TestCandidateScope::of(program, module, true) == Some(*scope)
-        });
-        !ty.any_part(
-            &|part| {
-                matches!(part, Type::Named { module, declaration, .. }
-                    if program.modules[*module].declarations[*declaration].test_only
-                        && tests.is_none_or(|scope| scope.module() != *module))
-            },
-            &|_| false,
-        )
     }
 
     /// The types of the fields of the struct `ty`, each as the value it holds
@@ -197,24 +185,19 @@ impl Walk<'_> {
         }
     }
 
-    /// What `compare_` selects for two values of `ty`. Reported where it
-    /// selects no one of the candidates that take them.
-    fn select(&mut self, ty: &Type) -> Answer {
-        if let Some((_, answer)) = self.selected.iter().find(|(asked, _)| asked == ty) {
-            return answer.clone();
+    /// What `compare_` selects for two values of `ty`.
+    fn select(&mut self, ty: &Type) -> Selection {
+        if let Some((_, selection)) = self.selected.iter().find(|(asked, _)| asked == ty) {
+            return selection.clone();
         }
-        let (module, declaration) = self.below;
-        let (answer, admitted) = self.answer((module, declaration), ty);
-        if !matches!(answer, Answer::Candidate { .. }) {
-            self.fault(ty, "compare_", &admitted);
-        }
-        self.selected.push((ty.clone(), answer.clone()));
-        answer
+        let selection = self.answer(self.below, ty);
+        self.selected.push((ty.clone(), selection.clone()));
+        selection
     }
 
     /// What answers the one requirement of core's `asking` for `ty`, with the
     /// most specific candidates that take it.
-    fn answer(&self, asking: (usize, usize), ty: &Type) -> (Answer, Vec<(usize, usize)>) {
+    fn answer(&self, asking: (usize, usize), ty: &Type) -> Selection {
         scoped(self.program, self.below, self.scope, |typer| {
             typer.admitted = Some(Vec::new());
             let answers = typer.answers(asking.0, asking.1, &[Argument::Type(ty.clone())]);
@@ -258,24 +241,30 @@ impl Walk<'_> {
         }
     }
 
-    /// True where two values of `ty` have an order: a candidate of `compare_`,
-    /// or OPS-14's for a collection each of whose parts has one, which core
-    /// does not declare yet. `within` are the structs whose fields are being
-    /// read, each taken to have one while its other parts decide (TYPE-6).
-    fn ordered(&mut self, ty: &Type, within: &mut Vec<Type>) -> bool {
-        if within.contains(ty)
-            || matches!(ty, Type::Set(_) | Type::Dict { .. })
-            || matches!(self.select(ty), Answer::Candidate { .. })
-        {
-            return true;
+    /// `None` where two values of `ty` have no order: neither a candidate of
+    /// `compare_`, nor OPS-14's for a collection each of whose parts has one,
+    /// which core does not declare yet. Else the parts whose order candidates
+    /// take with no one selected, none where `ty` has its order. A part with no
+    /// order decides wherever it stands: `ty` then counts by its `==`, whatever
+    /// the order of another part. `within` are the structs whose fields are
+    /// being read, each taken to have one while its other parts decide (TYPE-6).
+    fn failed_order(&mut self, ty: &Type, within: &mut Vec<Type>) -> Option<Vec<Type>> {
+        if within.contains(ty) || matches!(ty, Type::Set(_) | Type::Dict { .. }) {
+            return Some(Vec::new());
         }
-        let Some(parts) = self.ordered_parts(ty) else {
-            return false;
-        };
+        match self.select(ty) {
+            (Answer::Candidate { .. }, _) => return Some(Vec::new()),
+            (_, admitted) if !admitted.is_empty() => return Some(vec![ty.clone()]),
+            _ => {}
+        }
+        let parts = self.ordered_parts(ty)?;
         within.push(ty.clone());
-        let ordered = parts.iter().all(|part| self.ordered(part, within));
+        let failed: Option<Vec<_>> = parts
+            .iter()
+            .map(|part| self.failed_order(part, within))
+            .collect();
         within.pop();
-        ordered
+        Some(failed?.concat())
     }
 
     /// Finds what the program declares for a part of the type `ty`.
@@ -284,7 +273,7 @@ impl Walk<'_> {
             return;
         }
         let program = self.program;
-        let answer = self.select(ty);
+        let (answer, admitted) = self.select(ty);
         if let Answer::Candidate { module, .. } = &answer
             && Some(*module) != program.core()
         {
@@ -292,12 +281,21 @@ impl Walk<'_> {
             if let Some(call) = part_call(program, &answer, ty, self.scope, self.at) {
                 self.keep(ty, PartOrdering::Compared(Box::new(call)));
             }
+        } else if !matches!(answer, Answer::Candidate { .. }) && !admitted.is_empty() {
+            self.seen.push(ty.clone());
+            self.fault(ty, "compare_", &admitted);
         } else if abstract_struct(program, ty) == Some(true) {
             self.held(ty);
         } else {
             self.seen.push(ty.clone());
-            let ordered = self.ordered(ty, &mut Vec::new());
-            if ordered && !matches!(ty, Type::Dict { .. }) {
+            let failed = self
+                .failed_order(ty, &mut Vec::new())
+                .filter(|_| !matches!(ty, Type::Dict { .. }));
+            if let Some(failed) = failed {
+                for part in failed {
+                    let (_, admitted) = self.select(&part);
+                    self.fault(&part, "compare_", &admitted);
+                }
                 for part in self.ordered_parts(ty).unwrap_or_default() {
                     self.part(&part);
                 }
@@ -329,7 +327,11 @@ impl Walk<'_> {
         for part in unselected {
             let (_, admitted) = self.answer(complement, &part);
             self.fault(&part, "==", &admitted);
-            self.select(&part);
+            if admitted.is_empty() {
+                // OPS-12: core's default `==` reads the `compare_` of the type.
+                let (_, admitted) = self.select(&part);
+                self.fault(&part, "compare_", &admitted);
+            }
         }
     }
 

@@ -525,7 +525,7 @@ hgl-rust: partial
 hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
-- A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1). A part that candidates take, with no one selected, is reported at the comparison, `operator.ambiguous` for a tie (GEN-5). Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
+- A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1); an application's types count in its own comparisons alone (UNIT-14). A part that candidates take, with no one selected, is reported at each comparison, `operator.ambiguous` for a tie (GEN-5). A list, tuple or concrete struct with a part that has no order counts by its `==`, wherever that part stands. Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
 - Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations. `==` of a list, a tuple, a nullable or a concrete struct that holds a value of an abstract struct compares the struct held by C++'s `==`, not by a candidate the program declares for a field (#4630).
 
 hgl-rust: partial
@@ -1621,8 +1621,8 @@ lowering: partial
 - A `set<K>` splits for a parameter that is a K, an `atomic<K>` or the `T?` of one (#4519).
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
 - Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
-- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape establishes that it is non-ordinary, including lists, dictionaries and tuples whose children establish that (TYPE-12, TYPE-14, #3294).
-- Left: shapes whose ordinariness depends on a named declaration, such as `dict<str, Box<atomic<Quote>>>?` (#2064), and the forms the `hgraph` entry lists.
+- A callback's parameter of `T?` takes a whole `T`, and splits a `dict<K, T>` or a `list<T>`. An ordinary `T` widens on the child's call (#1562). An omission-only input binds directly when its built-in shape or the fields of a struct in it, as in `Box<atomic<Quote>>?`, establish that it is non-ordinary (TYPE-12, TYPE-14, #3294, #4107).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 

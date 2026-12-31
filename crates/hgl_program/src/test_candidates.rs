@@ -7,6 +7,7 @@
 //! of the modules and that application.
 
 use crate::program::{Declaration, DeclarationKind, Module, OperatorRef, Program, Role};
+use crate::types::{ConstantValue, Type};
 
 /// The view a body is read in, where it is not the ordinary one: a
 /// module's testing run, one application, or the modules alone.
@@ -53,18 +54,28 @@ impl TestCandidateScope {
                 .position(|candidate| std::ptr::eq(candidate, module));
             Some(offset.map_or(start, |offset| start + offset))
         };
-        if test && (declares_test_candidates(module) || compares_test_types(program, module)) {
+        if test
+            && (declares_test_candidates(module)
+                || declares_types(module, true) && compares_held_types(program))
+        {
             return Some(Self {
                 module: index()?,
                 view: View::Tests,
             });
         }
         // The ordinary view differs from this module's own only by the
-        // candidates of the first application and of this one.
+        // candidates of the first application and of this one, and by their
+        // types where a comparison can meet one (OPS-14).
         let first = first_application(program)?;
         let first = &program.modules[first];
-        if std::ptr::eq(first, module)
-            || !declares_candidates(first) && !(module.application && declares_candidates(module))
+        if std::ptr::eq(first, module) {
+            return None;
+        }
+        let either = |declares: &dyn Fn(&Module) -> bool| {
+            declares(first) || module.application && declares(module)
+        };
+        if !either(&declares_candidates)
+            && !(either(&|unit| declares_types(unit, false)) && compares_held_types(program))
         {
             return None;
         }
@@ -126,11 +137,47 @@ impl TestCandidateScope {
                     view: View::Tests,
                 });
         }
+        Self::sees_module(program, scope, module)
+    }
+
+    /// Whether the view `scope` has what the module at `module` declares
+    /// outside its tests: an application's "declarations are private" (UNIT-14).
+    fn sees_module(program: &Program, scope: Option<Self>, module: usize) -> bool {
         !program.modules[module].application
             || match scope {
                 Some(scope) => scope.view != View::Shared && scope.module == module,
                 None => first_application(program) == Some(module),
             }
+    }
+
+    /// Whether the view `scope` has each type that `ty` names, at any depth: a
+    /// test's in its module's tests alone (TST-1), and an application's in that
+    /// application alone (UNIT-14).
+    pub fn sees_type(program: &Program, scope: Option<Self>, ty: &Type) -> bool {
+        let unseen = |(module, declaration): (usize, usize)| {
+            let tests = Self {
+                module,
+                view: View::Tests,
+            };
+            if program.modules[module].declarations[declaration].test_only {
+                scope != Some(tests)
+            } else {
+                !Self::sees_module(program, scope, module)
+            }
+        };
+        !ty.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if unseen((*module, *declaration)))
+            },
+            &|constant| match &constant.value {
+                ConstantValue::Type(ty) => !Self::sees_type(program, scope, ty),
+                ConstantValue::Member(member) => {
+                    member.of.as_ref().is_some_and(|of| unseen(of.declared))
+                }
+                _ => false,
+            },
+        )
     }
 
     /// The position of the testing module or application in
@@ -191,22 +238,23 @@ pub fn declares_test_candidates(module: &Module) -> bool {
     })
 }
 
-/// Whether a value of an abstract struct can hold one of a type that the tests
-/// of `module` declare, whose parts a candidate of the program compares
-/// (OPS-14, TST-1). What the tests run then has comparisons of its own, which
-/// can name those types: an application, which has none of them, makes the
-/// shared one too.
-fn compares_test_types(program: &Program, module: &Module) -> bool {
-    let of_a_test = |declaration: &Declaration| {
-        declaration.test_only
+/// Whether `module` declares a struct or an enum, in its tests where `test`,
+/// and else outside them.
+fn declares_types(module: &Module, test: bool) -> bool {
+    module.declarations.iter().any(|declaration| {
+        declaration.test_only == test
             && matches!(
                 declaration.kind,
                 DeclarationKind::Struct | DeclarationKind::Enum
             )
-    };
-    if !module.declarations.iter().any(of_a_test) {
-        return false;
-    }
+    })
+}
+
+/// Whether the program declares an abstract struct, and a candidate that can
+/// compare a part of a value held as one (OPS-14). What compares two such
+/// values then names the types that they can hold, so each test run and each
+/// application whose types differ has comparisons of its own (TST-1, UNIT-14).
+fn compares_held_types(program: &Program) -> bool {
     let core = program.core();
     let declares = |wanted: &dyn Fn(&Declaration) -> bool| {
         (program.modules.iter().enumerate())
