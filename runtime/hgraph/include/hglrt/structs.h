@@ -390,7 +390,9 @@ struct schema_value<hgraph::UnNamedTSB<F...>> {
 /// endpoint whether or not it is valid"): hgraph's view of that child, of
 /// the field's schema, which the natives of endpoints.h take as they take
 /// any endpoint. A writer takes a part of its output here before it writes to
-/// it, so this is where a scalar part with no value is noted as such (END-3).
+/// it, so this is where a part with no value is noted as such (END-3,
+/// CTRL-13.2). A struct, a tuple and a fixed list answer by their own parts, and
+/// a growing list is noted by its writer.
 template <std::size_t I, class E>
 auto child(const E& view) {
     using S = schema_of<E>;
@@ -404,9 +406,16 @@ auto child(const E& view) {
         return Child<V>{view.view().template field<name>()};
     } else {
         auto part = view.template field<name>();
-        if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
-            if (!part.valid()) {
-                detail::remember_vacant(part);
+        using Part = typename detail::field_of<I, S>::schema;
+        if constexpr (!detail::bundle<Part> && !detail::list_schema<Part>::value) {
+            if constexpr (std::is_base_of_v<hgraph::TSOutputView, decltype(part)>) {
+                detail::remember_first_value(part);
+            } else if constexpr (requires {
+                                     requires std::is_base_of_v<hgraph::TSOutputView,
+                                                                std::remove_cvref_t<decltype(part.base())>>;
+                                 }) {
+                // The typed output of a set, a dictionary or a window holds hgraph's view.
+                detail::remember_first_value(part.base());
             }
         }
         return part;
