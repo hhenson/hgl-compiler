@@ -338,6 +338,23 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-8c: both explicit arguments and resolved generic slots given
+    /// by name or configuration take the same lexical evaluation path.
+    pub(super) fn read_generic_argument(&mut self, node: &SourceUse, expected: &Type) -> Expr {
+        let skipped = if self.env.instance().is_empty() {
+            None
+        } else {
+            let context = whole(expected).then_some(expected);
+            let parts = self.value_scope(node.view(), |used, scope| {
+                crate::constant::skipped_in_argument(used, context, scope)
+            });
+            (!parts.is_empty()).then(|| parts.into())
+        };
+        self.with_position(super::modes::Modes::SKIPPED, skipped, |typer| {
+            typer.read_source(node, Some(expected))
+        })
+    }
+
     /// GEN-7l, OPS-2: keep the guard of a computed key symbolic until
     /// the instance can select structural equality for a named argument.
     /// Reading the call with the name already substituted can lose the

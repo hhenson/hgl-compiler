@@ -17,6 +17,7 @@
 //! ([`ConstantValue::Choice`]) until an instance gives that (GEN-7).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
@@ -57,8 +58,10 @@ const COPIED: usize = 1 << 16;
 /// What following calls for one expression has used.
 #[derive(Default)]
 pub(super) struct Calls {
-    /// GEN-13: the default whose operators the typer checks separately.
-    pub(super) default_owner: Option<OwnerId>,
+    /// GEN-13, GEN-8c: the owner whose operators the typer checks separately.
+    pub(super) checked_owner: Option<OwnerId>,
+    /// CTRL-10, EXPR-6: expressions skipped while checking a generic argument.
+    skipped: Option<Rc<RefCell<Vec<Location>>>>,
     steps: Cell<usize>,
     nodes: Cell<usize>,
     copied: Cell<usize>,
@@ -68,6 +71,15 @@ pub(super) struct Calls {
 }
 
 impl Calls {
+    /// Record a skipped subtree in the argument, excluding called bodies.
+    pub(super) fn skip(&self, at: At, file: FileId) {
+        if self.checked_owner == Some(at.owner)
+            && let Some(skipped) = &self.skipped
+        {
+            skipped.borrow_mut().push(at.location(file));
+        }
+    }
+
     /// Adds `count` to `used`, or ends the reading past `limit`.
     fn spend(used: &Cell<usize>, count: usize, limit: usize) -> Result<(), Fault> {
         let total = used.get().saturating_add(count);
@@ -160,10 +172,45 @@ fn compute(
     default_owner: Option<OwnerId>,
     dictionary: bool,
 ) -> Result<Typed, Fault> {
-    Ok(
-        follow_calls(used, expected, scope, default_owner, dictionary)?
-            .unwrap_or_else(|| Typed::unevaluated(expected.cloned())),
-    )
+    Ok(follow_calls(
+        used,
+        expected,
+        scope,
+        Calls {
+            checked_owner: default_owner,
+            ..Calls::default()
+        },
+        dictionary,
+    )?
+    .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+}
+
+/// GEN-8c, CTRL-10, EXPR-6: follow the whole argument so guards see
+/// preceding lets. Only explicit decisions exclude a subtree, even if
+/// evaluation stops later at an error or an unknown value.
+pub(crate) fn skipped_in_argument(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Vec<Location> {
+    // Only braces need this second reading alongside the type check.
+    let body = scope.program.body_tree.owner(used.0);
+    if !walk::written(body, [used.1]).into_iter().any(|entry| {
+        matches!(
+            body.origin(entry.site).form,
+            super::WrittenForm::Set | super::WrittenForm::Keyed
+        )
+    }) {
+        return Vec::new();
+    }
+    let skipped = Rc::new(RefCell::new(Vec::new()));
+    let calls = Calls {
+        checked_owner: Some(used.0),
+        skipped: Some(skipped.clone()),
+        ..Calls::default()
+    };
+    let _ = follow_calls(used, expected, scope, calls, false);
+    skipped.take()
 }
 
 /// CTRL-10, LEX-12: distinguish a reading that reached the selected
@@ -173,11 +220,12 @@ fn follow_calls(
     used: (OwnerId, Use),
     expected: Option<&Type>,
     scope: &Scope,
-    default_owner: Option<OwnerId>,
+    calls: Calls,
     dictionary: bool,
 ) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
-    if names(at, |at| runtime_name(at, scope)) {
+    let root = at.location(scope.file);
+    if names(at, |name| runtime_name(name, scope, root)) {
         return Err(Fault::NotConstant);
     }
     // What a part comes to with calls followed is not what an ordinary
@@ -189,10 +237,7 @@ fn follow_calls(
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
         )),
-        followed: Some(Calls {
-            default_owner,
-            ..Calls::default()
-        }),
+        followed: Some(calls),
         settled: scope.constants.settled.clone(),
         ..Constants::default()
     };
@@ -234,7 +279,13 @@ pub(super) fn of_constant(
     let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
         return Ok(hold(None));
     };
-    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None, false) else {
+    let Ok(Some(read)) = follow_calls(
+        (at.owner, at.used),
+        Some(ty),
+        scope,
+        Calls::default(),
+        false,
+    ) else {
         return Ok(hold(None));
     };
     if read.failed {
@@ -424,9 +475,18 @@ fn names(at: At, test: impl Fn(At) -> bool) -> bool {
 /// Whether `at` names a parameter or a local whose value is known only when
 /// the program runs. A generic parameter's is an instance's, and `scope`
 /// knows that of a pass over fields or pack keys (CTRL-12, CTRL-16).
-fn runtime_name(at: At, scope: &Scope) -> bool {
+fn runtime_name(at: At, scope: &Scope, root: Location) -> bool {
     match bound(at, scope) {
         Some((_, Binding::Local { at, kind })) => {
+            // CTRL-10: the evaluator binds each let inside this expression
+            // as it reaches it. An enclosing let remains a runtime read.
+            if *kind == LocalKind::Let
+                && root.file == at.file
+                && root.span.start <= at.span.start
+                && at.span.end <= root.span.end
+            {
+                return false;
+            }
             *kind != LocalKind::GenericParameter
                 && !scope.arguments.iter().any(|(given, _)| given == at)
                 && (scope.parameter)(*at).is_none()
@@ -1207,8 +1267,22 @@ fn decided(
             return Ok(End::Fails);
         }
         match guard.value {
-            ConstantValue::Bool(true) => return follow(Some(arm.body)),
-            ConstantValue::Bool(false) => {}
+            ConstantValue::Bool(true) => {
+                if let Some(calls) = &scope.constants.followed {
+                    for other in arms {
+                        if let Match::Boolean(test) = &other.test {
+                            calls.skip(at.to(*test), scope.file);
+                        }
+                        calls.skip(at.to(other.body), scope.file);
+                    }
+                }
+                return follow(Some(arm.body));
+            }
+            ConstantValue::Bool(false) => {
+                if let Some(calls) = &scope.constants.followed {
+                    calls.skip(at.to(arm.body), scope.file);
+                }
+            }
             guard if symbolic(&guard) && worked_out(&guard) => {
                 if let Some(calls) = &scope.constants.followed {
                     Calls::spend(&calls.steps, 1, STEPS)?;

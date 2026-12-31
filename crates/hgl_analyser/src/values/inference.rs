@@ -561,7 +561,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let reported = self.results.diagnostics.len();
-        let value = self.read_source(&node, Some(&ty));
+        let value = self.read_generic_argument(&node, &ty);
         if ty != Type::Unknown {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
@@ -742,7 +742,7 @@ impl<'a> Typer<'a> {
             } else {
                 &Type::Unknown
             };
-            let value = self.read_source(node, Some(context));
+            let value = self.read_generic_argument(node, context);
             for ty in &patterns {
                 infer(ty, &value.ty, generics, found);
             }

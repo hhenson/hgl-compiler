@@ -39,6 +39,8 @@ impl CapturePlace {
 /// [`Position`], or set what a read begins with by a method named for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Modes {
+    /// GEN-8c: parts of a generic argument checked only for their types.
+    skipped: Option<Rc<[Location]>>,
     /// In composition, temporal parameters are connections (FN-3).
     graph: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
@@ -142,6 +144,9 @@ pub(super) struct Position<T>(fn(&mut Modes) -> &mut T);
 
 /// The positions a reader can take for a time.
 impl Modes {
+    /// CTRL-10, EXPR-6: subtrees skipped in the current generic argument.
+    pub(super) const SKIPPED: Position<Option<Rc<[Location]>>> =
+        Position(|modes| &mut modes.skipped);
     /// Composition, or outside it (FN-3).
     pub(super) const GRAPH: Position<bool> = Position(|modes| &mut modes.graph);
     /// Value code, or outside it (GEN-5).
@@ -206,6 +211,17 @@ impl Modes {
 
 /// What a reader asks of its modes.
 impl Modes {
+    /// EXPR-9: an instance cannot introduce duplicates in skipped braces.
+    pub(super) fn skipped(&self, at: Location) -> bool {
+        self.skipped.as_deref().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part.file == at.file
+                    && part.span.start <= at.span.start
+                    && at.span.end <= part.span.end
+            })
+        })
+    }
+
     /// In composition (FN-3).
     pub(super) fn graph(&self) -> bool {
         self.graph

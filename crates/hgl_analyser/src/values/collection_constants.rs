@@ -660,39 +660,6 @@ impl Typer<'_> {
         projected
     }
 
-    /// CTRL-10, GEN-8: the type check visits both arms of a computed
-    /// generic argument. Only the arm evaluated in this instance can
-    /// acquire a duplicate from the supplied constants (EXPR-9).
-    fn skipped_argument_arm(&self, node: Written<'_>) -> bool {
-        use crate::body::Term;
-        use crate::body::terms::Role;
-        use crate::body::walk::Edge;
-
-        if self.env.instance().is_empty() {
-            return false;
-        }
-        let mut child = node.retain();
-        let mut skipped = false;
-        while let Some((parent, edge)) = child.parent_edge() {
-            match (parent.term(), edge) {
-                (Term::Apply { inputs, .. }, Edge::Input(i)) if inputs[i].role == Role::Generic => {
-                    return skipped;
-                }
-                (Term::Select { subject: None, .. }, Edge::ArmBody(index))
-                    if !skipped
-                        && let Some(guard) = parent.guard()
-                        && let Ok(ConstantValue::Bool(selected)) =
-                            self.given_constant(&guard, Some(&Type::Scalar(Scalar::Bool))) =>
-                {
-                    skipped = selected != (index == 0);
-                }
-                _ => {}
-            }
-            child = parent;
-        }
-        false
-    }
-
     pub(super) fn check_collection_constants<'a, 'e>(
         &mut self,
         nodes: impl Iterator<Item = Written<'a>>,
@@ -715,7 +682,7 @@ impl Typer<'_> {
             self.defer_value_check(&value, node);
             let at = node.at();
             if let Some(first) = written.repeats(None, &value, at)
-                && !self.skipped_argument_arm(node)
+                && !self.modes.skipped(at)
             {
                 let report = kind.report(first, at);
                 // ERR-9: a required constant may already have reported

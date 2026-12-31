@@ -93,7 +93,9 @@ mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, computed_default, computed_dictionary, fails_in_part};
+pub(crate) use computed::{
+    computed, computed_default, computed_dictionary, fails_in_part, skipped_in_argument,
+};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -3721,19 +3723,21 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
-    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
-    // default from supplying a value to an equality before operator checks.
+    // GEN-13, GEN-8c: the typer checks skipped operands separately.
+    // EXPR-20: configured operators have already evaluated both sides.
     if skipped
-        && scope
-            .constants
-            .followed
-            .as_ref()
-            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+        && let Some(calls) = &scope.constants.followed
+        && calls.checked_owner == Some(at.owner)
     {
+        calls.skip(right_node, scope.file);
         return Ok(left);
     }
     let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, right_hint.as_ref(), scope) {
+        // EXPR-6, EXPR-9: a skipped literal contributes no evaluation fault.
+        Err(Fault::Duplicate { .. }) if skipped && scope.constants.followed.is_some() => {
+            return Ok(left);
+        }
         // EXPR-6, GEN-2d: the call's type can be known without running it.
         // Keep the guard for substitution in a dependent default.
         Err(Fault::NotConstant) if may_skip && computed::boolean_call(right_node, scope) => {

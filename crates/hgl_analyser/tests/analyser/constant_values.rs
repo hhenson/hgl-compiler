@@ -3905,6 +3905,59 @@ fn computed_braces_are_checked_in_each_instance() {
     );
 }
 
+/// GEN-8c, GEN-7l, CTRL-10, EXPR-9: each spelling checks the selected
+/// set, including when only an earlier let can decide which one it is.
+#[test]
+fn generic_set_duplicates_follow_the_lexical_guard() {
+    for call in [
+        "bag(S: if N > 0 { {M, 1} } else { {M, 2, 3} })",
+        "bag{S: if N > 0 { {M, 1} } else { {M, 2, 3} }}()",
+        "bag<(if true { let take = N > 0\nif take { {M, 1} } else { {M, 2, 3} } } else { {4,} })>()",
+    ] {
+        let shared = format!(
+            "const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
+             const fn either<const N: i64, const M: i64>() -> i64 => {call}\n"
+        );
+        let first = shared.lines().count() + 2;
+        expect(
+            &format!("{shared}const fn ok_cases() -> i64 => either<1, 3>() + either<0, 1>()\n"),
+            &[],
+        );
+        expect(
+            &format!(
+                "{shared}const fn yes() -> i64 => either<1, 1>()\n\
+                     const fn no() -> i64 => either<0, 3>()\n"
+            ),
+            &[
+                &format!("{first} set.duplicate_member"),
+                &format!("{} set.duplicate_member", first + 1),
+            ],
+        );
+    }
+}
+
+/// EXPR-6, EXPR-9, GEN-7l: the enclosing arm runs in both instances.
+/// Only a reached right operand can repeat the indexed constant.
+#[test]
+fn generic_set_duplicates_follow_boolean_short_circuiting() {
+    for guard in ["N > 0 &&", "N == 0 ||"] {
+        let shared = format!(
+            r#"const ROW: list<str> = ["x", "y"]
+const fn flag<const B: bool>() -> i64 => 1
+const fn decide<const N: i64, const I: i64>() -> i64 => flag<(if true {{ {guard} ({{ROW[I], "x"}} == {{"x",}}) }} else {{ false }})>()
+"#
+        );
+        expect(
+            &format!("{shared}const fn skipped() -> i64 => decide<0, 0>()\n"),
+            &[],
+        );
+        expect(
+            &format!("{shared}const fn reached() -> i64 => decide<1, 0>()\n"),
+            &["5 set.duplicate_member"],
+        );
+    }
+}
+
 /// EXPR-9, ERR-9, GEN-8c: a member or a key that an instance reads from a
 /// module's constant, an entry, a field of one or arithmetic of them, repeats
 /// another as one written in place does. A comparison of such braces fails, and
