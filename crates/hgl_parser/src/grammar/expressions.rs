@@ -30,7 +30,7 @@ const COMPARISON: u8 = 4;
 /// EXPR-1 gives the order: `||`, `&&`, equality, comparison, additive,
 /// multiplicative. EXPR-11 puts `<=>` with the comparisons, and EXPR-34
 /// puts `is` and `as` there too. Both take a type on the right.
-pub(crate) fn binary_tier(kind: SyntaxKind) -> Option<u8> {
+pub fn binary_tier(kind: SyntaxKind) -> Option<u8> {
     Some(match kind {
         PipePipe => 1,
         AmpAmp => 2,
@@ -814,7 +814,7 @@ impl Parser<'_> {
         let generic = self.nth(after) == Lt && !self.nl_at(after);
         if generic {
             self.name();
-            self.generic_args();
+            self.called_generic_args();
         } else {
             self.start(NameExpr);
             self.name();
@@ -854,8 +854,10 @@ impl Parser<'_> {
         // Where the name ends: after one token, or three when qualified.
         let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
-        if self.nth(after) == Lt && !self.nl_at(after) && self.no_generic_at != Some(self.position)
-        {
+        // GEN-14c: where an application would take the `>` of the list
+        // around it, the `<` compares.
+        let applies = self.no_generic_at != Some(self.position) && !self.compares_at(self.position);
+        if self.nth(after) == Lt && !self.nl_at(after) && applies {
             let verdict = self.choose(Choice::Constructor, |parser| parser.probe_constructor());
             if verdict != Verdict::No {
                 self.constructor(verdict);
@@ -890,7 +892,7 @@ impl Parser<'_> {
     fn probe_reference_only(&mut self) -> Verdict {
         let errors = self.errors;
         self.name();
-        let shape = self.generic_args_unchecked();
+        let shape = self.generic_args_unchecked(false);
         if !shape.closed || self.errors != errors {
             return Verdict::No;
         }
@@ -958,7 +960,7 @@ impl Parser<'_> {
         if self.context.no_gt && !attached {
             return Verdict::No;
         }
-        let shape = self.generic_args_unchecked();
+        let shape = self.generic_args_unchecked(true);
         if self.errors != errors || !shape.closed {
             return Verdict::No;
         }
@@ -987,14 +989,21 @@ impl Parser<'_> {
         // The name itself is read as a plain name this time.
         self.no_generic_at = Some(start);
         self.comparison_end = Some(end);
-        for comma in &shape.commas {
+        // A later run of the same list can take commas of its own: in
+        // `[a<b, c<d, e>(f)]` the comparison `a<b` stands before
+        // `c<d, e>(f)`, which reads both ways itself.
+        let mut split = false;
+        loop {
             self.expression();
-            if self.position != *comma || self.errors != errors {
+            if shape.commas.binary_search(&self.position).is_err() {
+                break;
+            }
+            if self.errors != errors {
                 return Verdict::Yes;
             }
             self.bump();
+            split = true;
         }
-        self.expression();
         let mut slice_split = false;
         if self.position < end && self.at(ColonColon) && self.context.slice {
             // EXPR-35, condition 9; GEN-14: the constructor took `b::c`
@@ -1015,7 +1024,7 @@ impl Parser<'_> {
             // generic index targets still parse as `Place::Local`.
             (true, true) if slice_split && self.context.place_slice => Verdict::No,
             (true, true) => {
-                self.retain_comparison(&snapshot, !shape.commas.is_empty() || slice_split);
+                self.retain_comparison(&snapshot, split || slice_split);
                 Verdict::Both
             }
             (false, true) => Verdict::No,
@@ -1029,7 +1038,8 @@ impl Parser<'_> {
         let start = self.position;
         let mark = self.mark();
         self.name();
-        self.generic_args();
+        self.called_generic_args();
+        self.note_application(start);
         let kind = if verdict == Verdict::Both {
             UndecidedConstructor
         } else {
@@ -1089,7 +1099,7 @@ impl Parser<'_> {
         let verdict = self.choose(Choice::FunctionReference, |parser| {
             let errors = parser.errors;
             parser.name();
-            let shape = parser.generic_args_unchecked();
+            let shape = parser.generic_args_unchecked(false);
             if shape.closed
                 && parser.errors == errors
                 && (parser.current() == close || parser.at(Comma))

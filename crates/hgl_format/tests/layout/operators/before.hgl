@@ -1,0 +1,33 @@
+module layout.operators
+
+const fn marketable(open: bool, order: Order, bid: f64, ask: f64) -> bool {
+    return open && order.quantity != 0 && (order.quantity > 0 && ask <= order.limit || order.quantity < 0 && bid >= order.limit)
+}
+
+export fn fills_batch(count: i64?) -> bool => count != null && ({
+    let lot_count = count
+    lot_count >= 3
+})
+
+const fn joined(a: i64, b: i64) -> i64 {
+    let ends = a +
+        b
+    let mixed = price_of_the_instrument * quantity_of_the_order + commission_of_the_venue(quantity_of_the_order) - rebate
+    return ends
+}
+
+const fn constrained<T>(value: T) -> T
+    requires (T in {i64, f64, duration} || comparable_in_a_total_order(T)) && converts(T, str) && !nullable(T) && hashable(T)
+{
+    return value
+}
+
+test expectations {
+    assert eval spread_of_the_best_quotes(first_venue_of_the_day(), second_venue_of_the_day(), tolerance()) == expected_spread(3)
+    assert eval intake(orders: [
+        Order(id: "a1", quantity: 300),
+        Order(id: "a2", quantity: 250),
+    ])
+        == [true, false]
+}
+# eval-run: compiler, 1 test: the layout of an `eval`, which is parsed and not run

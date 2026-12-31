@@ -1142,9 +1142,8 @@ impl Parser<'_> {
         self.bump();
         if self.at(Lt) && !self.nl() {
             self.attached(Bracket::Generics);
-            self.angle_list("a type", false, false, |parser| {
+            self.angle_list("a type", false, false, None, None, |parser| {
                 parser.type_();
-                true
             });
         } else {
             self.expected("`<`");
@@ -1210,9 +1209,7 @@ impl Parser<'_> {
             if self.at(Lt) && !self.nl() {
                 self.attached(Bracket::Generics);
                 self.start(GenericArgs);
-                self.angle_list("a type or a value", true, false, |parser| {
-                    parser.materialization_argument()
-                });
+                self.argument_list(false, Self::materialization_argument);
                 self.finish();
             } else {
                 self.expected("`<`");
