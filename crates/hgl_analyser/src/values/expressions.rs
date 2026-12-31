@@ -1452,13 +1452,19 @@ impl<'a> Typer<'a> {
             }
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
+            let proved = match &value.ty {
+                Type::Nullable(inner) if self.flow.present().contains(&Fact::Present(local)) => {
+                    Some((**inner).clone())
+                }
+                Type::Nullable(_) => self.proved_again(&value),
+                _ => None,
+            };
             if self.modes.naming() != Some(at)
                 && self.modes.binding_child() != Some(at)
-                && self.flow.present().contains(&Fact::Present(local))
-                && let Type::Nullable(inner) = &value.ty
+                && let Some(ty) = proved
             {
                 return Expr {
-                    ty: (**inner).clone(),
+                    ty,
                     kind: ExprKind::PresentChild(Box::new(value)),
                     at,
                     category: ValueCategory::Unsettled,

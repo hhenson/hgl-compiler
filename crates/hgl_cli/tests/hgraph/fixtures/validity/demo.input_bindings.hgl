@@ -271,6 +271,16 @@ fn key_operated_direct<T>(book: dict<str, T>, key: str) -> T requires T in {i64,
     when { return pick([book[key]], null) }
 }
 
+# ERR-12: a null test of the name holds where the instance reads it again.
+fn present_operated<T>(a: list<T?, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        if x != null { return pick([x], null) }
+    }
+}
+
+fn present_number(a: list<i64?, 2>, i: i64) -> i64 => present_operated(a, i)
+
 test a_held_child_read_again_in_an_instance {
     assert eval child_operated(a: [[1, 2], _, [3, 4]]) == [1, _, 3]
     assert eval child_operated(a: [["p", "q"]]) == ["p"]
@@ -278,17 +288,12 @@ test a_held_child_read_again_in_an_instance {
     assert eval key_operated_direct(book: [{"a": 1}, {"b": 2}], key: ["a", "b"]) == [1, 2]
     assert raises("value.unset_read") { eval key_operated(book: [{"a": 1}], key: ["b"]) }
     assert raises("value.unset_read") { eval key_operated_direct(book: [{"a": 1}], key: ["b"]) }
+    assert eval present_number(a: [[1, null], _, _], i: [0, 1, 0]) == [1, _, 1]
 }
 
 # FN-16: the `return` samples what the `ref` parameter designates, and the
-# `let` samples nothing.
-fn chosen(flag: bool, ref low: i64, ref high: i64) -> ref i64 {
-    when modified(flag) {
-        if flag { return high }
-        return low
-    }
-}
-
+# `let` samples nothing. `followed` moves the designation, and `guarded` reads
+# the result.
 fn resampled(ref x: i64, b: i64, first: bool) -> ref i64 {
     when modified(first) {
         let y = x
@@ -297,12 +302,8 @@ fn resampled(ref x: i64, b: i64, first: bool) -> ref i64 {
     }
 }
 
-fn follow(item: i64) -> i64 {
-    when { return item }
-}
-
-fn rerouted(flag: bool, low: i64, high: i64, b: i64, first: bool) -> i64 =>
-    follow(resampled(chosen(flag, low, high), b, first))
+fn realiased(low: i64, high: i64, flag: bool, b: i64, first: bool) -> i64 =>
+    guarded(resampled(followed(low, high, flag), b, first))
 
 fn ref_asked(ref x: i64) -> bool {
     when valid([]) {
@@ -320,13 +321,13 @@ fn ticked(tick: signal, a: i64) -> bool {
 }
 
 test references_and_signals {
-    assert eval rerouted(
-        flag:  [false, true, _, _, _],
-        low:   [1, _, 2, _, _],
-        high:  [10, _, 20, _, 30],
-        b:     [100, _, _, _, _],
-        first: [true, _, _, true, _],
-    ) == [1, _, 2, 20, 30]
+    assert eval realiased(
+        low:   [1, _, 2, _, _, _, _],
+        high:  [10, _, 20, _, 30, _, _],
+        flag:  [true, false, _, _, _, _, _],
+        b:     [100, _, _, _, _, _, 101],
+        first: [true, _, _, true, _, false, _],
+    ) == [1, _, 2, 20, 30, 100, 101]
     assert eval ref_asked(x: [1]) == [true]
     assert eval ticked(tick: [true, _], a: [1, 2]) == [true, false]
 }

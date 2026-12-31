@@ -149,6 +149,10 @@ pub(super) struct Typer<'a> {
     /// admits it. An instance reads the operands of a call again with no
     /// guards in place ([`Typer::checked_again`]).
     pub(super) checked_reads: HashMap<Location, bool>,
+    /// GEN-7, ERR-12: each read of a held child that a test of the generic
+    /// body proves is not null, by where it is, with the type it has there
+    /// ([`Typer::proved_again`]).
+    pub(super) proved_reads: HashMap<Location, Type>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -267,6 +271,7 @@ impl<'a> Typer<'a> {
             scoped_symbol: None,
             delta_constants: HashMap::new(),
             checked_reads: HashMap::new(),
+            proved_reads: HashMap::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,

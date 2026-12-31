@@ -1123,13 +1123,19 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Keeps which child reads in `value`, an operand as the generic body
-    /// read it, are checked when they run ([`Typer::checked_again`]).
-    pub(super) fn keep_checked_reads(&mut self, value: &Expr) {
-        value.walk(&mut |part| {
-            if let ExprKind::CheckedChild { admitted, .. } = part.kind {
+    /// Keeps what the guards of the generic body say of the child reads in
+    /// `value`, an operand as it is read there: which are checked when they
+    /// run ([`Typer::checked_again`]), and which a test proves are not null
+    /// ([`Typer::proved_again`]).
+    pub(super) fn keep_guarded_reads(&mut self, value: &Expr) {
+        value.walk(&mut |part| match part.kind {
+            ExprKind::CheckedChild { admitted, .. } => {
                 self.checked_reads.insert(part.at, admitted);
             }
+            ExprKind::PresentChild(_) => {
+                self.proved_reads.insert(part.at, part.ty.clone());
+            }
+            _ => {}
         });
     }
 
@@ -1147,6 +1153,19 @@ impl<'a> Typer<'a> {
             }
             _ => value,
         }
+    }
+
+    /// The type of `value`, a read of a held child that an instance reads
+    /// again (GEN-7), where a test of the generic body proves it is not null
+    /// (ERR-12). `None` where none does, and where the instance's types make
+    /// the two one: the `T?` of a `T` that is `i64?` was narrowed to that `T`.
+    pub(super) fn proved_again(&self, value: &Expr) -> Option<Type> {
+        if self.modes.hook().is_some() {
+            return None;
+        }
+        let ty = self.env.instance_type(self.proved_reads.get(&value.at)?);
+        let ty = held_type(self.env.program, &ty);
+        (ty != value.ty).then_some(ty)
     }
 
     /// TIME-9: true where `all_valid` of the collection the child `read` is
