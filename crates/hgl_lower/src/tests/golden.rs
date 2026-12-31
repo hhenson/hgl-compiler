@@ -20,10 +20,12 @@
 //! gives a target. Core declaration references in debug payloads use names
 //! and callable heads so a new core declaration does not renumber them.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
+use hgl_analyser::written::{WrittenSlice, WrittenUnclassified};
 use hgl_analyser::{Detail, Module, Program, Role};
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
 use crate::print;
@@ -235,7 +237,8 @@ fn golden_distinguishes_core_candidates_with_equal_signatures() {
         .filter(|(_, signature)| signature.to_string() == "<T>(value: T) -> str")
         .map(|(index, _)| label(index))
         .collect();
-    assert_eq!(labels.len(), 2);
+    let distinct: BTreeSet<_> = labels.iter().collect();
+    assert_eq!(distinct.len(), labels.len(), "{labels:?}");
     assert!(labels.iter().any(|label| label.contains("requires T in ")));
     assert!(
         labels
@@ -370,28 +373,12 @@ fn core_declaration_name(program: &Program, core: &Module, index: usize) -> Stri
             write!(name, " [{}{{{bounds}}}]", parameter.name).expect("writing to a String");
         }
         // GEN-3, GEN-5: candidates with the same signature can differ in
-        // their requirements. The written clause wraps a declaration root.
-        if let Some(owner) = declaration.owner {
-            let body = program.body_tree.owner(owner);
-            let requires = body.origins[..body.primary].iter().find(|origin| {
-                origin
-                    .tokens
-                    .first()
-                    .is_some_and(|(_, token)| token.text.as_ref() == "requires")
-                    && body
-                        .roots
-                        .iter()
-                        .any(|(_, root)| origin.wrapped == Some(root.at))
-            });
-            if let Some(origin) = requires
-                && let Some(clause) = program.slice(Location {
-                    file: declaration.at.file,
-                    span: origin.span,
-                })
-            {
-                // Debug escapes keep a multiline clause on the label's line.
-                write!(name, " {clause:?}").expect("writing to a String");
-            }
+        // their requirements.
+        if let Some(span) = declaration.written_unclassified(program).requires
+            && let Some(clause) = declaration.written_slice(program, span)
+        {
+            // Debug escapes keep a multiline clause on the label's line.
+            write!(name, " {clause:?}").expect("writing to a String");
         }
     }
     name
