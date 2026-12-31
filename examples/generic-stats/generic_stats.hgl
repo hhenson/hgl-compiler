@@ -82,6 +82,9 @@ operator price_change<T, const N: i64>(prices: list<T, N>) -> T
 impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
 
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
     assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),

@@ -103,6 +103,41 @@ fn a_switch_without_a_result_names_its_type() {
     holds(&text, &parts);
 }
 
+/// CTRL-6, CTRL-14: default-only writes wire inside a covered switch without
+/// making the surrounding if a multi-output selection (#4988).
+#[test]
+fn an_if_wires_the_writes_of_a_nested_covered_default() {
+    let (text, said) = written(
+        "fn pick(a: bool, b: bool, x: i64) -> i64 {
+    var y = x
+    var z = x
+    if a {
+        switch b {
+            case true: {}
+            case false: {}
+            default: {
+                y = doubled(x)
+                z = doubled(x)
+            }
+        }
+    }
+    return y + z
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "wiring.if_then(",
+            "wiring.switch::<_, ()>(",
+            "cases.default(|wiring| {",
+            "y = crate::doubled(wiring, x);",
+            "z = crate::doubled(wiring, x);",
+        ],
+    );
+}
+
 /// TIME-2, FN-3, CTRL-14: a branch says where it reads a `var` of the graph around
 /// it, and before the step that does.
 #[test]

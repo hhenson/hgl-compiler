@@ -1726,6 +1726,13 @@ fn literals_rank_under_a_nullable_delta() {
         ("delta<result<Duo<A, B>, str>?>", "ok(Duo(a: 1, b: 2))"),
         ("delta<tuple<A, B>>", "(1, 2)"),
         ("delta<tuple<A, B>?>", "(1, 2)"),
+        // GEN-2b, GEN-2e, TYPE-16 (#4823): the constructor and the
+        // function take the same context as at the bare struct.
+        ("Duo<A, B>", "Duo(a: 1, b: 2)"),
+        ("Duo<A, B>", "two(1, 2)"),
+        ("delta<atomic<Duo<A, B>?>>", "Duo(a: 1, b: 2)"),
+        ("delta<atomic<Duo<A, B>?>>", "two(1, 2)"),
+        ("delta<atomic<Duo<A, B>?>>", "update(1, 2)"),
         ("delta<atomic<tuple<A, B>?>>", "(1, 2)"),
         ("delta<atomic<list<tuple<A, B>>?>>", "[(1, 2)]"),
         // TYPE-16c: a position is read as its delta, here the tuple itself.
@@ -1751,6 +1758,8 @@ fn literals_rank_under_a_nullable_delta() {
             let checked = module(&format!(
                 "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
                  const fn pair<A, B>(a: A, b: B) -> tuple<A, B> => (a, b)\n\
+                 const fn two<A, B>(a: A, b: B) -> Duo<A, B> => Duo(a: a, b: b)\n\
+                 const fn update<A, B>(a: A, b: B) -> delta<atomic<Duo<A, B>?>> => two(a, b)\n\
                  const fn changed<A, B>(a: A, b: B) -> delta<result<tuple<A, B>, str>?> => \
                  ok((a, b))\n\
                  const fn raised<A, B>(a: A, b: B) -> \
@@ -1763,6 +1772,10 @@ fn literals_rank_under_a_nullable_delta() {
             calls.retain(|name| name.starts_with("pick("));
             calls
         };
+        if whole.contains("Duo") && !whole.contains("result") {
+            let pair = [mixed[0].clone(), mixed[2].clone()];
+            assert_eq!(call(&pair), [format!("pick({})", pair[1])]);
+        }
         assert_eq!(call(&mixed), [format!("pick({})", mixed[2])]);
         let all = [&mixed[..], &[of("i64", "i64")]].concat();
         assert_eq!(call(&all), [format!("pick({})", all[3])]);
