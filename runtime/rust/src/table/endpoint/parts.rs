@@ -5,7 +5,7 @@
 //! The entry is an [`InPlace`] in the table, so all that holds of any entry holds of
 //! it too (`writes`). Here is what needs its parts.
 
-use super::{Dict, Key};
+use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::composite::{EntryParts, InPlace};
 use crate::piece::{Fault, Place};
@@ -24,7 +24,7 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         } else if self.entry(&key).is_none() {
             return Ok(());
         }
-        self.edit().change(key, change);
+        self.edit().change_parts(key, change);
         self.settle();
         Ok(())
     }
@@ -40,7 +40,7 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
             dict.remove(key);
         }
         for (key, change) in delta.updated {
-            dict.change(key, change);
+            dict.change_parts(key, change);
         }
         self.settle();
         Ok(())

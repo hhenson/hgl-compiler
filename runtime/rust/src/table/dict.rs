@@ -341,7 +341,7 @@ impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
     /// TIME-7, TYPE-16. Changes the parts of one entry in place. One that has no value
     /// begins without any, so what it held before in this cycle is lost (TYPE-16i). A
     /// change that does nothing makes no entry and marks none.
-    pub(super) fn change(&mut self, key: K, change: P::Change) {
+    pub(super) fn change_parts(&mut self, key: K, change: P::Change) {
         let now = self.table.open;
         let gives = P::gives(&change);
         let found = self.table.find(&key).filter(|&at| self.table.valid(at));
