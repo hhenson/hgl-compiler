@@ -1986,21 +1986,43 @@ fn a_settled_place_decides_the_arguments_of_a_call_that_fits_it() {
     }
 }
 
+/// EXPR-9, TYPE-1, ERR-9 (#4707): the settled key type reaches the generic
+/// call. Only the unstable key is reported, in either order.
+#[test]
+fn a_generic_key_beside_a_late_float_is_judged_as_in_a_direct_dictionary() {
+    let cases = [
+        ("1.5", "let b = {chosen: 1, id(1): 2}"),
+        ("1.5", "let b = {id(1): 1, chosen: 2}"),
+        ("1.5", "let b = {chosen: chosen, id(1): id(2)}"),
+    ];
+    for case in cases {
+        for checked in both_readings(&[case]) {
+            assert_eq!(
+                call_codes(&checked),
+                ["type/key.unstable"],
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// EXPR-5, EXPR-9, ERR-9 (#2977): one that does not fit the settled place
 /// either is reported once, as the direct reading reports it.
 #[test]
-fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
+fn a_field_or_a_dictionary_entry_that_never_fits_is_reported_once() {
     let cases = [
         ("\"a\"", "let a = Two(first: chosen, second: id(1))"),
         ("1.5", "let a = Two(first: id(1), second: chosen)"),
         ("1", "let a = Two(first: chosen, second: id(1.5))"),
         ("\"a\"", "let b = {1: chosen, 2: id(1)}"),
+        ("\"a\"", "let b = {chosen: 1, id(1): 2}"),
         ("1.5", "let b = {1: chosen, 2: mk(1)}"),
         ("1.5", "let b = {1: chosen, 2: id<i64>(1)}"),
     ];
     for checked in both_readings(&cases) {
         let codes = call_codes(&checked);
-        assert_eq!(codes, [MISMATCH[0]; 6], "{}", checked.report);
+        assert_eq!(codes, [MISMATCH[0]; 7], "{}", checked.report);
     }
 }
 

@@ -78,26 +78,6 @@ pub(crate) fn struct_applications(ty: &Type) -> Vec<Type> {
     found.into_inner()
 }
 
-/// The fields of the struct `ty`, each its member and its type with
-/// `ty`'s generic arguments given (TYPE-4: a `Box<i64>`'s `value: T`
-/// is an `i64`), a parent's first. `None` where `ty` is no struct of
-/// the program.
-pub fn fields_of<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p crate::Member, Type)>> {
-    let Type::Named {
-        module,
-        declaration,
-        kind: crate::NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
-        return None;
-    };
-    Some(read.members.iter().zip(program.field_types(ty)?).collect())
-}
-
 /// A struct's layout for later stages.
 #[ext(LayoutChecks)]
 impl Program {
