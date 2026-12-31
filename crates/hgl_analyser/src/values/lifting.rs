@@ -891,8 +891,7 @@ fn category_with_functions(
         ExprKind::Pairs(entries) => all(&mut entries.iter().flat_map(|(key, value)| [key, value])),
         ExprKind::Block {
             statements,
-            value: Some(value),
-        } => {
+            value: Some(value), .. } => {
             // EXPR-17: an expanded field comprehension holds the iterable
             // once. Its connection counts even if every entry is a name.
             if let [Stmt::Declare { local, value: Some(receiver) }] = statements.as_slice()

@@ -1159,6 +1159,10 @@ pub enum ExprKind {
         statements: Vec<Stmt>,
         /// The value.
         value: Option<Box<Expr>>,
+        /// Whether every path through it came to a `return` as it was read,
+        /// so that a tail it holds is not its value (CTRL-5, CTRL-10). Each
+        /// pass of a loop read once for each has blocks of its own (CTRL-16).
+        returns: bool,
     },
     /// `if condition { ... } else { ... }` (CTRL-10). A branch is a
     /// [`ExprKind::Block`], or the `If` of an `else if`.
@@ -2761,7 +2765,9 @@ impl Expr {
                     input.walk_nodes_at(child, visit)?;
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 walk_statement_nodes_if_at(statements, child, visit)?;
                 if let Some(value) = value {
                     value.walk_nodes_at(child, visit)?;
@@ -2963,7 +2969,9 @@ impl Expr {
                     input.walk_nodes_mut(visit);
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 walk_statement_nodes_mut(statements, visit);
                 if let Some(value) = value {
                     value.walk_nodes_mut(visit);
