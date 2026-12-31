@@ -73,6 +73,8 @@ pub(super) struct Typer<'a> {
     pub(super) modes: Modes,
     /// The locals, facts and control state of the current read.
     pub(super) flow: Flow,
+    /// SVC-48: declarations called in this typing owner's written body.
+    pub(super) called_channels: OnceCell<HashSet<(usize, usize)>>,
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
@@ -275,6 +277,7 @@ impl<'a> Typer<'a> {
             env: Rc::new(env),
             sources: ReadSources::default(),
             anonymous_flow: None,
+            called_channels: OnceCell::new(),
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),

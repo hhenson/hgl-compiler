@@ -2359,3 +2359,44 @@ fn assigned(b: bool, x: i64) -> i64 {
             .silent(&default.sources[0])
     );
 }
+
+/// CTRL-6, CTRL-14, FN-3: a nested default wires its function return
+/// even when the outer switch gives nothing or gives a Boolean variable.
+#[test]
+fn a_nested_covered_return_keeps_the_function_result() {
+    for (prefix, other, tail, index) in [
+        ("", "{}", "x", 0),
+        ("var flag = a", "flag = b", "if flag { x } else { -x }", 1),
+    ] {
+        let source = format!(
+            "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    {prefix}
+    switch a {{
+        case true: switch b {{
+            case true: {{}}
+            case false: {{}}
+            default: return x
+        }}
+        case false: {other}
+    }}
+    return {tail}
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let at = At::new(&program, "pick", index);
+        let (outer, ends) = selection(at.lower(index));
+        assert!(!ends);
+        assert_eq!(outer.gives.len(), index);
+        let (inner, ends) = selection(outer.branches[0].body.body[0].clone());
+        assert!(!ends);
+        let default = inner.branches.last().unwrap();
+        assert!(matches!(default.key, Key::Default));
+        assert_eq!(default.discarded.as_ref().unwrap().result, at.result);
+        let Some(Step::Wire(wire)) = default.body.body[0].steps.last() else {
+            panic!("expected the default to wire the return");
+        };
+        assert_eq!(wire.gives, Some(Output::Returned(at.result.unwrap())));
+    }
+}

@@ -74,7 +74,8 @@ pub(crate) struct Site<'a> {
     pub readers: &'a Collector,
     /// Whether a composition loop still encloses this selection after pass expansion.
     pub unrolled: bool,
-    /// The result of the graph, which a `return` gives.
+    /// FN-7: the enclosing function's result, unchanged through child
+    /// selections. Each child carries its own outputs in `Graph::gives`.
     pub result: Option<&'a Type>,
     /// The passes that a graph's returning loops may be written out as
     /// ([`GraphBody`](crate::body::GraphBody)).
@@ -1690,11 +1691,8 @@ fn child(
     let site = Site {
         bound,
         hoisted: &[],
-        result: match gives {
-            _ if branch.wiring_only => site.result,
-            [output] => Some(output.ty(site.locals)),
-            _ => None,
-        },
+        // CTRL-6, FN-3: even a child with no outputs can wire a nested
+        // default that returns from the enclosing function.
         ..*site
     };
     let (mut body, bound) =
