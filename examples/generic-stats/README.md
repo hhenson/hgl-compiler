@@ -665,6 +665,27 @@ row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
+`cells_for` checks the columns against a decoder without calling it.
+The equality in `money_cells` proves that the decoder takes the two cell
+types in order. A bound of two alone gives only the count
+([GEN-7a][generics], [GEN-10][generics]).
+
+```hgl
+# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
+const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
+    cells
+
+const fn decode_money(currency: str, minor: i64) -> Money =>
+    Money(currency: currency, minor: minor)
+
+const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
+    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+
+test the_decoder_takes_the_stored_columns {
+    assert money_cells(("GBP", 250)) == ("GBP", 250)
+}
+```
+
 `row_passes` applies a check to those cells. The check is the operator
 `complete`, given with the types of its pack: in `complete<str, i64>` they
 stand in the input `tuple<...Ts>`, so it fits a function of a
@@ -685,27 +706,6 @@ test an_audit_row_passes_a_check_of_its_cells {
     let unnamed = Money(currency: "", minor: 250)
     assert row_passes(complete<str, i64>, audit_row(before, after))
     assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
-}
-```
-
-`cells_for` checks the columns against a decoder without calling it.
-The equality in `money_cells` proves that the decoder takes the two cell
-types in order. A bound of two alone gives only the count
-([GEN-7a][generics], [GEN-10][generics]).
-
-```hgl
-# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
-const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
-    cells
-
-const fn decode_money(currency: str, minor: i64) -> Money =>
-    Money(currency: currency, minor: minor)
-
-const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
-    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
-
-test the_decoder_takes_the_stored_columns {
-    assert money_cells(("GBP", 250)) == ("GBP", 250)
 }
 ```
 
@@ -812,6 +812,10 @@ test amounts_carry_their_currency {
     assert pounds.minor == 400
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 ```
 

@@ -196,7 +196,14 @@ fn tested(what: atomic<Held>, spot: f64) -> f64 {
     return 0.0
 }
 
+# ERR-12, TYPE-9: the hook reads the held Leg after the guard.
+fn has_id(leg: atomic<Leg?>) -> bool {
+    when { return leg != null && leg.id != "" }
+}
+fn identified(what: atomic<Held>) -> bool => has_id(what.leg)
+
 test an_atomic_leg {
+    assert eval identified(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)]) == [true, false]
     assert eval tested(what: [Held(leg: Leg(id: "A"), qty: 1.0), Held(qty: 0.0)],
                        spot: [2.0, 3.0]) == [2.0, 0.0]
 }

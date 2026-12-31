@@ -317,6 +317,10 @@ test amounts_carry_their_currency {
     assert pounds.minor == 400
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
 # expect-error(type, "type.mismatch")
@@ -741,6 +745,20 @@ test an_audit_row_is_led_by_its_first_name {
     assert first_position(7) == 0
 }
 
+# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
+const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
+    cells
+
+const fn decode_money(currency: str, minor: i64) -> Money =>
+    Money(currency: currency, minor: minor)
+
+const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
+    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+
+test the_decoder_takes_the_stored_columns {
+    assert money_cells(("GBP", 250)) == ("GBP", 250)
+}
+
 /** Whether the cells of an audit row are filled in, whatever their types. */
 operator complete<...Ts>(cells: tuple<...Ts>) -> bool
 impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
@@ -755,20 +773,6 @@ test an_audit_row_passes_a_check_of_its_cells {
     let unnamed = Money(currency: "", minor: 250)
     assert row_passes(complete<str, i64>, audit_row(before, after))
     assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
-}
-
-# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
-const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
-    cells
-
-const fn decode_money(currency: str, minor: i64) -> Money =>
-    Money(currency: currency, minor: minor)
-
-const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
-    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
-
-test the_decoder_takes_the_stored_columns {
-    assert money_cells(("GBP", 250)) == ("GBP", 250)
 }
 
 # GEN-19: a constant member name selects the program's candidate.
