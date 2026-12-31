@@ -183,10 +183,14 @@ impl Declaration {
 pub(crate) fn native_relation(
     program: &Program,
     declaration: &Declaration,
+    slot: Slot,
 ) -> Vec<crate::signatures::Relation> {
     use crate::signatures::Relation;
 
-    let Some(condition) = declaration.written_condition(program) else {
+    let Some(condition) = declaration
+        .source_root(program, slot)
+        .filter(|node| node.store.origin(node.site()).is_written())
+    else {
         return Vec::new();
     };
     let mut clauses = Vec::new();

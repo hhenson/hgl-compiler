@@ -30,12 +30,15 @@ impl const fn required_format{const pattern: str}(value: f64) -> str => format(p
 impl const fn required_format{const pattern: str}(value: i64) -> str => pattern
 const fn required_variant<T>(const pattern: str, value: T) -> str
     requires required_format(T) -> str => required_format{pattern: pattern}(value)
-const fn indexed_variant<...As>(const pattern: str, values: ...As) -> str =>
+# GEN-7b, GEN-16: each indexed call needs its own operator on the first entry.
+const fn indexed_variant<...As{1:*}>(const pattern: str, values: ...As) -> str
+    requires required_format(As[0]) -> str =>
     required_format{pattern: pattern}(values[0])
 operator packed_format<T>{const pattern: str = "<{}>"}(value: T) -> str
 impl const fn packed_format{const pattern: str}(value: f64) -> str => format(pattern, value)
 impl const fn packed_format{const pattern: str}(value: i64) -> str => format(pattern, value)
-const fn indexed_format<...As>(const pattern: str, values: ...As) -> str =>
+const fn indexed_format<...As{1:*}>(const pattern: str, values: ...As) -> str
+    requires packed_format(As[0]) -> str =>
     packed_format{pattern: pattern}(values[0])
 const fn repeat_variant<T>(const pattern: str, value: T, turns: i64) -> str
     requires T in {f64, i64} {

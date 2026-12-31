@@ -449,7 +449,7 @@ fn collect(
         // TYPE-5: field order in a braced construction is independent
         // of declaration order. Use each instantiated field type.
         (Some(Aggregate::Braces), Type::Named { .. }) if node.keyed() => {
-            if let Some(fields) = crate::call_inputs::fields_of(program, ty) {
+            if let Some(fields) = crate::layout_queries::fields_of(program, ty) {
                 for (name, value) in crate::values::operands::arguments_of(&node.retain()) {
                     if let Some(name) = name
                         && let Some((_, field)) = fields
