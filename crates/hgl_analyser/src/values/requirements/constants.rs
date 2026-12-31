@@ -7,6 +7,12 @@ use crate::types::{Argument, ConstantValue, Type};
 /// Whether `value` is worked out, and names no parameter.
 pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Struct(ty, fields) => {
+            known_type(ty)
+                && fields
+                    .iter()
+                    .all(|(_, value)| resolved_default_constant(value))
+        }
         ConstantValue::Boxed(ty, value, _) => known_type(ty) && resolved_default_constant(value),
         ConstantValue::Member(member) => member.of.is_some(),
         ConstantValue::List(values)
@@ -80,6 +86,9 @@ fn known_type(ty: &Type) -> bool {
 /// ([`all_known`]).
 pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Struct(ty, fields) => {
+            known_type(ty) && fields.iter().all(|(_, value)| known_constant(value))
+        }
         ConstantValue::Boxed(ty, value, _) => known_type(ty) && known_constant(value),
         ConstantValue::Type(ty) => known_type(ty),
         ConstantValue::List(values)
@@ -100,6 +109,7 @@ pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
 /// where the call that gives it is read.
 pub(super) fn unworked(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| unworked(value)),
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Boxed(_, operand, _)

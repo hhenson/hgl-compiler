@@ -50,6 +50,7 @@ mod type_pass;
 mod type_tests;
 mod unmatched;
 use super::equal_types::combinations;
+pub(super) use super::fit::abstract_struct;
 use crate::body::OwnerId;
 use crate::body::Use;
 pub(super) use crate::substitution::strip_null_where_resolved;
@@ -78,8 +79,7 @@ use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
-    ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
-    matching_requirement, non_null_payload,
+    ArmTerm, condition_arms, declared_condition, matching_condition, matching_requirement,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
@@ -2084,11 +2084,21 @@ impl<'a> Typer<'a> {
 /// reports the name (UNIT-10): it supplies nothing, so it is no value
 /// either.
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
+    use crate::body::Slot;
     for (unit, module) in program.modules.iter().enumerate() {
-        for (index, declaration) in module.declarations.iter().enumerate() {
-            let Some((generics, clause)) = required(program, (unit, index)) else {
-                continue;
-            };
+        let conditions = module
+            .declarations
+            .iter()
+            .enumerate()
+            .flat_map(|(index, declaration)| {
+                [Slot::Requires, Slot::OrderCondition]
+                    .into_iter()
+                    .filter_map(move |slot| {
+                        let (generics, clause) = holds::required_at(program, (unit, index), slot)?;
+                        Some((declaration, generics, clause))
+                    })
+            });
+        for (declaration, generics, clause) in conditions {
             let file = module.files[declaration.file].file;
             let uncallable = |name: &TokenSite, rule| {
                 crate::local_error(

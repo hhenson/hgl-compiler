@@ -4,7 +4,7 @@ use crate::equality::{Equality, structural};
 
 use super::{LIMITS, declaration, program, signature, typed};
 
-/// OPS-2, OPS-12, TYPE-14: each part is compared by the `==` that its type selects, and
+/// OPS-2, OPS-12, OPS-14, TYPE-14: each part is compared by the `==` that its type selects, and
 /// a `compare_` of the program's by its outcome.
 #[test]
 fn each_part_is_compared_by_its_own_type() {
@@ -52,4 +52,23 @@ const fn same(
             Equality::Dict(Box::new(Equality::Plain)),
         ]
     );
+}
+
+/// OPS-14, COLL-11. A dictionary compares each value by its own equality,
+/// including membership for a set held in a field.
+#[test]
+fn dictionary_values_keep_their_field_equalities() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Group { members: set<i64> }
+struct Book { entries: dict<str, Group> }
+const fn same(a: Book, b: Book) -> bool => a == b
+",
+    )]);
+    let instances = typed(&program, LIMITS);
+    let compared = &signature(&program, "m", "same").parameters[0];
+    let plan = structural(&program, &instances, &compared.ty, (None, compared.at)).unwrap();
+    let group = Equality::Parts(vec![Equality::Set]);
+    assert_eq!(plan, Equality::Parts(vec![Equality::Dict(Box::new(group))]));
 }

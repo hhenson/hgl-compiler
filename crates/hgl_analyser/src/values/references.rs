@@ -24,6 +24,13 @@ pub(super) enum RefRead {
 }
 
 impl<'a> Typer<'a> {
+    /// FN-12, FN-20: hooks and node conditions read a temporal input or
+    /// output as its payload. A deferred query must capture that same read.
+    pub(super) fn reads_payload(&self, local: LocalId) -> bool {
+        (self.modes.hook().is_some() || self.node_condition())
+            && (self.is_temporal_input(local) || Some(local) == self.flow.out())
+    }
+
     /// True when `local` is a temporal input of a temporal function.
     pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
         self.env

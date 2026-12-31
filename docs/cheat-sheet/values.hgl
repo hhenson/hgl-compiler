@@ -41,6 +41,17 @@ test defaults_chosen_by_their_result {
     assert passed_default<i64>() == 1 && passed_default<str>() == "x"
 }
 
+# UNIT-8, GEN-8d, EXPR-6. The skipped call still needs a candidate.
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn enabled<T, const on: bool = true || probe(nothing<T>())>() -> bool => on
+
+test defaults_chosen_by_their_operand {
+    assert enabled<i64>()
+    assert !enabled<str, false>()
+}
+
 # GEN-2d: a fixed constructor, an ordinary call and arithmetic.
 const fn three() -> i64 => 3
 const fn fixed<T, const x: Boxed<i64> = Boxed(value: 1)>(y: T) -> i64 => x.value
@@ -1376,3 +1387,29 @@ test membership_on_either_tick {
         closed: [{@2026-12-25,}, _, delta<set<date>>(added: {@2026-12-28,})],
     ) == [false, true, false]
 }
+
+# GEN-44, GEN-45, OPS-12: an account has identity without an order.
+struct Account { id: i64 }
+
+impl const fn compare_{ordered: false}(a: Account, b: Account) -> CmpResult =>
+    if a.id == b.id { .equivalent } else { .unordered }
+
+struct OrderedPart<T> { value: T }
+
+impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
+    requires compare_(T, T) -> CmpResult => a.value <=> b.value
+
+test comparison_order {
+    assert Account(id: 7) == Account(id: 7)
+    assert Account(id: 7) != Account(id: 9)
+    assert (Account(id: 7) <=> Account(id: 9)) == .unordered
+    assert OrderedPart(value: 1) < OrderedPart(value: 2)
+    assert OrderedPart(value: Account(id: 7)) == OrderedPart(value: Account(id: 7))
+}
+
+# GEN-44, GEN-46: neither type supplies an ordering candidate.
+# expect-error(operator, "operator.unordered")
+const fn account_before(a: Account, b: Account) -> bool => a < b
+
+# expect-error(operator, "operator.unordered")
+const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool => a < b

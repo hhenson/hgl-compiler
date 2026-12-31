@@ -388,6 +388,26 @@ impl Lower<'_> {
         }
         if let Some(config) = kids.kind(K::ConfigParamList) {
             self.parameters(&config, Policy::Configuration);
+            for entry in config
+                .children()
+                .filter(|entry| entry.kind() == K::OrderStatement)
+            {
+                let first = self.body.declaration.order_statements.is_empty();
+                if let Some(word) = tokens(&entry).find(|token| token.kind() == K::Ident) {
+                    self.body
+                        .declaration
+                        .order_statements
+                        .push(TokenSite::of(&word));
+                }
+                if first
+                    && let Some(condition) = entry
+                        .children()
+                        .find(|node| node.kind() == K::RequiresClause)
+                {
+                    let condition = self.lower(&condition);
+                    self.root(Slot::OrderCondition, condition);
+                }
+            }
         }
         if let Some(params) = kids.kind(K::ParamList) {
             self.parameters(&params, Policy::Parameter);
@@ -544,7 +564,7 @@ impl Lower<'_> {
             // FN-18, ERR-9: an entry the list recovered keeps its origin.
             let recovered: Vec<_> = list
                 .children()
-                .filter(|kid| kid.kind() != K::Param)
+                .filter(|kid| !matches!(kid.kind(), K::Param | K::OrderStatement))
                 .map(|kid| RecoveredEntry {
                     at: self.origin(&kid),
                     forbidden: tokens(&kid).find_map(|token| {
