@@ -156,6 +156,8 @@ pub(crate) struct Writer<'a> {
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
+    /// The types of a test that stand for the names of a dictionary's entries.
+    described: String,
     /// Return immediately on construction failure. A failed plan never runs.
     abort: String,
     piece: Piece,
@@ -174,6 +176,7 @@ impl<'a> Writer<'a> {
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
+            described: String::new(),
             abort: "return;".into(),
             piece: Piece::default(),
         }

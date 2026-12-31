@@ -17,11 +17,16 @@
 //! used again.
 
 use std::any::Any;
+use std::hash::Hash;
 
+use crate::memory::Stored;
 use crate::numbers::ByNumber;
 use crate::piece::Cx;
 use crate::stored::registered;
-use crate::table::endpoint::Key;
+
+/// What a member can ask for: a key of a dictionary, or a member of a mesh.
+pub(crate) trait Wantable: Stored + Eq + Hash + Default + Clone {}
+impl<K: Stored + Eq + Hash + Default + Clone> Wantable for K {}
 
 /// The end of a list.
 const NONE: u32 = u32::MAX;
@@ -82,7 +87,7 @@ struct KeysOf<K> {
     free: Vec<u32>,
 }
 
-impl<K: Key> KeysOf<K> {
+impl<K: Wantable> KeysOf<K> {
     /// Gives a key a place, for a head that begins.
     fn place(&mut self, key: K) -> u32 {
         if let Some(place) = self.free.pop() {
@@ -105,7 +110,7 @@ trait Keys: Any + Send + Sync {
     fn clear(&mut self);
 }
 
-impl<K: Key> Keys for KeysOf<K> {
+impl<K: Wantable> Keys for KeysOf<K> {
     fn count(&self) -> usize {
         self.heads.len()
     }
@@ -141,12 +146,12 @@ struct OfDict {
 }
 
 impl OfDict {
-    fn keys<K: Key>(&self) -> Option<&KeysOf<K>> {
+    fn keys<K: Wantable>(&self) -> Option<&KeysOf<K>> {
         let keys: &dyn Any = &**self.keys.as_ref()?;
         Some(keys.downcast_ref().expect(ONE_TYPE))
     }
 
-    fn keys_mut<K: Key>(&mut self) -> &mut KeysOf<K> {
+    fn keys_mut<K: Wantable>(&mut self) -> &mut KeysOf<K> {
         let keys = self
             .keys
             .get_or_insert_with(|| Box::new(KeysOf::<K>::default()));
@@ -216,7 +221,13 @@ impl Wants {
 
     /// Makes the key of a dictionary what `who` hears of, a member and its node, in
     /// place of what it asked for before.
-    pub(crate) fn set<K: Key>(&mut self, who: (u32, u32), want: &mut Want, dict: u32, key: &K) {
+    pub(crate) fn set<K: Wantable>(
+        &mut self,
+        who: (u32, u32),
+        want: &mut Want,
+        dict: u32,
+        key: &K,
+    ) {
         if want.0 != NONE {
             let head = &self.heads[self.entries[want.0 as usize].head as usize];
             if head.dict == dict
@@ -239,7 +250,7 @@ impl Wants {
     }
 
     /// The place of a key that is now wanted.
-    fn head<K: Key>(&mut self, dict: u32, key: &K) -> u32 {
+    fn head<K: Wantable>(&mut self, dict: u32, key: &K) -> u32 {
         let keys = self.dicts[dict as usize].keys_mut::<K>();
         if let Some(at) = keys.heads.get(key) {
             return *at;
@@ -262,7 +273,7 @@ impl Wants {
         at
     }
 
-    fn add<K: Key>(&mut self, (member, node): (u32, u32), dict: u32, key: &K) -> Want {
+    fn add<K: Wantable>(&mut self, (member, node): (u32, u32), dict: u32, key: &K) -> Want {
         let head = self.head(dict, key);
         if self.members.len() <= member as usize {
             self.members.resize(member as usize + 1, NONE);
@@ -365,14 +376,14 @@ impl Wants {
     }
 
     /// Calls `each` with each of these keys, in no promised order.
-    pub(crate) fn each_key<K: Key>(&self, dict: usize, each: impl FnMut(&K)) {
+    pub(crate) fn each_key<K: Wantable>(&self, dict: usize, each: impl FnMut(&K)) {
         if let Some(keys) = self.dicts[dict].keys::<K>() {
             keys.heads.keys().for_each(each);
         }
     }
 
     /// Who wants a key: each member and its node.
-    pub(crate) fn of<K: Key>(&self, dict: usize, key: &K) -> impl Iterator<Item = (u32, u32)> {
+    pub(crate) fn of<K: Wantable>(&self, dict: usize, key: &K) -> impl Iterator<Item = (u32, u32)> {
         let keys = self.dicts[dict].keys::<K>();
         let head = keys.and_then(|keys| keys.heads.get(key));
         let mut at = head.map_or(NONE, |head| self.heads[*head as usize].first);

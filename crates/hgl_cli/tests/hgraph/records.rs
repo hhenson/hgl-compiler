@@ -294,3 +294,13 @@ fn keyed_parts_on_the_sdk() {
         golden_on_the_sdk("keyed", "", 0);
     }
 }
+
+/// TIME-1, TIME-7, TYPE-9, TYPE-16. Same record as the generated Rust runner's
+/// `entry_parts_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn entry_parts_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("entries", "", 0);
+    }
+}
