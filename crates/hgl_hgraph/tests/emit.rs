@@ -3660,7 +3660,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "\n",
                 "enum Side { buy, sell }\n",
                 "\n",
-                "fn sides(values: dict<set<Side>, i64>) -> i64 {\n",
+                "fn sides(values: dict<dict<Side, i64>, i64>) -> i64 {\n",
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
@@ -3673,7 +3673,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
                 "fn child_a(book: dict<str, i64>) -> i64 => book[\"A\"]\n",
                 "\n",
                 "test enum_keys {\n",
-                "    assert eval sides(values: [{{Side.buy,}: 1}]) == [1]\n",
+                "    assert eval sides(values: [{{Side.buy: 1}: 1}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_constant_set {\n",
@@ -3694,7 +3694,7 @@ fn a_keyed_form_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("enum_keys").as_deref(),
         Some(
-            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<set<Side>, i64>` yet"
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `dict<dict<Side, i64>, i64>` yet"
         )
     );
     assert_eq!(emitted.blocked("a_constant_set"), None);
@@ -4367,7 +4367,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
             concat!(
                 "module m\n",
                 "\n",
-                "fn first(values: set<set<i64>>) -> i64 {\n",
+                "fn first(values: set<dict<i64, i64>>) -> i64 {\n",
                 "    when { return 1 }\n",
                 "}\n",
                 "\n",
@@ -4382,7 +4382,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
                 "}\n",
                 "\n",
                 "test a_list {\n",
-                "    assert eval first(values: [{{1, 2},}]) == [1]\n",
+                "    assert eval first(values: [{{1: 2},}]) == [1]\n",
                 "}\n",
                 "\n",
                 "test a_scheduler {\n",
@@ -4399,7 +4399,7 @@ fn a_temporal_form_not_written_yet_is_reported() {
     assert_eq!(
         emitted.blocked("a_list").as_deref(),
         Some(
-            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<set<i64>>` yet"
+            "m.hgl:18:31 the hgraph target does not write a temporal value of `set<dict<i64, i64>>` yet"
         )
     );
     // CAP-4: the scheduler is written (`scheduling`).

@@ -17,8 +17,8 @@
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
 //! A set's element and a dictionary's key are a scalar, an enum, a bundled
-//! struct, a tuple or a growing list of such, which hgraph holds as a value of
-//! its own (TYPE-1); a dictionary's value is a scalar, an enum, a result, an
+//! struct, a tuple or a growing list of such, or a set of one, which hgraph
+//! holds as a value of its own (TYPE-1); a dictionary's value is a scalar, an enum, a result, an
 //! error, a window, a set,
 //! a dictionary or a tuple of such positions, whose form the library
 //! converts (TIME-1), a struct or a list, whose entry its own form's
@@ -61,11 +61,26 @@ pub(super) struct Keyed;
 /// this family writes (TYPE-1, TYPE-14: "A set's element and a dictionary's
 /// key are never null"): a scalar, but `timezone`, `zoned_time` and `any`,
 /// an enum, a struct hgraph holds as a bundle, a tuple or a growing list of
-/// such, and the id of a client or of a request of a service (CSVC-6).
+/// such, the id of a client or of a request of a service (CSVC-6), and a set
+/// of any of these, which is one value as an `atomic<set<K>>` is.
 fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let program = emitter.program;
-    keyable(program, ty, &mut |key| bundled(program, key).is_some()).then_some(())?;
+    let mut member = ty;
+    while let Type::Set(element) = member {
+        member = element;
+    }
+    keyable(program, member, &mut |key| bundled(program, key).is_some()).then_some(())?;
     emitter.named_type(ty)
+}
+
+/// True where `ty` is a set of sets, a dictionary with a set as its key, or a
+/// dictionary of one. No list, tuple or struct takes one as a part yet.
+pub(super) fn keyed_by_set(ty: &Type) -> bool {
+    match ty {
+        Type::Set(element) => matches!(**element, Type::Set(_)),
+        Type::Dict { key, value } => matches!(**key, Type::Set(_)) || keyed_by_set(value),
+        _ => false,
+    }
 }
 
 /// True where hgraph holds a value of `ty` as a member of a set ([`key`]).
@@ -104,10 +119,11 @@ pub(super) fn key_connection(program: &Program, ty: &Type) -> Option<Type> {
 }
 
 /// The atomic of `key`, a dictionary's key, where its own temporal form has
-/// parts: a struct's, a tuple's or a list's (TYPE-9).
+/// parts or members: a struct's, a tuple's, a list's or a set's (TYPE-9).
 pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
-    (matches!(key, Type::Tuple(_) | Type::List { .. }) || bundled(program, key).is_some())
-        .then(|| Type::Atomic(Box::new(key.clone())))
+    (matches!(key, Type::Tuple(_) | Type::List { .. } | Type::Set(_))
+        || bundled(program, key).is_some())
+    .then(|| Type::Atomic(Box::new(key.clone())))
 }
 
 /// True where a connection of `ty` has a dictionary in it, at any depth, whose

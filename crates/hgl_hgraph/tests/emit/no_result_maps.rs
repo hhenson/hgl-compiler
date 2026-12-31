@@ -1,5 +1,6 @@
 //! MAP-10: the C++ of a native `map` of a function that gives no result.
-//! MAP-4: the key type of one with a result is here beside it.
+//! MAP-4: the key type of one with a result is here beside it, and MAP-2: the
+//! dictionary that a split set is written as.
 
 use super::emit_with;
 
@@ -112,5 +113,54 @@ fn a_map_has_the_key_type_of_its_split_dictionary() {
         (held.as_str(), 1),
     ] {
         assert_eq!(text.matches(written).count(), count, "{written}\n{text}");
+    }
+}
+
+/// MAP-2, MAP-4, MAP-5, SVC-13: a split set is the dictionary of its members,
+/// which is a node's own and so is split as it is. It takes part in a join, and
+/// gives the key type of children that hold a client and have no result.
+#[test]
+fn a_split_set_is_the_dictionary_of_its_members() {
+    let text = unit(
+        "fn risen(day: date, value: i64) -> bool { when { return value > 0 } }\n\
+         fn beside(days: set<date>, items: dict<date, i64>) -> dict<date, bool> => map(risen, days, items)\n\
+         fn told_each(ids: set<i64>) { map(audit, ids) }\n\
+         test sets {\n    bind journal\n    eval told_each([])\n    eval beside([], [])\n}\n",
+    );
+    for (written, count) in [
+        (
+            "::hglrt::map_members<::hgraph::TSD<::hgraph::Date, ::hgraph::TS<::hgraph::Date>>>(wiring_, ",
+            1,
+        ),
+        (
+            "::hglrt::map_members<::hgraph::TSD<::hgraph::Int, ::hgraph::TS<::hgraph::Int>>>(wiring_, ",
+            1,
+        ),
+        ("::hglrt::joined_map_keys(", 1),
+        ("::hglrt::map_split(wiring_, ::hglrt::map_members", 0),
+        (
+            "holding_sink<::hgraph::TSD<::hgraph::Int, ::hgraph::TS<::hgraph::Bool>>>(wiring_, ",
+            1,
+        ),
+    ] {
+        assert_eq!(text.matches(written).count(), count, "{written}\n{text}");
+    }
+}
+
+/// MAP-2, MAP-9, TYPE-1: a set of sets is split alike, each member the key of
+/// its child, which takes the key whole and reads it by its members.
+#[test]
+fn a_set_of_sets_is_split_by_its_sets() {
+    let text = unit(
+        "fn both(key: set<i64>, members: set<i64>) -> i64 { when { return len(key) + len(members) } }\n\
+         fn sizes(groups: set<set<i64>>) -> dict<set<i64>, i64> => map(both, groups)\n\
+         test sets {\n    eval sizes([])\n}\n",
+    );
+    for written in [
+        "::hglrt::map_members<::hgraph::TSD<::hglrt::set<::hgraph::Int>, ::hgraph::TSS<::hgraph::Int>>>(wiring_, ",
+        "::hgraph::Port<::hgraph::TS<::hglrt::set<::hgraph::Int>>> ",
+        "::hglrt::whole_parts<::hgraph::TSS<::hgraph::Int>>(wiring_, ",
+    ] {
+        assert!(text.contains(written), "{written}\n{text}");
     }
 }

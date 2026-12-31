@@ -290,6 +290,101 @@ TEST_CASE("a reference split distinguishes invalidation from an empty publicatio
         {true, false}, {false, true}, {true, true}, {true, false}, {false, true}, {true, false}});
 }
 
+// ---- The dictionary that a split set reads as ---------------------------------
+
+/// What a reader of the dictionary of the form `Schema` saw.
+template <class Schema>
+using SeenSplit = Seen<typename hglrt::keyed_form<Schema>::type,
+                       hglrt::delta_t<typename hglrt::keyed_form<Schema>::type>>;
+
+template <class Schema>
+struct ReadSplit {
+    static constexpr auto name = "test::read_split";
+    static inline std::vector<SeenSplit<Schema>> seen;
+
+    static void eval(hgraph::In<"members", Schema, hgraph::InputValidity::Unchecked> members, hgraph::DateTime now) {
+        seen.push_back(seen_of(now, members));
+    }
+};
+
+/// What a reader saw of the set that `Writer` publishes by `commands`, split
+/// into the dictionary of the form `Schema`.
+template <class Schema, class Writer>
+std::vector<SeenSplit<Schema>> watch_split(const Dense<i64>& commands) {
+    ReadSplit<Schema>::seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto members = hgraph::wire<Writer>(wiring, replayed(wiring, commands));
+        const auto split = hglrt::map_members<Schema>(wiring, members.erased());
+        // Its keys and entries are a node's own, which a map can split as they are.
+        CHECK(hglrt::key_sets_detail::owned_dictionary(split));
+        hgraph::wire<ReadSplit<Schema>>(wiring, hgraph::Port<Schema>{wiring, split});
+    });
+    return ReadSplit<Schema>::seen;
+}
+
+using OwnMembers = hglrt::dict<i64, i64>;
+using OwnMembersDelta = hglrt::dict_delta<i64, i64>;
+using OwnMembersSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+TEST_CASE("a split set reads as the dictionary of its members, each ticking as it enters (MAP-2, MAP-5, TIME-9)") {
+    CHECK(watch_split<OwnMembersSchema, WriteMembers>(Dense<i64>{1, 2, 5, 4, 6, 1}) ==
+          std::vector<Seen<OwnMembers, OwnMembersDelta>>{
+              {start, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
+              {start + 1us, true, true, OwnMembers{{1, 1}, {2, 2}}, OwnMembersDelta{{{2, 2}}, {}}},
+              {start + 2us, true, true, OwnMembers{{3, 3}}, OwnMembersDelta{{{3, 3}}, {1, 2}}},
+              {start + 3us, false, false, std::nullopt, std::nullopt},
+              {start + 4us, true, true, OwnMembers{}, OwnMembersDelta{}},
+              {start + 5us, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
+          });
+}
+
+// ---- A set of sets, split ---------------------------------------------------
+
+using Groups = hglrt::set<Members>;
+using OwnGroups = hglrt::dict<Members, Members>;
+using OwnGroupsDelta = hglrt::dict_delta<Members, Members>;
+using OwnGroupsSchema = hgraph::TSD<Members, hgraph::TSS<i64>>;
+
+/// `fn write_groups(command: i64) -> set<set<i64>>`, each whole: 1 `[[1, 2]]`,
+/// 2 `[[1, 2], [3]]`, 3 `[[3]]`.
+struct WriteGroups {
+    static constexpr auto name = "test::write_groups";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<hgraph::TSS<Members>> out) {
+        Groups groups;
+        if (command.value() < 3) {
+            groups.insert(Members{2, 1});
+        }
+        if (command.value() > 1) {
+            groups.insert(Members{3});
+        }
+        hglrt::publish(out, groups);
+    }
+};
+
+TEST_CASE("a split set of sets has each of its sets as the entry of its own key (MAP-2, TYPE-1)") {
+    const Members pair{1, 2};
+    const Members three{3};
+    OwnGroups first;
+    first.emplace(pair, pair);
+    OwnGroups both = first;
+    both.emplace(three, three);
+    OwnGroups last;
+    last.emplace(three, three);
+    OwnGroupsDelta enters;
+    enters.updated.emplace(pair, MembersDelta{{1, 2}, {}});
+    OwnGroupsDelta joins;
+    joins.updated.emplace(three, MembersDelta{{3}, {}});
+    OwnGroupsDelta leaves;
+    leaves.removed.insert(pair);
+    CHECK(watch_split<OwnGroupsSchema, WriteGroups>(Dense<i64>{1, 2, 3}) ==
+          std::vector<Seen<OwnGroups, OwnGroupsDelta>>{
+              {start, true, true, first, enters},
+              {start + 1us, true, true, both, joins},
+              {start + 2us, true, true, last, leaves},
+          });
+}
+
 // ---- A dictionary whose values are nullable ---------------------------------
 
 using OptionalBook = hglrt::dict<str, std::optional<i64>>;

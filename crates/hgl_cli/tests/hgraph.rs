@@ -174,13 +174,13 @@ use common::{argument, hgl_in, scratch, text, write};
 
 /// A module with a value function and two tests: one that the target
 /// writes whole, needing no native of the runtime library's, and one it
-/// does not write yet: a set of lists, whose element is no scalar.
+/// does not write yet: a set of dictionaries.
 const FLAGS: &str = concat!(
     "module demo.flags\n",
     "\n",
     "const fn yes() -> bool => true\n",
     "\n",
-    "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
+    "fn pass(value: set<dict<i64, bool>>) -> set<dict<i64, bool>> {\n",
     "    when { return value }\n",
     "}\n",
     "\n",
@@ -189,7 +189,7 @@ const FLAGS: &str = concat!(
     "}\n",
     "\n",
     "test evaluates {\n",
-    "    assert eval pass(value: [{{true,},}]) == [{{true,},}]\n",
+    "    assert eval pass(value: [{{1: true},}]) == [{{1: true},}]\n",
     "}\n",
 );
 
@@ -478,7 +478,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
              HGL_HGRAPH_SDK is not set and the executable has no bundled `../libexec/hgraph-sdk`: \
              set it to the install prefix of hgraph's C++ SDK, the directory that holds `lib/cmake/hgraph`\n\
              not run  executable  demo.flags::evaluates\n    \
-             {file}:14:29: the hgraph target does not write a temporal value of `set<set<bool>>` yet\n\
+             {file}:14:29: the hgraph target does not write a temporal value of `set<dict<i64, bool>>` yet\n\
              rejection cases: 0 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 2 not run\n"
         )
@@ -489,7 +489,7 @@ fn with_no_sdk_named_the_tests_are_not_run_and_it_is_said() {
     assert_eq!(rows[0]["cause"], serde_json::Value::Null);
     assert_eq!(
         rows[1]["cause"]["unsupported"],
-        "a temporal value of `set<set<bool>>`"
+        "a temporal value of `set<dict<i64, bool>>`"
     );
 
     // A variable that names a directory without what it should hold is

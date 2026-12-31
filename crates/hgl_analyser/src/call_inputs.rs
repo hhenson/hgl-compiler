@@ -235,14 +235,14 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     })
 }
 
-/// A checked map over split dictionaries, or over one split growing list
-/// (MAP-1, MAP-2).
+/// A checked map over split dictionaries and sets, or over one split growing
+/// list (MAP-1, MAP-2).
 pub struct KeyedMap<'e> {
     /// Whether the map gives a result. MAP-10: "Where `f` gives no result,
     /// `map` gives none".
     pub has_result: bool,
     /// Whether the children are by position over a growing list (MAP-6), not
-    /// by key over dictionaries (MAP-5). A positional map has no key set.
+    /// by key over dictionaries and sets (MAP-5). A positional map has no key set.
     pub positional: bool,
     /// The written lifecycle key set, if one is supplied (MAP-5).
     pub keys: Option<usize>,
@@ -264,7 +264,8 @@ pub enum KeyedMapInput {
     /// The key, or the position, that the engine publishes when the child
     /// starts (MAP-9).
     Key,
-    /// The entry of this child in the written dictionary or list argument.
+    /// The entry of this child in the written dictionary or list argument, or
+    /// the member that the written set holds under the child's key.
     Split(usize),
     /// The entire connection supplied by the written argument.
     Whole(usize),
@@ -297,6 +298,16 @@ fn deferred_map_splits_dictionary(
         {
             Some(matches!(argument.value.ty, Type::Dict { .. }))
         }
+        Type::Set(member)
+            if parameters
+                .iter()
+                .any(|parameter| set_member(parameter.ty(), member).is_some())
+                && parameters
+                    .iter()
+                    .all(|parameter| !takes(parameter.ty(), &argument.value.ty)) =>
+        {
+            Some(true)
+        }
         _ => None,
     };
     arguments.iter().filter_map(split).reduce(|a, b| a && b) == Some(true)
@@ -307,6 +318,15 @@ fn deferred_map_splits_dictionary(
 fn takes(ty: &Type, given: &Type) -> bool {
     let (ty, given) = (ty.omission_removed(), given.omission_removed());
     ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
+}
+
+/// MAP-2: "A `set<K>` for a parameter that is a K or an `atomic<K>` is split
+/// too". The type that a child reads its member as, where `ty` is one of these
+/// or the `T?` of one. TYPE-25: the member has none of the parts of its key.
+fn set_member(ty: &Type, key: &Type) -> Option<Type> {
+    let member = key.without_key_parts();
+    let whole = Type::atomic(member.clone());
+    [member, whole].into_iter().find(|given| takes(ty, given))
 }
 
 // MAP-2: the same dependent pack keys select fixed and dynamic children.
@@ -478,7 +498,7 @@ pub fn keyed_map_call<'e>(
             .find(|(_, arg)| arg.pack.as_ref() == Some(arg_key))
             .copied()
     };
-    // MAP-4: the selected result carries the split dictionary's key type.
+    // MAP-4: the selected result carries the key type of what is split.
     // MAP-1: a growing list result is by position, which has no key type.
     // MAP-10: a map with no result has the key type of its first split.
     let has_result = signature.result.is_some();
@@ -504,6 +524,11 @@ pub fn keyed_map_call<'e>(
                         if !takes(item.ty(), whole) && takes(item.ty(), value) =>
                     {
                         Some(key.as_ref())
+                    }
+                    Type::Set(member)
+                        if !takes(item.ty(), whole) && set_member(item.ty(), member).is_some() =>
+                    {
+                        Some(member.as_ref())
                     }
                     _ => None,
                 }
@@ -537,9 +562,14 @@ pub fn keyed_map_call<'e>(
                     Some(arg.value.clone()),
                 )
             } else {
+                let of_set;
                 let member = match (&arg.value.ty, key) {
                     (Type::Dict { key: actual, value }, Some(key)) if actual.as_ref() == key => {
                         Some(value.as_ref())
+                    }
+                    (Type::Set(actual), Some(key)) if actual.as_ref() == key => {
+                        of_set = set_member(ty, key);
+                        of_set.as_ref()
                     }
                     // MAP-6: a growing list is split by position.
                     (
