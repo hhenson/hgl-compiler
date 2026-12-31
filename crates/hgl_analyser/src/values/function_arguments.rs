@@ -26,7 +26,8 @@ use super::candidates::{Chosen, Given, Key, UNSETTLED, in_instance};
 use super::dependent_packs::PackTypes;
 use super::held::{marks_omission, null_is_omission};
 use super::inference::{
-    ReferenceBindings, infer_equations, mentions, reference_equations, tuple_pack_bindings,
+    ExplicitGenerics, ReferenceBindings, infer_equations, mentions, reference_equations,
+    tuple_pack_bindings,
 };
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
@@ -993,9 +994,9 @@ impl<'a> Typer<'a> {
             return None;
         };
         let token = Location::new(self.env.file, name.span);
-        let fixed = &bindings.explicit.fixed;
+        let explicit = &bindings.explicit;
         if !plain_inputs(public, template) {
-            self.report_fixed_destination(token, (operator, public), fixed);
+            self.report_fixed_destination(token, (operator, public), explicit);
             self.marked_function(node, public);
             return None;
         }
@@ -1009,7 +1010,7 @@ impl<'a> Typer<'a> {
             || public.result.is_some() != template.result.is_some()
                 && !(public.result.is_none() && template.result_admits_none)
         {
-            self.report_fixed_destination(token, (operator, public), fixed);
+            self.report_fixed_destination(token, (operator, public), explicit);
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
             return None;
@@ -1058,7 +1059,7 @@ impl<'a> Typer<'a> {
         };
         if !matches_template(self.env.program, template, &candidate) {
             let result = signature.result.as_ref();
-            self.report_destination(token, (operator, public), fixed, (&map, result));
+            self.report_destination(token, (operator, public), explicit, (&map, result));
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -1077,7 +1078,12 @@ impl<'a> Typer<'a> {
         };
         let written_result = self.results.reports().and_then(|_| {
             origins
-                .written(public, fixed, signature.result.as_ref(), among.as_deref())
+                .written(
+                    public,
+                    &explicit.fixed,
+                    signature.result.as_ref(),
+                    among.as_deref(),
+                )
                 .cloned()
         });
         Some(OperatorReference {
@@ -1097,37 +1103,46 @@ impl<'a> Typer<'a> {
         &self,
         at: Location,
         (operator, public): (OperatorRef, &Signature),
-        fixed: &[Option<Argument>],
+        explicit: &ExplicitGenerics<'_>,
     ) {
         if self.results.reports().is_none() {
             return;
         }
-        let map: Vec<_> = (public.generics.iter().zip(fixed))
+        let map: Vec<_> = (public.generics.iter().zip(&explicit.fixed))
             .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
             .collect();
-        let result = (public.result.as_ref())
-            .map(|result| (self.env.program).normalize_keys(substitute_within(result, &map)));
-        self.report_destination(at, (operator, public), fixed, (&map, result.as_ref()));
+        // GEN-10: a pack is a sequence, and is put in place apart.
+        let packs = PackTypes::new(&public.generics, explicit.pack.as_slice());
+        let result = public.result.as_ref().and_then(|result| {
+            let placed = packs.project(&substitute_within(result, &map), &map).ok()?;
+            Some(self.env.program.normalize_keys(placed))
+        });
+        self.report_destination(at, (operator, public), explicit, (&map, result.as_ref()));
     }
 
     /// GEN-8, FN-17: the report of the reference at `at`, whose receiver
     /// rejects its public type, keeps the destination that it writes, and
     /// not the one its receiver asks for. `result` is the public result with
-    /// the arguments of `map` in place, and `fixed` what the reference writes.
+    /// the arguments of `map` in place, and `explicit` what the reference
+    /// writes, its positional pack included.
     fn report_destination(
         &self,
         at: Location,
         (operator, public): (OperatorRef, &Signature),
-        fixed: &[Option<Argument>],
+        explicit: &ExplicitGenerics<'_>,
         (map, result): (&[(Location, &Argument)], Option<&Type>),
     ) {
         if self.results.reports().is_none() {
             return;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        let mut fixed = explicit.fixed.clone();
+        if let Some(pack) = &explicit.pack {
+            fixed[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
         let mut origins = super::reports::ResultOrigins::default();
         if let Ok(among) = self.result_intersection(operator, public, map, &own, Some(&mut origins))
-            && let Some(written) = origins.written(public, fixed, result, among.as_deref())
+            && let Some(written) = origins.written(public, &fixed, result, among.as_deref())
         {
             self.report_written_request(at, written);
         }

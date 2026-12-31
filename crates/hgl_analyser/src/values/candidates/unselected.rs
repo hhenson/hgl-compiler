@@ -254,59 +254,54 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         (given, wanted): (&[Given], &Wanted),
     ) -> Diagnostic {
-        let requiring: Vec<_> = candidates
-            .iter()
-            .filter(|(_, _, signature)| {
-                (signature.parameters.iter())
-                    .any(|parameter| parameter.configuration && !parameter.has_default)
-            })
-            .collect();
-        if requiring.is_empty() {
-            return report;
-        }
         let at = report.primary;
-        let lacking = RefCell::default();
-        let options = AdmissionOptions {
-            lacking: Some(&lacking),
-            ..AdmissionOptions::default()
-        };
-        let mut found = Vec::new();
-        self.judge_apart(
-            operator,
-            requiring.into_iter(),
-            (given, wanted),
-            options,
-            |&(module, declaration, signature), ((selected, untold), _)| {
-                // GEN-2d, ERR-15: a default that fails or a reading that is
-                // ambiguous would still reject the call.
-                let [chosen] = selected.as_slice() else {
-                    return;
-                };
-                if *untold
-                    || chosen.lacking.is_empty()
-                    || self.selection_fault(chosen, at).is_some()
-                {
-                    return;
-                }
-                let names: Vec<_> = (chosen.lacking.iter())
-                    .map(|&index| format!("`{}`", signature.parameters[index].name))
-                    .collect();
-                let settings = if names.len() == 1 {
-                    "its required setting"
-                } else {
-                    "its required settings"
-                };
-                found.push((
-                    self.env.program.modules[module].declarations[declaration].at,
-                    format!(
-                        "this candidate fits but for {settings} {}, which the call does not give",
-                        names.join(", ")
-                    ),
-                ));
-            },
-        );
-        for (at, message) in found {
-            report = report.with_related(at, message);
+        let requiring = candidates.iter().filter(|(_, _, signature)| {
+            (signature.parameters.iter())
+                .any(|parameter| parameter.configuration && !parameter.has_default)
+        });
+        for candidate in requiring {
+            let lacking = RefCell::default();
+            let options = AdmissionOptions {
+                lacking: Some(&lacking),
+                ..AdmissionOptions::default()
+            };
+            let mut missing = None;
+            // Each has a reader and an allowance of its own: what one costs
+            // does not decide whether another is named.
+            self.judge_apart(
+                operator,
+                std::iter::once(candidate),
+                (given, wanted),
+                options,
+                |&(_, _, signature), ((selected, untold), _)| {
+                    // GEN-2d, ERR-15: a default that fails or a reading that
+                    // is ambiguous would still reject the call.
+                    if let [chosen] = selected.as_slice()
+                        && !untold
+                        && !chosen.lacking.is_empty()
+                        && self.selection_fault(chosen, at).is_none()
+                    {
+                        let names = (chosen.lacking.iter())
+                            .map(|&index| format!("`{}`", signature.parameters[index].name));
+                        missing = Some(names.collect::<Vec<_>>());
+                    }
+                },
+            );
+            let Some(names) = missing else {
+                continue;
+            };
+            let settings = if names.len() == 1 {
+                "its required setting"
+            } else {
+                "its required settings"
+            };
+            report = report.with_related(
+                self.env.program.modules[candidate.0].declarations[candidate.1].at,
+                format!(
+                    "this candidate fits but for {settings} {}, which the call does not give",
+                    names.join(", ")
+                ),
+            );
         }
         report
     }

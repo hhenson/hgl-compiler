@@ -81,7 +81,8 @@ impl<'a> Typer<'a> {
 
     /// Judges each of `candidates` as the only one of the call, and gives
     /// `judged` what its admission selects. A private reader does it: it
-    /// spends no allowance of the call and emits no diagnostic.
+    /// spends no allowance of the call and emits no diagnostic. The
+    /// candidates of one call of this share the reader and its allowance.
     pub(super) fn judge_apart<'c>(
         &self,
         operator: OperatorRef,

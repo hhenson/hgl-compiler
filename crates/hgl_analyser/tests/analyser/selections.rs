@@ -1271,6 +1271,40 @@ const fn counted_nested() -> f64 => empty(listed<i64, bool>)
     }
 }
 
+/// GEN-8, GEN-10, FN-17: the types a reference writes for a positional pack
+/// are part of the result it writes, where the count of its inputs rejects it
+/// and where its result does.
+#[test]
+fn mismatched_reference_keeps_a_written_pack() {
+    use hgl_analyser::{Scalar, Type};
+    let calls = check(
+        r#"module m
+operator e<...Ts>() -> list<tuple<...Ts>>
+impl const fn e<...Ts>() -> list<tuple<...Ts>> => []
+const fn one(f: const fn(i64) -> f64) -> f64 => f(1)
+const fn none(f: const fn() -> f64) -> f64 => f()
+const fn counted() -> f64 => one(e<i64, str>)
+const fn given() -> f64 => none(e<i64, str>)
+"#,
+        &[codes::TYPE_MISMATCH; 2],
+    );
+    assert_eq!(calls.len(), 2);
+    let element = Type::Tuple([Scalar::I64, Scalar::Str].map(Type::Scalar).to_vec());
+    for call in &calls {
+        assert!(matches!(call.outcome, Outcome::NotJudged { .. }));
+        assert_eq!(
+            call.requested,
+            Some(Requested {
+                ty: Type::List {
+                    element: Box::new(element.clone()),
+                    size: None
+                },
+                written: true
+            })
+        );
+    }
+}
+
 /// GEN-8, FN-17: a fallible candidate can satisfy a written destination
 /// through its success type. Both forms report the same destination.
 #[test]
