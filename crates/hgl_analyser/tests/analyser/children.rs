@@ -608,6 +608,263 @@ fn unchecked_tag(parts: list<result<i64, error>, 2>) -> bool {
     );
 }
 
+/// ERR-14: an inferred `let` of a whole input "holds the endpoint", which is
+/// read, asked or designated (FN-16) where the name is used. A guard of
+/// either name admits a read of either, and of a child through either.
+#[test]
+fn an_inferred_let_of_a_whole_input_holds_its_endpoint() {
+    let checked = common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+struct Inner { low: i64
+    high: i64 }
+struct Outer { inner: Inner
+    size: i64 }
+fn guarded(a: i64) -> i64 {
+    when valid([]) {
+        let x = a
+        if valid(x) { return x }
+    }
+}
+fn guarded_input(a: i64) -> i64 {
+    when valid([]) {
+        let x = (a)
+        let y = x
+        if valid(a) { return y }
+    }
+}
+fn asked(a: i64) -> bool {
+    when valid([]) {
+        let x = a
+        return modified(x)
+    }
+}
+fn designated(a: i64, b: i64, first: bool) -> ref i64 {
+    when {
+        let y = a
+        if first { return y }
+        return b
+    }
+}
+fn whole(q: list<i64, 2>) -> list<i64, 2> {
+    when valid([]) {
+        let x = q
+        if all_valid(x) { return x }
+    }
+}
+fn whole_designated(q: list<i64, 2>) -> ref list<i64, 2> {
+    when valid([]) {
+        let x = q
+        return x
+    }
+}
+fn child_designated(q: list<i64, 2>) -> ref i64 {
+    when valid([]) {
+        let x = q
+        return x[0]
+    }
+}
+fn entry(d: dict<str, i64>) -> i64 {
+    when {
+        let w = d
+        if valid(w["a"]) { return w["a"] + d["a"] }
+    }
+}
+fn field(o: Outer) -> i64 {
+    when all_valid(o.inner) {
+        let w = o
+        return w.inner.high
+    }
+}
+fn in_function(a: i64) -> bool {
+    when valid([]) {
+        return (fn() {
+            let x = a
+            return valid(x)
+        })()
+    }
+}
+fn from_outside(a: i64) -> bool {
+    when valid([]) {
+        let x = a
+        return (fn() => valid(x))()
+    }
+}
+fn stopping(a: i64) -> i64 {
+    when { return a }
+    stop {
+        let x = a
+        if valid(x) { let y: i64 = x }
+    }
+}"#,
+        ),
+    ]);
+    let endpoint = returned(&checked, "whole_designated");
+    assert_eq!(endpoint.kind, ExprKind::EndpointOf(0));
+}
+
+/// ERR-14: a `let` that writes a type and a `var` read the input where they
+/// stand, and hold no endpoint for a `ref` result (FN-16). TIME-1, TIME-4: a
+/// use of a name that holds one needs the admission the input's own name
+/// needs there. EXPR-3: that name is assigned no more than any `let`.
+#[test]
+fn a_use_of_a_held_input_is_admitted_as_the_input_is() {
+    common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+struct Inner { low: i64
+    high: i64 }
+struct Outer { inner: Inner
+    size: i64 }
+fn typed(a: i64) -> i64 {
+    when valid([]) {
+        let x: i64 = a #! phase/payload.unguarded TIME-4
+        if valid(a) { return x }
+    }
+}
+fn mutable(a: i64) -> i64 {
+    when valid([]) {
+        var x = a #! phase/payload.unguarded TIME-4
+        if valid(a) { return x }
+    }
+}
+fn typed_result(a: i64) -> ref i64 {
+    when {
+        let x: i64 = a
+        return x #! type/type.mismatch FN-16
+    }
+}
+fn mutable_result(a: i64) -> ref i64 {
+    when {
+        var x = a
+        return x #! type/type.mismatch FN-16
+    }
+}
+fn unguarded(a: i64, b: i64) -> i64 {
+    when valid([]) {
+        let x = a
+        if valid(b) { return x } #! phase/payload.unguarded TIME-4
+    }
+}
+fn entry(d: dict<str, i64>) -> i64 {
+    when {
+        let w = d
+        return w["a"] #! phase/payload.unguarded TIME-1
+    }
+}
+fn copied_entry(d: dict<str, i64>) -> i64 {
+    when {
+        var w = d
+        return w["a"]
+    }
+}
+fn nested(o: Outer) -> i64 {
+    when all_valid(o) {
+        let w = o
+        return w.inner.high #! phase/payload.unguarded TIME-1
+    }
+}
+fn assigned(a: i64) -> i64 {
+    when {
+        let x = a
+        x = 3 #! name/binding.immutable EXPR-3
+        return x
+    }
+}
+fn part_assigned(q: list<i64, 2>) -> i64 {
+    when all_valid(q) {
+        let x = q
+        x[0] = 3 #! name/binding.immutable EXPR-3
+        return x[0]
+    }
+}"#,
+        ),
+    ]);
+}
+
+/// ERR-3, ERR-14: the tag of a result is a fact of the name that was tested,
+/// and an input and the `let` that holds it are two names.
+#[test]
+fn a_tag_test_proves_nothing_of_the_other_name_of_an_input() {
+    let checked = common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+fn of_the_input(r: result<i64, error>) -> i64 {
+    when {
+        let x = r
+        if is_ok(r) { return x.value } #! type/result.required_variant ERR-3
+        return 0
+    }
+}
+fn of_the_let(r: result<i64, error>) -> i64 {
+    when {
+        let x = r
+        if is_ok(x) { return r.value } #! type/result.required_variant ERR-3
+        return 0
+    }
+}
+fn of_another_let(r: result<i64, error>) -> i64 {
+    when {
+        let x = r
+        let y = x
+        if is_ok((x)) { return y.value } #! type/result.required_variant ERR-3
+        return 0
+    }
+}
+fn its_own(r: result<i64, error>) -> i64 {
+    when {
+        let x = r
+        if is_ok(x) { return x.value }
+        if is_err(r) { return 1 }
+        return r.value
+    }
+}
+fn in_function(r: result<i64, error>) -> i64 {
+    when {
+        let x = r
+        return (fn() -> i64 => if is_ok(x) { x.value } else { 0 })()
+    }
+}"#,
+        ),
+    ]);
+    assert!(
+        checked.report.contains("read where `x` is a success"),
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-14, GEN-7: the name is still the input where an instance selects a
+/// candidate and reads the operands of the call again.
+#[test]
+fn a_let_of_a_whole_input_is_the_input_in_an_instance() {
+    let checked = module(
+        "operator pick<T>(xs: list<T>, d: T?) -> T
+impl const fn pick<T>(xs: list<T>, d: T?) -> T requires T in {i64, str} => xs[0]
+fn probe<T>(a: T) -> T requires T in {i64, str} {
+    when {
+        let x = a
+        let z = pick([x], null)
+        return z
+    }
+}
+fn within<T>(a: T) -> T requires T in {i64, str} {
+    when {
+        let x = a
+        return (fn() -> T => pick([x], null))()
+    }
+}
+fn given(a: i64) -> i64 => probe(a) + within(a)",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// ERR-12, ERR-14 and TIME-1: a direct null guard refines only the
 /// alias whose payload it tests, while admission is checked separately.
 #[test]

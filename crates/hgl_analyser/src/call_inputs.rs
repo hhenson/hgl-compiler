@@ -729,6 +729,7 @@ impl DefaultValue<'_> {
             kind: LocalKind::Iteration,
             ty: element.clone(),
             category: ValueCategory::Value,
+            holds: None,
         });
         default.value = Expr {
             at,

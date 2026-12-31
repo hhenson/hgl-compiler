@@ -370,6 +370,7 @@ impl<'a> Typer<'a> {
             kind,
             ty,
             category: ValueCategory::Value,
+            holds: None,
         };
         self.flow.declare(local, assigned)
     }

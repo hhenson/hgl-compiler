@@ -55,6 +55,7 @@ pub(super) fn bind_captured(body: &mut Body, record: &dyn Fn(&mut Body, bool)) {
             kind: LocalKind::Let,
             ty: value.ty.clone(),
             category: value.category,
+            holds: None,
         });
         bound.push((read, local));
         declared.push(Stmt::Declare {

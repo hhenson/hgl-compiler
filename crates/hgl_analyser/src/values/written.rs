@@ -403,8 +403,22 @@ impl<'a> Written<'a> {
 
 impl Typer<'_> {
     /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
-    /// has already been reported and supplies no local value.
+    /// has already been reported and supplies no local value. ERR-14: the
+    /// name of a `let` that holds a whole input is that input.
     pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let local = self.name_use(node)?;
+        Some(self.held_input(local).unwrap_or(local))
+    }
+
+    /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
+    pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
+        let input = self.flow.locals()[local].holds?;
+        self.flow.declared().get(&input).copied()
+    }
+
+    /// The local whose name is written, a `let` that holds a whole input
+    /// among them ([`Typer::held_input`]).
+    pub(super) fn name_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
         let crate::program::Binding::Local { at, kind } =
             self.env.program.binding_of(node.owner, node.used)?
         else {
