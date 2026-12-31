@@ -56,8 +56,9 @@ fn first(xs: atomic<list<i64, 2>>?) -> i64 => getitem_(xs, 0)
 }
 
 /// TYPE-9, EXPR-7, GEN-21b.2 (#4514): one node reads an entry of an atomic
-/// dictionary and a part of it, so the struct of the entry needs no temporal
-/// form. An entry that is a connection of its own does need one.
+/// dictionary and a part of it. An entry that is a connection of its own has
+/// its struct's temporal form, whose `atomic<S?>` field is one endpoint of the
+/// optional (#4542).
 #[test]
 fn an_entry_of_an_atomic_dictionary() {
     let source = r#"module m
@@ -84,14 +85,20 @@ fn size_of(book: atomic<dict<str, i64>>?) -> i64 => book["a"]
         "{source}fn held(legs: atomic<dict<str, Leg>>, key: str) -> f64 {{\n    let leg = legs[key]\n    return leg.qty\n}}\n"
     );
     let emitted = super::emit_with(&[("m.hgl", &whole)], &hgl_hgraph::runtime::provides);
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|said| said.contains("a temporal value of")),
-        "{:?}",
-        emitted.reported
-    );
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    for written in [
+        "::hgraph::Field<\"of\", ::hglrt::whole_value<::std::optional<",
+        "::hgraph::Field<\"of\", ::hgraph::TS<::std::optional<",
+    ] {
+        assert!(
+            emitted
+                .output
+                .files
+                .iter()
+                .any(|file| file.text.contains(written)),
+            "missing `{written}`"
+        );
+    }
 }
 
 /// GEN-21a.2, TIME-9a.2 (#4514): a key that is a plain abstract struct is read

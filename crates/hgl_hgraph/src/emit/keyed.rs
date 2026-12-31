@@ -43,6 +43,7 @@ use hgl_lower::types::fields_of;
 use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
+use super::configuration::holds_result;
 use super::endpoints::{capability_type, declared_child, is_id, optional_child, part_of_payload};
 use super::forms::Family;
 use super::graphs::WIRING;
@@ -70,7 +71,9 @@ fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 
 /// True where hgraph holds a value of `ty` as a member of a set ([`key`]).
 /// `held` says whether a struct has a nominal bundle: a caller that is itself
-/// part of that check keeps its bound of the depth (TYPE-6).
+/// part of that check keeps its bound of the depth (TYPE-6). hgraph hashes a
+/// struct that is a key through its parts, and has no hash of a result: one
+/// that holds a result at any depth is no key here (TYPE-1).
 pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) -> bool) -> bool {
     match ty {
         Type::Scalar(scalar) => {
@@ -90,7 +93,11 @@ pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) 
             element,
             size: None,
         } => keyable(program, element, held),
-        _ => id(program, ty) || is_native_value(program, ty) || held(ty),
+        _ => {
+            id(program, ty)
+                || is_native_value(program, ty)
+                || (held(ty) && !holds_result(program, ty, &mut Vec::new()))
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 module demo.atomic_entries
-# eval-run: compiler, 6 tests: The hgraph node that reads an entry of an atomic dictionary, or a part of one, at a live key (#4514)
+# eval-run: compiler, 8 tests: The hgraph node that reads an entry of an atomic dictionary, or a part of one, at a live key (#4514)
 
 # TYPE-9, EXPR-7, GEN-21: an entry of an atomic dictionary is read of the whole
 # value, each time the dictionary or the key ticks.
@@ -43,6 +43,25 @@ test a_field_of_an_entry {
     let legs = {"a": Leg(qty: 2.0, of: Share(id: "s")), "b": Leg(qty: 1.0)}
     assert eval qty_of(legs: [legs, _], key: ["a", "b"]) == [2.0, 1.0]
     assert eval is_open(legs: [legs, _], key: ["a", "b"]) == [false, true]
+}
+
+# TYPE-9 (#4542): the entry is a connection of its own, and so is the struct
+# alone, whose atomic optional field is one endpoint of the optional.
+fn kept_qty(legs: atomic<dict<str, Leg>>, key: str) -> f64 {
+    let leg = legs[key]
+    return leg.qty
+}
+fn plain(leg: Leg) -> f64 => leg.qty
+fn plain_open(leg: Leg) -> bool => leg.of == null
+
+test an_entry_kept_as_a_connection {
+    let legs = {"a": Leg(qty: 2.0, of: Share(id: "s")), "b": Leg(qty: 1.0)}
+    assert eval kept_qty(legs: [legs, _], key: ["a", "b"]) == [2.0, 1.0]
+}
+
+test a_struct_with_an_atomic_optional_field {
+    assert eval plain(leg: [Leg(qty: 2.0, of: Share(id: "s")), Leg(qty: 1.0)]) == [2.0, 1.0]
+    assert eval plain_open(leg: [Leg(qty: 2.0, of: Share(id: "s")), Leg(qty: 1.0)]) == [false, true]
 }
 
 fn whole(rows: atomic<dict<str, Quote>>, key: str) -> Quote => rows[key]

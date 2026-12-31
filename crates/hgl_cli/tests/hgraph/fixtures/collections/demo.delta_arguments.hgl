@@ -1,0 +1,34 @@
+module demo.delta_arguments
+# eval-run: compiler, 3 tests: The nominal bundle of a generic struct whose type argument is a delta (#4388)
+
+# TYPE-9, TYPE-16b: a delta is one whole value, also where a struct's type
+# argument gives it, so the field is one endpoint of that value.
+
+struct Box<T> { value: T }
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn read_change(box: Box<delta<set<str>>>) -> set<str> {
+    when { return box.value.added }
+}
+fn read_entries(box: Box<delta<dict<str, i64>>>) -> dict<str, i64> {
+    when { return box.value.updated }
+}
+fn read_bid(box: Box<delta<Quote>>) -> i64? {
+    when { return box.value.bid }
+}
+
+test a_set_delta {
+    assert eval read_change(box: [Box<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
+}
+
+test a_dictionary_delta {
+    assert eval read_entries(box: [Box<delta<dict<str, i64>>>(value: delta<dict<str, i64>>(updated: {"a": 1}))]) == [{"a": 1}]
+}
+
+test a_struct_delta {
+    assert eval read_bid(box: [Box<delta<Quote>>(value: delta<Quote>(bid: 7))]) == [7]
+}

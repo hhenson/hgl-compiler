@@ -123,4 +123,49 @@ test nullable_windows_in_a_list_and_a_dictionary {
     assert eval count_second([1.0, null]) == [1, 2]
     assert eval count_named([1.0, null]) == [1, 2]
 }
-# eval-run: compiler, 10 tests: The `TSW` of a value the library holds whole, a `std::optional` among them, alone and as a part (#4073)
+
+# TYPE-9, TYPE-11 (#4092): a struct's field takes the same arrivals, a null
+# among them, and has the same delta as the window alone.
+struct Book {
+    tag: i64
+    prices: rolling_window<f64?, 3, 1>
+}
+fn booked(price: f64?) -> Book {
+    when { return delta<Book>(prices: delta_value(price)) }
+}
+fn size_book(book: Book) -> i64 {
+    when modified(book) && valid(book.prices) { return len(book.prices) }
+}
+fn book_arrival(book: Book) -> f64? {
+    when modified(book.prices) { return delta_value(book.prices) }
+}
+fn count_booked(price: f64?) -> i64 => size_book(booked(price))
+fn arrived_booked(price: f64?) -> f64? => book_arrival(booked(price))
+
+test a_nullable_window_in_a_struct {
+    assert eval count_booked([1.0, null, 2.0, 3.0]) == [1, 2, 3, 3]
+    assert eval arrived_booked([1.0, null, 2.0]) == [1.0, null, 2.0]
+}
+
+struct Samples {
+    sets: rolling_window<set<i64>, 3, 1>
+    pairs: rolling_window<tuple<f64, i64>, 3, 1>
+}
+fn sampled(members: atomic<set<i64>>, pair: atomic<tuple<f64, i64>>) -> Samples {
+    inject out
+    when {
+        out.sets = members
+        out.pairs = pair
+    }
+}
+fn size_samples(samples: Samples) -> i64 {
+    when modified(samples) {
+        if all_valid(samples.sets) && all_valid(samples.pairs) { return len(samples.sets) + len(samples.pairs) }
+    }
+}
+fn count_samples(members: atomic<set<i64>>, pair: atomic<tuple<f64, i64>>) -> i64 => size_samples(sampled(members, pair))
+
+test collection_and_tuple_windows_in_a_struct {
+    assert eval count_samples(members: [{1, 2}, {1, 2}], pair: [(1.0, 2), (1.0, 2)]) == [2, 4]
+}
+# eval-run: compiler, 12 tests: The `TSW` of a value the library holds whole, a `std::optional` among them, alone and as a part (#4073)

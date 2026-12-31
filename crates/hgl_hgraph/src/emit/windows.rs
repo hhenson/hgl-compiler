@@ -25,8 +25,8 @@
 //! END-9). What it publishes in the cycle is not read (TIME-9).
 //! The target reports windows of `timezone?` and `zoned_time?`, of nullable
 //! composites and native types, of `any` and of unbundled
-//! structs, a struct field that holds a window of a nullable, a collection or a
-//! tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
+//! structs, a tuple, a list or a dictionary in a struct's field that holds a window
+//! of a nullable, a collection or a tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
 //! select on their own window result, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
@@ -155,25 +155,34 @@ pub(super) fn holds_window(program: &Program, ty: &Type) -> bool {
 
 /// True where `value`, the V of a window, is a nullable, a collection or a
 /// tuple: what hgraph holds as a value of the library's own C++ type.
-fn whole_element(value: &Type) -> bool {
+pub(super) fn whole_element(value: &Type) -> bool {
     matches!(
         value,
         Type::Nullable(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
     )
 }
 
-/// TYPE-9, TYPE-11: true where `field`, a field of a struct, is or holds a
-/// window of a nullable, a collection or a tuple. The struct's bundle has
-/// the samples as hgraph's own `Optional`s, lists and sets
-/// (`structs::bundle_field`), where the window holds the library's value of
-/// each, and one struct cannot name both.
-pub(super) fn held_apart(program: &Program, field: &Type) -> bool {
-    holds_part(
-        program,
-        field,
-        &|part| matches!(part, Type::RollingWindow { value, .. } if whole_element(value)),
-        &mut Vec::new(),
-    )
+/// TYPE-9, TYPE-11: true where a window of a nullable, a collection or a
+/// tuple stands inside `field`, a field of a struct, in a tuple, a list or a
+/// dictionary. The struct's bundle has those samples as hgraph's own
+/// `Optional`s, lists and sets (`structs::bundle_field`), where the window
+/// holds the library's value of each, and one struct cannot name both. A field
+/// `declared` as such a window is in the bundle as the window holds it
+/// (`hglrt::window_value`); one that a type argument makes a window is not
+/// told from a list in the struct's template. A struct inside `field` answers
+/// for its own fields.
+pub(super) fn held_apart(declared: &Type, field: &Type) -> bool {
+    fn within(part: &Type) -> bool {
+        match part {
+            Type::RollingWindow { value, .. } => whole_element(value),
+            Type::Nullable(inner) => within(inner),
+            Type::List { element, .. } => within(element),
+            Type::Dict { value, .. } => within(value),
+            Type::Tuple(positions) => positions.iter().any(within),
+            _ => false,
+        }
+    }
+    !matches!(declared, Type::RollingWindow { .. }) && within(field)
 }
 
 /// True where hgraph maps every part of `value`, a tuple or a fixed list,
