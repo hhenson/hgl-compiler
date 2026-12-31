@@ -334,12 +334,11 @@ impl<'a> Typer<'a> {
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
     /// `parent` takes it as an atomic of a struct S inherits from. The
     /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
-    /// on the argument or a parameter is a mark of omission and not part
-    /// of the comparison (TYPE-14).
+    /// that marks omission has already been removed from each parameter.
+    /// A nullable value parameter still widens the payload (TYPE-14).
     fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
-        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, unmarked(exact)) && self.widens(held, parent))
+        matches!((argument.ty().omission_removed(), parent), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, exact) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -407,8 +406,25 @@ impl<'a> Typer<'a> {
         widening: bool,
         member: bool,
     ) -> Option<bool> {
+        // CTRL-10: a contextual member alone leaves the first reading
+        // unknown, even when a null branch makes the whole if nullable.
+        fn supplies_null(value: &Expr) -> bool {
+            matches!(
+                value.kind,
+                ExprKind::Literal(hir::Value::Null)
+                    | ExprKind::If {
+                        otherwise: None,
+                        ..
+                    }
+            ) || value
+                .kind
+                .branch_values()
+                .is_some_and(|branches| branches.into_iter().any(supplies_null))
+        }
         self.written_widening(value, expected, widening)
-            .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))))
+            .or_else(|| {
+                member.then(|| matches!(expected, Type::Nullable(_)) && !supplies_null(value))
+            })
     }
 
     /// GEN-5l (R5): the same for an argument its place gives a type.

@@ -94,6 +94,7 @@ parser: done
 
 analyser: partial
 
+- A concrete struct bound in `T is S` gives the body a singleton type, including when widening a graph result to `S?` (GEN-3e, TYPE-14). Tested in `requires_is`.
 - In `requires`, equality and inequality can compare a concrete value parameter with a boxed constant or compare an integer with a float (GEN-3c, GEN-13, TYPE-8, OPS-2). The parameter keeps its declared type. Defaults and binding offers still have to fit that type.
 - A Boolean generic argument comparing two optional boxes can wait for calls to supply their values. Each enclosing `!` stays in the instance key and negates the result when the parameter is read (EXPR-6, GEN-8, GEN-13, TYPE-14, #4363). Tested in `analyser_generic_instances` and `audit.pany_values`.
 - When binding a callback or forwarding a pack selects a call whose `requires` fails, the analyser reports that rejection at the making call and skips the rejected instance's body (FN-4, FN-19, ERR-9). Test in `forwarding_walk`.
@@ -155,6 +156,9 @@ hgraph: done
 
 analyser: partial
 
+- A value candidate called on constants can supply an atomic result in composition. A nullable constant can be read before wiring. Brackets take their reading from the atomic payload, a nullable atomic delta or a braced field (FN-3, GEN-5c, GEN-5g). Tested in `atomic_constants` and `aggregate_candidates`.
+- R1 can keep a checked child as a whole nullable result. R4 counts a nullable read after a result read. R5 distinguishes a nullable lifted payload from an omission mark on an atomic (GEN-5f, GEN-5k, GEN-5l, TYPE-14). Tested in `aggregate_candidates` and `atomic_parents`.
+- A constant used as a parent type argument in an `is` test does not by itself prevent retrying an integer literal as a float (GEN-5j). Tested in `requires_is`.
 - A call that no candidate admits names, for each candidate that only a required setting it leaves out excludes, that setting (GEN-6, #2902). Left: a required generic option.
 - A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
@@ -268,6 +272,7 @@ analyser: partial
 
 analyser: partial
 
+- A stated parent widens a generic argument in either order and counts as a widening at R5. Parent facts follow equated parameters and use the stated values of constant arguments (GEN-2b, GEN-7b, GEN-7c, GEN-7d). Tested in `requires_is`.
 - An operator operand written as a keyed dictionary takes its place from the candidate in each membership trial. Every listed type must admit the call at the declaration, and each instance selects its own candidate (GEN-3b, GEN-7b, GEN-7e, EXPR-9, #4211).
 - A written type reaches tuple entries and the payload of `ok` or `err` in each instance, including a dictionary nested inside the argument and passed through `...any`. When one tuple entry resolves to `any`, boxing the tuple preserves the written types of the other entries (GEN-5g, GEN-7e, GEN-8, EXPR-5, ERR-2, #4468). Tests include `pass_selection` and `demo.written_selection`.
 - A dictionary, list or set literal in a generic body selects as in the direct call. A written element type applies in each instance even through a homogeneous pack taken as `any`. When the call writes the whole collection as `T`, a bound such as `T in {list<V>}` supplies the element type `V`. A nullable public parameter leaves a non-null literal non-null (GEN-5k, GEN-7d, GEN-7e, GEN-8, EXPR-5, #4409). Tests include `pass_selection` and `demo.written_selection`.
@@ -902,6 +907,7 @@ hgl-rust: planned
 
 analyser: done
 
+- Mixed list entries and brackets read as a set supply their own struct types for parent comparison. Empty brackets supply none. Tested in `atomic_parents`.
 - At R6, prefer the nearer parent when both candidates take the supplied struct as a parent, including an atomic payload and parents with bound generic arguments. R5 exactness takes priority, including crossed widenings within written tuples and their nested collections. A fully written parent outranks a generic parent. Unrelated parents tie at their parameter. Tests: `atomic_parents`, `sheet.functions::nearer_parent`.
 - A candidate that outranks every other candidate wins even if the defeated candidates' preferences cycle. With no such winner, the three-way cycle of hgl_spec#671 reports `operator.ambiguous` in every declaration order. Test: `atomic_parents`.
 

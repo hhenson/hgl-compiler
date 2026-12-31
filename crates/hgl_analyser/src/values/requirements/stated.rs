@@ -1673,7 +1673,12 @@ impl Subject<'_> {
         let names = |node: &SourceUse| written(node).is_some_and(|ty| self.is_subject(ty));
         // GEN-7c: which one type it is, a call is tried for with each that an
         // equality or a membership lists ([`Typer::admitted_trials`]).
-        if self.asked == Question::Equal && relation != Predicate::Is {
+        if self.asked == Question::Equal
+            && !matches!(
+                relation,
+                Predicate::Is | Predicate::Equal | Predicate::NotEqual
+            )
+        {
             return None;
         }
         match relation {
@@ -1750,7 +1755,10 @@ impl Subject<'_> {
         }
         match self.asked {
             Question::Inherits => (self.questions).ask(ty, self.other, Question::Inherits),
-            Question::Equal => known_same(ty, self.other),
+            // GEN-7c: follow T == U through U's own bounds. Questions
+            // remembers pending pairs so a cycle gives no proof.
+            Question::Equal => known_same(ty, self.other)
+                .or_else(|| self.questions.ask(ty, self.other, Question::Equal)),
         }
     }
 

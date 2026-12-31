@@ -193,14 +193,22 @@ test positional_key_from_argument {
 abstract struct Shape { name: str }
 abstract struct Flat : Shape { sides: i64 }
 struct Square : Flat {}
+struct Triangle : Flat {}
 struct Round : Shape {}
 
 operator kind<T>(value: T) -> str
 impl const fn kind(value: Shape) -> str => "shape"
 impl const fn kind(value: Flat) -> str => "flat"
 
+operator listed<T>(values: T) -> str
+impl const fn listed(values: list<Shape>) -> str => "shapes"
+impl const fn listed(values: list<Flat>) -> str => "flat"
+
 # GEN-41: the nearer parent wins when both candidates take a parent.
 test nearer_parent {
+    let square = Square(name: "s", sides: 4)
+    let triangle = Triangle(name: "t", sides: 3)
+    assert listed([square, triangle]) == "flat"
     assert kind(Round(name: "a")) == "shape"
     assert kind(Square(name: "b", sides: 4)) == "flat"
 }

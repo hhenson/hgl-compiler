@@ -253,7 +253,7 @@ fn supply(program: &Program, arg: &Given, ty: &Type, lists: &[Reading], out: &mu
         return;
     };
     if arg.by_place {
-        collect(node, ty, lists, out);
+        collect(program, node, ty, lists, out);
     }
     let alone = arg.alone.as_ref().unwrap_or(&arg.value.ty);
     collect_placed(program, (&arg.value, alone), node, ty, lists, out);
@@ -351,7 +351,7 @@ fn collect_placed(
                 let Some(Some(ty)) = types.get(index) else {
                     continue;
                 };
-                collect(node, ty, lists, out);
+                collect(program, node, ty, lists, out);
                 collect_placed(program, (&argument.value, &own), node, ty, lists, out);
             }
         }
@@ -383,9 +383,23 @@ fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
 
 /// The readings that `ty` supplies to `node`, with those of `lists` where
 /// brackets are given to an `any`.
-fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Reading>) {
+fn collect(
+    program: &Program,
+    node: Written<'_>,
+    ty: &Type,
+    lists: &[Reading],
+    out: &mut Vec<Reading>,
+) {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
+    // GEN-5g, FN-3, TYPE-16: follow the same payload that gives a
+    // written literal its place in expression_read.
+    if let Type::Atomic(payload) = ty {
+        return collect(program, node, payload, lists, out);
+    }
+    if let Some(payload) = crate::values::fit::delta_payload(ty) {
+        return collect(program, node, &payload, lists, out);
+    }
     if matches!(ty, Type::Scalar(Scalar::Any)) {
         let mut sources = Vec::new();
         unexpected(node, &mut sources);
@@ -413,12 +427,27 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
                 ty: ty.clone(),
             });
             for entry in node.entries() {
-                collect(entry, element, lists, out);
+                collect(program, entry, element, lists, out);
+            }
+        }
+        // TYPE-5: field order in a braced construction is independent
+        // of declaration order. Use each instantiated field type.
+        (Some(Aggregate::Braces), Type::Named { .. }) if node.keyed() => {
+            if let Some(fields) = crate::call_inputs::fields_of(program, ty) {
+                for (name, value) in crate::values::operands::arguments_of(&node.retain()) {
+                    if let Some(name) = name
+                        && let Some((_, field)) = fields
+                            .iter()
+                            .find(|(member, _)| member.name == name.text.as_ref())
+                    {
+                        collect(program, value.view(), field, lists, out);
+                    }
+                }
             }
         }
         (Some(Aggregate::Braces), Type::Set(element)) if !node.keyed() => {
             for entry in node.entries() {
-                collect(entry, element, lists, out);
+                collect(program, entry, element, lists, out);
             }
         }
         (Some(shape @ (Aggregate::Sequence | Aggregate::Braces)), Type::Dict { key, value }) => {
@@ -432,17 +461,17 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
             }
             for pair in node.entries().filter(|e| e.pair()) {
                 for (part, ty) in pair.entries().zip([key.as_ref(), value.as_ref()]) {
-                    collect(part, ty, lists, out);
+                    collect(program, part, ty, lists, out);
                 }
             }
         }
         (Some(Aggregate::Product), Type::Tuple(elements)) => {
             for (entry, ty) in node.entries().zip(elements) {
-                collect(entry, ty, lists, out);
+                collect(program, entry, ty, lists, out);
             }
         }
         (None, _) => contextual_parts(node, ty, |part, expected| {
-            collect(part, expected, lists, out);
+            collect(program, part, expected, lists, out);
         }),
         _ => {}
     }
@@ -461,8 +490,8 @@ pub(super) fn compatible(
     };
     let mut required = Vec::new();
     let mut supplied = Vec::new();
-    collect(node, public, &[], &mut required);
-    collect(node, candidate, &[], &mut supplied);
+    collect(program, node, public, &[], &mut required);
+    collect(program, node, candidate, &[], &mut supplied);
     compare(&required, &supplied) == Specific::Same
 }
 
@@ -655,7 +684,7 @@ impl<'a> Typer<'a> {
             // parameter's type supplies is no choice.
             if let Some(public) = &arg.explicit {
                 let mut fixed = Vec::new();
-                collect(node, public, &[], &mut fixed);
+                collect(self.env.program, node, public, &[], &mut fixed);
                 let own = sources.split_off(first);
                 sources.extend(own.into_iter().filter(|source| {
                     !fixed

@@ -37,7 +37,7 @@ impl<'a> Typer<'a> {
             }
             let expected = &signature.parameters[index].ty;
             if argument.reads_child()
-                && matches!(expected, Type::Result { error, .. } if **error == Type::Error)
+                && matches!(not_null(Some(expected)), Some(Type::Result { error, .. }) if **error == Type::Error)
                 && let Some(result) = checked_child_result(&argument.value)
                 && (names_parameter(expected) || self.admits(expected, &result.ty))
             {

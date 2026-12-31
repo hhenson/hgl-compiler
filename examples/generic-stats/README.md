@@ -60,7 +60,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A parameter whose default tests the type of another argument,
   `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
-  desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
+  desk because `DeferredTrade` is its nearer parent. The same choice holds
+  for `batch_desk([trade])` when both candidates take sets ([GEN-41][generics]).
 - A test that tries another desk for the argument a call leaves out, by
   declaring its own `booking_desk` candidate ([TST-1][tests],
   [UNIT-8][units]).

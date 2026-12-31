@@ -628,11 +628,22 @@ impl<'a> Typer<'a> {
         condition: &SourceUse,
         has_packs: bool,
     ) -> bool {
-        let option_guard = option_locations(signature).any(|option| {
-            condition
-                .generic_reads(self.env.program)
-                .any(|at| at == option)
-        });
+        // GEN-5j: a constant in a parent type (T is Sized<K>) is
+        // part of a type test. A separate guard on K still counts.
+        fn guards(program: &Program, condition: &SourceUse, option: Location) -> bool {
+            let term = condition.condition_term();
+            match term.predicate() {
+                Some(Predicate::Is) => false,
+                Some(Predicate::And | Predicate::Or) => {
+                    term.predicate_pair().is_some_and(|(left, right)| {
+                        guards(program, &left, option) || guards(program, &right, option)
+                    })
+                }
+                _ => term.generic_reads(program).any(|at| at == option),
+            }
+        }
+        let option_guard =
+            option_locations(signature).any(|option| guards(self.env.program, condition, option));
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
