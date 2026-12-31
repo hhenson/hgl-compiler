@@ -779,7 +779,7 @@ impl Step<'_, '_, '_> {
             let dispatches = sites
                 .dispatched
                 .iter()
-                .map(|(at, id, chosen)| (*at, *id, chosen));
+                .map(|(at, id, chosen, _)| (*at, *id, chosen));
             let bodies = self.shared.bodies;
             for (at, id, chosen) in asks.chain(dispatches) {
                 let mut missing = |declaration| {
