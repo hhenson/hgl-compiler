@@ -419,6 +419,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Let,
             ty: index.ty.clone(),
             category: self.category(index),
+            holds: None,
         });
         let held = Expr::unsettled(ExprKind::Local(local), index.ty.clone(), index.at);
         let key = std::mem::replace(index.as_mut(), held);
