@@ -41,6 +41,11 @@ test the_blotter_stamps_each_price_with_venue_and_time {
     ]
 }
 
+test the_session_opens_on_simulation_time {
+    fn opening() -> str => format("session opened at {engine_time:%T}")
+    assert eval{start: @2026-01-05T09:30:00Z} opening() == ["session opened at 09:30:00"]
+}
+
 test a_run_length_cuts_off_ticks_at_the_end {
     fn bounded(const prices: list<f64>) -> str {
         inject global_state
