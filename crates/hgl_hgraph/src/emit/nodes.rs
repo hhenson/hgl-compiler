@@ -334,6 +334,11 @@ impl ResultForms {
         })
     }
 
+    /// The bundle's schema, where its last field is the nullable.
+    pub(super) fn with_nullable(&self) -> Option<&str> {
+        self.nullable.as_ref().map(|_| self.schema.as_str())
+    }
+
     /// The output view for one projected form.
     pub(super) fn view(form: ResultForm) -> String {
         format!("{RESULT_OUT}.field<\"{}\">()", form.field())

@@ -313,3 +313,55 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
         "{tests}"
     );
 }
+
+/// TST-1: a default a test's call leaves out is part of the function called,
+/// so it calls the test's candidate, also where a function of the module
+/// leaves it out. A module constant keeps the production candidate.
+#[test]
+fn a_default_in_a_test_calls_the_tests_candidate() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "operator kind<T>(value: T) -> i64\n",
+                "impl const fn kind<T>(value: T) -> i64 => 0\n",
+                "const fn taken(k: i64 = kind(7)) -> i64 => k\n",
+                "const fn outer() -> i64 => taken()\n",
+                "const K: i64 = kind(7)\n",
+                "const fn constant(k: i64 = K) -> i64 => k\n",
+                "\n",
+                "test declares {\n",
+                "    impl const fn kind(value: i64) -> i64 => 1\n",
+                "    assert taken() == 1\n",
+                "    assert outer() == 1\n",
+                "    assert constant() == 0\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("declares"), None);
+    let unit = emitted.module_cpp("m");
+    // The functions as production calls them, and as the test does.
+    let candidate = "t_::helpers_00_::c_::i_::kind_i64_hgl_d6_::of_1test_1candidates_11_1_1hgl(7)";
+    let production = "c_::i_::kind_T_hgl_d1_::of_i64_hgl(7)";
+    let in_view = |name: &str| format!("i_::{name}_hgl::of_1test_1candidates_11_1_1hgl");
+    let call = |callee: &str, given: &str| {
+        format!("::hgl::m_hgl::m_::{callee}(::hgl::m_hgl::m_::{given})")
+    };
+    let taken = call(&in_view("taken"), candidate);
+    super::in_order(
+        &unit,
+        &[
+            &format!("return {};", call("taken_hgl", production)),
+            // The constant's initialiser.
+            &format!("return ::hgl::m_hgl::m_::{production};"),
+            // `outer` in the test's view, and then the test.
+            &format!("return {taken};"),
+            &format!("({taken}, 1, 0.0, 0.0)"),
+            &format!("({}, 0, 0.0, 0.0)", call(&in_view("constant"), "K_hgl()")),
+        ],
+    );
+}

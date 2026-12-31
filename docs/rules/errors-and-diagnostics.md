@@ -295,7 +295,9 @@ hgl-rust: partial
   dictionary entries, including vacant keys. A fresh empty dictionary
   ticks even when the retained dictionary was empty.
 - Tested by hand in `runtime/rust/tests/graph/capture.rs` and
-  `runtime/rust/src/capture/tests.rs`. Window expiry, reference and nested
+  `runtime/rust/src/capture/tests.rs`. A generated `map` in a capture made by hand
+  gives the error of its member and starts fresh members at the next input (MAP-7,
+  #4736). Test: `generated::maps`. Window expiry, reference and nested
   collection results, service inputs and Rust emission remain open.
 
 ## ERR-9
@@ -339,12 +341,12 @@ analyser: partial
 - `@suppress_warning("node.no_activation")` before a function acknowledges its dormant-node warning
 - `@suppress_warning("date_time.offset_chosen")` before a function keeps the run's log silent for the literals in it (LEX-12; `Program::acknowledges_warning_at`, written by the hgraph target)
 - A string that is no code of the warning table is `warning.unknown`, at the string (`warnings.rs`)
-- A dropped expression with no call, assignment or `return` gets `statement.no_effect` at the outermost such expression. The check covers functions, adaptors (SVC-10), tests and application `put`, `bind` and `run` statements (UNIT-14). It includes the block tail of an anonymous function with no result (FN-7), even when the callback is typed only in a concrete generic body (GEN-7) or its `expect` condition (FN-20). A call inside `type(e)` does not count (TYPE-18). An expression with an error (ERR-9) and the last expression of an `assert raises` block (TST-10) are exempt. Independent dropped statements inside a rejected expression still warn.
+- A dropped expression with no call, assignment or `return` gets `statement.no_effect` at the outermost such expression. The check covers functions, adaptors (SVC-10), tests and application `put`, `bind` and `run` statements (UNIT-14). It includes the block tail of an anonymous function with no result (FN-7), even when the callback is typed only in a concrete generic body (GEN-7), its `expect` condition (FN-20) or a default read for the call that leaves it out (UNIT-8). A call inside `type(e)` does not count (TYPE-18). An expression with an error (ERR-9) and the last expression of an `assert raises` block (TST-10) are exempt. Independent dropped statements inside a rejected expression still warn.
 - In a graph, a standalone call with an unread result also gets `statement.no_effect` when the statement has no assignment or `return` and its calls reach no sink, service or adaptor send, wiring-time value computation or wiring-time `expect` (ERR-10, FN-3, FN-20). The warning suggests removing the call or passing its result to `null_sink` (`hgl_lower::sinks`, `hgl_lower::dropped_calls`). `hgl check`, `emit`, `build`, `run` and `test` each show it, and a reused build shows it again. An ask of a mesh holds its key, so an unread one has no warning (MESH-3.5).
 - Calls that need no instance entry keep the dropped statements of the declaration and its `expect` conditions (GEN-7, FN-20). An instance can reuse the body and check the conditions separately.
 - When one instance rejects a statement, another can support a warning if its caller's arguments fit (EXPR-5). This includes qualified calls (UNIT-10). The result of a block argument must fit, even when the analyser recovers the expected type after a mismatch (CTRL-10). One fitting caller suffices, including when a later branch reveals a rejected caller (GEN-7, CTRL-16).
 - For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).
-- A named or anonymous function with no result drops its last expression in both block and arrow bodies (FN-7, FN-17), including callbacks inside `type(e)`. The check still misses callbacks found only in the retained body of a generic instance (#3146).
+- A named or anonymous function with no result drops its last expression in both block and arrow bodies (FN-7, FN-17), including callbacks inside `type(e)`.
 - `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
 
 ## ERR-11
@@ -386,7 +388,7 @@ analyser: done
 lowering: done
 
 - Shared value lowering distinguishes testing the declared optional, reading a proved binding and taking a checked payload (#3556). A comparison with null also classifies blocks and conditionals whose only result is null (CTRL-10, TYPE-14, #3813).
-- Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`). A composed null guard selects the branch that reads its nullable input (EXPR-6, CTRL-2, #4317).
+- Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`). A held result given to a node as a `T?` has a step of its own: that read cannot fail, and the node is then the one given the nullable by the call (FN-3, #4585). A composed null guard selects the branch that reads its nullable input (EXPR-6, CTRL-2, #4317).
 - Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
 
 hgraph: partial
@@ -436,8 +438,13 @@ analyser: partial
   struct test proves its fact of the name it tested alone (ERR-3, ERR-12). A
   written type or a `var` reads the input there. `start` may hold an input so
   too, and a use there that reads or asks it is `input.lifecycle` (TIME-5).
-- Left: a whole `ref` parameter or a `signal` given to an inferred `let`, which
-  is still refused at the `let` (FN-16, TYPE-12, #2463).
+- A whole `ref` parameter or a `signal` is held so too. A use of the name that
+  requires a value is refused where it stands, as one of the parameter's own
+  name is (`ref.read`, `type.not_ordinary`; FN-16, TYPE-12, #2463).
+- In a generic node, an instance that reads the operands of an operator call
+  again reads a `let` that holds a child as that child. A read that is checked
+  when it runs stays so there, and one that a test proves is not null keeps
+  that proof (GEN-7, TIME-1, ERR-12, #2454).
 - A runtime-checked child read, a constant key or position that only `all_valid` of its dictionary or unsized list admits among them, or an admitted whole read of a dictionary, an unsized list or a window, gives T, `result<T, error>`, or `T?` according to its place. The nullable form discards the error as ERR-15 does.
 - FN-14. A direct anonymous call keeps the endpoint for these whole child reads. The body can guard the read or take its nullable or result form, including through a child alias (#4264).
 - Comparing a runtime-checked child, a list, a dictionary or a window read whole, or a delta with `null` takes the nullable form when its concrete type is nonnullable (#2403). If the child has a nullable type, the comparison reads its payload, and an unset child still fails unless `all_valid` of its parent admits it (TIME-9). A child that is itself a result is tested for its read, and a held failure is not null. An operator candidate can keep the whole read result, including from a child bound in a generic hook (GEN-7, ERR-15).
@@ -490,7 +497,7 @@ lowering: done
 hgraph: partial
 
 - C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the result whole and as its nullable, whichever a call takes (FN-3, #2156). One taken as its success is a node of its own. A held failure taken as a value fails on its publication cycle, before the consumer runs a handler. Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
-- A held or relayed result read as a `T?` has a node of its own, which clears the `T?` when the result loses its value (END-4, #2155).
+- A held or relayed result read as a `T?` is the nullable that its call publishes, in the graph that holds the call (FN-3, #4585). Elsewhere, in a branch for example, it has a node of its own. Either clears the `T?` when the result loses its value (END-4, #2155).
 - `ok(x)` of a connection publishes a success while `x` is whole (`hglrt::whole_if_held`), and clears the result with no failure while it is not (#4072). The SDK cases are a struct, a nested struct, a tuple, a fixed list, a gap of an unsized list and a dictionary's entry (`hgl_cli`'s `hgraph/fixtures/validity/demo.whole_success.hgl`).
 - Left: a connection of T given where `result<T, error>` is expected, without `ok`, is not verified. Nor is a success of a T that has a window in it: no case runs one, and a struct that declares a window field is no ordinary value, so no success holds it (TYPE-12, TYPE-13).
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)

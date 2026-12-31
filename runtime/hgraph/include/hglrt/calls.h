@@ -323,16 +323,23 @@ class Calls {
         }
     }
 
-    template <class Node, class Result, class... Args>
-    static detail::PortRef lookup(hgraph::Wiring& wiring, const Args&... args) {
-        const auto make = [&] {
-            if constexpr (requires { typename Node::stop_readers; }) {
-                if (current_ && !current_->connections_->entries.empty()) {
-                    return map_reader<Node>(wiring, typename Node::stop_readers{}, args...);
-                }
+    // MAP-7. Choose the stop hook only on a cache miss. Private inputs
+    // do not participate in the call identity (FN-3, FN-9).
+    template <class Node, class... Args>
+    static detail::PortRef add_node(hgraph::Wiring& wiring, const Args&... args) {
+        if constexpr (requires { typename Node::stop_readers; }) {
+            if (current_ && !current_->connections_->entries.empty()) {
+                return map_reader<Node>(wiring, typename Node::stop_readers{}, args...);
             }
-            return detail::add<Node>(wiring, args...);
-        };
+        }
+        return detail::add<Node>(wiring, args...);
+    }
+
+    // The connection that `make` wires for `Node` and `args`, once in this
+    // graph. `args` are all that tells two of them apart. `Result` is the port
+    // type of a node that is known by its specialization.
+    template <class Node, class Result = void, class Make, class... Args>
+    static detail::PortRef lookup(const Make& make, const Args&... args) {
         if (!current_) return make();
         detail::CallKey key{typeid(Node), {}, {}};
         if constexpr (requires { Node::specialization; }) {
@@ -342,15 +349,7 @@ class Calls {
             key.type = typeid(typename Node::comparison);
             key.lift = Node::predicate::comparison_id;
         }
-        key.bindings.reserve(sizeof...(Args));
-        [[maybe_unused]] const auto bind = [&](const auto& arg) {
-            if constexpr (requires { arg.erased(); }) {
-                key.bindings.emplace_back(current_->connections_->resolve(arg.erased()));
-            } else {
-                key.bindings.emplace_back(arg);
-            }
-        };
-        (bind(args), ...);
+        current_->bind(key, args...);
         if constexpr (requires { Node::slots; }) {
             std::vector<detail::Binding> written;
             written.swap(key.bindings);
@@ -359,7 +358,7 @@ class Calls {
         }
         auto& table = current_->calls_;
         if (auto found = table.find(key); found != table.end()) return found->second;
-        auto port = make();
+        detail::PortRef port = make();
         // MAP-7, EXPR-7. A reference adapter can expose a structural input
         // or one of its parts. A dynamic designation keeps its own producer.
         if constexpr (requires(const detail::Endpoint& input) { Node::structural_origin(input); }) {
@@ -372,13 +371,31 @@ class Calls {
         table.emplace(std::move(key), port);
         return port;
     }
+
+  private:
+    // A connection is identified by its producer, any other argument by value.
+    template <class... Args>
+    void bind(detail::CallKey& key, const Args&... args) {
+        key.bindings.reserve(sizeof...(Args));
+        [[maybe_unused]] const auto add = [&]<class Arg>(const Arg& arg) {
+            if constexpr (std::is_same_v<Arg, detail::PortRef>) {
+                key.bindings.emplace_back(connections_->resolve(arg));
+            } else if constexpr (requires { arg.erased(); }) {
+                key.bindings.emplace_back(connections_->resolve(arg.erased()));
+            } else {
+                key.bindings.emplace_back(arg);
+            }
+        };
+        (add(args), ...);
+    }
 };
 
 // Return the same port type as SDK wiring. A sink still occupies a table entry.
 template <class Node, class... Args>
 auto shared_node(hgraph::Wiring& wiring, const Args&... args) {
     using Result = decltype(hgraph::wire<Node>(wiring, args...));
-    [[maybe_unused]] auto port = Calls::lookup<Node, Result>(wiring, args...);
+    [[maybe_unused]] auto port = Calls::lookup<Node, Result>(
+        [&] { return Calls::add_node<Node>(wiring, args...); }, args...);
     if constexpr (requires { typename Result::schema; }) return Result{wiring, std::move(port)};
 }
 
