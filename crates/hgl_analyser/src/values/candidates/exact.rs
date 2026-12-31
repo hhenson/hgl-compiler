@@ -7,6 +7,7 @@ use super::*;
 use crate::body::terms::Operand;
 use crate::hir::dictionary_entries;
 use crate::values::Written;
+use crate::values::lifting::no_else_type;
 use crate::values::operands::SourceOperands;
 
 impl<'a> Typer<'a> {
@@ -406,25 +407,46 @@ impl<'a> Typer<'a> {
         widening: bool,
         member: bool,
     ) -> Option<bool> {
-        // CTRL-10: a contextual member alone leaves the first reading
-        // unknown, even when a null branch makes the whole if nullable.
-        fn supplies_null(value: &Expr) -> bool {
-            matches!(
-                value.kind,
-                ExprKind::Literal(hir::Value::Null)
-                    | ExprKind::If {
-                        otherwise: None,
-                        ..
-                    }
-            ) || value
-                .kind
-                .branch_values()
-                .is_some_and(|branches| branches.into_iter().any(supplies_null))
+        if member
+            && let Type::Nullable(payload) = expected
+            && self.member_already_nullable(value, payload)
+        {
+            return Some(false);
         }
         self.written_widening(value, expected, widening)
-            .or_else(|| {
-                member.then(|| matches!(expected, Type::Nullable(_)) && !supplies_null(value))
-            })
+            .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))))
+    }
+
+    /// CTRL-10, CTRL-13: without its enum, a member has unknown type and
+    /// `nullable(Unknown)` stays unknown. Check the branch values for null
+    /// and use the enum payload to classify a missing else in a graph.
+    fn member_already_nullable(&self, value: &Expr, payload: &Type) -> bool {
+        if matches!(value.ty, Type::Nullable(_))
+            || matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+        {
+            return true;
+        }
+        if let ExprKind::If {
+            condition,
+            then,
+            otherwise: None,
+            ..
+        } = &value.kind
+        {
+            if !self.modes.graph() {
+                return true;
+            }
+            let selects = self.category(condition);
+            let ty = no_else_type(payload.clone(), selects, self.category(then));
+            if matches!(ty, Type::Nullable(_)) {
+                return true;
+            }
+        }
+        value.kind.branch_values().is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| self.member_already_nullable(branch, payload))
+        })
     }
 
     /// GEN-5l (R5): the same for an argument its place gives a type.

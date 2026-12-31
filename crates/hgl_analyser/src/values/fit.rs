@@ -370,7 +370,12 @@ impl<'a> Typer<'a> {
         // GEN-3e, TYPE-14: a singleton bound can make this exactly the
         // payload even before the graph instance substitutes its type.
         if let Type::Nullable(payload) = super::held::omission_removed(self.env.program, expected)
-            && self.singleton_type_bound(&value.ty).as_ref() == Some(payload.as_ref())
+            && (self.singleton_type_bound(&value.ty).as_ref() == Some(payload.as_ref())
+                // A concrete Box<U> is exact even while U has no binding.
+                || self.has_stated_parent(&value.ty, |parent| {
+                    parent == payload.as_ref()
+                        && super::requirements::abstract_struct(self.env.program, parent) == Some(false)
+                }))
         {
             value.widened = true;
         }

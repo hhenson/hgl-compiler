@@ -339,7 +339,10 @@ fn a_stated_parent_widens_in_either_order() {
 struct Pair<U> { first: U, second: U }
 const fn child<T>(x: T, s: Shape) -> Shape requires T is Shape => same(x, s)
 const fn parent<T>(x: T, s: Shape) -> Shape requires T is Shape => same(s, x)
-const fn pair<T>(x: T, s: Shape) -> Pair<Shape> requires T is Shape => Pair(first: x, second: s)
+const fn pair<T>(x: T, s: Shape) -> Pair<Shape> requires T is Shape {
+    let p = Pair(first: x, second: s)
+    return p
+}
 fn both_atomic<U>(a: atomic<U>, b: atomic<U>) -> i64 => 1
 fn wired<T>(x: atomic<T>, s: atomic<Shape>) -> i64 requires T is Shape => both_atomic(x, s)
 operator both<A, B>(a: A, b: B) -> str
@@ -356,6 +359,8 @@ const fn ranked<T>(x: T) -> str requires T is Shape && T in struct => both(x, 1)
 fn stated_parents_use_equated_types_and_constants() {
     shapes(
         "const fn via_is<T, U>(x: T, y: U) -> T requires T is U && U is Shape => kept(x)
+const fn disjoint<T, U>(x: T, y: U) -> T requires T is U && U is Flat => not_round(x)
+const fn possible<T, U>(x: T, y: U) -> T requires T is U && U is Shape && U != Round => not_round(x) #! constraint/requires.unmet GEN-7
 const fn via_equal<T, U>(x: T, y: U) -> T requires T == U && U is Flat => not_round(x)
 abstract struct Sized<const K: i64> { v: i64 }
 const fn read_three(s: Sized<3>) -> i64 => s.v
@@ -364,6 +369,14 @@ operator dbl<T>(v: T) -> str
 impl const fn dbl<T, const K: i64 = 3>(v: T) -> str requires T is Sized<K> => \"sized\"
 impl const fn dbl(v: f64) -> str => \"float\"
 const fn retry() -> str => dbl(1)
+operator guarded<T>(v: T) -> str
+impl const fn guarded<T, const K: i64 = 3>(v: T) -> str requires T is Sized<K> && K == 3 => \"sized\"
+impl const fn guarded(v: f64) -> str => \"float\"
+const fn retry_guarded() -> str => guarded(1)
+operator negated<T>(v: T) -> str
+impl const fn negated<T, const K: i64 = 3>(v: T) -> str requires !(!(T is Sized<K>)) && K == 3 => \"sized\"
+impl const fn negated(v: f64) -> str => \"float\"
+const fn retry_negated() -> str => negated(1)
 ",
     );
 }
@@ -391,4 +404,21 @@ fn graph(r: Round) -> Round? => widen(r)
         });
         assert!(widened, "{bound}");
     }
+}
+
+/// GEN-3e.3, TYPE-14: Box<U> is concrete before U is known.
+#[test]
+fn a_dependent_concrete_bound_retains_the_nullable_widening() {
+    let checked = common::module(
+        "struct Box<U> { item: U }
+fn widen<T, U>(x: T, y: U) -> Box<U>? requires T is Box<U> => x
+fn graph(x: Box<i64>) -> Box<i64>? => widen(x, 1)
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let mut widened = false;
+    hgl_analyser::hir::walk_statements(&common::body(&checked, "widen").statements, &mut |value| {
+        widened |= value.widened;
+    });
+    assert!(widened);
 }

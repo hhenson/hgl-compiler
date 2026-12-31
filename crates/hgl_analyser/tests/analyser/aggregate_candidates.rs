@@ -1794,3 +1794,19 @@ const fn omitted(q: bool) -> i64 => pick(if q { .red })
         assert_eq!(selected(&checked, name), ["pick(Color?)"]);
     }
 }
+
+/// CTRL-13, GEN-5l.6: a connection condition without an else keeps
+/// the member's type, so only the nullable candidate widens it.
+#[test]
+fn a_conditional_connection_keeps_the_exact_enum() {
+    let checked = module(
+        "enum Color { red, green }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Color?) -> i64 => 1
+impl const fn pick(x: Color) -> i64 => 2
+fn choose(q: bool) -> i64 => pick(if q { .red })
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "choose"), ["lifted pick(Color)"]);
+}

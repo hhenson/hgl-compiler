@@ -203,6 +203,9 @@ fn a_value_call_can_supply_an_atomic_constant() {
 operator make<T>(x: T) -> Quote
 impl const fn make(x: i64) -> Quote => Q
 fn made() -> atomic<Quote> => make(1)
+operator maybe_make<T>(x: T) -> Quote?
+impl const fn maybe_make(x: i64) -> Quote? => Q
+fn read_result() -> atomic<Quote> => maybe_make(1)
 operator take<T>(x: T) -> i64
 impl fn take(x: atomic<Quote>) -> i64 {{ when {{ return 1 }} }}
 fn read_it(const x: Quote?) -> i64 => take(x)
@@ -210,6 +213,7 @@ fn read_it(const x: Quote?) -> i64 => take(x)
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert_eq!(selected(&checked, "made"), ["make(i64)"]);
+    assert_eq!(selected(&checked, "read_result"), ["maybe_make(i64)"]);
     assert_eq!(selected(&checked, "read_it"), ["take(atomic<Quote>)"]);
 }
 

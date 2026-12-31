@@ -116,7 +116,7 @@ impl<'a> Typer<'a> {
             && wanted.callback.is_none()
             && wanted.lifted.is_none()
             && !wanted.explicit_result
-            && matches!((wanted.place.map(Type::omission_removed), signature.result.as_ref()), (Some(Type::Atomic(payload)), Some(result)) if self.admits(payload, result))
+            && matches!((wanted.place.map(Type::omission_removed), signature.result.as_ref()), (Some(Type::Atomic(payload)), Some(result)) if self.result_meets(payload, result, requirement_probe))
             && given
                 .iter()
                 .all(|arg| self.category(&arg.value) == ValueCategory::Value);

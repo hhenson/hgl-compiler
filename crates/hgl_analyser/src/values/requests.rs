@@ -411,7 +411,7 @@ impl<'a> Typer<'a> {
 
     /// Whether a result of type `result` meets a request for `expected`, a
     /// `probe` of a requirement taking it as written (GEN-16).
-    fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
+    pub(super) fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
         self.admits(expected, result)
             || !probe
                 && (matches!(result, Type::Nullable(_))
