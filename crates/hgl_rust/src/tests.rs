@@ -517,7 +517,7 @@ test raising { assert raises(\"numeric.out_of_range\") { assert true } }
     assert_eq!(said, ["3: the local type `any`"]);
 }
 
-/// TST-3, UNIT-12: ordinary statements are written where they stand, by the writer
+/// TST-3, UNIT-12, FN-3: ordinary statements are written where they stand, by the writer
 /// of value functions, and what follows them reads their locals.
 #[test]
 fn a_test_has_its_ordinary_statements() {
@@ -539,7 +539,7 @@ test ordinary {
         "        test.reach(1);\n        let input0_: i64 = 1_i64;\n",
         "        let mut sizes: ::std::vec::Vec<i64> = ::std::vec::Vec::<i64>::from([1_i64, 2_i64]);",
         "sizes.get_mut(temp5)",
-        "crate::input(wiring, input0_);",
+        "{ let Some(_graph) = wiring.enter_graph(crate::at(8)) else { return; }; crate::input(wiring, input0_) };",
         "        for size in (sizes.clone()) {\n            test.evaluate::<i64>(5, None, ",
         "cells: &[(0, size)]",
         "let input0 = wiring.replay::<i64>(vec![(0, size)]);",
