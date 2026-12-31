@@ -30,6 +30,8 @@ hgraph: partial
 hgl-rust: partial
 
 - Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+- A parameter, a result and a local hold a struct, a tuple, a list, a set, a dictionary or a nullable, each of any of these (#4683).
+- Left: a `var` parameter, a result, an abstract struct, and a lifted call that takes or gives any of these.
 
 ## FN-2
 
@@ -74,10 +76,12 @@ hgraph: partial
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
-  connection (ERR-15, #2156). Two uses of a held result as its nullable outside a node
-  share one reader. The hgraph test `shared_results` counts starts, checks and stops.
-- Left: a node given `quote(x)` as a nullable, and the same node given a saved `quote(x)`
-  as one, are two nodes. `quote` is one (#4585).
+  connection (ERR-15, #2156). A saved result read as its nullable is that connection too
+  (`hglrt::result_nullable`), so a node given `quote(x)` as a nullable and the same node
+  given a saved `quote(x)` are one (#4585). Two uses of a result from elsewhere as its
+  nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Left: a branch or another child that is given a result, and its nullable as another
+  input, reads the result with a node of its own.
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
   (TIME-7), whether written as a literal or made by a loop.
@@ -194,7 +198,7 @@ analyser: partial
 - Calling an `any` value is also `type.mismatch` (TYPE-8). A call gives its callee no literal type context, so `null()` and `[]()` report their literal context errors (TYPE-14, EXPR-9).
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
 - A callback whose result the receiving type leaves open takes its result from the body. An empty collection, an unplaced null inside a tuple, or a generic call that needs a result type reports at that expression if the result remains incomplete. A nullable place alone leaves a bare result parameter open (FN-17c, GEN-2b, GEN-2c, EXPR-9, TYPE-14, GEN-8, #2453).
-- With a callback result written `R?`, a null return leaves the other returns to decide `R`. A returned `if` with no `else` whose branch returns supplies the implicit null on the false path. Nulls alone need a type from their place. Two null-only callbacks sharing the same open result report `null.context_type` once, at the first literal (FN-17c, CTRL-10, TYPE-14, ERR-9, #2479, tested in `analyser_values`).
+- With a callback result written `R?`, a null return leaves the other returns to decide `R`. A returned `if` with no `else` whose branch returns supplies the implicit null on the false path, whatever follows that branch's `return` (CTRL-5, #4425). A `return` whose value returns on every path says nothing of `R`. Nulls alone need a type from their place. Two null-only callbacks sharing the same open result report `null.context_type` once, at the first literal (FN-17c, CTRL-10, TYPE-14, ERR-9, #2479, tested in `analyser_values`).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`, also where the result is written `any`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - A graph's direct call that is given a connection checks the anonymous function as a `fn`: each parameter is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3).
 - Left: a graph's direct call given ordinary values alone is still checked as value code (#2448).
@@ -513,6 +517,7 @@ analyser: partial
 - An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
 - A callback that names a pack an earlier tuple settled still decides another pack it names, in an input or in its result, before a later argument does. The types the function type fixes beside that pack still give a generic function its arguments (GEN-2, FN-17d, #2100). A bare generic function or candidate that is lifted infers from the list it reads a window as (GEN-5d, FN-17a, #2480).
 - A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator, and holds a function whose type was already known to the settled pack (#2103). Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).
+- An operator given where no candidate fits the function type reports `operator.no_candidate`, and one of which several fit equally `operator.ambiguous`, both where it is given. In a generic body so does one that the `requires` makes no candidate known for. A function that does not fit, and a written reference whose own type does not, stay `type.mismatch` (GEN-5, GEN-7b, #1292).
 - An ordinary function supplied with options reports `function.argument`. A mismatch in a fixed unnamed input identifies the argument by position (#2325).
 - Check the fixed template's phase, input names and input and result types. A value target may lift in a temporal template. An anonymous body's phase comes from the accepting template (FN-7).
 - A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
@@ -553,6 +558,7 @@ hgraph: partial
 - The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It allows 200,000 copied nodes per request and 2,000,000 across all instances in one pass. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
 - An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
+- A value callback that reads one admitted child of an input, or of an entry of a pack, captures the input's endpoint and reads that child alone: its siblings can have no value yet (FN-14, TIME-1, #4425).
 
 ## FN-18
 
@@ -657,7 +663,7 @@ hgraph: partial
 
 analyser: done
 
-- Proposed: a parameter written by a function type is plain and rejects functions or candidates marking `var`, `const` or `ref` at that position with `type/type.mismatch` (`values/function_arguments.rs`, tested in `reflected_callbacks.rs`). Named packs retain `FN-17` reflection.
+- Proposed: a parameter written by a function type is plain and rejects a function marking `var`, `const` or `ref` at that position with `type/type.mismatch`. A candidate marking one there is none for an operator given bare (`values/function_arguments.rs`, tested in `reflected_callbacks.rs`). Named packs retain `FN-17` reflection.
 
 ## FN-22
 
