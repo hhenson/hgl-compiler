@@ -321,7 +321,7 @@ hgraph: done
 - A set retains a member once if two value-dependent entries turn out to be equal.
 - A dictionary literal whose keys the compiler cannot tell apart holds the value written
   last for a key (`dict_of`'s `insert_or_assign`).
-- Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid. The dictionary has every key from when the graph starts (#1584). A child with a dictionary in it is watched for its keys too, which change with no tick of it where they have no value (`hglrt::key_ticks`, SET-1).
+- Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid or holds a key. The dictionary has every key from when the graph starts (#1584). A child with a dictionary in it is watched for its keys too, which change with no tick of it where they have no value (`hglrt::key_ticks`, SET-1), also as a sibling ticks and while the child has no value (#2919).
 
 ## EXPR-10
 
@@ -632,7 +632,7 @@ hgraph: partial
 - Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
 - A lifted test and cast, and a test, a cast and a proof of a plain connection as the graph is built.
 - A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9). Tests: `given.casts` (#4055).
-- Left (#4055): the target holds an `S?` whole at one endpoint, so such a cast fails its node while the struct is valid and not all valid (TYPE-9); a `let` that holds a cast and is read in a branch of a temporal `if` or `switch`; a cast to an abstract struct.
+- Left (#4746): the target holds an `S?` whole at one endpoint, so such a cast fails its node while the struct is valid and not all valid (TYPE-9); a `let` that holds a cast and is read in a branch of a temporal `if` or `switch`; a cast to an abstract struct.
 
 hgl-rust: partial
 

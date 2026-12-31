@@ -231,7 +231,10 @@ fn read(leaf: Leaf<i64>, mid: Mid<i64?>, base: Base<list<i64?>>, other: Base<lis
     assert!(!inherits(&program, leaf, &args[3].ty));
     // A value of a parent holds the leaf that the parent's arguments give.
     for parent in &args[1..3] {
-        assert_eq!(concrete_leaves(&program, &parent.ty), [leaf.clone()]);
+        assert_eq!(
+            concrete_leaves(&program, &parent.ty),
+            std::slice::from_ref(leaf)
+        );
     }
     assert_eq!(concrete_leaves(&program, &args[3].ty), []);
 }

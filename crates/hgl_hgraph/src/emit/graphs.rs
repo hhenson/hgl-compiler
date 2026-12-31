@@ -1195,10 +1195,15 @@ impl<'a> Printer<'a> {
                 Ok(from) => return self.operand_with_demand(emitter, scope, from, demand),
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
-            Wired::Constant { value, ty, .. } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+                ..
+            } => {
                 let written = self.operand(emitter, scope, value)?;
                 Some(match value {
-                    Operand::Default { value, .. } => {
+                    Operand::Default { value, .. } if *silent_null => {
                         emitter.default_constant(ty, &value.value.ty, &written, at)
                     }
                     _ => emitter.temporal_constant(ty, &written, at),

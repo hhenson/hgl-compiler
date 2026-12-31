@@ -21,7 +21,7 @@ pub const LOCK_FILE: &str = "hgl.lock";
 pub const STD_ADDRESS: &str = "https://github.com/hhenson/hgl_std";
 
 /// The one library that is found by name (LIB-4).
-const STD: &str = "std";
+pub(crate) const STD: &str = "std";
 
 /// A table of entries, by library name: ordered, so two tables are equal
 /// whatever order their entries were written in.
