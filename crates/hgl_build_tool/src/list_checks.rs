@@ -719,7 +719,7 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
                     "HGRAPH_SOURCE_TREE",
                     "crates/hgl_build_tool/check-sdk-stamp",
                     "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-                    "crates/hgl_build_tool/src/sdk_stamp.rs",
+                    "crates/hgl_stamp_and_path/src/**",
                 ] {
                     assert!(
                         paths.iter().any(|p| p.as_str() == Some(required)),
