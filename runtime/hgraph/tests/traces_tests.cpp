@@ -213,6 +213,13 @@ TEST_CASE("a list's cells are its delta or a whole value, which replaces what it
     CHECK(said(recorded, Dense<Values>{grown, changed, Whole<Values>{{1, 2}}}) ==
           "the traces differ at 2us from the start: the eval has delta<list<i64>>(removed: {1,}, "
           "size_modified: 1), holding [1], and the trace written out has [1, 2]");
+    // TST-4, TST-16, TYPE-16: a delta result publishes itself.
+    const Recording<ValuesDelta> changes{start, recorded.entries};
+    CHECK(hglrt::testing::same(recorded, changes));
+    CHECK(hglrt::testing::same(changes, recorded));
+    const Recording<ValuesDelta> different{
+        start, {{start, grown}, {start + 1us, grown}, {start + 2us, shrunk}}};
+    CHECK_FALSE(hglrt::testing::same(recorded, different));
     // Replayed, a whole list sets each position, removes the tail the input
     // held past it, and gives the new size where it moves; a delta's size
     // is followed too.

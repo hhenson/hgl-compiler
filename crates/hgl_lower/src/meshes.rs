@@ -499,7 +499,6 @@ impl Laying<'_> {
         }
         let table = &program.dispatch_tables[chosen.table];
         let targets = table.implementations();
-        let place = |target: &DispatchTarget| targets.iter().position(|&one| one == target);
         let implementations = targets.iter().zip(&chosen.bodies);
         let mesh = Mesh {
             view: self.view,
@@ -509,9 +508,10 @@ impl Laying<'_> {
             choices: table
                 .choices
                 .iter()
-                .filter_map(|(ty, target)| Some((ty.clone(), place(target)?)))
+                .zip(&table.slots)
+                .map(|((ty, _), &slot)| (ty.clone(), slot))
                 .collect(),
-            default: table.default.as_ref().and_then(place),
+            default: table.default_slot(),
             implementations: implementations
                 .map(|(target, &body)| {
                     let body = body_of(target, body);

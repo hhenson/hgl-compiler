@@ -584,7 +584,7 @@ impl Emitter<'_> {
 
     pub(super) fn unwritten_wire(&mut self, error: &wire::Unwritten) -> String {
         if let Some(instance) = &error.instance {
-            return self.missing_instance(error.at, &instance.0, &instance.1, error.reason.text);
+            return self.missing_instance(error.at, &instance.0, &instance.1, error.reason);
         }
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));

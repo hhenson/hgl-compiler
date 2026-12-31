@@ -20,7 +20,7 @@ hgraph: done
 
 analyser: done
 
-- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
+- Imports precede declarations, including a test context or named test, and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 hgraph: done
 
@@ -89,13 +89,12 @@ analyser: partial
 - The default and constant dependency checks follow the written branches (UNIT-13).
 - A directly invoked anonymous function's checked body counts where the call is reached, in a default, a body or a constant, including a branch that never runs. A body kept by a speculative reading is discarded with that reading, so it supplies no cycle evidence of its own. A default or body re-read for a pack-key guard does not yet (hgl-compiler#1181).
 
-lowering: partial
+lowering: done
 
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; whether a default that only evaluates to null does so too, as it does where the type is written `T?` and not for an `atomic<V?>` (#2919); and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
 - A value call lists the defaults of what it leaves out after the arguments written, by parameter, each lowered in a scope of its own (UNIT-7, `code::Source`, #3713). Tested in `node_calls`.
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
-- Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 
 hgraph: partial
 
@@ -105,8 +104,7 @@ hgraph: partial
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
 - An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
-- The target retains defensive reports for recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements.
-- Left: the forms the `lowering` entry reports.
+- Left: recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements are reported.
 
 ## UNIT-9
 
@@ -123,8 +121,8 @@ analyser: partial
 
 - Names resolve to their nearest binding. Signature types see generic parameters and the enclosing scope. An unbound name is `name.unknown`. A lexical binding that hides an import alias is reported at a qualified use as `alias.unknown`.
 - Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
-- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
-- An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
+- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form even before a later local named `arg_keys` (LEX-10, GEN-17b).
+- An unqualified `scheduled()` keeps its wake selector meaning (TIME-9). Bare `scheduled` needs a value binding.
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
 - Functions and operators named `type` report `name.reserved` at the declaration. Constants, structs, enums and members may use the name (TYPE-18).
 
@@ -143,7 +141,7 @@ analyser: done
 - An `impl fn` naming a dispatch or mesh binds no name of its own (GEN-4a).
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
-- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
+- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters (including `var` parameters, FN-15), iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
 - Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. A function-typed parameter named `type` reports `name.duplicate`.
 - A named-test helper cannot take a name selectively imported or used as an import alias in any file of its module (TST-2).
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
