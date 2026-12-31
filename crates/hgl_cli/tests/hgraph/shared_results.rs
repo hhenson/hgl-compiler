@@ -225,39 +225,28 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
         "price 5\nprice 5\nprice -1\nprice -2\n"
     );
 
-    for case in ["told_case", "told_saved_case"] {
-        let printed = run(case);
-        assert_eq!(printed.matches("tell\n").count(), 2, "{case}:\n{printed}");
-        assert_eq!(printed.matches("check").count(), 2, "{case}:\n{printed}");
-    }
-
-    // The consumer and the producer are counted apart.
-    for (case, producer) in [
-        ("told_beside_case", "check"),
-        ("told_before_case", "check"),
-        ("told_relayed_case", "check"),
-        ("told_lifted_case", "price"),
+    // The consumer and the producer are counted apart: one line of each for
+    // each of the two inputs, and twice that where the sources are distinct.
+    for (case, consumer, producer, count) in [
+        ("told_case", "tell\n", "check", 2),
+        ("told_saved_case", "tell\n", "check", 2),
+        ("told_beside_case", "tell\n", "check", 2),
+        ("told_before_case", "tell\n", "check", 2),
+        ("told_relayed_case", "tell\n", "check", 2),
+        ("told_lifted_case", "tell\n", "price", 2),
+        ("told_apart_case", "tell\n", "check", 4),
+        ("said_beside_case", "say\n", "check", 2),
+        ("said_before_case", "say\n", "check", 2),
+        ("said_lifted_case", "say\n", "price", 2),
+        ("said_apart_case", "say\n", "check", 4),
     ] {
         let printed = run(case);
-        assert_eq!(printed.matches("tell\n").count(), 2, "{case}:\n{printed}");
-        assert_eq!(printed.matches(producer).count(), 2, "{case}:\n{printed}");
+        for line in [consumer, producer] {
+            let found = printed.matches(line).count();
+            assert_eq!(found, count, "{case}, {line:?}:\n{printed}");
+        }
     }
-    for (case, producer) in [
-        ("said_beside_case", "check"),
-        ("said_before_case", "check"),
-        ("said_lifted_case", "price"),
-    ] {
-        let printed = run(case);
-        assert_eq!(printed.matches("say\n").count(), 2, "{case}:\n{printed}");
-        assert_eq!(printed.matches(producer).count(), 2, "{case}:\n{printed}");
-    }
-    let printed = run("said_apart_case");
-    assert_eq!(printed.matches("say\n").count(), 4, "{printed}");
-    assert_eq!(printed.matches("check").count(), 4, "{printed}");
     assert_eq!(run("said_saved_case"), run("said_direct_case"));
-    let printed = run("told_apart_case");
-    assert_eq!(printed.matches("tell\n").count(), 4, "{printed}");
-    assert_eq!(printed.matches("check").count(), 4, "{printed}");
     assert_eq!(
         run("withdrawn_saved_case"),
         "open\ncheck 5\ncheck 0\ncheck -1\ncheck 0\ncheck 7\nclose\n"

@@ -369,7 +369,7 @@ analyser: done
 - In a graph the proved read of an `atomic<T?>` is an `atomic<T>`, including before generic substitution. An outer `?` marking omission supplies no proof. Generic bounds determine whether that suffix marks omission for both the guard and the resulting read, including in a type query (TYPE-9, TYPE-14, TYPE-18, GEN-7d, #3815, #3830).
 - After a struct test in a hook, `atomic<S?>` and `atomic<S?>?` inputs still admit comparison with `null`. An omission-only `atomic<S>?` input rejects that comparison (EXPR-34, TYPE-14, #3079). Tests: `is_values.connections`.
 - The proof of an inferred nullable child applies to value reads of that alias and retains the child's separate admission check (ERR-14, TIME-1).
-- A generic graph keeps a non-null proof for an ordinary binding and fills incomplete payload types, including in reads that already record a possible null failure (GEN-7).
+- A generic graph keeps a non-null proof when the binding settles to a value or a connection. It completes the payload type inside an atomic connection and retains any recorded null failure on unproved reads (GEN-7, TYPE-9, #4128).
 - A test of a value, `shape is Round` (#2779), proves an immutable binding
   not null where it holds, and an S where the type tested for is its own or
   inherits from it: across `!` and the connectives, after a block, a `while`
@@ -387,6 +387,9 @@ analyser: done
 
 lowering: done
 
+- A hook tests the declared nullable payload of an `atomic<T?>` or
+  `atomic<T?>?` input even after a guard proves it present. The proved
+  read has type `T` (TYPE-9, TYPE-14, #4128).
 - Shared value lowering distinguishes testing the declared optional, reading a proved binding and taking a checked payload (#3556). A comparison with null also classifies blocks and conditionals whose only result is null (CTRL-10, TYPE-14, #3813).
 - Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`). A held result given to a node as a `T?` has a step of its own: that read cannot fail, and the node is then the one given the nullable by the call (FN-3, #4585). A composed null guard selects the branch that reads its nullable input (EXPR-6, CTRL-2, #4317).
 - Collects node input variants while wiring each expanded pass of a returning loop, including in anonymous graphs. A direct reader observes the original input becoming invalid (CTRL-5, END-4, #3733).
