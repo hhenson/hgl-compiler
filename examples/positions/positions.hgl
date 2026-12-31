@@ -136,6 +136,20 @@ test the_instruments_change_only_when_one_arrives {
     ]) == [{"AAPL",}, {"AAPL", "MSFT"}, _]
 }
 
+/** The first `limit` instruments filled. One past the limit is taken back. */
+fn watch_list(instrument: str, const limit: i64) -> set<str> {
+    inject out
+    when {
+        out = delta<set<str>>(added: {instrument,})
+        if len(out) > limit { out = delta<set<str>>(removed: {instrument,}) }
+    }
+}
+
+test a_full_watch_list_admits_no_other {
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
+        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+}
+
 /** The last fill of each instrument, each entry the whole fill. */
 export fn last_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
     when { return delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill}) }
