@@ -47,10 +47,12 @@
 //! Not this family's, and reported: a plain abstract struct with no field, a
 //! struct with an unsupported generic value argument kind (such as `str`,
 //! non-finite `f64`, or a pack beside a generic value), a tuple field with an
-//! atomic position, a tuple as a list's or a window's element in a struct's bundle, a
-//! struct or a tuple with a part whose form is not a scalar's, an enum's, a
+//! atomic position, a tuple as a list's element in a struct's bundle, or as that of
+//! a window that is not itself the field, a struct or a tuple with a part whose form is not a scalar's, an enum's, a
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
 //! this family's, and a read of a part of `out`.
+
+use std::cell::RefCell;
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
@@ -70,7 +72,7 @@ use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::types::{Declaring, cpp_type, cpp_type_in};
 use super::values::INDENT;
-use super::windows::{held_apart, whole_element};
+use super::windows::{held_apart, sample, whole_element};
 use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
@@ -108,6 +110,17 @@ pub(super) fn bundled(program: &Program, ty: &Type) -> Option<(usize, usize)> {
 /// too (TYPE-3, TYPE-9). It has no form as a plain connection, whose fields are
 /// children.
 pub(super) fn carried(program: &Program, ty: &Type) -> bool {
+    carried_in(program, ty, 0, &mut Vec::new())
+}
+
+/// [`carried`], sharing the recursion `depth` and `checked` set with
+/// [`member_field`] when an optional of the leaf is a struct's field.
+fn carried_in(
+    program: &Program,
+    ty: &Type,
+    depth: usize,
+    checked: &mut Vec<(Type, usize)>,
+) -> bool {
     let Type::Named {
         module,
         declaration,
@@ -125,7 +138,8 @@ pub(super) fn carried(program: &Program, ty: &Type) -> bool {
             || closes_cycle(program, (*module, *declaration), name, field))
             && cpp_type(program, field).is_some()
     };
-    !read.parents.is_empty()
+    depth <= 32
+        && !read.parents.is_empty()
         && read.generics.is_empty()
         && !inherited(program, *module, *declaration)
         && cpp_type(program, ty).is_some()
@@ -133,8 +147,8 @@ pub(super) fn carried(program: &Program, ty: &Type) -> bool {
         && nominal_parents(program, &read.parents).is_some()
         && fields_of(program, ty).is_some_and(|fields| {
             fields.iter().all(|(member, field)| {
-                member_field(program, false, field, 0, &mut Vec::new()).is_some()
-                    || whole(&member.name, field)
+                whole(&member.name, field)
+                    || member_field(program, false, field, depth, checked).is_some()
             })
         })
 }
@@ -386,8 +400,11 @@ fn member_field(
             if !known {
                 return None;
             }
-            bundle_field(program, value, depth, checked)?;
-            let sample = cpp_type(program, value)?;
+            // As the window alone takes it, within this check's bound.
+            let checked = RefCell::new(checked);
+            let sample = sample(program, value, &|part| {
+                bundles(program, part, depth + 1, &mut checked.borrow_mut())
+            })?;
             Some(format!("::{ns}::window_value<{sample}>"))
         }
         // TYPE-9, TYPE-16: `atomic<S?>` is one endpoint of the optional, whose
@@ -403,7 +420,13 @@ fn member_field(
                     }
                 ) =>
             {
-                bundle_field(program, inner, depth, checked)?;
+                // As the optional alone takes it (`wholes`), a leaf that
+                // only its abstract parent holds among them.
+                if bundle_field(program, inner, depth, checked).is_none()
+                    && !carried_in(program, inner, depth + 1, checked)
+                {
+                    return None;
+                }
                 let held = cpp_type(program, payload)?;
                 Some(format!("::{ns}::whole_value<{held}>"))
             }
@@ -514,8 +537,9 @@ fn bundle_field(
             let value = bundle_field(program, value, depth, checked)?;
             Some(format!("::hgraph::Map<{key}, {value}>"))
         }
-        // A list's or a window's element that is a tuple is not held in a
-        // bundle yet: only a field's own tuple and its positions are.
+        // A list's element that is a tuple is not held in a bundle yet, nor is
+        // that of a window inside another part: only a field's own tuple, its
+        // positions and the samples of a field's own window (`member_field`) are.
         Type::RollingWindow { value: element, .. } | Type::List { element, .. }
             if matches!(**element, Type::Tuple(_)) =>
         {

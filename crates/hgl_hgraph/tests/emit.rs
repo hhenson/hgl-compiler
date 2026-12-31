@@ -157,6 +157,20 @@ impl Emitted {
             .collect()
     }
 
+    /// Asserts that some file written holds each of `parts`.
+    #[track_caller]
+    fn writes(&self, parts: &[&str]) {
+        for part in parts {
+            assert!(
+                self.output
+                    .files
+                    .iter()
+                    .any(|file| file.text.contains(part)),
+                "missing `{part}`"
+            );
+        }
+    }
+
     /// A place as `file:line:column`.
     fn place(&self, at: hgl_diagnostics::Location) -> String {
         let source = self.sources.file(at.file);

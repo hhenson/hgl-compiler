@@ -547,18 +547,11 @@ read of one instrument ticks only when that instrument's entry changes
 /** Follow one instrument of a live snapshot, which ticks as its own entry does. */
 export fn live_quantity(snapshot: PositionSnapshot, const instrument: str) -> i64 =>
     snapshot.quantities[instrument]
-
-test one_instrument_of_a_live_snapshot {
-    assert eval live_quantity(
-        snapshot: [
-            PositionSnapshot(quantities: {"AAPL": 60, "MSFT": 50}),
-            delta<PositionSnapshot>(quantities: delta<dict<str, i64>>(updated: {"MSFT": 40})),
-            delta<PositionSnapshot>(quantities: delta<dict<str, i64>>(updated: {"AAPL": 20})),
-        ],
-        instrument: "AAPL",
-    ) == [60, _, 20]
-}
 ```
+
+The test `one_instrument_of_a_live_snapshot` in `positions.hgl` starts from a
+whole snapshot, changes another instrument, which gives no tick, and then this
+one.
 
 A value function can turn a snapshot into reporting rows. A loop form
 with two names, `[for instrument, quantity in snapshot.quantities: ...]`,

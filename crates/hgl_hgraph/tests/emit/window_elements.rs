@@ -61,6 +61,12 @@ fn a_struct_holds_such_a_window_as_a_field_alone() {
         ("rolling_window<list<f64>, 3>", false),
         ("rolling_window<set<i64>, 3>", false),
         ("rolling_window<tuple<f64, i64>, 3>", false),
+        ("rolling_window<list<tuple<i64, i64>>, 3, 1>", false),
+        ("rolling_window<dict<str, list<tuple<i64, i64>>>, 3>", false),
+        (
+            "rolling_window<tuple<list<tuple<i64, i64>>, i64>, 3>",
+            false,
+        ),
         ("list<rolling_window<f64?, 3>>", true),
         ("tuple<i64, rolling_window<f64?, 3>>", true),
         ("rolling_window<f64, 3>", false),
@@ -94,19 +100,10 @@ fn seen(book: Book) -> i64 {
 ",
     )]);
     assert_eq!(emitted.reported, [] as [&str; 0]);
-    for written in [
+    emitted.writes(&[
         "::hgraph::Field<\"prices\", ::hglrt::window_value<::std::optional<::hgraph::Float>>>",
         "::hgraph::Field<\"prices\", ::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>>",
-    ] {
-        assert!(
-            emitted
-                .output
-                .files
-                .iter()
-                .any(|file| file.text.contains(written)),
-            "missing `{written}`"
-        );
-    }
+    ]);
 }
 
 /// TYPE-11: a window of a `timezone` or a `zoned_time` is written, and one of

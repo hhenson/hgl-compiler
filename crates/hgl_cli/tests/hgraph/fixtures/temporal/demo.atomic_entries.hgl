@@ -1,5 +1,5 @@
 module demo.atomic_entries
-# eval-run: compiler, 8 tests: The hgraph node that reads an entry of an atomic dictionary, or a part of one, at a live key (#4514)
+# eval-run: compiler, 9 tests: The hgraph node that reads an entry of an atomic dictionary, or a part of one, at a live key (#4514)
 
 # TYPE-9, EXPR-7, GEN-21: an entry of an atomic dictionary is read of the whole
 # value, each time the dictionary or the key ticks.
@@ -62,6 +62,22 @@ test an_entry_kept_as_a_connection {
 test a_struct_with_an_atomic_optional_field {
     assert eval plain(leg: [Leg(qty: 2.0, of: Share(id: "s")), Leg(qty: 1.0)]) == [2.0, 1.0]
     assert eval plain_open(leg: [Leg(qty: 2.0, of: Share(id: "s")), Leg(qty: 1.0)]) == [false, true]
+}
+
+# The optional may be of a leaf that has such a field itself.
+abstract struct Position { name: str }
+struct Hedge : Position { of: atomic<Instrument?> = null }
+struct Holder {
+    n: i64
+    hedge: atomic<Hedge?> = null
+}
+fn holder_size(holder: Holder) -> i64 => holder.n
+fn unhedged(holder: Holder) -> bool => holder.hedge == null
+
+test an_optional_leaf_as_a_field {
+    let hedged = Holder(n: 1, hedge: Hedge(name: "h", of: Share(id: "s")))
+    assert eval holder_size(holder: [hedged, Holder(n: 2)]) == [1, 2]
+    assert eval unhedged(holder: [hedged, Holder(n: 2)]) == [false, true]
 }
 
 fn whole(rows: atomic<dict<str, Quote>>, key: str) -> Quote => rows[key]

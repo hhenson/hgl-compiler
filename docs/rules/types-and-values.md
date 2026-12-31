@@ -408,7 +408,7 @@ hgraph: partial
   takes no such field (#2732).
 - Holds an `atomic<S?>` field of a struct with no parent, child or generic
   parameter as one value of the optional (`hglrt::whole_value`), so that struct is
-  a connection too (#4542). Left: such a field of any other struct, whose bundle
+  a connection too (#4542). `S` may be a leaf that only its abstract parent holds. Left: such a field of any other struct, whose bundle
   has it as one opaque value, and an optional or a collection atomic (#2871).
 - Holds a delta that a generic struct's type argument gives, `Box<delta<set<str>>>`,
   as the one value its endpoint has (TYPE-16b, #4388).
@@ -462,7 +462,8 @@ hgraph: partial
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
-  bundled list's or window's element,
+  bundled list's element, or as that of a window inside a field's tuple, list or
+  dictionary (a field that is the window holds it whole, TYPE-11),
   bundles with unsupported field or type argument schemas, atomic positions
   in tuple fields of structs, a nullable list, set or
   dictionary (#2351, #2587), nullable

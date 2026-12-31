@@ -58,3 +58,17 @@ test the_first_rate_stays {
     let held: set<Bond with key {type, .id}> = {low, high}
     assert held_rate(held) == 1.0
 }
+
+# TYPE-1: hgraph has no hash of a result, so none of a key that holds one.
+struct Outcome {
+    id: i64
+    status: result<i64, error>
+}
+
+fn outcome_count(outcomes: set<Outcome>) -> i64 {
+    when modified(outcomes) { return len(outcomes) }
+}
+
+test a_key_with_a_result {
+    assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
+}

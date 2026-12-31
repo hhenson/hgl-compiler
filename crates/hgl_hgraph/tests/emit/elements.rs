@@ -86,19 +86,38 @@ fn size_of(book: atomic<dict<str, i64>>?) -> i64 => book["a"]
     );
     let emitted = super::emit_with(&[("m.hgl", &whole)], &hgl_hgraph::runtime::provides);
     assert_eq!(emitted.reported, [] as [&str; 0]);
-    for written in [
+    emitted.writes(&[
         "::hgraph::Field<\"of\", ::hglrt::whole_value<::std::optional<",
         "::hgraph::Field<\"of\", ::hgraph::TS<::std::optional<",
-    ] {
-        assert!(
-            emitted
-                .output
-                .files
-                .iter()
-                .any(|file| file.text.contains(written)),
-            "missing `{written}`"
-        );
-    }
+    ]);
+}
+
+/// TYPE-9 (#4542): the optional of a leaf that only its abstract parent holds,
+/// which has such a field of its own, is one endpoint alone and as a field.
+#[test]
+fn an_optional_leaf_with_an_atomic_optional_field() {
+    let emitted = super::emit(&[(
+        "m.hgl",
+        "module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Position { name: str }
+struct Hedge : Position { of: atomic<Instrument?> = null }
+struct Holder {
+    n: i64
+    hedge: atomic<Hedge?> = null
+}
+fn alone(hedge: atomic<Hedge?>) -> i64 {
+    when modified(hedge) { return 1 }
+}
+fn held(holder: Holder) -> i64 => holder.n
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"hedge\", ::hglrt::whole_value<::std::optional<",
+        "::hgraph::Field<\"hedge\", ::hgraph::TS<::std::optional<",
+    ]);
 }
 
 /// GEN-21a.2, TIME-9a.2 (#4514): a key that is a plain abstract struct is read
