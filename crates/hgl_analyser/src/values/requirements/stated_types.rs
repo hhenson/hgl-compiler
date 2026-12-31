@@ -5,8 +5,8 @@
 use super::*;
 
 impl Typer<'_> {
-    /// GEN-7c: read direct type bounds on forwarded values. They
-    /// stay independent of the ordinary type and reflected member trials.
+    /// GEN-7c: read direct type bounds on forwarded values. Try them
+    /// alongside each ordinary type and reflected member trial.
     pub(super) fn stated_type_trials(
         &self,
         generics: &[Argument],
@@ -69,7 +69,9 @@ impl Typer<'_> {
             bounds.push((*at, types));
         }
         let trials = combinations(&bounds);
-        if trials.is_empty() || trials.len() > crate::INSTANCES {
+        // Keep the extra combination that signals overflow. The caller
+        // checks the shared trial budget before using any of these choices.
+        if trials.is_empty() {
             return None;
         }
         Some(
@@ -264,7 +266,9 @@ impl Typer<'_> {
                                 stated.value.substituted(&constant_at).same(&key.value)
                                     == Some(true)
                             }
-                            StatedPackKey::Every(_) => true,
+                            StatedPackKey::Every(_) => {
+                                self.bounds_key(member, given, &key, by_position)
+                            }
                         }
                 })
                 .map(|member| {
@@ -439,6 +443,7 @@ impl Typer<'_> {
             pack: *pack,
             key: StatedPackKey::One(key.clone()),
             types: StatedMemberTypes::Alternatives(types),
+            unless: Vec::new(),
         })
     }
 }
@@ -454,6 +459,9 @@ pub(super) struct StatedPackMember {
     pub(super) key: StatedPackKey,
     /// What it says the member's type is.
     pub(super) types: StatedMemberTypes,
+    /// What the `each` asks of a key instead, `k == 0` of
+    /// `k == 0 || Us[k] == str`. The bound is of the keys that fail them all.
+    pub(super) unless: Vec<PackPredicate>,
 }
 
 /// What a requirement says a pack member's type is (GEN-3).

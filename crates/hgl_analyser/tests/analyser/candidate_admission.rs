@@ -100,7 +100,8 @@ test changes {
 }
 
 /// GEN-13a.4, GEN-6f: a plain parameter can take a value. Its type
-/// participates in the candidate's own requirement.
+/// participates in the candidate's own requirement, including when the
+/// operator is given by explicit reference (FN-17d.5).
 #[test]
 fn a_plain_generic_takes_a_written_constant() {
     for guard in ["", " requires type(N) in {i64}"] {
@@ -108,8 +109,10 @@ fn a_plain_generic_takes_a_written_constant() {
             "operator wide<N>(x: f64) -> i64
 impl const fn wide<N>(x: f64) -> i64{guard} => 1
 const fn loose<N>(x: f64) -> i64 => 1
+const fn apply(f: const fn(f64) -> i64) -> i64 => f(1.0)
 test values {{
     assert wide<4>(1.0) == 1
+    assert apply(wide<4>) == 1
     assert loose<4>(1.0) == 1
 }}"
         ));
@@ -118,11 +121,16 @@ test values {{
     let refused = module(
         "operator wide<N>(x: f64) -> i64
 impl const fn wide<N>(x: f64) -> i64 requires type(N) in {i64} => 1
-const fn bad() -> i64 => wide<\"four\">(1.0)",
+const fn bad() -> i64 => wide<\"four\">(1.0)
+const fn apply(f: const fn(f64) -> i64) -> i64 => f(1.0)
+const fn bad_ref() -> i64 => apply(wide<\"four\">)",
     );
     assert_eq!(
         refused.summary(),
-        ["m.hgl:4:26 operator/operator.no_candidate GEN-5"],
+        [
+            "m.hgl:4:26 operator/operator.no_candidate GEN-5",
+            "m.hgl:6:36 operator/operator.no_candidate FN-17",
+        ],
         "{}",
         refused.report
     );

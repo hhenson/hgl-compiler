@@ -9,10 +9,12 @@ pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{substitute_storage_members, weight};
 use crate::hir::TypePackArgument;
 use crate::program::Program;
-use crate::substitution::{TypePart, expand_argument_pattern, for_each_part, place_pack_keys};
+use crate::substitution::{
+    Specialization, TypePart, expand_argument_pattern, for_each_part, place_pack_keys,
+};
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
-    Type,
+    Parameter, Signature, Type,
 };
 
 /// Generic type packs read in the scope of one specialization.
@@ -164,6 +166,43 @@ impl<'p> PackTypes<'p> {
     ) -> Result<Type, MemberFault> {
         let (ty, faults) = self.project_known(ty, map, &[]);
         faults.into_iter().next().map_or(Ok(ty), Err)
+    }
+
+    /// `ty` as an instance has it, the arguments of `map` and the packs in
+    /// place: `Unknown` where a pack has no such member.
+    pub(crate) fn project_in_instance(
+        &self,
+        program: &Program,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+    ) -> Type {
+        program.resolve_instance_type(self.project(ty, map).unwrap_or(Type::Unknown))
+    }
+
+    /// `signature` as its instance for `generics` has it, `map` giving each
+    /// by the place of its parameter (GEN-2). The instance is read with it,
+    /// and a call that passes the function on selects by it (FN-17, GEN-7).
+    pub(crate) fn signature_in_instance(
+        &self,
+        program: &Program,
+        signature: &Signature,
+        generics: &[GenericArgument],
+        map: &[(Location, &GenericArgument)],
+    ) -> Signature {
+        let project = |ty: &Type| self.project_in_instance(program, ty, map);
+        Signature {
+            generics: Vec::new(),
+            parameters: signature
+                .parameters
+                .iter()
+                .map(|parameter| Parameter {
+                    ty: project(&parameter.ty),
+                    ..parameter.clone()
+                })
+                .collect(),
+            result: signature.result_at_call(generics).map(project),
+            reference: signature.reference,
+        }
     }
 
     /// TYPE-25.7: `ty`, a generic argument or a type of a pack, as `place`

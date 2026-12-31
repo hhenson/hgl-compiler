@@ -391,7 +391,32 @@ test lifted {{
     assert_eq!(selected(&checked, "local"), ["bump(i64)"]);
 }
 
-/// GEN-6j.2: a value function excludes the temporal candidate before
+/// GEN-5b.3, GEN-6h: the declaration can warn of a tie, but neither
+/// changing candidate takes a connection. FN-15 explains the refusal.
+#[test]
+fn excluded_changing_candidates_do_not_tie() {
+    let checked = module(
+        "operator amb<A, B>(a: A, b: B) -> i64
+impl const fn amb<B>(var a: i64, b: B) -> i64 => 1
+impl const fn amb<A>(a: A, var b: i64) -> i64 => 2
+fn wired(x: i64, y: i64) -> i64 => amb(x, y)
+",
+    );
+    let errors: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code != "warning/operator.candidates_tie")
+        .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+        .collect();
+    assert_eq!(
+        errors,
+        [("phase/connection.as_constant", "x")],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6j.2, FN-17d: a value function excludes the temporal candidate before
 /// matching callbacks. Value code can select it and then rejects the role.
 #[test]
 fn a_temporal_callback_leaves_no_candidate_in_a_value_function() {
@@ -401,15 +426,18 @@ impl fn kd(f: fn(i64) -> i64, x: i64) -> i64 => f(x) + 2000
 const fn inc(x: i64) -> i64 => x + 1
 fn tinc(x: i64) -> i64 { when { return x + 1 } }
 ";
-    let rejected = module(&format!(
-        "{declarations}const fn v(n: i64) -> i64 => kd(tinc, n)"
-    ));
-    assert_eq!(
-        rejected.summary(),
-        ["m.hgl:7:30 operator/operator.no_candidate GEN-5"],
-        "{}",
-        rejected.report
-    );
+    for callback in ["tinc", "step<i64>"] {
+        let rejected = module(&format!(
+            "{declarations}fn step<T>(x: T) -> T => x
+const fn v(n: i64) -> i64 => kd({callback}, n)"
+        ));
+        assert_eq!(
+            rejected.summary(),
+            ["m.hgl:8:30 operator/operator.no_candidate GEN-5"],
+            "{callback}: {}",
+            rejected.report
+        );
+    }
     let controls = module(&format!(
         "{declarations}test wrong {{ assert kd(tinc, 1) == 2002 }}
 fn connected(x: i64) -> i64 => kd(tinc, x)

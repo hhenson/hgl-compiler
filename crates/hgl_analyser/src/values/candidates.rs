@@ -4,7 +4,7 @@
 //! name both select here. `selected_calls` makes the call of the one
 //! selected.
 
-use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
+use super::call_terms::{CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::declared::{
@@ -32,7 +32,8 @@ pub(super) use adapting::undecided;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
-    FailedDefault, Implementation, Read, TakenDefault, reads_open_value, settled_operator_error,
+    FailedDefault, Implementation, Read, TakenDefault, declared_arguments, reads_open_value,
+    reads_type, settled_operator_error,
 };
 mod exact;
 use exact::callback_input_from_arguments;
@@ -128,7 +129,7 @@ use super::inference::{
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
-use super::requests::{Requested, from_place};
+use super::requests::{Requested, each_public_input, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
 use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;
@@ -691,66 +692,6 @@ impl<'a> Typer<'a> {
                 ..AdmissionOptions::default()
             },
         )
-    }
-
-    fn admit_candidates(
-        &mut self,
-        operator: OperatorRef,
-        candidates: &[Candidate<'a>],
-        given: &[Given],
-        wanted: &Wanted,
-        options: AdmissionOptions<'_>,
-    ) -> Selection<'a> {
-        // GEN-5b A2: no value candidate with a var parameter can lift,
-        // even when the connection is given to another parameter. Keep
-        // the excluded candidates only for FN-15 recovery if none fit.
-        let cannot_lift = |&(module, declaration, signature): &Candidate<'a>| {
-            signature.parameters.iter().any(|parameter| parameter.var)
-                && self.env.program.modules[module].declarations[declaration]
-                    .kind
-                    .role()
-                    == Some(Role::Value)
-        };
-        if !options.requirement_probe
-            && options.template_role.is_none()
-            && candidates.iter().any(cannot_lift)
-            && given
-                .iter()
-                .any(|arg| self.category(&arg.value) == ValueCategory::Connection)
-        {
-            let (excluded, eligible): (Vec<_>, Vec<_>) =
-                candidates.iter().copied().partition(cannot_lift);
-            let selection = self.admit_eligible(operator, &eligible, given, wanted, options);
-            if !matches!(&selection.0, (selected, false) if selected.is_empty()) {
-                return selection;
-            }
-            return self.admit_eligible(operator, &excluded, given, wanted, options);
-        }
-        self.admit_eligible(operator, candidates, given, wanted, options)
-    }
-
-    /// GEN-5: try the readings of the candidates left by the role and place checks.
-    fn admit_eligible(
-        &mut self,
-        operator: OperatorRef,
-        candidates: &[Candidate<'a>],
-        given: &[Given],
-        wanted: &Wanted,
-        options: AdmissionOptions<'_>,
-    ) -> Selection<'a> {
-        let sequence = (!options.requirement_probe
-            && sequence_readings::may_compete(self.env.program, candidates, given, wanted))
-        .then(|| self.sequence_candidates(operator, candidates, given, wanted, options))
-        .flatten();
-        let selection = sequence.unwrap_or_else(|| {
-            let group = CandidateGroup::all(candidates);
-            self.admit_reading(operator, group, given, wanted, options)
-        });
-        let (selected, untold) = &selection.0;
-        if selected.len() > 1 && !untold {
-            self.tied_repeat(operator, options.frame, selected);
-        }
-        selection
     }
 
     /// Ordinary admission and ranking within one reading (GEN-5).
@@ -2616,6 +2557,11 @@ impl<'a> Typer<'a> {
                 return Ok(false);
             }
         }
+        if widening
+            && !self.dependent_values_agree(public, (signature, type_packs), given, bound, wanted)
+        {
+            return Ok(false);
+        }
         let packs_fit = signature
             .parameters
             .iter()
@@ -2671,6 +2617,62 @@ impl<'a> Typer<'a> {
                 }),
             )?;
         Ok(!holds_connection)
+    }
+
+    /// GEN-2b, GEN-5h: an integer literal given to a generic value whose
+    /// declared type names a type parameter is an `f64` for this candidate
+    /// only where that type is one, by what the call writes, its place, or
+    /// the arguments as the candidate takes them. With
+    /// `operator typed<const v: T, T>(x: T)`, `typed<1>(2)` is no call of a
+    /// candidate with `v: f64` and `x: i64`, and one with an `f64` for both
+    /// takes both literals so. Nor is `typed<1>("a")` one of a candidate with
+    /// `v: f64` and `x: str`: a `str` is no `f64` either.
+    fn dependent_values_agree(
+        &self,
+        public: &Signature,
+        (signature, type_packs): (&Signature, &[hir::TypePackArgument]),
+        given: &[Given],
+        bound: &[Place],
+        wanted: &Wanted,
+    ) -> bool {
+        let place_type = |place| {
+            self.tuple_argument_type(signature, type_packs, place)
+                .or_else(|| argument_place_type(signature, type_packs, place).cloned())
+        };
+        let mut widened = (given.iter().zip(bound)).filter_map(|(argument, &place)| {
+            let index = argument.key.generic_parameter(public)?;
+            let GenericKind::Value(declared) = &public.generics[index].kind else {
+                return None;
+            };
+            if place == Place::OperatorGeneric || !names_parameter(declared) {
+                return None;
+            }
+            let ty = place_type(place)?;
+            adapting::floats(argument.ty(), &ty).then_some((declared, argument.ty(), ty))
+        });
+        let Some(first) = widened.next() else {
+            return true;
+        };
+        // An input is what it is alone, but where this candidate takes a
+        // literal in it as an `f64`.
+        let taken: Vec<Option<Type>> = (given.iter().zip(bound))
+            .map(|(argument, &place)| {
+                place_type(place).filter(|ty| adapting::floats(argument.ty(), ty))
+            })
+            .collect();
+        let (inputs, supplied) = each_public_input(public, given, |position, argument| {
+            taken[position].as_ref().unwrap_or_else(|| argument.ty())
+        });
+        let mut found = (wanted.said).map_or(vec![None; public.generics.len()], <[_]>::to_vec);
+        from_place(&inputs, wanted.place, &supplied, &mut found);
+        self.infer_operator_inputs(&inputs, &mut found, &supplied);
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        std::iter::once(first)
+            .chain(widened)
+            .all(|(declared, alone, ty)| {
+                let public = super::inference::generic_value_place(declared, &own, &found);
+                adapting::floats_as_declared(alone, &ty, &public)
+            })
     }
 
     /// True when the candidate `signature`, of an operator whose public
@@ -3301,20 +3303,19 @@ impl<'a> Typer<'a> {
                 // function where only a value candidate can take the
                 // call and it needs a value function (GEN-6j.2).
                 let node = given.node.as_ref()?.ungrouped();
-                if node.is_name()
+                // FN-17d: resolve a specialized function by the same
+                // role preference as a bare name. An explicit operator
+                // reference keeps its own template diagnostic.
+                if (node.is_name() || node.reference())
                     && self.source_local(&node).is_none()
-                    && let Some((module, names)) = self.named_declarations(&node)
-                    && (names.iter().any(|&index| {
-                        program.modules[module].declarations[index].kind
-                            == DeclarationKind::Operator
-                    }) || template.value
-                        && value_candidate
-                        && names.iter().all(|&index| {
-                            program.modules[module].declarations[index].kind.role()
-                                == Some(Role::Temporal)
-                        }))
+                    && let Some((module, index)) = self.named_callback(&node, template.value)
                 {
-                    errors.retain(|error| !super::fit::misfit(error));
+                    let kind = program.modules[module].declarations[index].kind;
+                    if node.is_name() && kind == DeclarationKind::Operator
+                        || template.value && value_candidate && kind.role() == Some(Role::Temporal)
+                    {
+                        errors.retain(|error| !super::fit::misfit(error));
+                    }
                 }
                 return Some(Err(Failure {
                     diagnostics: errors,
@@ -3337,13 +3338,7 @@ impl<'a> Typer<'a> {
         if !self.modes.trying_member() {
             return ty;
         }
-        let map: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .map(|(at, arg)| (*at, arg))
-            .collect();
-        self.env.program.specialize_type(&ty, &map)
+        self.env.instance_type(&ty)
     }
 
     /// The candidate the call `selecting` selects in one instance of the
@@ -3531,6 +3526,13 @@ impl<'a> Typer<'a> {
         let past_requiring = self.solver.past_requiring();
         let cycles_before = self.solver.cycles();
         let diagnostics_before = self.results.diagnostics.len();
+        // TIME-1, ERR-12: an instance reads operands again with no hook and
+        // no guards around them.
+        if self.modes.hook().is_none() && !selecting.graph {
+            for given in &given {
+                self.keep_guarded_reads(&given.value);
+            }
+        }
         let ((mut selected, untold), unjudged) = self.with_call_requirements(
             operator,
             &given,
@@ -4086,32 +4088,6 @@ fn exact_dictionary_fallback(signature: &Signature, given: &[Given], bound: &[Pl
             && !argument.node.as_ref().is_some_and(written_null)
             && dictionary_fallback_type(argument, &signature.parameters[2].ty)
     })
-}
-
-impl CallbackOption<'_> {
-    fn fit(&self, typer: &Typer<'_>, expected: &Type) -> Result<ConstantValue, Fault> {
-        if let CallbackOptionSource::Written(node) = &self.source {
-            return typer.given_constant(node, Some(expected));
-        }
-        let read = crate::constant::Typed::of(self.value.value.clone(), Some(self.ty.clone()));
-        crate::constant::fit(read, Some(expected), typer.env.program).or_else(|fault| {
-            // EXPR-5 contextualizes literals in the candidate's type.
-            // Read in the definition scope so a named constant keeps its type.
-            if let CallbackOptionSource::Default {
-                node,
-                generics,
-                arguments,
-            } = &self.source
-                && let Ok(value) =
-                    typer.instance_default_value(node.view(), expected, (generics, arguments))
-                && literals::widens_default_literals(&self.value.value, &value)
-            {
-                Ok(value)
-            } else {
-                Err(fault)
-            }
-        })
-    }
 }
 
 impl CallbackRequest<'_> {
