@@ -1406,30 +1406,16 @@ impl<'a> Typer<'a> {
         let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
         let unstated = std::cell::Cell::new(false);
         if let Some(default) = generic_default(self.env.program, tried.candidate, generic)
-            && let Some(value) = self.law_answer(
+            && let Some(value) = self.operator_law_default(
                 (tried.module, tried.declaration),
                 signature,
                 &default,
-                &|typer, parameter, law| {
-                    let given = given_for(&tried.given, &tried.bound, parameter)?;
-                    let answer = typer.argument_law(law, given);
-                    unstated.set(answer.is_none() && given.function_parameter().is_some());
-                    answer
-                },
+                |slot| given_for(&tried.given, &tried.bound, slot),
+                &unstated,
             )
         {
-            // GEN-18b, condition 5: with no value here, nothing gives the parameter (GEN-2d).
-            if unstated.get() {
-                return None;
-            }
-            let value = value.map_or(ConstantValue::Unknown, ConstantValue::Bool);
-            return Some((
-                Constant {
-                    text: constant_text(&default),
-                    value,
-                },
-                false,
-            ));
+            // GEN-18b.5: an unstated law cannot supply the default.
+            return (!unstated.get()).then_some((value, false));
         }
         // What the call gives the operator, with what is known of the
         // candidate's own parameters.
@@ -1942,34 +1928,6 @@ impl<'a> Typer<'a> {
         found
     }
 
-    /// `found` completed by requirements and defaults, else unknown, and the slots defaulted.
-    pub(super) fn public_arguments(
-        &self,
-        operator: OperatorRef,
-        public: &Signature,
-        packs: &[hir::TypePackArgument],
-        mut found: Vec<Option<Argument>>,
-    ) -> (Vec<Argument>, Vec<usize>) {
-        let declaration =
-            &self.env.program.modules[operator.module].declarations[operator.declaration];
-        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
-        // An omitted public value parameter takes its default, read at
-        // the operator declaration (GEN-2, GEN-6).
-        let defaults = self.resolve_public_defaults(declaration, public, &own, packs, &mut found);
-        let arguments = public
-            .generics
-            .iter()
-            .zip(found)
-            .map(|(generic, value)| {
-                value.unwrap_or_else(|| match generic.kind {
-                    GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
-                })
-            })
-            .collect();
-        (arguments, defaults)
-    }
-
     /// EXPR-9, GEN-17: a literal captured by a type pack is read as the
     /// one type the candidate's `requires` admits for its member that it
     /// is a value of. Until then the pack holds the literal's own reading,
@@ -2294,12 +2252,13 @@ impl<'a> Typer<'a> {
             return self.search_told(search, type_packs) != literals::TypeCondition::Fails;
         }
         let holds = self
-            .requires_told_with_laws(
+            .requires_told_with_options(
                 (search.module, search.declaration),
-                search.generics,
-                type_packs,
+                (search.generics, type_packs),
+                (&search.laws, &[]),
+                &[],
                 None,
-                &search.laws,
+                None,
             )
             .and_then(|(_, held, _)| held)
             != Some(false);

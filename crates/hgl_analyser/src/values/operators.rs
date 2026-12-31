@@ -587,9 +587,10 @@ impl<'a> Typer<'a> {
             );
         if named_generics && self.results.diagnostics.len() == reported {
             // GEN-13a: a braced option forwards the same domain as an explicit argument.
-            self.misforwarded(
+            self.misforwarded_in(
                 &name.text,
                 &public.generics,
+                &super::inference::known_arguments(&public.generics, &explicit, None),
                 written.iter().filter_map(|(key, node, _)| {
                     let slot = key.generic_parameter(public)?;
                     Some((slot, explicit[slot].as_ref()?, move || node.at()))
@@ -1120,9 +1121,8 @@ impl<'a> Typer<'a> {
         if matches!(
             super::fit::not_null(Some(&pattern)),
             Some(Type::Parameter { .. })
-        ) && let Some(shape) = self.symbolic_conversion_type(&pattern)
-            && whole(&shape)
-            && aggregate_pattern(&shape)
+        ) && let Some(shape) = (self.symbolic_conversion_types(&pattern).into_iter())
+            .find(|shape| whole(shape) && aggregate_pattern(shape))
         {
             self.results.defer_type_fit();
             return shape;

@@ -68,6 +68,24 @@ const fn bad_generic<T>(f: const fn(T, T) -> T, a: T) -> T => mirrored(f, a)
     );
 }
 
+/// GEN-2d, GEN-18a: a later default reads the actual public law.
+#[test]
+fn a_public_default_can_depend_on_a_law() {
+    reports(
+        r#"const fn sub(a: i64, b: i64) -> i64 => a - b
+operator mirrored<T, const COMM: bool = commutative(f), const OK: bool = COMM>(
+    f: const fn(T, T) -> T, a: T,
+) -> T requires OK
+impl const fn mirrored<T, const COMM: bool = true, const OK: bool = true>(
+    f: const fn(T, T) -> T, a: T,
+) -> T => f(a, a)
+const BAD: i64 = mirrored(sub, 2)
+const GOOD: i64 = mirrored{OK: true}(sub, 2)
+"#,
+        &["operator/operator.no_candidate"],
+    );
+}
+
 /// EXPR-5, GEN-13a.
 #[test]
 fn braced_generic_values_must_fit_every_forwarded_choice() {
@@ -79,6 +97,47 @@ const fn bad_fn<X>() -> i64 requires X in {1, "a"} => take_fn{M: X}()
 const fn bad_op<X>() -> i64 requires X in {1, "a"} => pick_op{M: X}(1)
 "#,
         &["type/type.mismatch", "type/type.mismatch"],
+    );
+}
+
+/// GEN-13a, EXPR-5: the type before the braces fixes the option's type.
+#[test]
+fn braced_forwarding_uses_explicit_types() {
+    reports(
+        r#"const fn take<T, const M: T>() -> T => M
+operator pick<T, const M: T>(x: T) -> T
+impl const fn pick<T, const M: T>(x: T) -> T => x
+const fn bad_fn<X>() -> i64 requires X in {1, "a"} => take<i64>{M: X}()
+const fn bad_op<X>() -> i64 requires X in {1, "a"} => pick<i64>{M: X}(1)
+const fn good<X>() -> i64 requires X in {1, 2} => take<i64>{M: X}()
+"#,
+        &["type/type.mismatch", "type/type.mismatch"],
+    );
+}
+
+/// GEN-18b, GEN-5i: both dictionary readings survive a tautology.
+/// With a false option they still prevent widening to the float candidate.
+#[test]
+fn pack_search_keeps_each_law_consistent() {
+    let source = r#"const fn id(x: i64) -> i64 => x
+operator pick<R, ...Ps, ...As>(
+    g: const fn(i64, i64) -> i64, f: const fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+impl const fn pick<R, ...Ps, ...As, const fast: bool = true>(
+    g: const fn(i64, i64) -> i64, f: const fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+    requires (associative(g) || !associative(g)) && fast
+        && each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} } => 1
+impl const fn pick<R, ...Ps, ...As>(
+    g: const fn(i64, i64) -> i64, f: const fn(...{Ps}) -> R, args: ...{As for f},
+) -> i64
+    requires each k in arg_keys(As) { As[k] in {dict<str, f64>} } => 2
+const fn caller(g: const fn(i64, i64) -> i64) -> i64 => pick(g, id, ["x": 1])
+"#;
+    reports(source, &["operator/operator.ambiguous"]);
+    reports(
+        &source.replace("fast: bool = true", "fast: bool = false"),
+        &["operator/operator.no_candidate"],
     );
 }
 
@@ -384,6 +443,7 @@ fn a_callback_decides_omissions_and_signal_traces() {
         r#"fn on_tick(tick: signal) -> bool { when modified(tick) { return true } }
 fn on_opt(tick: signal?) -> bool { when modified(tick) { return true } }
 fn on_def(tick: signal = null) -> bool { when modified(tick) { return true } }
+fn on_pack(ticks: ...signal) -> bool { when { return true } }
 fn relay_same<...Ps>(f: fn(...{Ps}) -> bool, args: ...{Ps for f}) -> bool => f(...args)
 fn relay_any<...Ps, ...As>(f: fn(...{Ps}) -> bool, args: ...{As for f}) -> bool => f(...args)
 fn c1() -> bool => relay_same(on_def, null)
@@ -393,6 +453,7 @@ test eval_dependent {
     assert eval relay_same(on_opt, null) == eval on_opt()
     assert eval relay_same(on_def, null) == eval on_def()
     assert eval relay_any(on_tick, [true, _, true]) == [true, _, true]
+    assert eval relay_any(on_pack, [true, _, true]) == [true, _, true]
 }
 "#,
         &[],

@@ -10,6 +10,13 @@ fn positive(value: i64) -> i64 {
 fn pulse(beat: signal) -> i64 {
     when { return 1 }
 }
+# TST-5, UNIT-8: null omits an optional signal.
+fn present_at_start<T>(beat: T?) -> bool {
+    when valid([]) { return valid(beat) }
+}
+# FN-8, TST-5: the callback supplies the tick type of the forwarded trace.
+fn relay_ticks<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+
 export fn beats() -> i64 {
     yield 1s: 1
     yield 1s: 2
@@ -23,6 +30,17 @@ impl const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 
 # The case report gives the module and test name separately (TST-15).
 test whole { assert 7 // 2 == 3 }
+
+# TST-3, EXPR-3: ordinary statements work out what the test compares.
+test worked_out {
+    var lots: list<i64> = [1, 2]
+    lots[0] += 4
+    var total = 0
+    for size in lots { total += size }
+    let double = if total > 5 { total * 2 } else { 0 }
+    assert double == 14
+    assert eval doubled(value: [total]) == [double]
+}
 
 const fn whole_lot(items: i64) -> bool {
     # TST-3: only a test's own statements assert.
@@ -121,6 +139,8 @@ test basket_trace {
 test traces {
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
     assert eval pulse(beat: [true, _, true]) == [1, _, 1]
+    assert eval present_at_start<signal>(null) == [false]
+    assert eval relay_ticks(pulse, [true, _, true]) == [1, _, 1]
     let seen = eval doubled(value: [7, _, 9])
     # TST-3, TST-16: the trace uses `let`; its publication count is ordinary data.
     var count = ticks(seen)

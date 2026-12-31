@@ -49,13 +49,6 @@ pub(in crate::values) fn strip_null(ty: Type) -> Option<Type> {
     without_strip_null(ty, false)
 }
 
-/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
-/// other left as it is written. A requirement as stated and a query of
-/// it are both read so before they are compared (GEN-7).
-pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
-    without_strip_null(ty.clone(), true).unwrap_or(ty)
-}
-
 /// `argument` with each `strip_null(T)` of a resolved T read (GEN-3d).
 pub(super) fn resolved_argument(argument: Argument) -> Argument {
     match argument {
@@ -397,8 +390,19 @@ impl<'a> Typer<'a> {
                 },
             )
         };
-        let groups =
-            crate::values::law_calls::mixed_laws(self.env.program, (module, declaration), laws);
+        self.consistent_laws((module, declaration), laws, judge, |result| result.1)
+    }
+
+    /// GEN-18b: test a whole guard or its type conditions with one answer
+    /// per law. A refusal wins over an unknown, which wins over success.
+    pub(in crate::values) fn consistent_laws<T>(
+        &mut self,
+        callee: (usize, usize),
+        laws: &[LawAnswer],
+        judge: impl Fn(&mut Self, &[LawAnswer]) -> Option<T>,
+        holds: impl Fn(&T) -> Option<bool>,
+    ) -> Option<T> {
+        let groups = crate::values::law_calls::mixed_laws(self.env.program, callee, laws);
         if groups.is_empty() {
             return judge(self, laws);
         }
@@ -411,14 +415,16 @@ impl<'a> Typer<'a> {
                 return None;
             }
             let result = judge(self, &answered(laws, &groups, &choices))?;
-            match result.1 {
-                Some(false) => return Some(result),
-                None => pending = Some(result.clone()),
-                Some(true) => {}
+            let verdict = holds(&result);
+            if verdict == Some(false) {
+                return Some(result);
             }
             let Some(next) = choices.iter().position(|value| *value == Some(false)) else {
                 return pending.or(Some(result));
             };
+            if verdict.is_none() {
+                pending = Some(result);
+            }
             choices[..next].fill(Some(false));
             choices[next] = Some(true);
         }

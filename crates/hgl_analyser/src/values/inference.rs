@@ -774,13 +774,16 @@ impl<'a> Typer<'a> {
             }
         }
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
-        self.misforwarded(
-            &callee.text,
-            generics,
-            named.iter().filter_map(|(slot, node)| {
-                Some((*slot, found[*slot].as_ref()?, move || node.at()))
-            }),
-        );
+        if !named.is_empty() {
+            self.misforwarded_in(
+                &callee.text,
+                generics,
+                &known_arguments(generics, found, None),
+                named.iter().filter_map(|(slot, node)| {
+                    Some((*slot, found[*slot].as_ref()?, move || node.at()))
+                }),
+            );
+        }
     }
 
     /// TYPE-11: use declared parameter types for both written and inferred arguments.

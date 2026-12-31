@@ -534,24 +534,35 @@ impl<'a> Typer<'a> {
                         let mut entries = Vec::new();
                         for ((offset, _), (key, mut ty)) in supplied.iter().zip(captured) {
                             let entry = &mut assigned[*offset];
-                            if let Type::Function(actual) = &callback.ty
-                                && let PackKey::Name(name) = &key
-                                && let Some(input) = actual
-                                    .ordinary_parameters()
-                                    .find(|p| p.name() == Some(name))
-                                && entry.forwarded.is_none()
-                            {
+                            if entry.forwarded.is_none() {
+                                let input = match (&callback.ty, &key) {
+                                    (Type::Function(actual), PackKey::Name(name)) => actual
+                                        .ordinary_parameters()
+                                        .find(|p| p.name() == Some(name)),
+                                    _ => None,
+                                };
                                 if super::operands::written_null(&entry.value)
-                                    && input.declared().map_or_else(
-                                        || super::held::marks_omission(program, input.ty()),
-                                        |p| super::held::null_is_omission(program, p),
-                                    )
+                                    && input.is_some_and(|p| {
+                                        p.declared().map_or_else(
+                                            || super::held::marks_omission(program, p.ty()),
+                                            |declared| {
+                                                super::held::null_is_omission(program, declared)
+                                            },
+                                        )
+                                    })
                                 {
                                     entry.omitted = true;
                                     continue;
                                 }
-                                if evaluating && super::held::signal_cell(input.ty()) {
-                                    ty = input.ty().clone();
+                                // FN-8, TST-5: a positional pack has numbered keys.
+                                // Its reflection supplies the type of each position.
+                                if evaluating
+                                    && let Some(cell) = input.map(|p| p.ty()).or_else(|| {
+                                        reflected.iter().find(|(k, _)| k == &key).map(|(_, ty)| ty)
+                                    })
+                                    && super::held::signal_cell(cell)
+                                {
+                                    ty = cell.clone();
                                 }
                             }
                             if let Some((index, recorded)) = &mut entry.pack {

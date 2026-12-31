@@ -114,13 +114,25 @@ impl Typer<'_> {
             .iter()
             .map(|(slot, argument, _)| (generics[*slot].at, *argument))
             .collect();
+        self.misforwarded_in(callee, generics, &map, given)
+    }
+
+    /// GEN-13a: check only the supplied sites, using all bindings known
+    /// at the call, including type arguments written before the braces.
+    pub(in crate::values) fn misforwarded_in<'g, F: Fn() -> Location>(
+        &mut self,
+        callee: &str,
+        generics: &[GenericParameter],
+        map: &[(Location, &Argument)],
+        given: impl IntoIterator<Item = (usize, &'g Argument, F)>,
+    ) -> bool {
         let mut found = false;
-        for (slot, argument, at) in &given {
-            let slot = &generics[*slot];
+        for (slot, argument, at) in given {
+            let slot = &generics[slot];
             let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
             };
-            let expected = substitute_within(ty, &map);
+            let expected = substitute_within(ty, map);
             let refused = match &value.value {
                 ConstantValue::Parameter { at: own, .. } => {
                     // The callee's parameters the call has still to infer.

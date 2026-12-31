@@ -531,6 +531,7 @@ impl<'a> Typer<'a> {
         own: &[Location],
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
+        law: impl Fn(&SourceUse) -> Option<crate::types::Constant>,
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
         self.bind_by_requirement(declaration, &public.generics, packs, found);
@@ -542,8 +543,10 @@ impl<'a> Typer<'a> {
                     return None;
                 };
                 let default = generic_default(self.env.program, declaration, generic)?;
-                let read = self.read_default(&default, ty, (own, found));
-                let value = defaulted_argument(self.env.program, read.constant, index, own, found)?;
+                // GEN-18a: settle predicates before reading dependent defaults.
+                let constant = law(&default)
+                    .unwrap_or_else(|| self.read_default(&default, ty, (own, found)).constant);
+                let value = defaulted_argument(self.env.program, constant, index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },
@@ -591,6 +594,7 @@ impl<'a> Typer<'a> {
             &own_generics,
             packs,
             &mut found,
+            |_| None,
         );
         let mut reflected_bindings = Vec::new();
         let mut asked = said;

@@ -92,6 +92,19 @@ pub(super) fn mixed_laws(
     {
         return Vec::new();
     }
+    paired_sites(program, (module, declaration), |site, _, _| {
+        laws.iter().find(|(at, _)| *at == site)?.1
+    })
+}
+
+/// GEN-18b: group sites of one formal and law when their answers differ.
+/// The caller supplies favourable answers for unbound functions or adverse
+/// answers for unstated laws, and skips sites with no answer.
+pub(super) fn paired_sites(
+    program: &crate::Program,
+    (module, declaration): (usize, usize),
+    mut answer: impl FnMut(Site, usize, bool) -> Option<bool>,
+) -> Vec<Vec<Site>> {
     let unit = &program.modules[module];
     let Some(crate::types::Detail::Callable(signature)) = unit.details.get(declaration) else {
         return Vec::new();
@@ -101,18 +114,19 @@ pub(super) fn mixed_laws(
     };
     let mut queries = Vec::new();
     let mut groups: Vec<Vec<(Site, bool)>> = Vec::new();
-    for (node, _) in wanted(&condition) {
+    for (node, positive) in wanted(&condition) {
         let Some(query) = law_query(unit, signature, &node) else {
             continue;
         };
-        let Some((site, Some(answer))) = laws.iter().find(|(site, _)| *site == node.site()) else {
+        let site = node.site();
+        let Some(value) = answer(site, query.0, positive) else {
             continue;
         };
         if let Some(index) = queries.iter().position(|known| *known == query) {
-            groups[index].push((*site, *answer));
+            groups[index].push((site, value));
         } else {
             queries.push(query);
-            groups.push(vec![(*site, *answer)]);
+            groups.push(vec![(site, value)]);
         }
     }
     groups
@@ -299,14 +313,46 @@ impl Typer<'_> {
             else {
                 continue;
             };
-            let Some(value) = self.law_answer(callee, signature, &default, argument) else {
-                continue;
-            };
-            found[index] = Some(Argument::Constant(Constant {
-                text: default.text().to_string(),
-                value: value.map_or(ConstantValue::Unknown, ConstantValue::Bool),
-            }));
+            if let Some(value) = self.law_default(callee, signature, &default, argument) {
+                found[index] = Some(Argument::Constant(value));
+            }
         }
+    }
+
+    /// GEN-18a: read one predicate default as a constant. A law without
+    /// evidence is unknown, distinct from a non-law default.
+    fn law_default(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        default: &SourceUse,
+        argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
+    ) -> Option<Constant> {
+        let answer = self.law_answer(callee, signature, default, argument)?;
+        Some(Constant {
+            text: super::operands::constant_text(default),
+            value: answer.map_or(ConstantValue::Unknown, ConstantValue::Bool),
+        })
+    }
+
+    /// GEN-18b.5: public and candidate defaults consult the same lexical
+    /// evidence, with their own mapping from formal slots to arguments.
+    pub(super) fn operator_law_default<'g>(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        default: &SourceUse,
+        argument: impl Fn(usize) -> Option<&'g Given>,
+        unstated: &std::cell::Cell<bool>,
+    ) -> Option<Constant> {
+        self.law_default(callee, signature, default, &|typer, slot, law| {
+            let input = argument(slot)?;
+            let answer = typer.argument_law(law, input);
+            if answer.is_none() && input.function_parameter().is_some() {
+                unstated.set(true);
+            }
+            answer
+        })
     }
 
     /// GEN-18: find the formal function a query names and read the
