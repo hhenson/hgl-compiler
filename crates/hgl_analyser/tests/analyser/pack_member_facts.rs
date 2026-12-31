@@ -1624,3 +1624,23 @@ const fn relay<...Us{1}>(xs: ...{Us}) -> i64 => need(...xs)
         "tuple<...Ts> != tuple<i64, i64> && each k in arg_keys(Ts) { k != 0 }",
     ));
 }
+
+/// GEN-7c, GEN-10a, GEN-17a: the second expanded type also witnesses
+/// a key. A sibling quantifier sees the same nonempty pack.
+#[test]
+fn forwarded_keys_and_types_share_the_trial_length() {
+    let source = r#"module m
+const fn need<...Ts>(cells: ...{Ts}) -> str
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } => "ok"
+const fn relay<...Us>(cells: ...{Us}) -> str => need(...cells)
+test rows {
+    assert relay() == "ok"
+    assert relay(price: 1, currency: "GBP") == "ok"
+}
+"#;
+    accepts(source);
+    accepts(&source.replace(
+        "each T in types(Ts) { any k in arg_keys(Ts) { k == k } }",
+        "!any T in types(Ts) { T == T } || any k in arg_keys(Ts) { k == k }",
+    ));
+}

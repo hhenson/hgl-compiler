@@ -241,6 +241,7 @@ const fn forward_row<...Us>(cells: ...{Us}) -> bool => keyed_row(...cells)
 test forwarded_row_keys {
     assert forward_row()
     assert forward_row(price: 12)
+    assert forward_row(price: 12, currency: "GBP")
 }
 
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
