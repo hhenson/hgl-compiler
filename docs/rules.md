@@ -71,8 +71,8 @@ runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
 nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals; one marked defensive is met by no program the analyser is known
-to accept. A `partial` entry says what is left, or points to the other stage's
+refusals. What a check has already rejected is no such form: lowering reports
+it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
@@ -82,7 +82,8 @@ CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
 composition loops and continuation copies (CTRL-5, CTRL-14), graph wiring
 and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
-The catalogues record the rule and tracking issue where they apply.
+The catalogues record the rule and tracking issue where they apply, and
+`every_reason_names_its_issue_or_says_why_not` has lowering's say why one has none.
 `catalogues_match_their_refusal_sites` checks the catalogues against the
 source. `refusal_reasons_track_open_issues` takes current open issue numbers
 in `HGL_OPEN_COMPILER_ISSUES` (space-separated).

@@ -57,6 +57,7 @@ use hgl_lower::code::{
     Value as Code, entries_list,
 };
 use hgl_lower::instances::CallableLimit;
+use hgl_lower::reasons::Reason;
 use hgl_lower::types::{fixed_list_size, inherited};
 
 use crate::runtime;
@@ -99,10 +100,10 @@ impl Emitter<'_> {
         at: Location,
         callee: &Callee,
         arguments: &[Argument],
-        otherwise: &str,
+        otherwise: &Reason,
     ) -> String {
         self.callable_refusal(at, callee, arguments)
-            .unwrap_or_else(|| self.missing(at, otherwise))
+            .unwrap_or_else(|| self.missing_reason(at, otherwise))
     }
 
     /// Reports a specialization limit if this call reached one.

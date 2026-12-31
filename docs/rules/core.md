@@ -1400,7 +1400,7 @@ runner: planned
 lowering: partial
 
 - Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
-- Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
+- An eval of a program given without core is refused (`EVAL_CORE`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1594,7 +1594,7 @@ analyser: done
 lowering: partial
 
 - Gives the inputs an application's run has already evaluated, which its entry call takes as held (`hgl_lower::wire::Held`).
-- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result. A missing instance is `RECORD_INSTANCE`, defensive.
+- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1625,7 +1625,7 @@ runner: planned
 lowering: partial
 
 - Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
-- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). Left: one given to an anonymous child, or that the checker still defers, is reported (`MAP_FUNCTION`).
+- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). A child written in place takes none, as only a declared parameter has a function type (FN-17a). Left: a function that the checker still defers is reported (`MAP_DEFERRED`).
 
 hgraph: partial
 
@@ -1666,7 +1666,7 @@ hgraph: partial
 - A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
 - A keyed child is given a function whole, with what it captures (FN-14, FN-17, #2720). Test: `demo.given_functions.hgl`.
 - Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#1605, #2351).
-- Left: several split growing lists (#370), and a function given to a keyed child that is an anonymous function or that the checker still defers (`MAP_FUNCTION`). Bare operator selection is tracked in #776.
+- Left: several split growing lists (#370), and a function given to a keyed child that the checker still defers (`MAP_DEFERRED`). Bare operator selection is tracked in #776.
 
 hgl-rust: partial
 
@@ -1765,10 +1765,9 @@ analyser: partial
 - A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 - Over a list the selected parameter is an `i64`, the position: core's candidates require it, and a callback with another type there has none (`operator.no_candidate`).
 
-lowering: partial
+lowering: done
 
 - Gives the callback's slots in parameter order, the key's among them (`hgl_lower::wire::mapping`).
-- Left: a keyed map with a `const` key parameter is reported (`MAP_CONST_KEY`).
 
 hgraph: partial
 

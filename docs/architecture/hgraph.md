@@ -372,7 +372,7 @@ without its source location and wording; the `[rejections]` entries are
 kept, but the table is written anew, its case names sorted and its
 formatting normalised.
 A named reason no listed case reaches has no key there; for example
-`COMPOSED_SOURCE_SIZE` is in `hgl_lower::reasons::WIRE` and its text is not
+`WIRE_WIDEN` is in `hgl_lower::reasons::WIRE` and its text is not
 a key. The catalogues of every named refusal are `hgl_lower::reasons` and
 `hgl_hgraph::emit::reasons`.
 
