@@ -137,6 +137,31 @@ printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
     assert!(!at("build/kept-runtime.tar").exists());
 }
 
+/// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds
+/// none where the pack has none, as on macOS.
+#[test]
+fn with_sdk_gives_the_packed_linker_where_there_is_one() {
+    let root = tempfile::tempdir().unwrap();
+    // The script resolves its own directory.
+    let pack = root.path().canonicalize().unwrap();
+    let script = pack.join("with-sdk");
+    std::fs::copy(workspace().join("scripts/pack/with-sdk"), &script).unwrap();
+    let path = || {
+        let output = shell()
+            .arg(&script)
+            .args(["sh", "-c", r#"printf '%s' "$PATH""#])
+            .env("HGL_SDK_HGRAPH_DEPS", "/deps")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(path().starts_with("/deps/bin:"));
+    let linker = pack.join("lld/bin/gcc-ld");
+    std::fs::create_dir_all(&linker).unwrap();
+    assert!(path().starts_with(&format!("{}:/deps/bin:", linker.display())));
+}
+
 const RELEASE: &str = "hgl-9.9.9-linux-x86_64.tar.gz";
 const DEBUG: &str = "hgl-debug-9.9.9-linux-x86_64.tar.gz";
 

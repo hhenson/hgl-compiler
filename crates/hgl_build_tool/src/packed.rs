@@ -410,6 +410,25 @@ fn integration_waits_for_the_core_half_alone() {
     }
 }
 
+/// #4676: the tester runs one step of a cargo group at a time, so the
+/// workspace tests and the pins' check share theirs with no other step.
+#[test]
+fn the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own() {
+    let steps = TesterSteps::read();
+    for (group, members) in [
+        ("workspace-tests", &["test", "test-full"][..]),
+        ("pins", &["check-lists-pins"]),
+    ] {
+        let found: Vec<_> = steps
+            .0
+            .iter()
+            .filter(|step| step.get("cargo_group").and_then(toml::Value::as_str) == Some(group))
+            .filter_map(|step| step["name"].as_str())
+            .collect();
+        assert_eq!(found, members, "{group}");
+    }
+}
+
 #[test]
 fn sdk_batches_keep_the_first_failure_code() {
     for (codes, expected) in [([0, 137], 137), ([101, 137], 101), ([137, 0], 137)] {

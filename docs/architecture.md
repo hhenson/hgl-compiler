@@ -232,7 +232,8 @@ later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
-with XZ compression. The offline tap test uses `zip` to make a bottle fixture.
+with XZ compression. On Linux its SDK steps link with the Rust toolchain's
+lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:
 
