@@ -920,6 +920,7 @@ variant. Compare user plus system CPU time including child processes.
 Ninja's log gives elapsed time per edge. Count compiled objects separately
 from PCH and link steps, including across the full SDK gate.
 
+The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
 invocation (#4228). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool

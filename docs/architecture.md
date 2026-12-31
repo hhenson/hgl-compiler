@@ -9,6 +9,9 @@ designed in [hgraph-target.md](hgraph-target.md): C++ on hgraph's own layers.
 The experimental one is designed in
 [hgl-rust](design/hgl-rust/README.md): Rust on the engine in `runtime/rust`.
 
+The [gate result survey](architecture/gate-results.md) inventories the C++
+checks and proposes when a landing could reuse a passing result.
+
 ## Pipeline
 
 ```text
