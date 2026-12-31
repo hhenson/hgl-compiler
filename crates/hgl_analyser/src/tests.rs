@@ -83,20 +83,17 @@ fn channel_member_reads_share_the_search_for_calls() {
         let reads: String = (0..count)
             .map(|i| format!("    let s{i} = wire.status\n"))
             .collect();
-        let text = format!(
-            "module m\nfeed heard() -> i64\nchannel wire(send: i64) -> i64\n\
+        let body = format!(
+            "feed heard() -> i64\nchannel wire(send: i64) -> i64\n\
              adaptor listener serves heard {{\n{reads}    heard = wire(1)\n}}\n"
         );
-        let mut sources = SourceMap::new();
-        let mut files = vec![sources.add("m.hgl", &text).unwrap()];
-        for (name, text) in crate::CORE_FILES {
-            files.push(sources.add_supplied(name, text).unwrap());
-        }
-        let mut diagnostics = Diagnostics::new();
-        crate::values::CHANNEL_SCANS.set(0);
-        analyse_files(&sources, &files, &mut diagnostics);
+        let (diagnostics, walks) = analyse_with_core(
+            &body,
+            || crate::values::CHANNEL_SCANS.set(0),
+            || crate::values::CHANNEL_SCANS.get(),
+        );
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-        crate::values::CHANNEL_SCANS.get()
+        walks
     });
     assert!(scans[0] > 0);
     assert_eq!(scans[0], scans[1]);

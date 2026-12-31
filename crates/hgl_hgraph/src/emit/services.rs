@@ -419,6 +419,8 @@ impl<'a> Emitter<'a> {
         // their plan order within each binding and visit each graph once.
         let mut by_binding = vec![Vec::new(); plan.bindings.len()];
         for (graph, composed) in plan.graphs.iter().enumerate() {
+            #[cfg(test)]
+            tests::BINDING_VISITS.update(|count| count + 1);
             by_binding[composed.binding].push(graph);
         }
         for (binding, graphs) in plan.bindings.iter().zip(by_binding) {
@@ -694,5 +696,47 @@ pub(super) fn body_id(module: usize, index: usize, instance: Option<&Instance>) 
     match instance {
         Some(instance) => BodyId::Instance(instance.position()),
         None => BodyId::Declared((module, index)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hgl_diagnostics::Diagnostics;
+
+    thread_local! {
+        /// Graphs inspected to find the options of each binding.
+        pub(super) static BINDING_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// SVC-11 items 4 and 10: emit every path, including uncalled ones,
+    /// with one visit per graph to select its binding.
+    #[test]
+    fn binding_selection_visits_each_feed_graph_once() {
+        for paths in [100, 200] {
+            let binds: String = (0..paths)
+                .map(|i| format!("    bind source at \"p{i}\"\n"))
+                .collect();
+            let program = crate::emit::analysed(&format!(
+                "module m\nfeed price() -> i64\nadaptor source serves price {{ price = 1 }}\n\
+                 fn one() -> i64 {{ when {{ return 1 }} }}\ntest t {{\n{binds}    assert eval one() == [1]\n}}\n"
+            ));
+            let mut diagnostics = Diagnostics::new();
+            let lowered = hgl_lower::lower(
+                &program,
+                crate::CALLABLE_LIMITS,
+                crate::RETURNING_PASSES,
+                &mut diagnostics,
+            );
+            BINDING_VISITS.set(0);
+            let output = crate::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            let opened: usize = output
+                .files
+                .iter()
+                .map(|file| file.text.matches("::hglrt::services::open_feed<").count())
+                .sum();
+            assert_eq!(opened, paths);
+            assert_eq!(BINDING_VISITS.get(), paths);
+        }
     }
 }

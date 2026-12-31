@@ -153,6 +153,11 @@ impl TestCandidateScope {
             }
     }
 
+    /// True for the view of a module's testing run (TST-1).
+    pub fn is_tests(self) -> bool {
+        self.view == View::Tests
+    }
+
     /// Whether the view `scope` has each type that `ty` names, at any depth: a
     /// test's in its module's tests alone (TST-1), and an application's in that
     /// application alone (UNIT-14). The ordinary view, which the modules' own

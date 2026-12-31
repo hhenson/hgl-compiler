@@ -80,6 +80,14 @@ void Wake::only_at(std::optional<datetime> when, datetime now) const {
 
 // ---- A `request` -----------------------------------------------------------------
 
+#ifdef HGLRT_COUNT_WITHDRAWALS
+namespace {
+thread_local std::size_t addition_keys_compared = 0;
+} // namespace
+
+std::size_t withdrawal_comparisons() { return addition_keys_compared; }
+#endif
+
 RequestBook::RequestBook(std::shared_ptr<Ids> ids, Feedbacks feedbacks)
     : ids_(std::move(ids)), feedbacks_(feedbacks) {
     if (feedbacks_.response && !feedbacks_.request) {
@@ -111,8 +119,13 @@ void RequestBook::withdraw(const Outstanding& request, datetime now, Change& int
     // CSVC-14, CSVC-36: only a direct send can already have entered
     // while still in this cycle's additions. Feedback additions get new
     // ids and close filters cancellations before marking them entered.
-    if (!feedbacks_.request &&
-        std::erase_if(into.added, [&](const Added& added) { return added.key == request.key; }) != 0) {
+    const auto same_key = [&](const Added& added) {
+#ifdef HGLRT_COUNT_WITHDRAWALS
+        ++addition_keys_compared;
+#endif
+        return added.key == request.key;
+    };
+    if (!feedbacks_.request && std::erase_if(into.added, same_key) != 0) {
         return;
     }
     into.removed.push_back(request.key);

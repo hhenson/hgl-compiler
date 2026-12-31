@@ -79,6 +79,14 @@ fn newest_left_out(price: f64) -> f64 => newest_of()
 # TYPE-11, TYPE-14, FN-12: len lifts over an omissible window.
 fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
 
+# FN-17, TYPE-14, TYPE-16a: the `?` of a callback's input and of a `delta` admits a window.
+fn relay<T>(f: fn(T?) -> i64, x: T) -> i64 => f(x)
+fn relay_held(price: f64) -> i64 => relay(count_held, from_two(price))
+fn watch<T>(x: T, change: delta<T?>) -> i64 {
+    when modified(x) && all_valid(x) { return 1 }
+}
+fn watch_held(price: f64) -> i64 => watch(from_two(price), price)
+
 # TYPE-14, TYPE-16: the `?` marks omission, so the delta is the list's own.
 fn length_change(xs: list<rolling_window<i64, 2>>?) -> i64? {
     when modified(xs) { return delta_value(xs).size_modified }
@@ -104,6 +112,25 @@ fn count_asked(asks: Asks) -> i64 {
 }
 fn asked_count(price: f64?) -> i64 => count_asked(asked(price))
 
+# TYPE-9, TYPE-11: a type argument gives the window's element.
+struct Recent<T> { fills: rolling_window<T, 3, 1> }
+fn filled(fill: atomic<list<tuple<i64, i64>>>) -> Recent<list<tuple<i64, i64>>> {
+    inject out
+    when { out.fills = fill }
+}
+fn count_filled(recent: Recent<list<tuple<i64, i64>>>) -> i64 {
+    when all_valid(recent.fills) { return len(recent.fills) }
+}
+fn filled_count(fill: atomic<list<tuple<i64, i64>>>) -> i64 => count_filled(filled(fill))
+
+# TYPE-5, TYPE-14: a window that may be left out of a struct.
+struct Quoted {
+    bid: f64
+    prices: rolling_window<f64, 3, 1>?
+}
+fn has_prices(quoted: Quoted) -> bool { when modified(quoted) { return valid(quoted.prices) } }
+fn no_prices(bid: f64) -> bool => has_prices(Quoted(bid: bid))
+
 # TYPE-11, FN-12: read each window as a list.
 const fn sum_a(prices: dict<str, list<f64>>) -> f64 => total(prices["a"])
 fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
@@ -118,6 +145,11 @@ impl fn recent<V>(value: V) -> rolling_window<V, 3> {
 }
 fn sum_recent(price: f64) -> f64 => total(recent(price))
 
+test windows_in_a_struct {
+    assert eval filled_count(fill: [[(1, 2)], [(3, 4), (5, 6)]]) == [1, 2]
+    assert eval no_prices(bid: [1.0]) == [false]
+}
+
 test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]
     assert eval sum_recent(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
@@ -131,6 +163,8 @@ test windows {
     assert eval newest_left_out(price: [1.0, 2.0]) == [_, _]
     assert eval length_change(xs: null) == []
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval relay_held(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
+    assert eval watch_held(price: [1.0, 2.0, 3.0]) == [_, 1, 1]
     assert eval count_maybe(price: [1.0, null, 2.0]) == [1, 2, 3]
     assert eval count_sets(sizes: [{1, 2}, {1, 2}]) == [1, 2]
     assert eval asked_count(price: [1.0, null]) == [1, 2]
@@ -159,6 +193,35 @@ fn last_prices(name: str, price: f64) -> dict<str, f64> {
 test one_entry {
     assert eval last_prices(name: ["a", "b"], price: [1.0, 2.0]) ==
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
+}
+
+/** The first two names: a third is written, counted and taken back. */
+fn first_two(name: str) -> set<str> {
+    inject out
+    when {
+        out = delta<set<str>>(added: {name,})
+        if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }
+    }
+}
+
+test two_names {
+    assert eval first_two(name: ["b", "a", "c", "a"]) == [{"b",}, {"a", "b"}, _, _]
+}
+
+/** Each name's last price, and twice the newest: the entry just written is read. */
+fn with_double(name: str, price: f64) -> dict<str, f64> {
+    inject out
+    when {
+        out[name] = price
+        out["double"] = out[name] * 2.0
+    }
+}
+
+test an_entry_just_written {
+    assert eval with_double(name: ["a", "b"], price: [1.0, 2.0]) == [
+        {"a": 1.0, "double": 2.0},
+        delta<dict<str, f64>>(updated: {"b": 2.0, "double": 4.0}),
+    ]
 }
 
 /** Each name's two prices: one field of one entry is written, and the other stays. */

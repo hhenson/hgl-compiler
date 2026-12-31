@@ -35,9 +35,9 @@ struct Keys<'a> {
 
 impl Keys<'_> {
     /// A declaration that has neither parameters nor generic
-    /// parameters: a module, an enum and its members, a struct field,
-    /// a native type and its properties, a constant, an error code,
-    /// a test.
+    /// parameters: a module, an application, an enum and its members, a
+    /// struct field, a native type and its properties, a constant, an
+    /// error code, a test.
     fn none() -> Keys<'static> {
         Keys {
             parameters: Some(Vec::new()),
@@ -49,10 +49,11 @@ impl Keys<'_> {
 /// Checks the documentation of every declaration of the program.
 pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
-        // The `module` line of each file.
+        // The `module` or `application` line of each file, which has neither
+        // parameters nor generic parameters (UNIT-14).
         for file in &module.files {
             let header = &store.files[file.header];
-            if let Some(line) = header.module.as_ref().filter(|line| !line.application) {
+            if let Some(line) = &header.module {
                 documented(
                     header.comment(line.at),
                     file.file,

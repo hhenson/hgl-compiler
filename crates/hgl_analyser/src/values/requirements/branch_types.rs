@@ -811,6 +811,7 @@ fn pack_values(signature: &crate::Signature, packs: &PackTypes<'_>) -> Vec<PackI
                 parameter,
                 key: key.clone(),
                 ty: ty.clone(),
+                function: None,
             });
         }
     }

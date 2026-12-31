@@ -125,6 +125,7 @@ const STATIC: &[Check] = &[
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
             "release::reuse::tests::verifiers_match_publish_dependencies",
+            "test_pack::order::every_listed_program_has_its_source",
             "test_pack::sdk_fixtures::tests::each_suite_is_named_by_its_folder",
             "test_pack::sdk_fixtures::tests::the_steps_build_as_the_gate_does",
         ],
@@ -193,6 +194,11 @@ const STATIC: &[Check] = &[
         krate: "hgl_format",
         program: Program::Test("dependencies"),
         tests: &["the_formatter_uses_only_the_crates_below_it"],
+    },
+    Check {
+        krate: "hgl_hgraph",
+        program: Program::Test("emit"),
+        tests: &["file_order::every_sdk_folder_has_a_file_order_test"],
     },
     Check {
         krate: "hgl_hgraph",

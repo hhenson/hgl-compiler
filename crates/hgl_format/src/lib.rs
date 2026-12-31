@@ -11,19 +11,18 @@
 //! tree and knows no name, type or target. So this crate depends on
 //! `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only.
 //!
-//! Lines are kept as written. The formatter sets the indentation, the
-//! spaces between tokens, blank lines, the place of comments and the ends
-//! of lines (SDOC-5). The modules, in the order a file passes through them:
+//! The modules, in the order a file passes through them:
 //!
-//! * `tokens` lists what is written, and says where a space stands;
-//! * `layout` gives each line its indentation and places blank lines;
-//! * `document` is the result, and prints it;
+//! * `source` lists the tokens, and gives each comment to one of them;
+//! * `tokens` says where a space stands between two;
+//! * `layout` says in what forms each construct may stand, as a `document`;
+//! * `printer` picks the first form that fits the width;
 //! * [`check`] compares the printed text with the source.
 //!
-//! No text leaves [`format`] unless that comparison finds the same tokens,
-//! comments, line breaks and tree, and no `# expect-error` moved to another
-//! line. A fault of the formatter is then an
-//! error, and never a damaged file.
+//! No text leaves [`format`] unless that comparison finds the same tokens
+//! but for commas after the last item of a list, the same comments and tree,
+//! and no `# expect-error` moved to another line. A fault of the formatter
+//! is then an error, and never a damaged file.
 //!
 //! `docs/design/formatter.md` is the design. What of it is not there yet is
 //! under SDOC-5 in `docs/rules/source-documentation.md`.
@@ -31,6 +30,8 @@
 pub mod check;
 mod document;
 mod layout;
+mod printer;
+mod source;
 mod tokens;
 
 use std::fmt;
@@ -41,12 +42,14 @@ use hgl_parser::{Entry, Limits, SyntaxNode, parse};
 use hgl_source::{FileId, SourceError, SourceMap};
 
 use check::Damage;
+use source::Source;
+use tokens::first_break;
 
 /// What a user may set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
-    /// The columns a line may take. It has no effect yet: lines are kept
-    /// as written.
+    /// The columns a line may take. A name, a text or a comment may be
+    /// longer than that.
     pub width: usize,
 }
 
@@ -72,6 +75,8 @@ pub enum Outcome {
 pub enum Fault {
     /// The result is not the same program.
     Damaged(Damage),
+    /// Each further pass still changes the result.
+    Unsettled,
     /// The result is too long for a source file.
     TooLarge(SourceError),
 }
@@ -80,6 +85,7 @@ impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Fault::Damaged(damage) => damage.fmt(f),
+            Fault::Unsettled => f.write_str("the layout does not settle"),
             Fault::TooLarge(error) => error.fmt(f),
         }
     }
@@ -100,21 +106,35 @@ pub fn format(
     limits: Limits,
     diagnostics: &mut Diagnostics,
 ) -> Result<Outcome, Fault> {
-    // Read by the slice that breaks lines.
-    let Options { width: _ } = options;
+    let Options { width } = options;
     let Some(before) = read(sources, file, limits, diagnostics) else {
         return Ok(Outcome::Rejected);
     };
-    let text = layout::lay_out(&before).print();
-
-    let mut printed = SourceMap::new();
-    let again = printed.add("<formatted>", text).map_err(Fault::TooLarge)?;
-    let after = read(&printed, again, limits, &mut Diagnostics::new())
-        .ok_or(Fault::Damaged(Damage::Rejected))?;
+    let form = first_break(&before.text().to_string());
+    // An added comma, or a line that moved, can lead the next pass to another
+    // form. So the result is laid out again until nothing changes.
+    let mut text = lay_out(&before, width, &form);
+    let mut passes = 1;
+    let after = loop {
+        let mut printed = SourceMap::new();
+        let again = printed
+            .add("<formatted>", text.as_str())
+            .map_err(Fault::TooLarge)?;
+        let after = read(&printed, again, limits, &mut Diagnostics::new())
+            .ok_or(Fault::Damaged(Damage::Rejected))?;
+        let next = lay_out(&after, width, &form);
+        if next == text {
+            break after;
+        }
+        if passes == MOST_PASSES {
+            return Err(Fault::Unsettled);
+        }
+        passes += 1;
+        text = next;
+    };
     check::compare(&before, &after).map_err(Fault::Damaged)?;
 
     let source = sources.file(file);
-    let text = printed.file(again).text();
     if text == source.text() {
         return Ok(Outcome::Unchanged);
     }
@@ -124,6 +144,18 @@ pub fn format(
         ""
     };
     Ok(Outcome::Changed(format!("{mark}{text}")))
+}
+
+/// The passes after which a layout that still changes is a fault: far more
+/// than the corpus needs at any width.
+const MOST_PASSES: usize = 8;
+
+/// The text of the file whose tree is `root`, laid out once.
+fn lay_out(root: &SyntaxNode, width: usize, form: &str) -> String {
+    let source = Source::new(root, form);
+    let ending = source.ending.clone();
+    let document = layout::lay_out(root, source, width);
+    printer::print(&document, width, form) + &ending
 }
 
 /// The tree of a file, or `None` where the lexer or the parser rejects it.

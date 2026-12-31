@@ -118,6 +118,11 @@ struct Feedbacks {
 
 namespace detail {
 
+#ifdef HGLRT_COUNT_WITHDRAWALS
+/// Addition keys compared by withdrawals on this test thread.
+[[nodiscard]] std::size_t withdrawal_comparisons();
+#endif
+
 /// A node to schedule from another, and the graph it is in.
 class Wake {
   public:

@@ -139,6 +139,12 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
+    /// FN-3, FN-19: where a graph reads a temporal pack, or a local bound to
+    /// such a read is declared, before an instance gives the pack's entries:
+    /// what is read there is a connection whatever they are. Each reading
+    /// of a place says it anew before it is asked for, so one taken back
+    /// leaves it as it is ([`Typer::record_pack_connection`]).
+    pub(super) pack_connections: HashSet<Location>,
     /// GEN-10b: the symbol whose operand probes or replay own the allowance.
     pub(super) scoped_symbol: Option<Location>,
     /// TYPE-16: the constant each position and property written in a
@@ -266,6 +272,7 @@ impl<'a> Typer<'a> {
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
+            pack_connections: HashSet::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
             admitted: None,

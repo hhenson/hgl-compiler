@@ -67,12 +67,18 @@ mod dispatch;
 mod elements;
 #[path = "emit/expectations.rs"]
 mod expectations;
+// `macro_use` lets the modules below call the macro that this one defines.
+#[macro_use]
+#[path = "../../hgl_cli/tests/hgraph/fixture_folders.rs"]
+mod fixture_folders;
 #[path = "emit/file_order.rs"]
 mod file_order;
 #[path = "emit/fixed_lists.rs"]
 mod fixed_lists;
 #[path = "emit/formatting.rs"]
 mod formatting;
+#[path = "emit/given_functions.rs"]
+mod given_functions;
 #[path = "emit/indexed_writes.rs"]
 mod indexed_writes;
 #[path = "emit/input.rs"]

@@ -23,6 +23,7 @@ using hglrt_test::Outcomes;
 using hglrt_test::Ran;
 using hglrt_test::ran;
 using hglrt_test::Requests;
+using services::detail::withdrawal_comparisons;
 
 TEST_CASE("SVC-24, CSVC-14, CSVC-15: replies withdraw only the previous batch of feedback requests") {
     services::detail::RequestBook book(std::make_shared<services::detail::Ids>(),
@@ -42,7 +43,9 @@ TEST_CASE("SVC-24, CSVC-14, CSVC-15: replies withdraw only the previous batch of
     for (const auto& entry : first.added) {
         book.reply(entry.key, std::make_shared<i64>(1), now + 1us);
     }
+    const auto before = withdrawal_comparisons();
     book.close(now + 1us);
+    CHECK(withdrawal_comparisons() - before == 0);
     const auto second = book.entries(now + 2us);
     REQUIRE(second.removed.size() == clients.size());
     REQUIRE(second.added.size() == clients.size());
@@ -58,7 +61,9 @@ TEST_CASE("CSVC-36: a client leaving in its send cycle cancels the addition") {
         const datetime now{1h};
         const auto client = book.join();
         book.send(client, {}, 1s, now);
+        const auto before = withdrawal_comparisons();
         book.leave(client, now);
+        CHECK(withdrawal_comparisons() - before == (feedback ? 0u : 1u));
         book.close(now);
         const auto change = book.entries(now + 1us);
         CHECK(change.added.empty());
