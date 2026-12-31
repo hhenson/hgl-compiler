@@ -2576,6 +2576,40 @@ fn key_parts_follow_a_pack_given_whole_inside_a_pattern() {
     }
 }
 
+/// TYPE-25.8, GEN-17 (#4614): `Ts[k]` is the entry that a known `k` selects,
+/// and no other entry reaches a key through it.
+#[test]
+fn key_parts_follow_the_selected_entry_of_a_pack() {
+    let checked = module(concat!(
+        "const SECOND: i64 = 1\n",
+        "struct Bond { id: str }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Indexed<const k: i64, ...Ts> { inner: Last<...tuple<Ts[k], Ts>> }\n",
+        "struct Through<const n: i64, ...Ts> { inner: Indexed<n, ...Ts> }\n",
+        "struct Fixed<...Ts> { items: set<Ts[SECOND]>\n rest: tuple<...Ts> }\n",
+        "fn other(x: Indexed<1, Bond with key {.id}, i64>) {}\n",
+        "fn chosen(x: Indexed<0, Bond with key {.id}, i64>) {}\n",
+        "fn from_end(x: Indexed<-2, Bond with key {.id}, i64>) {}\n",
+        "fn last(x: Indexed<0, i64, Bond with key {.id}>) {}\n",
+        "fn through(x: Through<1, Bond with key {.id}, i64>) {}\n",
+        "fn named(x: Fixed<Bond with key {.id}, Bond with key {.id}>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("other", "Indexed<1, Bond, i64>"),
+        ("chosen", "Indexed<0, Bond with key {.id}, i64>"),
+        ("from_end", "Indexed<-2, Bond with key {.id}, i64>"),
+        ("last", "Indexed<0, i64, Bond with key {.id}>"),
+        ("through", "Through<1, Bond, i64>"),
+        ("named", "Fixed<Bond, Bond with key {.id}>"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
+}
+
 /// TYPE-25.8 (#4614): the parts are kept through any number of widths of one
 /// struct, whichever field is read last.
 #[test]
@@ -2599,16 +2633,22 @@ fn key_parts_survive_many_widths_of_one_struct() {
 /// pack is reported, and the walk to its keys ends.
 #[test]
 fn an_ever_longer_pack_with_key_parts_is_reported() {
-    let checked = module(concat!(
-        "struct Bond { id: str }\n",
-        "struct Grown<...Ts> { rest: list<Grown<...Ts, i64>> }\n",
-        "fn held(x: Grown<Bond with key {.id}>) {}\n",
-    ));
-    assert!(
-        (checked.findings.iter()).any(|found| found.rule == "GEN-13" || found.rule == "TYPE-6"),
-        "{}",
-        checked.report
-    );
+    for field in [
+        "Grown<...Ts, i64>",
+        // Each step gives every entry of the pack to every place.
+        "Grown<...tuple<tuple<...Ts>, Ts>, i64>",
+    ] {
+        let checked = module(&format!(
+            "struct Bond {{ id: str }}\n\
+             struct Grown<...Ts> {{ rest: list<{field}> }}\n\
+             fn held(x: Grown<Bond with key {{.id}}>) {{}}\n"
+        ));
+        assert!(
+            (checked.findings.iter()).any(|found| found.rule == "GEN-13" || found.rule == "TYPE-6"),
+            "{field}: {}",
+            checked.report
+        );
+    }
 }
 
 #[test]

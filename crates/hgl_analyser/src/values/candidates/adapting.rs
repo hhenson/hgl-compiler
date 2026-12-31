@@ -19,7 +19,7 @@ use crate::type_facts::mentions_where;
 use crate::types::{
     Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Signature, Type,
 };
-use crate::values::fit::{arithmetic, negated, not_null, open, whole};
+use crate::values::fit::{arithmetic, negated, not_null, open, whole, written_place};
 use crate::values::inference::given_slots;
 use crate::values::operands::SourceOperands;
 use crate::values::shared_packs::{is_pack, waiting_beside_place, with_written_packs};
@@ -565,10 +565,7 @@ pub(super) fn literal_call_places(
     types: &[&Type],
 ) -> Option<Vec<Vec<Option<Type>>>> {
     let parts = generic_parts(program, value)?;
-    let readings: Option<Vec<_>> = types
-        .iter()
-        .map(|ty| parts.result_bindings(not_null(Some(ty))?))
-        .collect();
+    let readings: Option<Vec<_>> = types.iter().map(|ty| parts.result_bindings(ty)).collect();
     let readings = readings?;
     for (index, generic) in parts.generics.iter().enumerate() {
         if readings
@@ -604,17 +601,24 @@ pub(super) fn literal_call_places(
 
 impl GenericParts<'_, '_> {
     /// GEN-2b: infer the function's generic arguments from the expected result.
+    /// TYPE-16: a function that gives a delta gives it whole, and any other
+    /// gives the value that a delta at `ty` takes.
     fn result_bindings(&self, ty: &Type) -> Option<Vec<Option<Argument>>> {
         let mut result = self.result?;
         let generics = self.generics;
+        let taken = written_place(ty);
         if let Type::Result { value, .. } = result
-            && !matches!(ty, Type::Result { .. })
+            && !matches!(taken, Type::Result { .. })
         {
             result = value;
         }
         let mut found = vec![None; generics.len()];
         let result = not_null(Some(result)).unwrap_or(result);
-        infer(result, ty, generics, &mut found);
+        let place = match result {
+            Type::Delta(_) => not_null(Some(ty))?,
+            _ => &taken,
+        };
+        infer(result, place, generics, &mut found);
         Some(found)
     }
 

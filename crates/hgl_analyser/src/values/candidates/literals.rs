@@ -7,7 +7,7 @@ use super::adapting::{WrittenTypes, adapts, literal_call_places};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
-use crate::values::fit::{arithmetic, delta_payload, negated};
+use crate::values::fit::{arithmetic, negated, written_place};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::selection::LiteralReading;
@@ -248,10 +248,10 @@ fn retain_float_entries(
     if types.iter().all(|ty| *ty == types[0]) {
         return true;
     }
-    // What each candidate reads the written parts as. A literal itself is
-    // judged by the place it has.
+    // What each candidate reads the written parts as. A literal itself and a
+    // call, which may give a delta, are judged by the place they have.
     let places: Vec<_> = types.iter().map(|ty| written_place(ty)).collect();
-    let literal_places = types;
+    let own_places = types;
     let types: &[&Type] = &places.iter().collect::<Vec<_>>();
     let mut literal = false;
     let mut call_literal = false;
@@ -293,11 +293,11 @@ fn retain_float_entries(
                     // a widened literal. Discard any partial narrowing on failure.
                     if operand && whole(&value.ty) {
                         let mut trial = widest.clone();
-                        if retain_float_arguments(program, value, types, &mut trial) {
+                        if retain_float_arguments(program, value, own_places, &mut trial) {
                             *widest = trial;
                             call_literal = true;
                         }
-                    } else if retain_float_arguments(program, value, types, widest) {
+                    } else if retain_float_arguments(program, value, own_places, widest) {
                         call_literal = true;
                     } else {
                         return false;
@@ -311,7 +311,7 @@ fn retain_float_entries(
         }
     }
     if literal {
-        widest.retain(|&index| accepts_float(literal_places[index]));
+        widest.retain(|&index| accepts_float(own_places[index]));
     }
     if aggregates.is_empty() {
         return literal || call_literal;
@@ -491,17 +491,6 @@ fn retain_float_fields(
             .collect();
         retain_float_entries(program, entries, &types, widest)
     })
-}
-
-/// The type that something written out at `place` is read as: a `?` around it
-/// left out, and the payload of a delta that takes what is written (TYPE-14,
-/// TYPE-16). GEN-5h.2 counts a literal at any depth, so also under such a
-/// delta.
-fn written_place(place: &Type) -> Type {
-    match place {
-        Type::Nullable(inner) => written_place(inner),
-        _ => delta_payload(place).map_or_else(|| place.clone(), |payload| written_place(&payload)),
-    }
 }
 
 /// The part of each of `types` that `of` gives; `None` where one of them has

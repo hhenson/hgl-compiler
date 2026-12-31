@@ -1653,6 +1653,14 @@ fn literals_rank_under_a_nullable_delta() {
         // TYPE-16c: a position is read as its delta, here the tuple itself.
         ("delta<tuple<atomic<tuple<A, B>>, str>>", "((1, 2), \"x\")"),
         ("list<delta<result<tuple<A, B>, str>?>>", "[ok((1, 2))]"),
+        // GEN-2b: a function that gives the delta, or the value it takes.
+        ("delta<result<tuple<A, B>, str>?>", "changed(1, 2)"),
+        ("list<delta<result<tuple<A, B>, str>?>>", "[changed(1, 2)]"),
+        ("delta<result<tuple<A, B>, str>?>", "ok(pair(1, 2))"),
+        (
+            "delta<tuple<atomic<tuple<A, B>>, str>>",
+            "(pair(1, 2), \"x\")",
+        ),
     ] {
         let of = |a: &str, b: &str| whole.replace('A', a).replace('B', b);
         let mixed = [of("f64", "i64"), of("i64", "f64"), of("f64", "f64")];
@@ -1662,11 +1670,16 @@ fn literals_rank_under_a_nullable_delta() {
                 .collect();
             let checked = module(&format!(
                 "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
+                 const fn pair<A, B>(a: A, b: B) -> tuple<A, B> => (a, b)\n\
+                 const fn changed<A, B>(a: A, b: B) -> delta<result<tuple<A, B>, str>?> => \
+                 ok((a, b))\n\
                  operator pick<T>(value: T) -> i64\n\
                  {candidates}const fn call() -> i64 => pick({given})\n"
             ));
             assert!(checked.findings.is_empty(), "{whole}: {}", checked.report);
-            selected(&checked, "call")
+            let mut calls = selected(&checked, "call");
+            calls.retain(|name| name.starts_with("pick("));
+            calls
         };
         assert_eq!(call(&mixed), [format!("pick({})", mixed[2])]);
         let all = [&mixed[..], &[of("i64", "i64")]].concat();
