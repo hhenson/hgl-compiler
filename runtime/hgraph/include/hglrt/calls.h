@@ -297,24 +297,28 @@ class Calls {
             return &it->second;
         };
         const auto arguments = std::tie(args...);
-        const std::array entries{find(std::get<Readers::index>(arguments))...};
+        std::array<const detail::MapEntry*, sizeof...(Args)> entries{};
+        ((entries[Readers::index] = find(std::get<Readers::index>(arguments))), ...);
         if (!key) return detail::add<Node>(wiring, args...);
         // The scalar key stands in for an unused book or designation.
-        const auto port = [&](const detail::PortRef& source) { return hgraph::Port<void>{wiring, source}; };
+        const auto port = [&](const detail::MapEntry* entry, detail::PortRef detail::MapEntry::*field) {
+            return hgraph::Port<void>{wiring, entry ? entry->*field : *key};
+        };
         using Mapped = detail::MapReader<Node, decltype(&Node::eval), decltype(&Node::stop), std::tuple<Readers...>>;
-        return [&]<std::size_t... I>(std::index_sequence<I...>) -> detail::PortRef {
-            const auto make = [&] {
-                return hgraph::wire<Mapped>(wiring, args..., port(*key),
-                    port(entries[I] ? entries[I]->book : *key)...,
-                    port(entries[I] ? entries[I]->previous : *key)...);
-            };
-            if constexpr (std::is_void_v<decltype(make())>) {
-                make();
-                return {};
-            } else {
-                return make().erased();
-            }
-        }(std::index_sequence_for<Readers...>{});
+        return wire_reader<Mapped>(wiring, args..., hgraph::Port<void>{wiring, *key},
+                                   port(entries[Readers::index], &detail::MapEntry::book)...,
+                                   port(entries[Readers::index], &detail::MapEntry::previous)...);
+    }
+
+    // As for shared_node, only nodes with an output return a typed port.
+    template <class Mapped, class... Args>
+    static detail::PortRef wire_reader(hgraph::Wiring& wiring, const Args&... args) {
+        if constexpr (requires { hgraph::wire<Mapped>(wiring, args...).erased(); }) {
+            return hgraph::wire<Mapped>(wiring, args...).erased();
+        } else {
+            hgraph::wire<Mapped>(wiring, args...);
+            return {};
+        }
     }
 
     template <class Node, class Result, class... Args>

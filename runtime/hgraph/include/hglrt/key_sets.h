@@ -4,11 +4,13 @@
 #include <hglrt/calls.h>
 
 #include <hglrt/collections.h>
+#include <hglrt/endpoints.h>
 
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
 #include <optional>
+#include <source_location>
 #include <span>
 #include <type_traits>
 
@@ -149,6 +151,17 @@ struct StopSample {
     bool valid() const {
         return replaced ? entry && (Reference || entry->valid()) : sample.valid();
     }
+    // TIME-5: even a newly arrived value is passive during stop.
+    bool active() const { return false; }
+    // FN-14: a captured scalar is passed to a value helper as a
+    // BoundChild selector. Borrow the selected view only while in stop.
+    auto operator()(std::source_location) const requires (!Reference) {
+        using View = hgraph::In<"", schema>;
+        if (!replaced) return Child<View>{View{sample.base().borrowed_ref()}};
+        if (!entry) return Child<View>{};
+        return Child<View>{View{entry->borrowed_ref()}};
+    }
+
     bool modified() const { return replaced ? valid() : sample.modified(); }
     auto last_modified_time() const {
         return replaced ? sample.base().evaluation_time() : sample.last_modified_time();

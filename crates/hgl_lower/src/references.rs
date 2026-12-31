@@ -440,6 +440,11 @@ pub fn map_split_references(
 pub fn stop_inputs(signature: &Signature, statements: &[Stmt]) -> BTreeSet<usize> {
     let mut reads = BTreeSet::new();
     hgl_analyser::hir::walk_statements(statements, &mut |expr| match &expr.kind {
+        // TIME-5: activity alone is always false here, independent of the split.
+        ExprKind::Endpoint {
+            operation: hgl_analyser::hir::EndpointOperation::IsActive,
+            ..
+        } => {}
         ExprKind::Endpoint {
             inputs: Some(inputs),
             ..
