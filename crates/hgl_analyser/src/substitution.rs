@@ -35,6 +35,13 @@ pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) ->
 type PackMember<'a> = dyn Fn(Location, &str, &Constant) -> Option<Type> + 'a;
 type PackMemberPositioned<'a> = dyn Fn(Location, &str, &Constant, bool) -> Option<Type> + 'a;
 
+/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
+/// other left as it is written. A requirement as stated and a query of
+/// it are both read so before they are compared (GEN-7).
+pub(crate) fn strip_null_where_resolved(ty: Type) -> Type {
+    without_strip_null(ty.clone(), true).unwrap_or(ty)
+}
+
 /// GEN-3: apply `strip_null`, retaining unresolved forms only with `keep`. A
 /// `?` within a part of T is untouched: `strip_null(list<i64?>)` is
 /// `list<i64?>`.

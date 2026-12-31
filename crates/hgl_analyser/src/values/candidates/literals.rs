@@ -84,8 +84,13 @@ struct Widening<'w, 'n> {
 
 impl Widening<'_, '_> {
     fn found(self, first: Option<&Expr>, value: &Expr) -> bool {
-        // ERR-12: fitting may introduce a read around the conditional.
-        if let Some(ExprKind::NullRead { value: first, .. }) = first.map(|first| &first.kind) {
+        // ERR-12, ERR-15: fitting may introduce a read around either reading.
+        if let Some(
+            ExprKind::NullRead { value: first, .. }
+            | ExprKind::Raised { result: first, .. }
+            | ExprKind::OrNull { result: first, .. },
+        ) = first.map(|first| &first.kind)
+        {
             return self.found(Some(first), value);
         }
         let float = Type::Scalar(Scalar::F64);
@@ -99,7 +104,10 @@ impl Widening<'_, '_> {
             }
             // CTRL-10, ERR-12: taking the payload of a nullable conditional
             // still counts any literal widened while fitting its branches.
-            ExprKind::NullRead { value, .. } => self.found(first, value),
+            // ERR-15: so does taking the value of the result that a call gives.
+            ExprKind::NullRead { value, .. }
+            | ExprKind::Raised { result: value, .. }
+            | ExprKind::OrNull { result: value, .. } => self.found(first, value),
             // ERR-2: compare the same written payload in both readings.
             ExprKind::Tagged { success, payload } => {
                 let first = match first.map(|first| &first.kind) {
@@ -512,6 +520,8 @@ pub(super) fn has_literals(given: &[Given]) -> bool {
 }
 
 /// GEN-5j: a generic value written in an input type is part of that type.
+/// So is one written in the result type alone, which the requested output
+/// binds before the inputs are fitted (GEN-5c; ruled in #4775).
 fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '_ {
     signature
         .generics
@@ -521,7 +531,9 @@ fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '
             !signature
                 .parameters
                 .iter()
-                .any(|parameter| mentions(&parameter.ty, &[generic.at]))
+                .map(|parameter| &parameter.ty)
+                .chain(&signature.result)
+                .any(|ty| mentions(ty, &[generic.at]))
         })
         .map(|generic| generic.at)
 }
@@ -827,8 +839,8 @@ impl<'a> Typer<'a> {
 
     /// GEN-5j: what the conditions of the `requires` of `callee` that count
     /// with its types come to. A quantifier, and a condition on an option, a
-    /// value parameter that no parameter's type writes, do not count with
-    /// them.
+    /// value parameter that no parameter's type and no result type writes,
+    /// do not count with them.
     pub(super) fn types_told(
         &mut self,
         callee: (usize, usize),

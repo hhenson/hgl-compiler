@@ -635,27 +635,11 @@ pub(super) fn literal_call_places(
 
 impl GenericParts<'_, '_> {
     /// GEN-2b: infer the function's generic arguments from the expected result.
-    /// TYPE-16: a function that gives a delta, or whatever its place asks for,
-    /// gives what `ty` is, and any other the value that a delta there takes.
     fn result_bindings(&self, ty: &Type) -> Option<Vec<Option<Argument>>> {
-        let own = not_null(Some(ty))?;
-        let taken = written_place(own);
-        let given_for = |given: &Type| match not_null(Some(given)) {
-            Some(Type::Delta(_) | Type::Parameter { .. }) => own,
-            _ => &taken,
-        };
-        let mut result = self.result?;
-        // ERR-15: the place takes a result whole only where it is one for
-        // what the function gives, and otherwise reads its value.
-        if let Type::Result { value, .. } = result
-            && !matches!(given_for(value), Type::Result { .. })
-        {
-            result = value;
-        }
+        let own: Vec<_> = self.generics.iter().map(|own| own.at).collect();
+        let (result, place) = result_place(self.result?, not_null(Some(ty))?, &own);
         let mut found = vec![None; self.generics.len()];
-        let place = given_for(result);
-        let result = not_null(Some(result)).unwrap_or(result);
-        infer(result, place, self.generics, &mut found);
+        infer(result, &place, self.generics, &mut found);
         Some(found)
     }
 
@@ -691,6 +675,41 @@ impl GenericParts<'_, '_> {
                 types.get(position).cloned()
             })
             .collect()
+    }
+}
+
+/// What a function declared to give `result`, with the generic parameters
+/// `own`, gives at `place`, which is no `T?`, and the type it has there.
+/// TYPE-16: a delta, or whatever its place asks for, is what `place` is, and
+/// anything else the value that a delta there takes.
+///
+/// ERR-15: a result is given whole where the place is one, or is a delta that
+/// takes this one. Otherwise its value is read there.
+fn result_place<'r>(result: &'r Type, place: &Type, own: &[Location]) -> (&'r Type, Type) {
+    let bare = |ty: &'r Type| not_null(Some(ty)).unwrap_or(ty);
+    let is_delta = |ty: &Type| matches!(not_null(Some(ty)), Some(Type::Delta(_)));
+    let taken = written_place(place);
+    let mut given = bare(result);
+    if let Type::Result { value, error } = given {
+        let whole = match &taken {
+            Type::Result {
+                value: payload,
+                error: failure,
+            } => {
+                matches!(place, Type::Result { .. })
+                    || (mentions(error, own) || agree(error, failure))
+                        && (!is_delta(value) || is_delta(payload))
+            }
+            _ => false,
+        };
+        if whole {
+            return (given, taken);
+        }
+        given = bare(value);
+    }
+    match given {
+        Type::Delta(_) | Type::Parameter { .. } => (given, place.clone()),
+        _ => (given, taken),
     }
 }
 
@@ -1017,6 +1036,70 @@ mod tests {
                 "{alone} at {place}"
             );
             assert!(!differs_where(&alone, &place, &|_| false));
+        }
+    }
+
+    /// ERR-15, TYPE-16: a result is given whole to a delta that takes it, and
+    /// is read for its value where only that fits.
+    #[test]
+    fn a_result_at_a_delta_is_whole_or_read_for_its_value() {
+        let file = SourceMap::new()
+            .add("m.hgl", "T")
+            .expect("a short source is taken");
+        let at = Location::new(file, Span::new(0, 1));
+        let own = || Type::Parameter {
+            name: "T".to_string(),
+            at,
+        };
+        let text = || Type::Scalar(Scalar::Str);
+        let pair = || Type::Tuple(vec![Type::Scalar(Scalar::F64), text()]);
+        let result = |value, error| Type::Result {
+            value: Box::new(value),
+            error: Box::new(error),
+        };
+        let delta = |of| Type::Delta(Box::new(Type::Nullable(Box::new(of))));
+        let place = |error| delta(result(pair(), error));
+        for (given, place, read, taken) in [
+            // The whole result is what the delta takes.
+            (
+                result(own(), Type::Error),
+                place(Type::Error),
+                result(own(), Type::Error),
+                result(pair(), Type::Error),
+            ),
+            // Another error leaves only the value, which is the delta.
+            (
+                result(own(), Type::Error),
+                place(text()),
+                own(),
+                place(text()),
+            ),
+            // The value is the delta itself, whatever the errors are.
+            (
+                result(delta(result(own(), Type::Error)), Type::Error),
+                place(Type::Error),
+                delta(result(own(), Type::Error)),
+                place(Type::Error),
+            ),
+            // A delta of no result takes only the value.
+            (
+                result(own(), Type::Error),
+                delta(pair()),
+                own(),
+                delta(pair()),
+            ),
+            (
+                result(own(), Type::Error),
+                result(pair(), Type::Error),
+                result(own(), Type::Error),
+                result(pair(), Type::Error),
+            ),
+        ] {
+            assert_eq!(
+                result_place(&given, &place, &[at]),
+                (&read, taken),
+                "{given} at {place}"
+            );
         }
     }
 }

@@ -204,6 +204,17 @@ impl Values<'_> {
             }
     }
 
+    /// The local that `place`, the target of an assignment, is a part of, and the
+    /// way to that part (EXPR-3). `None` where a step goes through a nullable.
+    pub(super) fn place(&self, place: &Expr) -> Option<(LocalId, Vec<Step>)> {
+        let path = read_path(place)?;
+        let Root::Local(root) = path.root else {
+            return None;
+        };
+        let steps = path.steps.into_iter().map(|step| self.step(step));
+        Some((root, steps.collect::<Option<_>>()?))
+    }
+
     /// What `whole` is made of, where it is a struct, a tuple or a list with
     /// every part written, or the change of a struct or a tuple with the parts
     /// that it sets, each null where it has no update (TYPE-16c). `None` where a
