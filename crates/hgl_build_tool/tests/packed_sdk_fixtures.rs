@@ -5,16 +5,17 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::thread::sleep;
-use std::time::Duration;
+use std::process::{Command, Output};
 
 use rustix::process::{Pid, Signal, kill_process, test_kill_process_group};
 
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "support/link.rs"]
+mod link;
 
 use executable::publish_executable;
+use link::Link;
 
 /// The limit of a run that must not reach it: no test waits for it.
 const AMPLE: &str = "86400";
@@ -179,29 +180,14 @@ fn a_stop_during_the_listing_stops_the_harness() {
     let root = root.path().canonicalize().unwrap();
     let one = ["calls/a.hgl"];
     pack_sdk(&root);
-    unpacked(
-        &root,
-        &one,
-        &one,
-        r#"echo $$ > "$STARTED.new"
-mv "$STARTED.new" "$STARTED"
-read -r hold"#,
-    );
-    // The harness blocks on this pipe, which stays open to the test's end.
-    let mut step = launcher(&root, AMPLE)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // `wait` would close the pipe.
-    let _held_open = step.stdin.take();
-    let started = root.join("started");
-    while !started.exists() {
-        assert!(step.try_wait().unwrap().is_none(), "no listing began");
-        sleep(Duration::from_millis(10));
-    }
-    let harness: i32 = fs::read_to_string(started).unwrap().trim().parse().unwrap();
+    unpacked(&root, &one, &one, "echo $$ >&0\nread -r hold");
+    // The harness blocks on this socket, which stays open to the test's end.
+    let (mut link, input) = Link::new();
+    let mut step = launcher(&root, AMPLE).stdin(input).spawn().unwrap();
+    let harness: i32 = link.line(&mut step).parse().unwrap();
     // `with-sdk` replaced itself, so this is the launcher.
     kill_process(Pid::from_child(&step), Signal::TERM).unwrap();
+    link.ended(&mut step);
     assert_eq!(step.wait().unwrap().code(), Some(143));
     let harness = Pid::from_raw(harness).unwrap();
     // macOS denies the probe while an ended process is not yet reaped.

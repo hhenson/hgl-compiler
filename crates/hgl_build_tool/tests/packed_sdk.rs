@@ -9,13 +9,17 @@ use std::process::{Child, Command, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::thread::sleep;
 #[cfg(target_os = "linux")]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use rustix::process::{Pid, Signal, kill_process};
 
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "support/link.rs"]
+mod link;
+
+use link::Link;
 
 fn script(path: &Path, body: &str) {
     executable::publish_executable(
@@ -30,6 +34,18 @@ fn packed_tool() -> &'static Path {
 }
 
 fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str) -> Child {
+    gate_with(Stdio::piped(), root, jobs, [sdk, core, hgl], flags)
+}
+
+/// [`gate`] with `input` as the standard input of its scripts, which are
+/// those of the SDK, of Core and of `hgl`.
+fn gate_with(
+    input: Stdio,
+    root: &Path,
+    jobs: usize,
+    [sdk, core, hgl]: [&str; 3],
+    flags: &str,
+) -> Child {
     // The gate checks the mock runner's results against the source inventory.
     let docs = root.join("spec/hgl_core/hgl");
     fs::create_dir_all(&docs).unwrap();
@@ -63,7 +79,7 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str)
         .env("DOC_FAIL", report("failed", Some("broken example")))
         .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
-        .stdin(Stdio::piped())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -176,24 +192,19 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
 fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
-    let mut child = gate(
-        root,
-        2,
-        r#"echo "SDK started" > "$FIXTURE/sdk-started"
-           read -r hold"#,
+    let (mut link, input) = Link::new();
+    let scripts = [
+        "echo SDK started >&0; read -r hold",
         "echo 'stale Core gap' >&2; exit 1",
         r#"printf '%s\n' "$DOC_FAIL" > "$6"
            exit 1"#,
-        "",
-    );
-    // Keep the SDK blocked on stdin and wait for it to publish its startup.
-    let started = root.join("sdk-started");
-    while !started.exists() {
-        assert!(child.try_wait().unwrap().is_none(), "the SDK did not start");
-        sleep(Duration::from_millis(10));
-    }
+    ];
+    let mut child = gate_with(input, root, 2, scripts, "");
+    // The SDK blocks on the socket until the launcher stops it.
+    assert_eq!(link.line(&mut child), "SDK started");
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
-    let output = wait(child);
+    link.ended(&mut child);
+    let output = child.wait_with_output().unwrap();
     let log = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert!(log.contains("stale Core gap"), "{log}");
@@ -210,6 +221,33 @@ fn packed_compile_preserves_signal_status() {
     assert_eq!(status.code(), Some(143));
 }
 
+/// Wait until `child` blocks on a file lock that another process has. Linux
+/// lists such a process with `->`: `1: -> FLOCK ADVISORY WRITE PID ...`.
+#[cfg(target_os = "linux")]
+fn blocks_on_a_lock(child: &mut Child) {
+    let pid = child.id().to_string();
+    let started = Instant::now();
+    loop {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        if locks.lines().any(|line| {
+            let mut fields = line.split_whitespace().skip(1);
+            fields.next() == Some("->") && fields.nth(3) == Some(pid.as_str())
+        }) {
+            return;
+        }
+        let ended = child.try_wait().unwrap();
+        assert!(ended.is_none(), "it did not wait for the lock: {ended:?}");
+        if started.elapsed() > link::GUARD {
+            child.kill().unwrap();
+            panic!("it is stuck before the lock: {:?}", child.wait());
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// The first compile holds the lock of its key until the test lets it go on.
+/// On Linux that is once the second waits for the lock. Nothing on macOS
+/// shows such a wait, so there the second may come after the first.
 #[test]
 fn concurrent_programs_share_only_matching_generated_inputs() {
     let root = tempfile::tempdir().unwrap();
@@ -221,49 +259,61 @@ fn concurrent_programs_share_only_matching_generated_inputs() {
         &compiler,
         r#"
         echo compile >> "$TRACE"
-        sleep 0.1
+        if [ -n "$HELD" ]; then echo compiling >&0; read -r hold || :; fi
         cp modules/type-row.h unit.o
         echo 'unit.o: modules/mod-demo.cpp modules/mod-demo.h modules/type-row.h' > unit.d
     "#,
     );
-    let start = |program: &str, header: &str, pch: &str, timing: &str| {
-        let work = root.path().join(program);
-        let modules = work.join("modules");
-        fs::create_dir_all(&modules).unwrap();
-        fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
-        fs::write(modules.join("mod-demo.h"), "#include \"type-row.h\"\n").unwrap();
-        fs::write(modules.join("type-row.h"), header).unwrap();
-        fs::write(work.join("base.h"), "").unwrap();
-        let suffix = if cfg!(target_os = "macos") {
-            "pch"
-        } else {
-            "gch"
+    let start_with =
+        |input: Option<Stdio>, program: &str, header: &str, pch: &str, timing: &str| {
+            let work = root.path().join(program);
+            let modules = work.join("modules");
+            fs::create_dir_all(&modules).unwrap();
+            fs::write(modules.join("mod-demo.cpp"), "#include \"mod-demo.h\"\n").unwrap();
+            fs::write(modules.join("mod-demo.h"), "#include \"type-row.h\"\n").unwrap();
+            fs::write(modules.join("type-row.h"), header).unwrap();
+            fs::write(work.join("base.h"), "").unwrap();
+            let suffix = if cfg!(target_os = "macos") {
+                "pch"
+            } else {
+                "gch"
+            };
+            fs::write(work.join(format!("base.h.{suffix}")), pch).unwrap();
+            Command::new(packed_tool())
+                .current_dir(work)
+                .env("TRACE", &trace)
+                .env("HELD", if input.is_some() { "yes" } else { "" })
+                .stdin(input.unwrap_or_else(Stdio::null))
+                .env("HGL_PACKED_OBJECTS", &store)
+                .env("HGL_PACKED_SDK_TIMING", timing)
+                .env_remove("HGL_CPP_FLAGS")
+                .args(["packed-compile", "--"])
+                .arg(&compiler)
+                .args([
+                    "-include",
+                    "base.h",
+                    "-MD",
+                    "-MF",
+                    "unit.d",
+                    "-c",
+                    "modules/mod-demo.cpp",
+                    "-o",
+                    "unit.o",
+                ])
+                .spawn()
+                .unwrap()
         };
-        fs::write(work.join(format!("base.h.{suffix}")), pch).unwrap();
-        Command::new(packed_tool())
-            .current_dir(work)
-            .env("TRACE", &trace)
-            .env("HGL_PACKED_OBJECTS", &store)
-            .env("HGL_PACKED_SDK_TIMING", timing)
-            .env_remove("HGL_CPP_FLAGS")
-            .args(["packed-compile", "--"])
-            .arg(&compiler)
-            .args([
-                "-include",
-                "base.h",
-                "-MD",
-                "-MF",
-                "unit.d",
-                "-c",
-                "modules/mod-demo.cpp",
-                "-o",
-                "unit.o",
-            ])
-            .spawn()
-            .unwrap()
+    let start = |program: &str, header: &str, pch: &str, timing: &str| {
+        start_with(None, program, header, pch, timing)
     };
-    let mut first = start("first", "int x;", "one", "");
+    let (mut link, input) = Link::new();
+    let mut first = start_with(Some(input), "first", "int x;", "one", "");
+    assert_eq!(link.line(&mut first), "compiling");
     let mut second = start("renamed", "int x;", "one", "");
+    #[cfg(target_os = "linux")]
+    blocks_on_a_lock(&mut second);
+    // The end of its input releases the first.
+    drop(link);
     assert!(first.wait().unwrap().success());
     assert!(second.wait().unwrap().success());
     let calls = || fs::read_to_string(&trace).unwrap().lines().count();

@@ -144,7 +144,7 @@ fn leader_ended(group: Pid) -> rustix::io::Result<bool> {
 
 /// Whether KILL reached a member of the group. macOS answers EPERM, not
 /// ESRCH, where every member has ended and one is not yet reaped. With an
-/// ended leader that is no error: [`drain`] finds out whether others live.
+/// ended leader that is no error yet: [`drain`] then has to see the group go.
 fn killed(
     group: Pid,
     result: rustix::io::Result<()>,
@@ -180,15 +180,28 @@ impl Registry {
     }
 
     fn wait_until(&self, child: Child, expired: impl Fn() -> bool) -> Result<Option<ExitStatus>> {
+        let kill = |group| kill_process_group(group, Signal::KILL);
+        self.wait_until_with(child, expired, kill, tick)
+    }
+
+    /// [`Self::wait_until`] with the KILL and the pause of [`drain`] as values.
+    fn wait_until_with(
+        &self,
+        child: Child,
+        expired: impl Fn() -> bool,
+        kill: impl FnOnce(Pid) -> rustix::io::Result<()>,
+        pause: impl FnMut(),
+    ) -> Result<Option<ExitStatus>> {
         let group = Pid::from_child(&child);
         loop {
             if leader_ended(group)? || self.stopped() {
                 return self.wait(child).map(Some);
             }
             if expired() {
-                let result = kill_process_group(group, Signal::KILL);
-                let killed = killed(group, result, || leader_ended(group))?;
-                let status = self.wait(child)?;
+                let killed = killed(group, kill(group), || leader_ended(group))?;
+                // A KILL that reached nobody shows nothing about the others,
+                // however the leader ended.
+                let status = self.reap(child, !killed, pause)?;
                 // Killing descendants or signaling an already exited leader
                 // does not turn the leader's ordinary exit into a timeout.
                 return Ok((!killed || status.signal() != Some(9)).then_some(status));
@@ -197,8 +210,14 @@ impl Registry {
         }
     }
 
-    fn wait(&self, mut child: Child) -> Result<ExitStatus> {
-        if self.0.lock().unwrap().is_none() {
+    fn wait(&self, child: Child) -> Result<ExitStatus> {
+        self.reap(child, false, tick)
+    }
+
+    /// Reap the leader. See the rest of its group go where the leader failed,
+    /// where a stop came, and always with `verify`.
+    fn reap(&self, mut child: Child, verify: bool, pause: impl FnMut()) -> Result<ExitStatus> {
+        if !verify && self.0.lock().unwrap().is_none() {
             return Ok(child.wait()?);
         }
         let group = Pid::from_child(&child);
@@ -210,10 +229,10 @@ impl Registry {
         })?;
         let (status, stop_deadline) = {
             let mut groups = self.0.lock().unwrap();
-            let groups = groups.as_mut().unwrap();
+            let stop_deadline = groups.as_ref().and_then(|groups| groups.stop_deadline);
             // Signal a failed build before reaping its leader, while its
             // process group ID is still reserved. Cancellation already sent TERM.
-            if groups.stop_deadline.is_none() && ended.and_then(|s| s.exit_status()) != Some(0) {
+            if stop_deadline.is_none() && ended.and_then(|s| s.exit_status()) != Some(0) {
                 let result = kill_process_group(group, Signal::TERM);
                 // The leader has ended, so on macOS EPERM can mean that no
                 // member lives. `drain` reports a group that does not end.
@@ -221,16 +240,16 @@ impl Registry {
                     let _ = group_operation(group, "TERM", result, &mut io::stderr());
                 }
             }
-            groups.active.retain(|(pid, _)| *pid != group);
-            (child.wait()?, groups.stop_deadline)
+            if let Some(groups) = groups.as_mut() {
+                groups.active.retain(|(pid, _)| *pid != group);
+            }
+            (child.wait()?, stop_deadline)
         };
         let stopped = || self.stopped();
         finish_wait(status, stopped, || {
-            if status.success() && stop_deadline.is_none() {
+            if !verify && status.success() && stop_deadline.is_none() {
                 return Ok(());
             }
-            let tick =
-                Duration::from_secs(1) / u32::try_from(rustix::param::clock_ticks_per_second())?;
             drain(
                 group,
                 stop_deadline.unwrap_or_else(|| Instant::now() + GRACE),
@@ -243,10 +262,16 @@ impl Registry {
                     }
                 },
                 stopped,
-                || sleep(tick),
+                pause,
             )
         })
     }
+}
+
+/// The pause between two looks at a group: a tick of the system's clock.
+fn tick() {
+    let ticks = u32::try_from(rustix::param::clock_ticks_per_second()).expect("clock ticks");
+    sleep(Duration::from_secs(1) / ticks);
 }
 
 /// Report an interruption even if the process group has already exited.
@@ -348,6 +373,46 @@ mod tests {
                 .active
                 .is_empty()
         );
+        Ok(())
+    }
+
+    /// A leader that passes just before a denied KILL proves nothing about its
+    /// group. `cat` lives until the first pause of the drain closes its input.
+    #[test]
+    fn after_a_denied_kill_the_group_must_go_though_its_leader_passed() -> Result<()> {
+        let registry = Registry(Mutex::new(Some(Groups::default())));
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "trap 'exit 0' USR1\nexec 3<&0\ncat <&3 &\necho ready\nwait",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = registry.start(&mut command, Escalation::Launcher)?;
+        let input = Cell::new(child.stdin.take());
+        let mut said = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut said)?;
+        assert_eq!(said, "ready\n");
+        let group = Pid::from_child(&child);
+        let status = registry.wait_until_with(
+            child,
+            || {
+                // The leader ends between the look at it and the KILL.
+                rustix::process::kill_process(group, Signal::USR1).unwrap();
+                let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+                rustix::io::retry_on_intr(|| waitid(WaitId::Pid(group), options)).unwrap();
+                true
+            },
+            |_| Err(Errno::PERM),
+            || {
+                drop(input.take());
+                tick();
+            },
+        )?;
+        assert!(status.is_some_and(|status| status.success()), "{status:?}");
+        assert!(input.take().is_none(), "nobody looked at the group");
+        assert_eq!(test_kill_process_group(group), Err(Errno::SRCH));
         Ok(())
     }
 
