@@ -721,7 +721,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `configuration_parameters = "{", parameter, { ",", parameter }, [ "," ], "}" ;`
+    /// The `configuration_parameter` alternative of `configuration_entry`.
+    /// GEN-45 order statements remain pending (#4735).
     ///
     /// FN-18: a declaration's braced configuration parameters. The
     /// cursor is on the `{`.

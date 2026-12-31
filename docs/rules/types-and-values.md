@@ -539,6 +539,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- Left: Check fixed list size as part of the type (#5075).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
 - An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.
@@ -905,6 +906,7 @@ hgraph: partial
 
 analyser: partial
 
+- Left: Reject a fixed list size change, including at publication (TYPE-16e, ERR-18, #5075).
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)
 - Proposed: a `Type`, or a tuple, collection, nullable or struct that stores one, has no delta (`delta.unsupported_shape`, TYPE-19). Original delta operands are retained until fields resolve, including applications that atomic, result or window normalization erases. Generic function and struct instances project those operands through the existing bounded GEN-7 traversal and reject forbidden substituted payloads. Ordinary struct layouts omit their auxiliary delta layout.
 - The `?` of an input that marks omission is no part of its `delta_value`, also where a struct's fields say so. A property of a generic `V?`'s delta is judged again in each instance, which may have no `value` (TYPE-14, GEN-7, #2064). Left: the `delta<V?>` that an instance forms from a written `delta<T?>` (#4197), which keeps the `?`. A property of a struct's own delta for a field `V?` leaves the `?` out too, where V is non-ordinary by a part of it or by a struct's fields (#4106). The hgraph target declines a generic struct whose argument makes a field's `?` such a mark, `Held<atomic<Quote>>` with a field `list<T>?`.

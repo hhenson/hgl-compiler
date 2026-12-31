@@ -583,3 +583,15 @@ hgl-rust: partial
   only a later result is read (ERR-17.5).
 - Left: locations for other native nodes and adaptors.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.
+
+## ERR-18
+
+diagnostics: done
+
+- The catalogue lists type code `delta.size_mismatch` and execution code `value.size_mismatch`. Emission remains under TYPE-16 (#5075).
+
+## ERR-19
+
+diagnostics: done
+
+- The catalogue lists execution code `trace.before_start`. Reporting an early input remains under TST-7 (#5075).

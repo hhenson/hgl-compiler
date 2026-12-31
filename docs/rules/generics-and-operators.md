@@ -102,6 +102,7 @@ parser: done
 
 analyser: partial
 
+- Left: Check that offer order never resolves a tie (GEN-3c, #5075).
 - An equality can decide the guard of a constant `if` in a generic argument. Tests in `constant_parts`.
 - In `requires`, equality and inequality can compare a concrete value parameter with a boxed constant or compare an integer with a float (GEN-3c, GEN-13, TYPE-8, OPS-2). The parameter keeps its declared type. Defaults and binding offers still have to fit that type.
 - A Boolean generic argument comparing two optional boxes can wait for calls to supply their values. Each enclosing `!` stays in the instance key and negates the result when the parameter is read (EXPR-6, GEN-8, GEN-13, TYPE-14, #4363). Tested in `analyser_generic_instances` and `audit.pany_values`.
@@ -148,6 +149,7 @@ parser: partial
 
 analyser: partial
 
+- Left: Check the library or project that declares a candidate (GEN-4d, #5082).
 - An `impl fn` binds a dispatch or mesh by the same lookup as an operator (GEN-4a, GEN-39b, GEN-40).
 - An `impl fn` is a temporal candidate and an `impl const fn` a value candidate; each binds an operator its module declares, its file imports, or the prelude binds, and one that names no operator is `impl.unknown_operator`; a value candidate's body is read as a value function's
 - An operator declared in a named test has that test in its identity. A test-declared candidate binds its operator in the test’s lexical scope and participates in selection throughout its module's test runs (TST-1).
@@ -535,6 +537,7 @@ analyser: partial
 
 analyser: partial
 
+- Left: Check tied offers in both orders (GEN-13c, #5075).
 - A constant written for a plain operator parameter binds the candidate's corresponding plain parameter as a value. Its type is available to `requires` in a call and in an operator reference (GEN-13a, GEN-6f, FN-17d, `candidate_admission`).
 - GEN-13a checks forwarded values in named options against the slot type after substituting explicit type arguments. Tested in `declaration_calls`.
 
@@ -684,8 +687,9 @@ parser: done
 
 - Reads law-predicate calls and bare Boolean generic terms, including their negations and Boolean combinations.
 
-analyser: done
+analyser: partial
 
+- Left: Judge the law of the supplied function (#5075).
 - GEN-18b checks public predicates and their omitted defaults with the lexical callback. GEN-2d resolves the predicate before dependent defaults. Opposite uses of one unstated law agree within each trial, including pack pruning and GEN-5i literal counting. Tested in `declaration_calls`.
 - Double negation preserves a forwarded callback law (GEN-15, GEN-18b, GEN-7c). Tests: `any_and_laws`.
 - An operator's own `requires` that asks a law refuses a call whose function has not got it, or is not known to: `operator.no_candidate`, at the declaration of a wrapper that does not state the law (GEN-7c, GEN-18b, #1399).
@@ -966,3 +970,55 @@ analyser: done
 diagnostics: partial
 
 - The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. HGraph emits `impl.unmatched`, and `graph.instance_limit` past the bound on layouts. A mesh does not run yet (#3905).
+
+## GEN-43
+
+analyser: planned
+
+- Close the six comparison operators to program candidates and derive comparisons from `compare_` (#4735).
+
+## GEN-44
+
+analyser: planned
+
+- Check order for comparisons by sign, name and function value (#4735).
+
+## GEN-45
+
+parser: planned
+
+- Read `ordered: false` and `ordered: requires ...` in configuration braces (#4735).
+
+analyser: planned
+
+- Check the order statement on a `compare_` candidate (#4735).
+
+## GEN-46
+
+diagnostics: done
+
+- The catalogue lists `impl.closed` and `operator.unordered`. The checks that issue them remain under GEN-43 to GEN-45 (#4735).
+
+## GEN-47
+
+analyser: planned
+
+- Resolve repeated order tests according to the path of requirements (#4735).
+
+## GEN-48
+
+analyser: planned
+
+- Only the most specific applicable candidates determine order (#4735).
+
+## GEN-49
+
+analyser: planned
+
+- Check which signature types belong to the declaring library or project (#5082).
+
+## GEN-50
+
+diagnostics: done
+
+- The catalogue lists `impl.foreign`. Reporting it at the candidate name remains under GEN-4d and GEN-49 (#5082).

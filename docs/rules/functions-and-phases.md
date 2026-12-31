@@ -604,8 +604,9 @@ hgl-rust: partial
 
 ## FN-18
 
-parser: done
+parser: partial
 
+- The `order_statement` alternative of `configuration_entry` remains under GEN-45 (#4735).
 - Reads configuration parameters in braces before the parentheses of functions, operators, candidates and native declarations.
 
 analyser: partial

@@ -185,6 +185,7 @@ analyser: done
 
 runner: planned
 
+- Left: Report `trace.before_start` for input before the resolved start (ERR-19, #5075).
 - Sparse expectations match the actual ticks and times
 
 hgraph: done
