@@ -131,11 +131,11 @@ test fails { assert raises("numeric.division_by_zero") { eval failed_value(k: [1
 
 # EXPR-7, ERR-6, TIME-7: keep the entry alive until publication.
 const fn one(x: str) -> dict<i64, str> => {0: x}
-fn put(x: str) -> list<str, 1> {
+fn publish_temporary_entry(x: str) -> list<str, 1> {
     inject out
     when { out[0] = one(x)[0] }
 }
 test entry_from_temporary {
     let text = "abcdefghijklmnopqrstuvwxyz"
-    assert eval put(x: [text]) == [delta<list<str, 1>>(updated: {0: text})]
+    assert eval publish_temporary_entry(x: [text]) == [delta<list<str, 1>>(updated: {0: text})]
 }

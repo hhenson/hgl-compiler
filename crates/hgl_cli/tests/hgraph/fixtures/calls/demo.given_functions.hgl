@@ -1,0 +1,112 @@
+module demo.given_functions
+
+# eval-run: compiler, 8 tests: instances whose pack holds a function, and what a keyed child is given
+# FN-8, FN-17, MAP-2: a function given whole in a pack is known at the call.
+
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn both(f: const fn(i64) -> i64, g: const fn(i64) -> i64, x: i64) -> i64 => f(x) * 100 + g(x)
+const fn add_one(x: i64) -> i64 => x + 1
+const fn add_two(x: i64) -> i64 => x + 2
+const fn plus(a: i64, b: i64) -> i64 => a + b
+
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+operator inner<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn inner<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+operator outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => inner(g, ...args)
+
+test a_pack_passes_a_function_on {
+    assert inner(apply, add_one, 2) == 3
+    assert outer(apply, add_one, 2) == 3
+    assert picked(apply, add_one, 2) == 3
+}
+
+# FN-17: each function is an instance of its own, in the order of the entries.
+test two_functions_keep_their_places {
+    assert picked(both, add_one, add_two, 2) == 304
+    assert picked(both, add_two, add_one, 2) == 403
+}
+
+const fn called<R>(h: const fn() -> R) -> R => h()
+const fn nested<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R =>
+    called(fn() => inner(g, ...args))
+const fn repeated<R, ...Ps, ...As>(n: i64, g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R {
+    if n == 0 { return g(...args) }
+    return repeated(n - 1, g, ...args)
+}
+const fn offsets(k: i64, m: i64) -> i64 => outer(both, fn(x) => x + k, fn(x) => x * m + k, 2)
+
+# FN-14: what each carries follows it through every call that passes it on.
+test captures_follow_their_functions {
+    assert offsets(3, 5) == 513
+    let k = 10
+    assert nested(both, add_one, fn(x) => x + k, 2) == 312
+    assert repeated(3, both, add_one, fn(x) => x + k, 2) == 312
+    assert repeated(3, fn(a: i64, b: i64) => a + b * k, 1, 2) == 21
+}
+
+operator tag<R, ...Ps, ...As, const at: str>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+impl const fn tag<R, ...Ps, ...As, const at: str>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires As[at] == i64 => args[at]
+impl const fn tag<R, ...Ps, ...As, const at: str>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires As[at] == bool => 0
+operator entry<...As, const at: str>(args: ...{As}) -> i64
+impl const fn entry<...As, const at: str>(args: ...{As}) -> i64 requires As[at] == i64 => args[at]
+
+const fn tagged<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64 {
+    var n = 0
+    for arg in arg_keys(As) { n += tag{at: arg}(f, ...args) }
+    return n
+}
+const fn first_tag<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64 =>
+    tag{at: "a"}(f, ...args)
+const fn entries<...As>(args: ...{As}) -> i64 {
+    var n = 0
+    for arg in arg_keys(As) { n += entry{at: arg}(...args) }
+    return n
+}
+const fn weighed(a: i64, live: bool, b: i64) -> i64 => a + b
+
+# CTRL-16, GEN-7: each key of the loop selects its own candidate.
+test a_loop_key_stands_beside_the_function_and_the_pack {
+    assert tagged(plus, 1, 2) == 3
+    assert tagged(weighed, 4, true, 5) == 9
+    assert first_tag(plus, 1, 2) == 1
+    assert entries(a: 1, b: 2) == 3
+}
+
+const fn twice(x: i64) -> i64 => x * 2
+fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
+fn summed(f: fn(i64) -> i64, member: i64, g: fn(i64) -> i64) -> i64 => f(member) + g(member)
+
+fn by_key(items: dict<i64, i64>) -> dict<i64, i64> => map(applied, items, twice)
+fn keys_of(items: dict<i64, i64>) -> set<i64> => keys(map(applied, items, twice))
+fn by_position(items: list<i64, 3>) -> list<i64, 3> {
+    let doubled = map(applied, items, twice)
+    return doubled
+}
+
+test a_dictionary_gives_each_child_the_function {
+    assert eval by_key(items: [{1: 2}, {1: 2, 2: 5}]) == [{1: 4}, {1: 4, 2: 10}]
+    assert eval keys_of(items: [{1: 2, 3: 4}]) == [{1, 3}]
+}
+
+test a_fixed_list_gives_each_child_the_function {
+    assert eval by_position(items: [[1, 2, 3]]) == [[2, 4, 6]]
+}
+
+# FN-14, FN-3: a connection and a constant that a function carries reach each child.
+fn shifted(items: dict<i64, i64>, by: i64) -> dict<i64, i64> => map(applied, items, fn(x) => x + by)
+fn mixed(items: dict<i64, i64>, by: i64, const factor: i64) -> dict<i64, i64> =>
+    map(summed, fn(x) => x * factor, items, fn(x) => x + by)
+
+test a_keyed_child_reads_what_a_function_carries {
+    assert eval shifted(items: [{1: 2}, _], by: [10, 20]) == [{1: 12}, {1: 22}]
+    assert eval mixed(items: [{1: 2}], by: [10], factor: 3) == [{1: 18}]
+}
+
+fn grown(items: list<i64>) -> list<i64> => map(applied, items, twice)
+
+test a_growing_list_gives_each_child_the_function {
+    assert eval grown(items: [[1, 2]]) == [[2, 4]]
+}
