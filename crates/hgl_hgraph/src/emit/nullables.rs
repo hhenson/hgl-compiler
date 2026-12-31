@@ -37,7 +37,7 @@ use hgl_lower::types::{fields_of, has_members, inherited};
 use super::Emitter;
 use super::activity::enumeration;
 use super::composites::changes_whole;
-use super::endpoints::{declared_child, optional_child};
+use super::endpoints::{checked_reader, declared_child};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::keyed::{id, request_key};
@@ -434,15 +434,14 @@ impl Family for Nullables {
                 if emitter.role(root) == Role::Out {
                     return Some(emitter.missing(value.at, "a read of a part of `out`"));
                 }
-                let optional = optional_child(emitter, scope, value);
                 let view = emitter.read_endpoint_view(scope, value)?;
                 scope.read = true;
                 scope.acted = true;
-                if optional {
-                    return Some(format!(
-                        "::{}::checked_whole<::hglrt::read_as::admitted_value>({view})",
-                        runtime::NAMESPACE
-                    ));
+                // TIME-9: an optional child that is not valid is null. Any other
+                // is read as its form is.
+                let native = checked_reader(emitter, scope, value, true, false);
+                if native != "checked_whole" {
+                    return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 }
                 Some(emitter.temporal_read(&declared, &view, value.at))
             }
