@@ -87,17 +87,17 @@ fn by_number(n: i64, x: i64) -> i64 {
 #[test]
 fn what_follows_a_return_is_in_the_branches() {
     let (text, said) = written(
-        "fn early(stop: bool, x: i64) -> i64 {
-    if stop { return x }
+        "fn early(ended: bool, x: i64) -> i64 {
+    if ended { return x }
     let twice = doubled(x)
     return twice
 }
 fn wired(x: i64) -> i64 => doubled(x)
-fn copied(n: i64, stop: bool, x: i64) -> i64 {
+fn copied(n: i64, ended: bool, x: i64) -> i64 {
     var last = x
-    if stop {
+    if ended {
         last = wired(x)
-        if stop { return x }
+        if ended { return x }
     } else { last = wired(last) }
     let twice = wired(last)
     return twice

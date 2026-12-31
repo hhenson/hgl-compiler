@@ -153,6 +153,9 @@ one by key, whole or as a change, and a graph follows one entry. Left of slice 3
 dictionary of structs, of fixed lists or of dictionaries, a key that is an `atomic` struct or has chosen
 fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
 
+Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
+of 4a need one to show that they start fresh. Cells of other types are left.
+
 Of 4a, generated code has `if` and `switch` over a connection with one scalar result or none (#4627): with
 and without `else`, by a `bool`, an integer or a text, with an early `return`, a `var` that a branch assigns and
 ordinary values. A branch takes scalar connections. Reported with their place: a result or a taken connection

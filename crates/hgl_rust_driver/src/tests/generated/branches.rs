@@ -25,8 +25,8 @@ fn branches_compile_in_the_other_places() {
     let source = "module m
 const far: i64 = 9
 fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
-fn early(stop: bool, x: i64) -> i64 {
-    if stop { return x }
+fn early(ended: bool, x: i64) -> i64 {
+    if ended { return x }
     let twice = doubled(x)
     return twice + 1
 }

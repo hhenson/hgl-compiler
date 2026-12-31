@@ -165,7 +165,7 @@ impl Writer<'_> {
                 } => {
                     let repr = Repr::of(&self.bindings[*local].ty);
                     let from = self.fitted(value, repr, depth);
-                    let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                    let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
                 }
                 StatementKind::Do { value, .. } => {
                     let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
@@ -183,7 +183,7 @@ impl Writer<'_> {
                         let _ =
                             writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
                     }
-                    let name = &self.locals[*local];
+                    let name = self.name(*local);
                     let _ = writeln!(
                         text,
                         "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
@@ -196,7 +196,7 @@ impl Writer<'_> {
                 } => {
                     // EXPR-18. The receiver check follows evaluation of the operand.
                     let more = self.value(&parts[0], depth);
-                    let mut destination = self.locals[*local].clone();
+                    let mut destination = self.name(*local);
                     if let Some(site) = nullable {
                         destination =
                             self.take(format!("{destination}.as_mut()"), "value.null", *site);
@@ -715,8 +715,8 @@ impl Writer<'_> {
                 };
                 self.take(format!("{view}.value().{how}()"), "value.unset_read", at)
             }
-            Role::Setting | Role::Plain => {
-                let name = &self.locals[local];
+            Role::Setting | Role::Plain | Role::Cell => {
+                let name = self.name(local);
                 match Repr::of(&self.bindings[local].ty) {
                     Some(
                         Repr::Elements(_)
@@ -727,10 +727,10 @@ impl Writer<'_> {
                     ) => {
                         format!("{name}.clone()")
                     }
-                    _ => name.clone(),
+                    _ => name,
                 }
             }
-            _ => self.missing(at, "a read of a cell or capability"),
+            _ => self.missing(at, "a read of a capability"),
         }
     }
 
