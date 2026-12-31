@@ -886,7 +886,7 @@ fn sequence_warning_in_example_uses_mapped_text() {
         "[\n    >     1, 2\n    > ]"
     );
     assert!(
-        warning.notes[0].contains("let members: set<i64> = [\n          1, 2\n      ]"),
+        warning.notes[0].contains("let members: set<i64> = {\n          1, 2\n      }"),
         "{warning:?}"
     );
 }
@@ -924,7 +924,7 @@ fn sequence_warning_in_grouped_block_tail() {
     };
     let span = warning.primary.span;
     assert_eq!(&source[span.start as usize..span.end as usize], "[1,2]");
-    assert!(warning.notes[0].contains("let members: set<i64> = [1,2]"));
+    assert!(warning.notes[0].contains("let members: set<i64> = {1,2}"));
 }
 
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow test")]

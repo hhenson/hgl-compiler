@@ -133,8 +133,11 @@ pub fn check_program(
                 &analysed
             }
         };
-        let outcomes = discovery.check_cases(sources, files, &discovery.owning, checks, &baseline);
-        for (owner, outcome, expected) in outcomes {
+        let found = discovery.check_cases(sources, files, &discovery.owning, checks, &baseline);
+        for warning in found.warnings {
+            surviving.emit(warning);
+        }
+        for (owner, outcome, expected) in found.outcomes {
             cases.push(Case {
                 identity: discovery.identity(sources, owner),
                 site: discovery.site(sources, owner),

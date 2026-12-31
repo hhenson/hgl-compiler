@@ -2066,6 +2066,9 @@ impl Reader<'_> {
             }
         }
         self.note_held(node, expected);
+        if place.is_some() {
+            self.warn_brackets(node, expected);
+        }
         // GEN-8c: what a constant may be computed by may stand in its place
         // where a call gives the argument (owner's answer O1, #2233).
         let read = match read {
@@ -2151,6 +2154,17 @@ impl Reader<'_> {
         Constant {
             text: self.text(node),
             value,
+        }
+    }
+
+    /// EXPR-9: warns of each set and dictionary that `node`, an argument for a
+    /// place of type `expected`, writes in brackets.
+    fn warn_brackets(&mut self, node: Use, expected: Option<&Type>) {
+        let used = (self.owner, node);
+        let found =
+            self.constant_scope(|scope| crate::constant::bracket_warnings(used, expected, scope));
+        for warning in found {
+            self.diagnostics.defer_warning(warning);
         }
     }
 

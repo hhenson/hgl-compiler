@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -411,9 +411,7 @@ impl Discovery {
     }
 
     /// Step 4 of TST-13: each case of `chosen`, positions in `candidates`
-    /// of owners, put back alone beside the surviving source. Gives the
-    /// outcome of each and the errors its annotations met, in the order
-    /// `chosen` gives them.
+    /// of owners, put back alone beside the surviving source.
     ///
     /// `checks` is the whole surviving source analysed in the tests'
     /// view, which every case is checked beside: a case meets what the
@@ -429,7 +427,7 @@ impl Discovery {
         chosen: &[usize],
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
-    ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
+    ) -> CheckedCases {
         // A file owner is analysed afresh with its file put back, from
         // parsed files, which stay on this thread (TST-18). Every other
         // case restores its item in `checks`, which the threads share.
@@ -443,7 +441,7 @@ impl Discovery {
             let mut reported = self.front_end_of[owner].clone();
             analyse(&self.without(files, Some(owner)), &mut reported);
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-            outcomes.push((owner, outcome, expected));
+            outcomes.push((owner, outcome, expected, self.brackets(owner, &reported)));
         }
         let next = AtomicUsize::new(0);
         // Each worker takes the next case not yet taken, so a slow case
@@ -459,7 +457,7 @@ impl Discovery {
                 let mut reported = self.front_end_of[owner].clone();
                 checks.check(Location::new(candidate.file, candidate.span), &mut reported);
                 let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-                done.push((owner, outcome, expected));
+                done.push((owner, outcome, expected, self.brackets(owner, &reported)));
             }
         };
         let threads = std::thread::available_parallelism()
@@ -468,8 +466,32 @@ impl Discovery {
             .min(items.len());
         outcomes.extend(on_threads(threads, self.stack, &work));
         // Back in the order asked for.
-        outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
-        outcomes
+        outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
+        let mut warnings = Vec::new();
+        let outcomes = (outcomes.into_iter())
+            .map(|(owner, outcome, expected, brackets)| {
+                warnings.extend(brackets);
+                (owner, outcome, expected)
+            })
+            .collect();
+        CheckedCases { outcomes, warnings }
+    }
+
+    /// The warnings `reported` for `owner`'s own source that brackets there
+    /// are read as a set or a dictionary. Those of the surviving source
+    /// beside it are reported with that.
+    fn brackets(&self, owner: usize, reported: &Diagnostics) -> Vec<Diagnostic> {
+        let owner = &self.candidates[owner];
+        (reported.as_slice().iter())
+            .filter(|found| {
+                let at = found.primary;
+                found.code.as_str() == codes::local::SEQUENCE_BRACES_EXPECTED
+                    && at.file == owner.file
+                    && (owner.whole_file
+                        || owner.span.start <= at.span.start && at.span.end <= owner.span.end)
+            })
+            .cloned()
+            .collect()
     }
 
     /// The outcome of `owner`'s case, from what checking it `reported`:
@@ -532,6 +554,17 @@ impl Discovery {
         };
         (outcome, expected)
     }
+}
+
+/// What [`Discovery::check_cases`] finds.
+pub struct CheckedCases {
+    /// Each owner with its case's outcome and the errors its annotations
+    /// met, in the order the owners were given.
+    pub outcomes: Vec<(usize, Outcome, Vec<Diagnostic>)>,
+    /// The warnings that brackets in the cases' own source are read as a set
+    /// or a dictionary (EXPR-9). A case is asked for its errors alone, and
+    /// its author is still to be told what will be refused (#4064).
+    pub warnings: Vec<Diagnostic>,
 }
 
 #[cfg(test)]

@@ -100,6 +100,7 @@ use hgl_program::{
 
 #[cfg(test)]
 mod boundary;
+mod brackets;
 pub mod call_inputs;
 mod channel_sites;
 mod channels;

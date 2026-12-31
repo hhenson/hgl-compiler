@@ -119,6 +119,7 @@ results_writers = 1
 "hgl_program" = 4
 "lib" = 1
 # 5 Constants
+"brackets" = 5
 "constant" = 5
 "constant/computed" = 5
 "constant/left_out" = 5

@@ -563,7 +563,14 @@ fn empty_brackets_leave_nested_collection_inference_to_their_siblings() {
         "const fn entry_first() -> i64 => deep_list([[], {\"a\": {1, 2}}])\n",
         "const fn entry_last() -> i64 => deep_list([{\"a\": {1, 2}}, []])\n",
     ));
-    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    // Each empty literal is the dictionary of its siblings, and warns (#4062).
+    assert_eq!(
+        checked.summary(),
+        ["4:47", "5:69", "6:45", "7:59"]
+            .map(|at| format!("m.hgl:{at} local:warning/sequence.braces_expected EXPR-9")),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2, EXPR-9: the empty brace forms take nested collection types from

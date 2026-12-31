@@ -278,6 +278,11 @@ const fn quiet(size: i64) -> i64 {
     return moved
 }
 
+# A warning that is the compiler's own is none that can be suppressed.
+# expect-error(name, "warning.unknown")
+@suppress_warning("sequence.braces_expected")
+const fn loud(size: i64) -> i64 => size
+
 # What the tests of the module share: in no program.
 test {
     const fn tested(size: i64) -> i64 => moved(size, 1)

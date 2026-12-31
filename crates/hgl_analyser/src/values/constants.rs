@@ -235,6 +235,17 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// EXPR-9: warns of each set and dictionary that the constant `node`
+    /// writes in brackets, read as a value of `expected`.
+    pub(super) fn warn_constant_brackets(&mut self, node: Written<'_>, expected: Option<&Type>) {
+        let found = self.value_scope(node, |used, scope| {
+            crate::constant::bracket_warnings(used, expected, scope)
+        });
+        for warning in found {
+            self.results.diagnostics.defer_warning(warning);
+        }
+    }
+
     /// Runs `read` on `node` in the scope a constant of the body being read
     /// has.
     fn value_scope<R>(

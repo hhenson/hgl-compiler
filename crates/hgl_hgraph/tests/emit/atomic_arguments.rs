@@ -71,7 +71,7 @@ fn a_generic_delta_field_holds_the_change_itself() {
                 "const fn held(x: Slot<i64>) -> i64 => x.value\n",
                 "const fn names(x: Slot<set<str>>) -> set<str> => x.value.added\n",
                 "test a { assert held(Slot<i64>(value: 1)) == 1 }\n",
-                "test b { assert names(Slot<set<str>>(value: delta<set<str>>(added: [\"a\"]))) == {\"a\",} }\n",
+                "test b { assert names(Slot<set<str>>(value: delta<set<str>>(added: {\"a\",}))) == {\"a\",} }\n",
             ),
         )],
         &|_| true,

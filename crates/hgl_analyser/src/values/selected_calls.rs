@@ -9,9 +9,9 @@ use super::candidates::{
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
-use super::inference::{fixed, mentions};
+use super::inference::{fixed, generic_value_place, mentions};
 use super::modes::Modes;
-use super::operands::argument_place;
+use super::operands::{argument_place, generic_default};
 use super::operators::has_generic_configuration_default;
 use super::requests::{Unfit, from_place};
 use super::requirements::{Required, StatedUse, passes_value_on, requirement_inputs};
@@ -381,6 +381,7 @@ impl<'a> Typer<'a> {
         if let Some(public) = public {
             self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
         }
+        self.warn_default_brackets(operator, (module, declaration), (&generics, &defaulted));
         let site = self.results.reports().map(|_| at);
         let requirements = self.answers_under(test.as_deref(), |typer| {
             typer.answers_at(module, declaration, &generics, &[], site)
@@ -447,6 +448,47 @@ impl<'a> Typer<'a> {
             );
         }
         (kind, ty)
+    }
+
+    /// EXPR-9: warns where the call selected takes a default that writes a set
+    /// or a dictionary in brackets for a `const x: T`, whose type the call
+    /// says. `defaulted` are the generic parameters of the candidate that the
+    /// call leaves to a default, its own or its operator's (GEN-6), and
+    /// `given` what each stands for.
+    fn warn_default_brackets(
+        &mut self,
+        operator: OperatorRef,
+        candidate: (usize, usize),
+        (given, defaulted): (&[Argument], &[usize]),
+    ) {
+        let program = self.env.program;
+        let signature =
+            |(module, index): (usize, usize)| match program.modules[module].details.get(index) {
+                Some(Detail::Callable(signature)) => signature.generics.as_slice(),
+                _ => &[],
+            };
+        let generics = signature(candidate);
+        let own: Vec<_> = generics.iter().map(|own| own.at).collect();
+        let found: Vec<_> = given.iter().cloned().map(Some).collect();
+        for generic in defaulted.iter().filter_map(|&index| generics.get(index)) {
+            let GenericKind::Value(declared) = &generic.kind else {
+                continue;
+            };
+            let public = (operator.module, operator.declaration);
+            let written = [candidate, public].into_iter().find_map(|(module, index)| {
+                let writer = (signature((module, index)).iter())
+                    .find(|writer| writer.name == generic.name)?;
+                let declaration = &program.modules[module].declarations[index];
+                Some((writer, generic_default(program, declaration, writer)?))
+            });
+            // Any other type is warned of where the default is declared.
+            if let Some((writer, default)) = written
+                && matches!(writer.kind, GenericKind::Value(Type::Parameter { .. }))
+            {
+                let expected = generic_value_place(declared, &own, &found);
+                self.warn_constant_brackets(default.view(), Some(&expected));
+            }
+        }
     }
 
     /// GEN-5: reports that the candidate selected is temporal where value

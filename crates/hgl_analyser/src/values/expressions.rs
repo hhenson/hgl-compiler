@@ -415,6 +415,7 @@ impl<'a> Typer<'a> {
                 }
                 let expected = context.as_ref().or(expected);
                 let literal = self.sequence(node, expected, fit);
+                self.warn_brackets(node, &literal.1);
                 self.written_identity(node, expected, literal, reported)
             }
             Term::Apply {
@@ -614,6 +615,17 @@ impl<'a> Typer<'a> {
             other => other,
         };
         self.written_identity(node, expected, (kind, ty), reported)
+    }
+
+    /// EXPR-9: warns where the brackets `node` are read as `ty`, a set or a
+    /// dictionary. Deferred: a reading that is tried and taken back says
+    /// nothing.
+    #[inline(never)]
+    fn warn_brackets(&mut self, node: &SourceUse, ty: &Type) {
+        let source = crate::brackets::Source::new(&node.store, node.owner, node.used);
+        if let Some(warning) = crate::brackets::warning(source, ty) {
+            self.results.diagnostics.defer_warning(warning);
+        }
     }
 
     /// FN-17: an anonymous function read as a value. Out of line, as

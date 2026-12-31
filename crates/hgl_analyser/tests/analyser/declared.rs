@@ -1237,7 +1237,7 @@ fn a_recursive_field_names_another_modules_struct_inside_an_atomic() {
     for app in [
         concat!(
             "struct Option : lib::Instrument { on: atomic<lib::Instrument?> = null }\n",
-            "struct Basket : lib::Instrument { legs: dict<str, atomic<lib::Instrument>> = [] }\n",
+            "struct Basket : lib::Instrument { legs: dict<str, atomic<lib::Instrument>> = {:} }\n",
         ),
         "struct N : lib::Instrument { legs: list<atomic<lib::Instrument>> }\n",
         "struct N : lib::Instrument { legs: atomic<list<lib::Instrument>> }\n",
@@ -1253,7 +1253,7 @@ fn a_recursive_field_names_another_modules_struct_inside_an_atomic() {
         // is no part of a cycle of its own.
         "struct Package : lib::Instrument { trade: atomic<lib::Trade?> = null }\n",
         // The key has no part in the cycle.
-        "struct Folder { by_side: dict<lib::Side, atomic<Folder>> = [] }\n",
+        "struct Folder { by_side: dict<lib::Side, atomic<Folder>> = {:} }\n",
         // "A generic struct that holds it only by an argument that the
         // type gives it is no such struct".
         "struct N : lib::Instrument { f: lib::Box<N>? = null }\n",
