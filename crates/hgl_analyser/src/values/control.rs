@@ -3116,7 +3116,7 @@ fn configured_label(
 #[ext(CaseLabels)]
 impl hir::Case {
     /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
-    /// value. Only a placed label needs its module constants followed again.
+    /// value. Configured calls can be inside a named constant even at declaration.
     pub(crate) fn resolved_label(&self, program: &Program, declared: bool) -> Option<Label> {
         if let Some(value) = &self.value {
             return Some(value.clone());

@@ -154,8 +154,9 @@ pub(crate) struct Reader<'a> {
     pub(crate) helper_reads: usize,
     /// False where a call of a string helper stays unread.
     pub(crate) read_string_helpers: bool,
-    /// Only switch labels may follow configured value implementations.
-    read_configured: bool,
+    /// CTRL-6: only a label follows configured implementations. For
+    /// a label, remember whether we found one through its declarations.
+    configured_label: Option<bool>,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
     /// This read may keep collections with unread entries for projection.
     composed: Option<&'a HashMap<*const Expr, Expr>>,
@@ -398,15 +399,45 @@ pub(crate) fn configured_label(
     instance: &[(Location, GenericArgument)],
 ) -> Option<Expr> {
     let mut configured = false;
-    expression.walk(&mut |part| configured |= configured_call(part).is_some());
-    if !configured {
+    let mut indirect = false;
+    expression.walk(&mut |part| {
+        configured |= configured_call(part).is_some();
+        indirect |= matches!(
+            part.kind,
+            ExprKind::Constant { .. } | ExprKind::Construct { .. }
+        );
+    });
+    if !configured && !indirect {
         return None;
     }
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
-    reader.read_configured = true;
+    reader.configured_label = Some(configured);
     let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
-    reader.read(expression, INPUT_DEPTH, &generics).ok()
+    let result = reader.read(expression, INPUT_DEPTH, &generics).ok()?;
+    (reader.configured_label == Some(true)).then_some(result)
+}
+
+/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
+/// label with a fresh reader. Leave nested speculative reads to the
+/// ordinary defaults pass and its cycle check. Once typing returns, the
+/// original reader follows further defaults with its own dependency stack.
+fn early_label_default(
+    program: &Program,
+    field: crate::types::FieldRef,
+    ty: &Type,
+) -> Option<crate::hir::DefaultExpr> {
+    use crate::FieldDefaultInstances;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
+    }
+    SPECIALIZING.with(|active| {
+        // The borrow spans specialization and is released even on unwinding.
+        let _guard = active.try_borrow_mut().ok()?;
+        program.specialize_field_default(field, &[], ty)
+    })
 }
 
 fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
@@ -440,7 +471,7 @@ impl<'a> Reader<'a> {
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
-            read_configured: false,
+            configured_label: None,
             composed: None,
             frame: None,
             value_calls: None,
@@ -568,9 +599,10 @@ impl<'a> Reader<'a> {
             .composed
             .and_then(|results| results.get(&std::ptr::from_ref(expression)))
             .unwrap_or(expression);
-        if self.read_configured
+        if self.configured_label.is_some()
             && let Some((id, arguments)) = configured_call(expression)
         {
+            self.configured_label = Some(true);
             return self.configured_result(id, arguments, next, generics);
         }
         if let Some(frame) = &self.frame {
@@ -771,17 +803,30 @@ impl<'a> Reader<'a> {
                         written.swap_remove(index).1
                     } else {
                         let default = member.default.ok_or(Unread)?;
-                        let value = &self.program.modules[default.module]
-                            .defaults
-                            .get(default.declaration)
-                            .and_then(|fields| fields.get(default.field))
-                            .and_then(Option::as_ref)
-                            .ok_or(Unread)?
-                            .value;
+                        let owner = &self.program.modules[default.module];
+                        let early;
+                        let value = if let Some(fields) = owner.defaults.get(default.declaration) {
+                            fields
+                                .get(default.field)
+                                .and_then(Option::as_ref)
+                                .ok_or(Unread)?
+                        } else {
+                            // CTRL-6, TYPE-5: the module publishes defaults after
+                            // its bodies. Read a fixed field in its defining scope.
+                            if self.configured_label.is_none()
+                                || !matches!(owner.details.get(default.declaration),
+                                    Some(Detail::Struct(read)) if read.generics.is_empty())
+                            {
+                                return Err(Unread);
+                            }
+                            early = early_label_default(self.program, default, &member.ty)
+                                .ok_or(Unread)?;
+                            &early
+                        };
                         self.read_declaration(
                             (default.module, default.declaration),
                             Some(default.field),
-                            value,
+                            &value.value,
                             next,
                             generics,
                         )?
@@ -1288,7 +1333,7 @@ impl<'a> Reader<'a> {
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
-            read_configured: self.read_configured,
+            configured_label: self.configured_label,
             composed: None,
             frame: None,
             value_calls: None,

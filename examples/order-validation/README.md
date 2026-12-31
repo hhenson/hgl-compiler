@@ -379,6 +379,15 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
+# CTRL-6, UNIT-13: classify the result against the desk's one-check policy.
+const ONE_CHECK: bool = true &&{lenient: true} false
+const fn decision(passed: bool) -> str {
+    switch passed {
+        case ONE_CHECK: return "accept"
+        case false: return "review"
+    }
+}
+
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
 export fn fills_batch(count: i64?) -> bool => count != null && ({
     let lot_count = count
@@ -390,12 +399,17 @@ export fn fills_batch(count: i64?) -> bool => count != null && ({
 test a_policy_combines_two_checks {
     let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
     let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert decision(worthwhile(small)) == "review"
+    assert decision(worthwhile{lenient: true}(small)) == "accept"
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)
     assert eval fills_batch(count: [null, 3, 2]) == [false, true, false]
 }
 ```
+
+The lenient policy accepts one passing check. Its named result and `false`
+cover both outcomes, so `decision` needs no default ([CTRL-6][sources]).
 
 A link with an option evaluates both sides, since only the candidate says
 what the option makes of the left one ([EXPR-20][expressions]). So these two
