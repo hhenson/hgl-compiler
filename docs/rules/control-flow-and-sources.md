@@ -504,10 +504,13 @@ hgraph: partial
   `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
-- Left: a position of a growing list that follows a source of its own and is published again with no change in the
-  cycle of such a sample keeps an update with an empty delta (CTRL-13.1): its index is not known there. A position
-  that had no value and gets an empty set or dictionary from a writer that is not the library's has no update: only
-  the library's writers note the vacancy (`writing_position`; #4991).
+- Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
+  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. A position
+  following its own source keeps an empty update when that source republishes an unchanged set. The reader
+  needs the position's index in the list even when the position forwards, and whether that index held a
+  value at the start of the cycle. hgraph's previous size only tells which indices existed. The library's
+  `writing_position` records vacancies only for writes it handles. A per-position first-value marker like
+  dictionary `slot_added` would let direct writes supply the missing history.
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
