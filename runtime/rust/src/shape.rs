@@ -164,8 +164,10 @@ impl StructWire {
     }
 
     /// GEN-21c, TIME-9. Replace a field even when a bare return left
-    /// its parent absent. Only materialize the missing subtree, keeping
-    /// the types and other fields of every present ancestor.
+    /// its parent absent. At the first absent parent, `silent` builds the
+    /// entire declared root, including replay wires for its other fields.
+    /// Only the missing subtree is taken from that root. Present ancestors
+    /// keep their types and all fields outside the replacement path.
     #[must_use]
     pub fn with_or_silent(
         self,

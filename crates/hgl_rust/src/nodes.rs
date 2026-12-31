@@ -5,7 +5,7 @@
 
 use std::fmt::{Display, Write as _};
 
-use hgl_analyser::hir::LocalId;
+use hgl_analyser::hir::{LocalId, Stmt};
 use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
@@ -27,7 +27,7 @@ mod ordinary;
 mod parts;
 mod repr;
 mod values;
-pub(crate) use functions::{constant, expression, function};
+pub(crate) use functions::{Code, constant, expression, function, test_code};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -54,6 +54,9 @@ pub(crate) fn write(
         indexed: Default::default(),
         result: None,
         arrives: false,
+        testing: false,
+        nested: None,
+        updated: None,
         starting: false,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
@@ -260,6 +263,18 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
     text
 }
 
+/// Writes a statement of a test that stands inside an ordinary one, an `eval` or an
+/// `assert` in a loop say, at a depth.
+type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
+
+/// EXPR-18. The part that a compound assignment updates. Its index or key is held in
+/// `temp2`.
+struct Updated {
+    local: LocalId,
+    /// Where the value of the assignment reads it.
+    at: Location,
+}
+
 /// The Rust of a node's `state` and `cache` cells, the fields of its piece.
 #[derive(Default)]
 struct Cells {
@@ -278,6 +293,11 @@ struct Writer<'a> {
     result: Option<&'a Type>,
     /// The output is a window that a published value arrives in.
     arrives: bool,
+    /// The text stands in the function of a test, whose failure is no `Fault`.
+    testing: bool,
+    nested: Option<&'a mut Nested<'a>>,
+    /// Taken by the read of that part.
+    updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
     module: usize,
