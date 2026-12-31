@@ -23,6 +23,7 @@ use super::{
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, Wanted, find_split};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
+use crate::mesh::Board;
 use crate::outer::{MOST_SPLITS, Source, Tell, tell};
 use crate::piece::{NodeDesc, Place};
 use crate::plan;
@@ -119,14 +120,17 @@ fn lead_split<K: Key, V: Stored>(
     }
 }
 
-/// For a dictionary that is read by key.
-fn lead_dict<K: Key, V: Stored>(
+/// For what is read by key: a dictionary, or the members of a mesh.
+fn lead_by_key<T: Stored>(
     _: usize,
     around: &mut Sources<'_>,
     inner: &mut Kinds,
     node: &Wired,
-) -> Led {
-    let dict = around.next::<Dict<K, V>>();
+) -> Led
+where
+    Link<T>: Wanted,
+{
+    let dict = around.next::<T>();
     inner.lead(node, dict.inner());
     Led {
         to: To::Dict(tell(dict), Box::new(dict)),
@@ -535,6 +539,37 @@ impl Wiring {
         self.whole_ports(around, |led, _| led.seen)
     }
 
+    /// MESH-2. For the members of one implementation, whose host looks for
+    /// news once for all of them and is woken by key by no other.
+    pub(super) fn mesh_ports(&mut self, around: &mut Sources<'_>) -> crate::mesh::Ports {
+        let led = self.whole_ports(around, |led, _| {
+            let (outside, dict) = match led.to {
+                To::Whole(tell) => (tell, None),
+                To::Dict(tell, dict) => (tell, Some(dict)),
+                To::Split(_) => unreachable!("a mesh has no splits"),
+            };
+            ((outside, led.seen.1), dict)
+        });
+        let (mut wholes, mut by_key) = (Vec::new(), Vec::new());
+        for ((tells, dict), port) in led.into_iter().zip(self.ports()) {
+            wholes.push(tells);
+            if self.graph.refs.by_key(port.node).is_some() {
+                by_key.extend(dict);
+            }
+        }
+        crate::mesh::Ports {
+            wholes: wholes.into(),
+            by_key: by_key.into(),
+        }
+    }
+
+    /// The members of a mesh around, for one who asks it in this graph. It is
+    /// no argument of a `capture`: the result of an ask in the part starts no
+    /// new one (ERR-8, condition 3).
+    pub(super) fn outer_board<K: Key>(&mut self, board: Wire<Board<K>>) -> Wire<Board<K>> {
+        self.import(board.node, Through::ByKey, lead_by_key::<Board<K>>, false)
+    }
+
     /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
     ///
     /// Panics if it is of another one, or if this is no such inside.
@@ -548,12 +583,13 @@ impl Wiring {
     ///
     /// Panics as [`outer`](Self::outer) does.
     pub fn outer_dict<K: Key, T: Stored>(&mut self, dict: Wire<Dict<K, T>>) -> Wire<Dict<K, T>> {
-        self.port(dict.node, Through::ByKey, lead_dict::<K, T>)
+        self.port(dict.node, Through::ByKey, lead_by_key::<Dict<K, T>>)
     }
 
     /// A dictionary reached through a reference is an implicit input.
     pub(super) fn reference_dict<K: Key, T: Stored>(&mut self, node: NodeId) -> u32 {
-        let port = self.import::<Dict<K, T>>(node, Through::ByKey, lead_dict::<K, T>, false);
+        let port =
+            self.import::<Dict<K, T>>(node, Through::ByKey, lead_by_key::<Dict<K, T>>, false);
         port.node.index
     }
 
