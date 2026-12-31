@@ -27,6 +27,21 @@ test fixed_width {
     assert eval pair_width() == [2]
 }
 
+# GEN-7, FN-3. The string instance chooses the ordinary predicate.
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+struct Child { count: i64 }
+fn hold<U>(x: atomic<U>) -> i64 => 1
+fn wide<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { Child(count: 1) }
+    return hold(chosen)
+}
+fn widened() -> i64 => wide("x")
+test nullable_payload {
+    assert eval widened() == [1]
+}
+
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
@@ -140,6 +155,10 @@ test depths {
 # MESH-8. A run that asks for the price must bind a provider of the rate.
 feed rate() -> f64
 impl fn price(id: str) -> result<f64, error> => ok(rate())
+
+# GEN-8, GEN-40. The key binds the implementation's size.
+mesh by_size<const N: i64>(ids: atomic<list<i64, N>>) -> result<i64, error>
+impl fn by_size<const M: i64>(ids: atomic<list<i64, M>>) -> result<i64, error> => ok(M)
 
 # GEN-40. This key is a `str`, so only the generic arguments choose.
 mesh latest_of<T>(id: str) -> result<T, error>

@@ -162,6 +162,30 @@ fn a_captured_anonymous_function_takes_its_captures() {
     assert_labels(list, &["k"]);
     let (ports, _) = list.split_once("::hgraph::Scalar<").expect("configuration");
     assert_eq!(ports.matches("::hgraph::Port<").count(), 2, "{list}");
+
+    // FN-14, FN-17: compare the child call with its own declarations.
+    // The two ports have the same type, so a swap would still compile.
+    fn inputs(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|name| name.starts_with("input_0"))
+            .collect()
+    }
+    let declared = inputs(list);
+    assert_eq!(declared.len(), 3, "{list}");
+    let call = emitted
+        .output
+        .files
+        .iter()
+        .find_map(|file| {
+            let (_, after) = file.text.split_once(list.as_str())?;
+            after
+                .lines()
+                .map(str::trim)
+                .take_while(|line| *line != "};")
+                .find_map(|line| line.strip_prefix("return "))
+        })
+        .expect("the capture child's return");
+    assert_eq!(inputs(call), declared, "{call}");
 }
 
 /// ERR-8: the enclosing graph supplies the policy to the boundary.

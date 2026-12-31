@@ -41,6 +41,17 @@ test defaults_chosen_by_their_result {
     assert passed_default<i64>() == 1 && passed_default<str>() == "x"
 }
 
+# UNIT-8, GEN-8d, EXPR-6. The skipped call still needs a candidate.
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn enabled<T, const on: bool = true || probe(nothing<T>())>() -> bool => on
+
+test defaults_chosen_by_their_operand {
+    assert enabled<i64>()
+    assert !enabled<str, false>()
+}
+
 # GEN-2d: a fixed constructor, an ordinary call and arithmetic.
 const fn three() -> i64 => 3
 const fn fixed<T, const x: Boxed<i64> = Boxed(value: 1)>(y: T) -> i64 => x.value

@@ -11,7 +11,7 @@ use self::packs::pack_bindings;
 use super::unification::{
     bare_parameter, binding_pattern, expanded_pack, infer, infer_callback_parts, infer_key_parts,
     infer_whole_packs, key_mentions, result_match, tuple_pack_cardinality, type_pack,
-    value_position,
+    value_position, whole_parameter,
 };
 pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
@@ -1357,10 +1357,10 @@ impl<'a> Typer<'a> {
         let expected = generic_value_place(ty, &own, found);
         if !whole(&expected)
             || names_parameter(&expected)
+            || !default.has_value_operator()
             || !(names_parameter(ty)
                 || reads_open_value(self.env.program, generics, &default)
                 || reads_type(self.env.program, generics, &default))
-            || !default.has_value_operator()
             || crate::laws::predicate(default.body(), default.used).is_some()
         {
             return None;
@@ -1409,7 +1409,7 @@ impl<'a> Typer<'a> {
             .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
-            let declaration = declared.map(|ty| (signature.generics.as_slice(), ty));
+            let declaration = declared.map(|ty| (signature, ty));
             reader.default_operator_error(default, expected, declaration)
         })
     }
@@ -4453,15 +4453,6 @@ fn signal_decides<'s>(
     true
 }
 
-/// GEN-1c, GEN-2e, TYPE-9: a field can supply the struct directly
-/// or as the payload of an atomic connection.
-pub(super) fn field_parameter(pattern: &Type, generics: &[GenericParameter]) -> Option<usize> {
-    match pattern {
-        Type::Atomic(payload) => bare_parameter(payload, generics),
-        _ => bare_parameter(pattern, generics),
-    }
-}
-
 /// GEN-1c, GEN-2b: the parameter that an argument or field can widen
 /// where an earlier input decided it as a struct.
 pub(super) fn widenable(
@@ -4476,7 +4467,7 @@ pub(super) fn widenable(
             by_argument[index] && may_widen(&found[index]) && mentions(pattern, &[generic.at])
         });
     }
-    field_parameter(pattern, generics).filter(|&generic| {
+    whole_parameter(pattern, generics).filter(|&generic| {
         by_argument[generic]
             && matches!(&found[generic], Some(Argument::Type(ty)) if possible_struct(ty))
     })

@@ -24,9 +24,10 @@ use super::fit::{
 };
 use super::held::{held_type, holds_trace, ordinary_place, publications, takes_ticks};
 use super::inference::{
-    Places, field_parameter, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
+    Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
+use super::unification::whole_parameter;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
@@ -569,7 +570,7 @@ impl<'a> Typer<'a> {
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
-            if let Some(index) = field_parameter(pattern, generics)
+            if let Some(index) = whole_parameter(pattern, generics)
                 && inferred_here[index]
                 && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
             {

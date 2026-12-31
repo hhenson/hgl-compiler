@@ -584,3 +584,37 @@ fn render_input(x: i64) -> str {
         }
     ));
 }
+
+/// TIME-7, END-11. Fixed positions keep their expressions beside the
+/// typed statements so each target can evaluate them once.
+#[test]
+fn an_output_position_has_a_write_and_a_clear_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn edit(i: i64, j: i64) -> list<f64, 4> {
+    inject out
+    when {
+        out[i] = 1.0
+        invalidate(out[j])
+    }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "edit"));
+    let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+    let statements = &handlers[0].body.code.statements;
+    let Some(StatementKind::Publish { to, .. }) = statements[0].plan.as_deref() else {
+        panic!("a planned write")
+    };
+    assert!(matches!(&to.path[..], [Step::Position(i)] if i.local() == Some(0)));
+    let Some(StatementKind::Do { value, .. }) = statements[1].plan.as_deref() else {
+        panic!("a planned invalidation")
+    };
+    let part = value.part.as_ref().unwrap();
+    assert_eq!(Some(part.root), to.root);
+    assert_eq!(part.asks, Some(EndpointOperation::Invalidate));
+    assert!(matches!(&part.path[..], [Step::Position(j)] if j.local() == Some(1)));
+}
