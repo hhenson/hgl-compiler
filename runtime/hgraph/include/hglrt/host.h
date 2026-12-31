@@ -1,7 +1,7 @@
 // The host of an executable of tests: what the entry unit of one needs, and
 // nothing of hgraph's, so that it compiles in a fraction of the time a unit
 // of generated node and graph code takes. Generated code includes
-// <hglrt/hglrt.h>, which has this too (testing.h).
+// <hglrt/testing.h> in the units that define tests.
 //
 // The compiler writes one executable for each module with tests (TST-1). Its
 // entry unit declares each of the module's tests, registers it by the name
