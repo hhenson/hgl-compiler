@@ -169,7 +169,9 @@ rule, made apart, then merge as long as they change different lines.
 
 The units and names chapter records nearest lexical binding and callable
 shadowing (UNIT-10, UNIT-12), including switch bindings read by a later
-anonymous capture (CTRL-6, FN-14).
+anonymous capture (CTRL-6, FN-14). The control flow chapter covers
+configured switch labels reached through module constants and field
+defaults (CTRL-6, UNIT-13, TYPE-5).
 
 - [Source text](rules/source-text.md)
 - [Units and names](rules/units-and-names.md)

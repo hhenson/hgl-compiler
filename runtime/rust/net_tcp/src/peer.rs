@@ -47,6 +47,38 @@ pub struct Peer {
     limit: usize,
 }
 
+// #4135: accept can deliver the pending error of an individual
+// connection. Descriptor, resource and listener errors still stop the run.
+fn connection_failure(error: &io::Error) -> bool {
+    use io::ErrorKind;
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::NotConnected
+            | ErrorKind::BrokenPipe
+            | ErrorKind::TimedOut
+            | ErrorKind::HostUnreachable
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::NetworkDown
+    ) || error.raw_os_error() == Some(rustix::io::Errno::PROTO.raw_os_error())
+}
+
+// #4135: on a stream that just completed its handshake, setting
+// TCP_NODELAY can also return EINVAL after a reset. Keep setup errors
+// such as exceeding the writer budget fatal.
+fn configured(
+    stream: &TcpStream,
+    configure: impl FnOnce(&TcpStream) -> io::Result<usize>,
+) -> io::Result<bool> {
+    match configure(stream) {
+        Ok(_) => Ok(true),
+        Err(e) if connection_failure(&e) || e.kind() == io::ErrorKind::InvalidInput => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 impl Peer {
     /// Start with a bound listener, before either side has dialled.
     pub fn new(
@@ -86,7 +118,7 @@ impl Peer {
             .begin(now, sample, app)
             .map_err(io::Error::other)?;
         for c in batch {
-            self.complete(now, c)?;
+            self.complete(now, c, Driver::configure)?;
         }
         let requests = self
             .state
@@ -124,7 +156,12 @@ impl Peer {
         Ok(())
     }
 
-    fn complete(&mut self, now: Time, c: Completion) -> io::Result<()> {
+    fn complete(
+        &mut self,
+        now: Time,
+        c: Completion,
+        configure: impl FnOnce(&TcpStream) -> io::Result<usize>,
+    ) -> io::Result<()> {
         let tag = c.tag;
         match c.done {
             Done::Accepted(listener, result) => {
@@ -133,11 +170,12 @@ impl Peer {
                     return Err(error);
                 }
                 let stream = match result {
-                    Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return Ok(()),
+                    Err(e) if connection_failure(&e) => return Ok(()),
                     other => other?,
                 };
-                if let Some(tag) = self.state.accepted(now).map_err(io::Error::other)? {
-                    Driver::configure(&stream)?;
+                if configured(&stream, configure)?
+                    && let Some(tag) = self.state.accepted(now).map_err(io::Error::other)?
+                {
                     self.sockets.insert(tag, stream);
                 }
                 return Ok(());
@@ -147,12 +185,19 @@ impl Peer {
                 if !self.state.active(tag) {
                     return Ok(());
                 }
-                if let Ok(stream) = result {
-                    Driver::configure(&stream)?;
-                    self.sockets.insert(tag, stream);
-                    self.state.connected(tag);
-                } else {
+                let Ok(stream) = result else {
                     self.state.queue(Report::Lost(tag));
+                    return Ok(());
+                };
+                match configured(&stream, configure) {
+                    Ok(true) => {
+                        self.sockets.insert(tag, stream);
+                        self.state.connected(tag);
+                    }
+                    outcome => {
+                        self.state.queue(Report::Lost(tag));
+                        return outcome.map(|_| ());
+                    }
                 }
             }
             Done::Received(_, buf, Ok(n)) => self.state.queue(Report::Read(tag, buf, n)),
