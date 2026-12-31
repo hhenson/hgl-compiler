@@ -27,6 +27,18 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert no_quote() == null
 }
 
+abstract struct Offer { quote: Quote? }
+struct FirmOffer : Offer {}
+
+const fn matching_offers(a: Offer, b: Offer) -> bool => (a, 1) == (b, 1)
+
+test offers_match_across_venues {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = FirmOffer(quote: Quote(venue: "north", price: price))
+    let second = FirmOffer(quote: Quote(venue: "south", price: price))
+    assert matching_offers(first, second)
+}
+
 /** Whether two values of any type that has `==` are equal. */
 const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
 

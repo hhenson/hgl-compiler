@@ -1701,8 +1701,16 @@ impl Emitter<'_> {
         if is_abstract {
             // TYPE-9: a native_bundle is a concrete aggregate. A parent
             // describes a value schema only, including when used as a field.
+            // GEN-39d–f: hgraph needs a concrete storage alternative even
+            // for a selector that never ticks. Only an empty dispatch
+            // registers this schema. It has no HGL constructor or arm.
+            let storage = format!(
+                "::hgraph::NominalBundle<{}, {local_name}, false, ::hgraph::BundleParents<{qualified}>, ::hgraph::BundleArguments<{arguments}>{}>",
+                names::string(&format!("{namespace}.$silent")),
+                fields.concat()
+            );
             return format!(
-                "{specialized}struct hgraph::value_schema_descriptor<{qualified}>\n    : ::hgraph::value_schema_descriptor<{schema}> {{}};\n"
+                "{specialized}struct hgraph::value_schema_descriptor<{qualified}>\n    : ::hgraph::value_schema_descriptor<{schema}> {{\n    using silent_storage = {storage};\n}};\n"
             );
         }
         format!(

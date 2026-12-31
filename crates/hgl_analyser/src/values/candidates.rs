@@ -127,7 +127,7 @@ use super::dependent_packs::{
 };
 use super::fit::{
     accepts_float, checked_child_result, field_value_type, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, matches_template, not_null, operator_callback_type,
+    fixed_list_widening, is_integer_literal, matches_template, not_null, operator_callback_type,
     placed, whole,
 };
 use super::forms::Taken;
@@ -1876,13 +1876,14 @@ impl<'a> Typer<'a> {
                 public,
                 &|supplied, left, right| parent_order(program, supplied, left, right),
                 |left_index, right_index| {
-                    given.iter().zip(&left.bound).zip(&right.bound).find_map(
-                        |((argument, left_place), right_place)| {
-                            (left_place.parameter() == Some(left_index)
-                                && right_place.parameter() == Some(right_index))
-                            .then(|| selection::Supplied::of(argument.ty(), &argument.value))
-                            .flatten()
-                        },
+                    selection::Supplied::of(
+                        given.iter().zip(&left.bound).zip(&right.bound).filter_map(
+                            |((argument, left_place), right_place)| {
+                                (left_place.parameter() == Some(left_index)
+                                    && right_place.parameter() == Some(right_index))
+                                .then_some((argument.ty(), &argument.value))
+                            },
+                        ),
                     )
                 },
             )
@@ -1898,7 +1899,7 @@ impl<'a> Typer<'a> {
         let untold = admitted.untold || !pending.is_empty();
         let unjudged = pending.into_iter().find_map(|chosen| chosen.unjudged);
         if widening && selected.len() > 1 {
-            self.prefer_widened(&mut selected, given);
+            self.prefer_widened(public, &mut selected, given);
         }
         // GEN-5: of candidates with the same parameter types, prefer
         // the one the operands can call directly (FN-4, FN-6).
