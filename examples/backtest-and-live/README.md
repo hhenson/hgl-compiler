@@ -115,13 +115,26 @@ fn enabled_quote(enabled: bool, price: f64) -> f64 {
 }
 ```
 
+The backtest uses the generic one-second interval. The live application
+provides a more specific implementation for `f64`, so the same module
+constant supplies a half-second default there ([UNIT-13][units],
+[UNIT-14][units]).
+
+```hgl
+/** The time between quotes for a given price type. */
+export operator cadence<T>(price: T) -> duration
+impl const fn cadence<T>(price: T) -> duration => 1s
+
+const interval: duration = cadence(100.0)
+```
+
 `session` is the entry: a graph ([FN-2][functions]) whose parameters are
 all `const` ([RUN-1][execution]). `shifted` is lifted onto the price
 stream ([FN-6][functions]), with `skew_bps` wired as a constant that
 publishes when the graph starts ([FN-3][functions]):
 
 ```hgl
-export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const every: duration = 1s) -> str {
+export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const every: duration = interval) -> str {
     return line(shifted(ticks(prices, every), skew_bps))
 }
 ```
@@ -179,7 +192,7 @@ test a_run_length_cuts_off_ticks_at_the_end {
     fn bounded(const prices: list<f64>) -> str {
         inject global_state
         put(global_state, "venue", "SIM")
-        return session(prices)
+        return session(prices, every: 1s)
     }
     assert eval{length: 3s} bounded(prices: [100.0, 101.0, 102.0]) == [
         1s: "SIM 1970-01-01T00:00:01.000001Z 100.0",
@@ -333,13 +346,15 @@ store entry (`"LIVE"`), shorter length (`3s`), and faster tick interval
 /** Runs the shared strategy in real time. */
 application examples.backtest_and_live.live
 
-use examples.backtest_and_live::{session}
+use examples.backtest_and_live::{cadence, session}
+
+impl const fn cadence(price: f64) -> duration => 500ms
 
 inject run_config{length: 3s}
 inject global_state
 put(global_state, "venue", "LIVE")
 
-run session(prices: [100.0, 101.0, 102.0], every: 500ms)
+run session(prices: [100.0, 101.0, 102.0])
 ```
 
 ## Run it

@@ -225,7 +225,7 @@ fn cleared(id: str) -> dict<str, Quote> {
             "::hgl_engine::composite::Both { first: ::std::default::Default::default(), rest: ",
             "::hgl_engine::collections::DictDelta { updated: ::std::vec::Vec::new(), \
              removed: temp4 }",
-            "::moved(&quote);",
+            "::forwarded(&quote);",
             "if let Some(temp2) = book.changes() {",
             "temp0.change(temp2, crate::at(28))?;",
             "temp0.replace_wholes(temp2, crate::at(29))?;",
@@ -375,5 +375,58 @@ fn counted(ids: set<str>) -> i64 => len(ids)
             "10: a part of an input as the result",
             "12: the lifted call of `len`",
         ]
+    );
+}
+
+/// NATIVE-7, FN-15, COLL-8, COLL-11. Core's private native receives the
+/// local itself for a set of scalars and for a set of atomic list payloads.
+#[test]
+fn private_set_insertion_mutates_the_local() {
+    let (output, said) = crate::tests::written(&[
+        (
+            "insert.hgl",
+            r#"module core part insertion_check
+native const fn _set_insert<T>(var values: set<T>, member: T)
+
+export const fn insert_int(input: set<i64>, member: i64) -> set<i64> {
+    var values = input
+    _set_insert(values, member)
+    return values
+}
+
+export const fn count_atomic(member: atomic<list<i64>>) -> i64 {
+    var values: set<atomic<list<i64>>> = {,}
+    _set_insert(values, member)
+    _set_insert(values, member)
+    return len(values)
+}
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"module m
+test insertion {
+    let old: set<i64> = {1,}
+    assert len(insert_int(old, 1)) == 1
+    assert len(insert_int(old, 2)) == 2
+    assert len(old) == 1
+    let member: atomic<list<i64>> = [1, 2]
+    assert count_atomic(member) == 1
+}
+"#,
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let core = output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<String>();
+    assert_eq!(
+        core.matches("::hgl_engine::collections::insert_set_member(&mut values, temp3)")
+            .count(),
+        3,
+        "{}",
+        core
     );
 }

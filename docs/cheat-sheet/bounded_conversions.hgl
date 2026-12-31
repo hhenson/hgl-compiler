@@ -11,6 +11,15 @@ const fn stamp_of(s: Stamp<i64>) -> i64 => s.at
 const fn applied<U>(s: Stamp<U>, act: const fn(Stamp<U>) -> i64) -> i64 => act(s)
 const fn stamped<T>(s: Stamp<T>) -> i64 requires T in {i64} => applied(s, stamp_of)
 
+# GEN-7d, FN-17. The same bound admits a specialized operator.
+operator stamp_op<U>(s: Stamp<U>) -> i64
+impl const fn stamp_op<U>(s: Stamp<U>) -> i64 => 1
+const fn via_op<T>(s: Stamp<T>) -> i64 requires T in {i64} => applied(s, stamp_op<i64>)
+
+# GEN-8, TYPE-5. The argument includes the applied struct type.
+const fn stamp_time<const S: Stamp<i64>>() -> i64 => S.at
+const fn start_time() -> i64 => stamp_time<Stamp<i64>(at: 5)>()
+
 # GEN-7d, TYPE-14. An equality can give the result a shape while T stays open.
 const fn present<P, T>(x: T) -> P requires P == T? => x
 const fn singleton<P, T>(x: T) -> P requires P == list<T> => [x]

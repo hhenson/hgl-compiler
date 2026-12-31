@@ -777,6 +777,15 @@ pub(crate) fn moving_reader<V: super::Moving>(project: fn(&V, Option<&V>) -> i64
     host
 }
 
+// CTRL-13. A whole fixed output transfers ownership on replacement.
+// Wiring a moving reader must not require Clone on its leaves.
+#[test]
+fn moving_reader_accepts_opaque_fixed_outputs() {
+    use crate::composite::{InPlace, Leaf, Row};
+
+    let _host = moving_reader::<InPlace<Row<Leaf<Opaque>, 2>>>(|_, _| 0);
+}
+
 #[test]
 fn moving_from_a_resolver_uses_the_old_entry() {
     let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));

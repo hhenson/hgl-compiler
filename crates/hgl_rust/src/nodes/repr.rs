@@ -12,7 +12,7 @@
 //! ```
 //!
 //! No type is generated for a struct, so any crate can name one. Each of these holds
-//! any other, but the member of a set and the key of a dictionary are scalars.
+//! any other. Dictionary keys are scalar, and sets also hold supported atomic keys.
 
 use hgl_analyser::{NamedKind, PartEqualities, Program, Scalar, Type};
 use hgl_lower::types::fields_of;
@@ -57,7 +57,7 @@ pub(super) enum Repr {
 
 impl Repr {
     /// The form of `ty`. `None` for a type that is not written: an abstract or a
-    /// recursive struct, an unsupported result, an `atomic`, and what holds one of them.
+    /// recursive struct, an unsupported result or atomic payload, and what holds one of them.
     pub(super) fn of(program: &Program, ty: &Type) -> Option<Self> {
         let mut left = PARTS;
         let repr = Self::read(program, ty, &mut left)?;
@@ -74,7 +74,11 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(key(member)?),
+            Type::Set(member) => Self::Elements(match member.as_ref() {
+                Type::Atomic(payload) => atomic_key(payload)?,
+                member => key(member)?,
+            }),
+            Type::Atomic(payload) => *atomic_key(payload)?,
             Type::Dict { key: of, value } => {
                 Self::Entries(key(of)?, Box::new(Self::read(program, value, left)?))
             }
@@ -146,6 +150,16 @@ impl Repr {
 /// The form of a member of a set or a key of a dictionary.
 fn key(ty: &Type) -> Option<Box<Repr>> {
     scalar(ty).map(|ty| Box::new(Repr::Scalar(ty)))
+}
+
+/// TYPE-9, COLL-11. An atomic member holds its ordinary payload. These
+/// payloads have both Rust key equality and hashing, including lists of them.
+fn atomic_key(ty: &Type) -> Option<Box<Repr>> {
+    match ty {
+        Type::List { element, .. } => Some(Box::new(Repr::Elements(atomic_key(element)?))),
+        Type::Scalar(Scalar::F64) => None,
+        _ => key(ty),
+    }
 }
 
 /// The Rust type of a scalar, a `bytes` or a member of an enum.
