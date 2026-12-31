@@ -104,12 +104,59 @@ pub(crate) struct TestPiece {
 /// Writes the program, and reports to `diagnostics` each form of a module but
 /// core's that is not written.
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
+    let mut output = Output::default();
+    let mut runs = Vec::new();
+    write_view(lowered, 0, diagnostics, &mut output, &mut runs);
+    for (index, view) in lowered.other_applications.iter().enumerate() {
+        let mut local = Diagnostics::new();
+        write_view(view, index + 1, &mut local, &mut output, &mut runs);
+        for report in local.as_slice() {
+            if !diagnostics.as_slice().contains(report) {
+                diagnostics.emit(report.clone());
+            }
+        }
+    }
+    if !lowered.other_applications.is_empty() {
+        // UNIT-14, TST-15: stable module order in both the inventory
+        // and the host's list of qualified test names.
+        output.tests.sort_by(|a, b| a.module.cmp(&b.module));
+        runs.sort_by(|a, b| a.0.split("::").next().cmp(&b.0.split("::").next()));
+    }
+    if !runs.is_empty() {
+        let (file, made) = main(&runs);
+        output.files.push(file);
+        output.crates.push(made);
+    }
+    output
+}
+
+/// UNIT-14, TST-1: each application's tests use its own crates. Register
+/// the modules' tests only once in the common test host.
+fn write_view(
+    lowered: &Lowered,
+    view: usize,
+    diagnostics: &mut Diagnostics,
+    output: &mut Output,
+    runs: &mut Vec<(String, String, String)>,
+) {
     let program = lowered.program;
-    let names = ProgramNames::of(lowered);
+    let mut names = ProgramNames::of(lowered);
+    if view != 0 || !lowered.other_applications.is_empty() {
+        for name in &mut names.crates {
+            *name = format!("view{view}_{name}");
+        }
+    }
     let core = names.core;
     let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();
+    if view != 0 {
+        for (unit, pieces) in program.modules.iter().zip(&mut written) {
+            if !unit.application {
+                pieces.tests.clear();
+            }
+        }
+    }
     decline_cycles(&mut written);
     if let Some(core) = core {
         decline_core_calls(&mut written, core);
@@ -120,8 +167,6 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     let mut found = Found::new();
     let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
 
-    let mut output = Output::default();
-    let mut runs = Vec::new();
     let mut core_uses = BTreeSet::new();
     let mut pending = Vec::new();
     for (index, (module, made)) in program.modules.iter().zip(&written).enumerate() {
@@ -163,7 +208,11 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         for ((test, made), reason) in module.tests.iter().zip(&made.tests).zip(reasons) {
             let test = described(module, test, reason, &made.statements);
             if test.blocked.is_none() {
-                runs.push((test.identity(), index, made.function.as_str()));
+                runs.push((
+                    test.identity(),
+                    names.crates[index].clone(),
+                    made.function.clone(),
+                ));
             }
             output.tests.push(test);
         }
@@ -184,12 +233,6 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         output.files.push(file);
         output.crates.push(made);
     }
-    if !runs.is_empty() {
-        let (file, made) = main(&names, &runs);
-        output.files.push(file);
-        output.crates.push(made);
-    }
-    output
 }
 
 /// UNIT-11. Attach a core refusal at the user call before propagating it
@@ -685,15 +728,14 @@ pub(crate) fn krate(
 
 /// The `main` that runs `tests`: the identity of each, its module and its
 /// function.
-pub(crate) fn main(names: &ProgramNames, tests: &[(String, usize, &str)]) -> (File, Crate) {
+pub(crate) fn main(tests: &[(String, String, String)]) -> (File, Crate) {
     let mut text = format!(
         "{HEADER}//! The program's tests. Written by the hgl compiler. Do not edit.\n\n\
          use hgl_test_host::Test;\n\n\
          fn main() -> std::process::ExitCode {{\n    hgl_test_host::main(&[\n"
     );
     let mut uses = BTreeSet::from([TEST_HOST.name.to_string()]);
-    for (identity, module, function) in tests {
-        let krate = &names.crates[*module];
+    for (identity, krate, function) in tests {
         let _ = write!(
             text,
             "        Test {{\n            name: {identity:?},\n            \
