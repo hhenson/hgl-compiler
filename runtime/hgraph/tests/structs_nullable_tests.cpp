@@ -640,6 +640,58 @@ struct RemoveFromNull {
     }
 };
 
+using Pair = std::tuple<i64, i64>;
+using PairTS = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<i64>>, hgraph::Field<"1", hgraph::TS<i64>>>;
+using MaybePairTS = hgraph::TS<hgraph::Optional<Pair>>;
+
+/// Publishes a pair: 0 whole, 1 its second position alone, 2 the loss of both.
+struct DrivePair {
+    static constexpr auto name = "test::drive_pair";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<PairTS> out) {
+        const i64 at = hglrt::checked_whole(step);
+        if (at == 0) {
+            hglrt::publish(out, Pair{1, 2});
+            return;
+        }
+        hglrt::delta_t<Pair> change;
+        if (at == 1) {
+            std::get<1>(change.updated) = 5;
+        } else {
+            change.removed = {0, 1};
+        }
+        hglrt::publish(out, change);
+    }
+};
+
+/// Whether the pair was valid at each wake, and what it held.
+std::vector<std::pair<bool, std::optional<Pair>>> maybe_pairs_seen;
+
+struct WatchMaybePair {
+    static constexpr auto name = "test::watch_maybe_pair";
+
+    static void eval(hgraph::In<"value", MaybePairTS, hgraph::InputValidity::Unchecked> value) {
+        const bool valid = hglrt::fn_valid(value);
+        maybe_pairs_seen.emplace_back(valid, valid ? hglrt::checked_whole(value) : std::nullopt);
+    }
+};
+
+TEST_CASE("TYPE-14, #1564: a tuple given as its nullable is published whole and loses its value") {
+    const auto run = [](const Dense<i64>& steps) {
+        maybe_pairs_seen.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto pair = hgraph::wire<DrivePair>(wiring, replayed(wiring, steps));
+            hgraph::wire<WatchMaybePair>(wiring, hglrt::nullable_whole_of<MaybePairTS>(wiring, pair));
+        });
+    };
+    run({0, 1, 2});
+    CHECK(maybe_pairs_seen ==
+          std::vector<std::pair<bool, std::optional<Pair>>>{{true, Pair{1, 2}}, {true, Pair{1, 5}}, {false, std::nullopt}});
+    // TIME-9: a pair with one position valid is neither a pair nor a null.
+    CHECK_THROWS(run({1}));
+    CHECK(maybe_pairs_seen.empty());
+}
+
 TEST_CASE("TYPE-16i: a delta of a null names only what its types have, at any depth") {
     const auto removed = [](i64 step) -> std::optional<std::string> {
         nullable_nested_seen.clear();

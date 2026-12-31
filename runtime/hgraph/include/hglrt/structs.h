@@ -1494,6 +1494,49 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
     }
 }
 
+/// The node of `nullable_whole_of`: publishes the whole struct or tuple at each
+/// tick of a part of it, and loses its value as the last part does (END-4).
+/// The nullable is one endpoint, which keeps no part's validity: a value of
+/// which only some parts are valid is neither a T nor a null (TIME-9), and
+/// fails here.
+template <class S, class Nullable>
+struct NullableWhole {
+    static constexpr auto name = "hgl.nullable_whole";
+
+    static void eval(hgraph::In<"value", S, hgraph::InputValidity::Unchecked> input,
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<Nullable> out) {
+        if (!fn_valid(input)) {
+            if (fn_valid(out)) {
+                fn_invalidate(out);
+            }
+            return;
+        }
+        const auto where = site.value().where;
+        auto held = whole<S>::read(input);
+        if (!held.has_value()) {
+            fail_uncoded("a struct or a tuple with only some parts valid, given where its nullable is expected, "
+                         "is not written yet",
+                         where);
+        }
+        publisher<Nullable>::whole(out, schema_value_t<Nullable>{*std::move(held)}, where);
+    }
+};
+
+/// TYPE-14: `source`, a connection of a struct or a tuple T, as one of `T?`,
+/// whose form `Nullable` is `TS<Optional<T>>`. hgraph's own widening is of a
+/// `TS` alone, which a T held whole already is.
+template <class Nullable, class S>
+hgraph::Port<Nullable> nullable_whole_of(hgraph::Wiring& wiring, const hgraph::Port<S>& source,
+                                         std::source_location where = std::source_location::current()) {
+    if constexpr (std::is_same_v<S, Nullable>) {
+        return source;
+    } else if constexpr (detail::bundle<S>) {
+        return hgraph::wire<NullableWhole<S, Nullable>>(wiring, source, Caller{where});
+    } else {
+        return source.template as<Nullable>();
+    }
+}
+
 /// The node of `whole_parts`: publishes each whole value it is given through
 /// the form `Form`, part by part (TYPE-9, TIME-7).
 template <class T, class Form>

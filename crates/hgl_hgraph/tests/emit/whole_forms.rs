@@ -853,3 +853,39 @@ fn written(program: &str) -> String {
         .map(|file| file.text.as_str())
         .collect()
 }
+
+/// TYPE-14, MAP-2, hgl-compiler#1564: a connection of a tuple or a struct given
+/// where its `T?` is expected, by a graph or by a fixed-size `map`, is published
+/// whole by a node. A scalar keeps hgraph's own view of its port. A fixed list has
+/// no nullable connection yet (#2351).
+#[test]
+fn a_tuple_or_a_struct_is_widened_by_a_node() {
+    let unit = super::module(concat!(
+        "module m\n",
+        "struct Quote { bid: i64 }\n",
+        "const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a\n",
+        "fn mapped_pair(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_or, xs, pair)\n",
+        "const fn quote_or(a: i64, quote: Quote?) -> i64 => a\n",
+        "fn mapped_quote(xs: list<i64, 2>, quote: Quote) -> list<i64, 2> => map(quote_or, xs, quote)\n",
+        "fn maybe_pair(x: tuple<i64, i64>) -> tuple<i64, i64>? => x\n",
+        "fn maybe_quote(x: Quote) -> Quote? => x\n",
+        "fn maybe_count(x: i64) -> i64? => x\n",
+    ));
+    for expected in [
+        "::hglrt::nullable_whole_of<::hgraph::TS<::hgraph::Optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>>>(wiring_, x_hgl)",
+        "::hglrt::nullable_whole_of<::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Quote_hgl>>>(wiring_, x_hgl)",
+        "(x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()",
+    ] {
+        assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
+    }
+
+    let listed = emit(&[(
+        "m.hgl",
+        "module m\nfn maybe_row(x: list<i64, 2>) -> list<i64, 2>? => x\n",
+    )]);
+    let refused = "does not write a temporal value of `list<i64, 2>?` yet";
+    assert!(!listed.reported.is_empty());
+    for line in &listed.reported {
+        assert!(line.ends_with(refused), "{line}");
+    }
+}

@@ -244,6 +244,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 | `map(letters, names)` | Of a `set<str>`, where `letters` takes a `str`: a child for each member, and a dictionary by member. A dictionary or `keys` may stand beside the set | [MAP-2][map], [MAP-5][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
+| `pair: tuple<i64, i64>?`, `map(plus_pair, lots, pair)` | Each child gets the whole pair, a tuple or a struct, as a value that may be `null`. The run fails while only some of its parts have a value | [MAP-2][map], [TYPE-14][types] |
 | `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 
 ## When something fails

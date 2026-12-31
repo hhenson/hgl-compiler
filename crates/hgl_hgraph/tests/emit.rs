@@ -2735,9 +2735,11 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
             concat!(
                 "application m.app\n",
                 "\n",
-                "fn held(pair: tuple<i64, i64>) -> tuple<i64, i64>? => pair\n",
+                "fn held(count: i64) -> tuple<list<i64>, i64>? {\n",
+                "    when { return ([count], count) }\n",
+                "}\n",
                 "\n",
-                "fn listed() -> tuple<i64, i64>? => held((1, 2))\n",
+                "fn listed() -> tuple<list<i64>, i64>? => held(1)\n",
                 "\n",
                 "eval listed()\n",
             ),
@@ -2750,7 +2752,7 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
     // its result.
     assert_eq!(
         blocked.message,
-        "the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet"
+        "the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet"
     );
     assert_eq!(application.source, None);
     assert!(
@@ -3141,7 +3143,6 @@ fn a_nullable_struct_is_held_whole_and_one_with_a_list_field_is_reported() {
             "m.hgl:34:11 the hgraph target does not write a temporal value of `Listed?` yet",
             "m.hgl:35:18 the hgraph target does not write a temporal value of `NestedListed?` yet",
             "m.hgl:36:18 the hgraph target does not write a temporal value of `AtomicListed?` yet",
-            "m.hgl:40:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
         ],
     );
     let unit = &emitted
@@ -4116,8 +4117,7 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
 /// whose delta the held value cannot take, one with a
-/// `timezone?` or `zoned_time?` position, a connection of a tuple given where
-/// its `T?` is expected (hgraph widens a `TS` alone), and a delta of a nullable tuple a declaration publishes,
+/// `timezone?` or `zoned_time?` position, and a delta of a nullable tuple a declaration publishes,
 /// `yield`ed, returned or written as a trace cell, are reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
@@ -4179,7 +4179,6 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     assert_eq!(
         reported,
         vec![
-            "m.hgl:10:53 the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet",
             "m.hgl:15:15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
             "m.hgl:20:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
             "m.hgl:26:35 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",

@@ -238,9 +238,6 @@ impl Emitter<'_> {
             {
                 match ty {
                     Type::Nullable(inner) => {
-                        if self.struct_widening(inner, ty, at) {
-                            return None;
-                        }
                         // GEN-6: T -> result<T, error>? needs a success
                         // before TYPE-14 can widen the resulting port.
                         let payload = if let Type::Result { .. } = inner.as_ref()
@@ -251,7 +248,7 @@ impl Emitter<'_> {
                         } else {
                             invoke
                         };
-                        format!("({payload}).as<{schema}>()")
+                        Self::nullable_port(inner, &schema, &payload)
                     }
                     _ => format!("::hglrt::dispatch_result<{schema}>(wiring_, {invoke})"),
                 }

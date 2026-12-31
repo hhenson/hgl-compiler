@@ -1633,7 +1633,8 @@ hgraph: partial
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
-- Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
+- A fixed-size map gives a whole tuple or struct, or an entry of a list of them, to a parameter of `T?` (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`.
+- Left: a whole fixed list given to a parameter of `list<T, N>?` (#2351), a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
 

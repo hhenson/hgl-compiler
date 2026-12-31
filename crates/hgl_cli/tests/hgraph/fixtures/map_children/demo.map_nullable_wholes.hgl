@@ -1,0 +1,65 @@
+module demo.map_nullable_wholes
+
+# MAP-2, TYPE-14 (#1564): a fixed-size `map` gives a whole tuple or struct to a
+# parameter of `T?`.
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a
+fn mapped_pair(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_or, xs, pair)
+
+test mapped_pair_whole {
+    assert eval mapped_pair(xs: [[10, 20]], pair: [(1, 2)]) == [[10, 20]]
+}
+
+const fn plus_pair(a: i64, pair: tuple<i64, i64>?) -> i64 =>
+    if pair == null { a } else { a + pair[0] * 10 + pair[1] }
+fn mapped_plus(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(plus_pair, xs, pair)
+
+# TYPE-9: a tick of one position gives the child the whole tuple again.
+test each_child_reads_the_pair {
+    let second: delta<tuple<i64, i64>> = (null, 5)
+    assert eval mapped_plus(xs: [[10, 20], _], pair: [(1, 2), second]) == [[22, 32], [25, 35]]
+}
+
+# MAP-2: a list of tuples is split for the same parameter.
+fn split_plus(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> =>
+    map(plus_pair, xs, pairs)
+
+test each_child_reads_its_pair {
+    assert eval split_plus(xs: [[10, 20]], pairs: [[(1, 2), (3, 4)]]) == [[22, 54]]
+}
+
+const fn plus_ask(a: i64, quote: Quote?) -> i64 => if quote == null { a } else { a + quote.ask }
+fn mapped_ask(xs: list<i64, 2>, quote: Quote) -> list<i64, 2> => map(plus_ask, xs, quote)
+
+test mapped_struct_whole {
+    assert eval mapped_ask(xs: [[10, 20], _], quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) ==
+        [[12, 22], [13, 23]]
+}
+
+# TYPE-14: a node and a graph take the widened connection as `map` gives it.
+fn bid_plus(a: i64, quote: Quote?) -> i64 {
+    when {
+        if quote != null { return a + quote.bid }
+        return a
+    }
+}
+fn mapped_bid(xs: list<i64, 2>, quote: Quote) -> list<i64, 2> => map(bid_plus, xs, quote)
+
+test a_node_reads_the_struct {
+    assert eval mapped_bid(xs: [[10, 20]], quote: [Quote(bid: 1, ask: 2)]) == [[11, 21]]
+}
+
+fn widened(pair: tuple<i64, i64>) -> tuple<i64, i64>? => pair
+fn present(pair: tuple<i64, i64>?) -> bool => pair != null
+fn given(pair: tuple<i64, i64>) -> bool => present(pair)
+
+test a_connection_is_widened_outside_a_map {
+    let one: tuple<i64, i64>? = (1, 2)
+    let two: tuple<i64, i64>? = (3, 4)
+    assert eval widened(pair: [(1, 2), (3, 4)]) == [one, two]
+    assert eval given(pair: [(1, 2)]) == [true]
+}
