@@ -97,7 +97,7 @@ fn a_switch_without_a_result_names_its_type() {
     );
     assert_eq!(said, [""; 0]);
     let parts = [
-        "wiring.switch::<_, ()>(const {",
+        "wiring.switch::<_, ::hgl_engine::Wire<()>>(const {",
         ", route, |cases| {\n    });\n",
     ];
     holds(&text, &parts);
@@ -156,11 +156,71 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     holds(copied, &["wiring.continues(1);", "wiring.continues(2);"]);
 }
 
+/// CTRL-7, CTRL-13, TYPE-5: a struct comes in with all its fields, leaves its branch as
+/// their wires, and is a struct again after the selection. A `var` says where it is read.
+#[test]
+fn a_struct_is_taken_and_given_whole() {
+    let (text, said) = written(
+        "struct Quote {
+    bid: i64
+    ask: i64
+}
+fn chosen(on: bool, a: Quote, b: Quote) -> Quote => if on { a } else { b }
+fn moved(on: bool, a: Quote) -> i64 {
+    var last = a
+    if on { last.bid = last.ask }
+    return last.bid
+}
+fn paired(on: bool, a: tuple<i64, i64>) -> tuple<i64, i64> => if on { a }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "let a = wiring.outer_whole(&a);",
+        "{ let whole = a.clone().or_silent(|| ::hgl_engine::StructWire::new(",
+        "let temp0 = { let whole = wiring.if_else(const {",
+        "let mut last = wiring.held_whole(&last);",
+        "wiring.reads_whole(&last);",
+        "wiring.if_then(const {",
+    ];
+    holds(&text, &parts);
+}
+
+/// CTRL-6, TYPE-7: a label of an enum is its member, by its place and its name.
+#[test]
+fn an_enum_selects() {
+    let (text, said) = written(
+        "enum Side { buy = 4, sell }
+fn edge(side: Side, bid: i64, ask: i64) -> i64 {
+    switch side { case .sell: { return bid }
+        default: { return ask } }
+}
+fn ordered(order: CmpResult, x: i64) -> i64 {
+    var last = x
+    switch order { case .greater: last = doubled(x) }
+    return last
+}
+test t { eval edge([Side.buy], [1], [2]) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "side: Wire<::hgl_engine::types::Member>",
+        "cases.case(::hgl_engine::types::Member::new(1, \"sell\"), |wiring| {",
+        "cases.case(::hgl_value_rules::compare::CmpResult::Greater, |wiring| {",
+        "wiring.replay::<::hgl_engine::types::Member>(vec![(0, ::hgl_engine::types::Member::new(0, \"buy\"))])",
+    ];
+    holds(&text, &parts);
+}
+
 /// Each form that is not written is named where it stands.
 #[test]
 fn the_other_selections_are_named() {
     let (_, said) = written(
-        "fn held(book: dict<str, i64>) -> i64 { when valid(book) { return len(book) } }
+        "enum Side { buy, sell }
+struct Quote { bid: i64 }
+fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }
+fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }
 fn swapped(on: bool, x: i64, y: i64) -> i64 {
     var a = x
     var b = y
@@ -168,16 +228,22 @@ fn swapped(on: bool, x: i64, y: i64) -> i64 {
         b = x }
     return a - b
 }
-fn taken(on: bool, book: dict<str, i64>) -> i64 => if on { held(book) }
-fn given(on: bool, book: dict<str, i64>) -> dict<str, i64> => if on { book }
+fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }
+fn given(on: bool, x: i64) -> rolling_window<i64, 3> => if on { recent(x) }
+fn book(on: bool, book: dict<str, Quote>) -> dict<str, Quote> => if on { book }
+fn whole(on: bool, quote: atomic<Quote>) -> atomic<Quote> => if on { quote }
+fn node(side: Side) -> i64 { when { return 1 } }
 ",
     );
     assert_eq!(
         said,
         [
-            "7: an `if` that gives more than one connection",
-            "11: an `if` with a branch that takes a connection of `dict<str, i64>`",
-            "12: an `if` that gives a connection of `dict<str, i64>`",
+            "10: an `if` that gives more than one connection",
+            "14: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
+            "15: an `if` that gives a connection of `rolling_window<i64, 3>`",
+            "16: an `if` that gives a connection of `dict<str, Quote>`",
+            "17: an `if` that gives a connection of `atomic<Quote>`",
+            "18: the type `Side` of the input `side`",
         ]
     );
 }

@@ -282,12 +282,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         V: Clone,
     {
         let Some(source) = input.delta_source() else {
-            self.invalidate();
-            return if self.changed() {
-                News::Value
-            } else {
-                News::None
-            };
+            return self.lose_dict();
         };
         let now = self.now();
         source.copy_entries(self.edit(), now, replace, V::clone);
@@ -296,8 +291,31 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         if replace && input.valid() {
             self.publish();
             News::Value
-        } else {
+        } else if input.valid() {
             self.settle()
+        } else {
+            // MAP-10. A `map` with no valid member has keys and no value. With no key
+            // either it is not the empty dictionary: it never published one, or lost it.
+            self.lose_value();
+            self.lost_or_keyed()
+        }
+    }
+
+    /// Takes the value and the keys away (END-4). A `map` over it hears of keys that had
+    /// no value too (MAP-10).
+    pub(crate) fn lose_dict(&mut self) -> News {
+        self.invalidate();
+        self.lost_or_keyed()
+    }
+
+    /// What the readers find of a dictionary with no value.
+    fn lost_or_keyed(&self) -> News {
+        if self.changed() {
+            News::Value
+        } else if each!(self.stored(), table => table.so_far()).1 {
+            News::Keys
+        } else {
+            News::None
         }
     }
 

@@ -17,7 +17,7 @@ pub use hgl_value_rules::structs::UnknownStruct;
 
 use crate::memory::Stored;
 use crate::piece::{Fault, NodeDesc, Place};
-use crate::wiring::{NodeId, Wire, Wiring};
+use crate::wiring::{Bring, NodeId, Wire, Wiring};
 use crate::{Failure, Path, Phase};
 
 /// A struct type as graph construction asks of it (TYPE-3). Two are the same
@@ -40,18 +40,22 @@ impl PartialEq for StructType {
 
 impl Eq for StructType {}
 
+/// Brings the wire of a field into a branch, by the type that its node gives.
+#[derive(Clone, Copy)]
+pub struct Within(fn(Bring, &mut Wiring, NodeId) -> NodeId);
+
 /// One field of a [`StructWire`].
 #[derive(Clone)]
 pub enum StructPart {
     /// The wire of a node, with the type that the node gives.
-    Wire(NodeId, TypeId),
+    Wire(NodeId, TypeId, Within),
     /// A field that is a struct itself.
     Struct(StructWire),
 }
 
 impl<T: Stored> From<Wire<T>> for StructPart {
     fn from(wire: Wire<T>) -> Self {
-        Self::Wire(wire.node(), TypeId::of::<T>())
+        Self::Wire(wire.node(), TypeId::of::<T>(), Within(Bring::wire::<T>))
     }
 }
 
@@ -133,7 +137,7 @@ impl StructWire {
     /// compiler proves the struct before it reads a field.
     pub fn field<T: Stored>(&self, name: &str) -> Wire<T> {
         match self.part(name) {
-            Some(StructPart::Wire(node, ty)) if *ty == TypeId::of::<T>() => Wire::of_node(*node),
+            Some(StructPart::Wire(node, ty, _)) if *ty == TypeId::of::<T>() => Wire::of_node(*node),
             _ => panic!("the connection has no field `{name}` of this type"),
         }
     }
@@ -164,6 +168,32 @@ impl StructWire {
         place.expect("the struct has the field").1 = part;
         held.parts = parts.into();
         Self(Some(held))
+    }
+
+    /// The same struct inside a branch, with each field of the leaf that it carries
+    /// (CTRL-7, TIME-9a). A null stays one.
+    pub(crate) fn brought(&self, wiring: &mut Wiring, how: Bring) -> Self {
+        let mut bring = |part: &StructPart| match part {
+            StructPart::Wire(node, ty, within) => {
+                StructPart::Wire((within.0)(how, wiring, *node), *ty, *within)
+            }
+            StructPart::Struct(part) => StructPart::Struct(part.brought(wiring, how)),
+        };
+        Self(self.0.as_ref().map(|Held { ty, parts }| {
+            let parts = parts.iter().map(|(name, part)| (*name, bring(part)));
+            let parts = parts.collect();
+            Held { ty, parts }
+        }))
+    }
+
+    /// Shows the node of each field, at any depth.
+    pub(crate) fn each_node(&self, each: &mut dyn FnMut(NodeId)) {
+        for (_, part) in self.0.iter().flat_map(|held| held.parts.iter()) {
+            match part {
+                StructPart::Wire(node, ..) => each(*node),
+                StructPart::Struct(part) => part.each_node(each),
+            }
+        }
     }
 
     fn part(&self, name: &str) -> Option<&StructPart> {

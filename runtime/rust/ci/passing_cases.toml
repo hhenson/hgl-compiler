@@ -129,6 +129,8 @@ passing = [
     "conformance.qualified_alias.reader::a_use_before_a_local_can_qualify_an_import",
     "conformance.runtime::a_boolean_set_result",
     "conformance.runtime::a_branch_runs_once_with_the_values_held_when_it_starts",
+    "conformance.runtime::a_branch_starts_with_the_whole_dictionary_delta",
+    "conformance.runtime::a_branch_starts_with_the_whole_set_delta",
     "conformance.runtime::a_conditional_child_restarts_only_after_leaving_its_branch",
     "conformance.runtime::a_const_argument_configures_an_infix_comparison",
     "conformance.runtime::a_diamond_settles_before_its_join_runs",

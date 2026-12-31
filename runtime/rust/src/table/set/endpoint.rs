@@ -83,6 +83,33 @@ impl<K: Key> Out<'_, Set<K>> {
     }
 }
 
+impl<K: Key> Out<'_, Set<K>> {
+    /// CTRL-13. Copies the set of another output: whole where that is new to the
+    /// readers, which then is a tick even with the same members, and otherwise by what
+    /// its latest evaluation changed.
+    pub(crate) fn retain_set(&mut self, input: In<'_, Set<K>>, whole: bool) {
+        const FRESH: &str = "nothing invalidated the copy in this evaluation";
+        let Some(source) = input.value() else {
+            return self.invalidate();
+        };
+        if whole {
+            self.edit().replace(source.members()).expect(FRESH);
+            return self.publish();
+        }
+        let keys = source.keys(self.now());
+        let added = keys.latest().filter_map(|change| match change {
+            KeyChange::Added(key) => Some(key.clone()),
+            KeyChange::Removed(_) => None,
+        });
+        let removed = keys.latest().filter_map(|change| match change {
+            KeyChange::Removed(key) => Some(key.clone()),
+            KeyChange::Added(_) => None,
+        });
+        self.edit().apply(added, removed).expect(FRESH);
+        self.settle();
+    }
+}
+
 impl<K: Key> In<'_, Set<K>> {
     /// What it published in this cycle (END-3), or `None` where it did not tick. For
     /// a graph that started in it, all members are added (CTRL-2).

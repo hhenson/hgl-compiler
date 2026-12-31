@@ -134,7 +134,7 @@ pub(crate) fn put_together(
 
 impl Writer<'_> {
     /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`.
-    fn apart(&self, whole: &str, ty: &Type) -> String {
+    pub(super) fn apart(&self, whole: &str, ty: &Type) -> String {
         let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
         let fields: Vec<_> = fields
             .into_iter()
@@ -148,7 +148,7 @@ impl Writer<'_> {
 
     /// The other way: a struct from the wires `parts`. A composite of another
     /// kind is its wires.
-    fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
+    pub(super) fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
         if struct_of(ty).is_none() {
             return parts.to_owned();
         }
@@ -518,6 +518,12 @@ impl Writer<'_> {
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             _ => None,
         };
+        if let Operand::Value { value, .. } = value
+            && let Some(member) = self.member_literal(&value.value)
+            && let Some(ty) = super::single_type(ty)
+        {
+            return Ok(format!("wiring.replay::<{ty}>(vec![(0, {member})])"));
+        }
         if let Some(value) = literal.and_then(super::scalar_literal)
             && let Some(ty) = scalar_type(ty)
         {
@@ -614,10 +620,10 @@ impl Writer<'_> {
 
     fn carried(&mut self, of: &Carried<'_>) -> String {
         match of {
-            Carried::Local(local) => self.locals[*local].clone(),
+            Carried::Local(local) => self.read(*local).to_owned(),
             Carried::Cast { of, ty, at } => {
                 let of = match &**of {
-                    Carried::Local(local) => format!("{}.clone()", self.locals[*local]),
+                    Carried::Local(local) => format!("{}.clone()", self.read(*local)),
                     of => self.carried(of),
                 };
                 self.cast(&of, ty, *at)
@@ -671,7 +677,7 @@ impl Writer<'_> {
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
     /// than once, at any depth, is made once, and each place has a copy.
-    fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
+    pub(super) fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
         let mut made = String::new();
         let silent = self.silent_parts(ty, at, &mut HashMap::new(), &mut made);
         if made.is_empty() {
@@ -1039,7 +1045,7 @@ fn place_of(writer: &Writer<'_>, at: Location) -> String {
 }
 
 /// TIME-9: the wires of a composite whose parts never tick.
-fn silent_wires(shape: &Shape) -> String {
+pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
         Shape::Members(members) => together(members.iter().map(silent_wires)),

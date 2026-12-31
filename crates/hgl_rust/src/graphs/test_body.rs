@@ -304,7 +304,7 @@ impl Writer<'_> {
             };
             return self.entries_trace((cells, &entries), &replayed.ty, start);
         }
-        let ty = self.scalar(&replayed.ty, replayed.at);
+        let ty = self.single(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {
             Trace::Cells(cells) => self.cells(cells, start, TraceUse::Replay),
             _ => {
@@ -330,11 +330,7 @@ impl Writer<'_> {
                 self.decline(published.at, "a delta in a trace");
             }
             let value = match simple::literal(published) {
-                None if let Some(index) =
-                    simple::comparison_member(self.lowered.program, published) =>
-                {
-                    super::comparison_member(index)
-                }
+                None if let Some(member) = self.member_literal(published) => member,
                 Some(value) => self.value(Some(value), published.at),
                 None => {
                     let Some(text) =
