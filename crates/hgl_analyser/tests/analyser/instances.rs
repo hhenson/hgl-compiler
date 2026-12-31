@@ -1289,9 +1289,10 @@ fn a_provisional_result_does_not_make_an_independent_instance() {
     );
     assert!(rejected.report.contains("`relay<[list<i64, 2>]>`"));
 
+    // GEN-7b, GEN-19: every admitted U must support extra[0].
     let indexed = format!(
         "{definitions}\
-         const fn with_index<T, U>(value: T, extra: U) -> i64 {{\n\
+         const fn with_index<T, U>(value: T, extra: U) -> i64 requires U == list<i64> {{\n\
              let unused = extra[0]\n\
              let items = items_of(value)\n\
              return first(items)\n\

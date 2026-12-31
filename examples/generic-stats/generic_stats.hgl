@@ -126,9 +126,15 @@ export const fn add_amounts<const Currency: str>(
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 
+# GEN-3, GEN-7b, GEN-19. Both amount formats have a minor field.
+const fn minor_units<T>(amount: T) -> i64
+    requires !(T != Money && T != Amount<"GBP">) => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
     assert pounds.minor == 400
+    assert minor_units(pounds) == 400
+    assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.

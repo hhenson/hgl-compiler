@@ -2028,40 +2028,52 @@ pub(in crate::values) fn declared_condition(
 /// A relation of a condition, and whether it holds or is denied.
 pub(in crate::values) type ArmTerm = (SourceUse, bool);
 
-/// GEN-7 D1: the ways in which `condition` can hold (or, where not
-/// `positive`, fail), each with all the relations that then hold. A
-/// disjunction has those of each side, and what is conjoined with it is in
-/// each. Past the limit on combinations facts are left out, never added.
-pub(in crate::values) fn condition_arms(
-    condition: &SourceUse,
-    positive: bool,
-) -> Vec<Vec<ArmTerm>> {
+/// GEN-7 D1 and D2: the alternatives of a requirement and whether all
+/// their terms fit within the limit on combinations.
+pub(in crate::values) struct ConditionArms {
+    /// Each alternative lists relations that must hold together.
+    pub(super) arms: Vec<Vec<ArmTerm>>,
+    /// False if any subexpression lost terms during expansion.
+    pub(super) complete: bool,
+}
+
+/// GEN-7: a disjunction contributes the alternatives of each side. A
+/// conjunction combines them. Endpoint checks can still use partial facts.
+pub(in crate::values) fn condition_arms(condition: &SourceUse) -> ConditionArms {
+    let mut complete = true;
+    let arms = expand_arms(condition, true, &mut complete);
+    ConditionArms { arms, complete }
+}
+
+/// Carry one completeness flag through both sides, including under negation.
+/// Once an inner expansion loses a term, an outer one cannot recover it.
+fn expand_arms(condition: &SourceUse, positive: bool, complete: &mut bool) -> Vec<Vec<ArmTerm>> {
     let condition = &condition.condition_term();
-    let sides = || {
-        let (left, right) = condition.predicate_pair()?;
-        Some((
-            condition_arms(&left, positive),
-            condition_arms(&right, positive),
-        ))
-    };
     match condition.predicate() {
         Some(Predicate::Not) => match condition.operand(Operand::Sole) {
-            Some(inner) => condition_arms(&inner, !positive),
-            None => vec![Vec::new()],
+            Some(inner) => expand_arms(&inner, !positive, complete),
+            None => {
+                *complete = false;
+                vec![Vec::new()]
+            }
         },
         Some(joined @ (Predicate::And | Predicate::Or)) => {
-            let Some((mut left, right)) = sides() else {
+            let Some((left, right)) = condition.predicate_pair() else {
+                *complete = false;
                 return vec![Vec::new()];
             };
+            let mut left = expand_arms(&left, positive, complete);
+            let right = expand_arms(&right, positive, complete);
             if (joined == Predicate::And) != positive {
+                if left.len() + right.len() > crate::INSTANCES {
+                    *complete = false;
+                    return vec![Vec::new()];
+                }
                 left.extend(right);
-                return if left.len() > crate::INSTANCES {
-                    vec![Vec::new()]
-                } else {
-                    left
-                };
+                return left;
             }
             if left.len().saturating_mul(right.len()) > crate::INSTANCES {
+                *complete = false;
                 return left;
             }
             left.iter()

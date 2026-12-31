@@ -4,6 +4,8 @@
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
 mod applied;
+mod arm_facts;
+pub(super) use arm_facts::ArmFacts;
 pub(super) mod branch_types;
 mod categories;
 mod constants;

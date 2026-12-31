@@ -411,8 +411,18 @@ test an_entry_of_an_atomic {
 # GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
 const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
 
+# GEN-7b, GEN-10, GEN-19. Every entry is a list of lots.
+const fn opening_lot<...As{1:*}>(xs: tuple<...As>) -> i64
+    requires each A in types(As) { !(A != list<i64>) } => xs[0][0]
+
 struct Depot { code: str }
 const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+# GEN-3, GEN-7b, GEN-19. Denying both exclusions leaves the same two choices.
+const fn routing_code<T>(x: T) -> str requires !(T != Exchange && T != Depot) => x.code
+
+# GEN-3b, GEN-7b, GEN-19. Order has no code, but the last condition excludes it.
+const fn depot_code<T>(x: T) -> str
+    requires !(T != Depot && T != Order) && T != Order => x.code
 
 # GEN-7, GEN-20. Each listed type has a place at the index.
 const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
@@ -426,8 +436,12 @@ test a_part_of_a_generic_value {
     assert with_first((6, "a"), 7) == (7, "a")
     assert first_lot([4, 5]) == 4
     assert first_lot((6, "a")) == 6
+    assert opening_lot(([4, 5], [6])) == 4
     assert code_of(Exchange(code: "X")) == "X"
     assert code_of(Depot(code: "V")) == "V"
+    assert routing_code(Exchange(code: "X")) == "X"
+    assert routing_code(Depot(code: "V")) == "V"
+    assert depot_code(Depot(code: "V")) == "V"
 }
 
 test a_position_of_an_atomic {

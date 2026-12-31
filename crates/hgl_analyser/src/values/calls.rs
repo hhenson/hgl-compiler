@@ -531,6 +531,9 @@ impl<'a> Typer<'a> {
         // GEN-2, GEN-7: the graph instance decides these.
         for (generic, found) in generics.iter().zip(&mut read.found) {
             if read.reopened.contains(&generic.at) {
+                // GEN-2b.6, GEN-7: fitting a tuple can fill its outer type
+                // even though a nested input can still widen this binding.
+                read.unknown = true;
                 *found = None;
             }
         }
