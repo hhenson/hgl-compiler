@@ -111,7 +111,8 @@ struct ProjectNullablePayload {
 template <class E>
 auto nullable_payload(const E& input, std::source_location where = std::source_location::current()) ->
     typename endpoint_delta_t<E>::payload_type {
-    std::optional<typename endpoint_delta_t<E>::payload_type> held = checked_whole(input, where);
+    // TYPE-6: the nullable itself, a `recursive` of a struct that holds itself.
+    auto held = checked_whole(input, where);
     if (!held.has_value()) {
         fail_uncoded("a null is read where a test proved a value", where);
     }
@@ -126,16 +127,19 @@ auto nullable_payload(const E& input, std::source_location where = std::source_l
 // field, where this one's holds the whole V: "`atomic<W?>`: ... an optional,
 // with the property `value`, a `W?`".
 
-template <class T>
-struct endpoint_read<hgraph::TS<std::optional<T>>> {
-    using delta_type = nullable_delta<T, T>;
+// Of a struct that holds itself (TYPE-6) the optional is a `recursive<V>`.
+
+template <detail::whole_optional N>
+struct endpoint_read<hgraph::TS<N>> {
+    using payload_type = typename N::value_type;
+    using delta_type = nullable_delta<payload_type, payload_type>;
 
     template <class E>
-    static std::optional<T> value(const E& endpoint) {
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, std::optional<T>>) {
+    static N value(const E& endpoint) {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, N>) {
             return endpoint.value();
         } else {
-            return endpoint.value().template checked_as<std::optional<T>>();
+            return endpoint.value().template checked_as<N>();
         }
     }
 
@@ -145,25 +149,28 @@ struct endpoint_read<hgraph::TS<std::optional<T>>> {
     }
 };
 
-template <class T>
-struct whole<hgraph::TS<std::optional<T>>> {
+template <detail::whole_optional N>
+struct whole<hgraph::TS<N>> {
+    static constexpr const char* read_error(const auto&) { return "the nullable read is not valid"; }
+
     template <class E>
-    static std::optional<std::optional<T>> read(const E& endpoint) {
+    static std::optional<N> read(const E& endpoint) {
         if (!endpoint.valid()) {
             return std::nullopt;
         }
-        return std::optional<std::optional<T>>{std::in_place, endpoint_read<hgraph::TS<std::optional<T>>>::value(endpoint)};
+        return std::optional<N>{std::in_place, endpoint_read<hgraph::TS<N>>::value(endpoint)};
     }
 };
 
-template <class T>
-struct publisher<hgraph::TS<std::optional<T>>> {
+template <detail::whole_optional N>
+struct publisher<hgraph::TS<N>> {
     template <class O>
-    static void whole(const O& out, const std::optional<T>& value, std::source_location) {
+    static void whole(const O& out, const N& value, std::source_location) {
         out.set(value);
     }
     template <class O>
-    static void change(const O& out, const nullable_delta<T, T>& delta, std::source_location where) {
+    static void change(const O& out, const typename endpoint_read<hgraph::TS<N>>::delta_type& delta,
+                       std::source_location where) {
         whole(out, delta.value, where);
     }
 };

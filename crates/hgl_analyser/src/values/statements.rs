@@ -1056,6 +1056,13 @@ impl<'a> Typer<'a> {
             _ => ValueCategory::Value,
         };
         self.flow.settle_category(local, category);
+        // FN-19: the local is what the pack read it is given is.
+        let connects = category == ValueCategory::Unsettled
+            && value.is_some_and(|value| {
+                self.constant_place_category(value) == ValueCategory::Connection
+            });
+        let at = self.flow.locals()[local].at;
+        self.record_pack_connection(at, connects);
     }
 
     /// TST-3: a trace is bound with `let`, even when another statement in
@@ -1357,8 +1364,22 @@ impl<'a> Typer<'a> {
         };
         self.flow.assign(local);
         if self.modes.graph() {
-            let given = (self.category(&value), value.at);
-            self.assigned_category(local, given, false);
+            let mut given = self.category(&value);
+            // FN-19: a pack read known to be a connection, which the general
+            // category leaves to the instance.
+            let connects = given == ValueCategory::Unsettled
+                && self.constant_place_category(&value) == ValueCategory::Connection;
+            // CTRL-14: a `var` that holds an ordinary value takes none.
+            if connects && self.flow.locals()[local].category == ValueCategory::Value {
+                given = ValueCategory::Connection;
+            }
+            self.assigned_category(local, (given, value.at), false);
+            // CTRL-14: a `var` declared with no value is what it is first
+            // assigned.
+            if connects && self.flow.locals()[local].category == ValueCategory::Unsettled {
+                let declared = self.flow.locals()[local].at;
+                self.record_pack_connection(declared, true);
+            }
         }
         // TIME-8: a `var` a capability is assigned to is that
         // capability from there.

@@ -379,6 +379,17 @@ impl Program {
         self.module_of(owner)?.bindings.get(&key)
     }
 
+    /// GEN-14: whether the comparison at `used` is an application that the
+    /// resolver has rejected as malformed.
+    pub fn is_rejected_application(&self, owner: OwnerId, used: Use) -> bool {
+        self.module_of(owner).is_some_and(|module| {
+            let binding = |used| module.binding_of(owner, used);
+            let term = used.term;
+            let (store, modules) = (&self.body_tree, &self.modules);
+            crate::resolve::malformed_application(store, modules, binding, owner, term).is_some()
+        })
+    }
+
     /// TYPE-25.8: use the same argument identity for written types,
     /// inferred constructors and forwarded specializations.
     pub fn normalize_key_arguments(

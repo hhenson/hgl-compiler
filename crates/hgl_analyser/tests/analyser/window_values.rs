@@ -646,7 +646,7 @@ fn selected_and_inherited_reads_are_checked_at_their_use() {
         "fn chosen(r: Recent) -> i64 => count_one(r)\n",
         "fn inherited(r: Live) -> i64 => count_one(r)\n",
         "fn nested(r: Outer<Recent>) -> i64 => count_one(r.inner)\n",
-        "fn opened<T>(x: T) -> i64 { when all_valid(x) { return count_one(x) } }\n",
+        "fn opened<T>(x: T) -> i64 requires T in struct { when all_valid(x) { return count_one(x) } }\n",
         "fn instance(r: Recent) -> i64 => opened(r)\n",
     ));
     assert_eq!(

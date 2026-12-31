@@ -142,6 +142,9 @@ hgraph: partial
 
 - Constructs concrete structs by name and in argument order, using inherited defaults
   and implicit nulls.
+- A written null leaves an `atomic<V>?` or a window field with no value, as
+  omission does, and a connected null of an `atomic<W?>?` is a value
+  (`hglrt::omitted_value`, #2871). Fixture `demo.omitted_fields`.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
 - A one-field aggregate receives its written argument or default as a field
@@ -155,9 +158,9 @@ hgraph: partial
   valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#2871), and a
-  constructor whose struct has no temporal form here (TYPE-9): one with an
-  optional window or an optional atomic struct field, or an atomic collection
-  field, optional or not, among them (#2871). Cold evaluation
+  constructor whose struct has no temporal form here (TYPE-9): a generic struct,
+  or one with a parent or a child, that has an optional window, an optional
+  atomic or an atomic collection field, among them (#2871). Cold evaluation
   of failures is tracked separately (#240).
 
 hgl-rust: partial
@@ -211,9 +214,16 @@ hgraph: partial
   elements of such a list (#4561). `atomic<Group>` and
   `atomic<Shape>` carry the struct whole. A plain `Group` connection is
   reported. Fixture `given.own_kind`.
-- Left: Reports uses of the missing delta or bundle and unsupported
-  recursive layouts such as `atomic<Node?>`, `atomic<Node>?` and
-  `atomic<list<Node>>` fields of `Node`. A generic struct whose field is
+- Writes an `atomic<Node?>`, an `atomic<Node>?` and an `atomic<list<Node>>` field
+  of `Node`, the list as a `std::vector` of the incomplete struct. As a
+  connection the first and the last are one endpoint of the whole value, opaque in
+  the bundle, and an atomic tuple takes a position `Link?` (#1357). Another struct
+  takes an `atomic<Node>?` or an `atomic<Node?>?` field of such a `Node`.
+  Fixture `demo.recursive_atomics`.
+- Left: Reports uses of the missing delta or bundle, a connection or a trace
+  of a struct with an `atomic<Node>?` field of its own kind, and layouts that
+  need the struct complete, such as `atomic<dict<str, Node>>` and
+  `atomic<list<tuple<i64, Node>>>` fields of `Node` (#1357). A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
   application: its template writes the field as an optional of it, where
   the application's is the indirect value.
@@ -367,7 +377,7 @@ analyser: partial
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7): only a `return`, or an assignment to `out` or a place in it, passes on an input that holds one (#2528)
 - A constructor in an eval trace cell takes ordinary values for fields that hold atomics, including literal and bound dictionaries and lists (TST-5, #3838, analyser `evals` tests).
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
-- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic position in a tuple field of a struct
+- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no atomic position in a tuple field of a struct
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
 - A standalone tuple can hold an atomic struct position. Its child schema supplies the whole struct as its delta, and lifting reads the position as the struct (FN-12, TYPE-16).
 - A lifted value helper's parameter that takes the complete ordinary V of an
@@ -420,13 +430,20 @@ hgraph: partial
 - Writes a generic struct applied to an atomic struct, `Box<atomic<S>>`, as
   hgraph's held form of the `Box<S>` that a value of it is, each field of `T` one
   endpoint `TS<S>`. A struct, a list or a tuple holds one too, beside a `Box<S>`
-  in the same program (#2593). Left: a struct whose tuple field holds one,
-  `part: tuple<i64, Box<atomic<S>>>`, is reported, as hgraph's `projected_bundle`
-  takes no such field (#2732).
+  in the same program (#2593), and so does a tuple field,
+  `part: tuple<i64, Box<atomic<S>>>`, held as hgraph's `Tuple`, from which
+  `projected_bundle` makes the held form (#2732). Fixture `demo.held_tuples`.
+  Left: such a tuple field of a generic struct or of one with a generic parent,
+  whose template cannot tell the atomic argument.
 - Holds an `atomic<S?>` field of a struct with no parent, child or generic
   parameter as one value of the optional (`hglrt::whole_value`), so that struct is
-  a connection too (#4542). `S` may be a leaf that only its abstract parent holds. Left: such a field of any other struct, whose bundle
-  has it as one opaque value, and an optional or a collection atomic (#2871).
+  a connection too (#4542). `S` may be a leaf that only its abstract parent holds.
+  An atomic collection or tuple field and the field of an `atomic<V>?` or of an
+  optional window are held so too (#2871). Left: such fields of any other struct,
+  whose bundle has them as one opaque value (#2871).
+- Takes a type argument with a list of tuples in it where each field that uses it
+  is a window, which holds each sample whole (TYPE-11, #4607). Fixture
+  `demo.window_elements`.
 - Holds a delta that a generic struct's type argument gives, `Box<delta<set<str>>>`,
   or that a field takes of its parameter, `change: delta<T>`, as the one value its
   endpoint has (TYPE-16b, #4388).
@@ -797,7 +814,8 @@ hgraph: partial
   including behind an atomic field), and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected. A tuple input with an atomic struct position can be
+  `T?` is expected (#1605). A value function's `T?` takes either as it is
+  (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, a delta published to a nonempty nullable tuple or to a value that
