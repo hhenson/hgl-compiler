@@ -41,6 +41,9 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
         let version = asked.map(|asked| String::from_utf8_lossy(&asked.stdout).into_owned());
         return Err(said.failure(&version.unwrap_or_default(), directory));
     }
+    #[cfg(test)]
+    check_output(&output.stdout, &output.stderr)
+        .unwrap_or_else(|reason| panic!("Cargo output for {}: {reason}", directory.display()));
     progress::units(said.compiled, Some(said.fresh));
     let compiled = said.compiled;
     said.executable
@@ -49,6 +52,47 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
             compiled,
         })
         .ok_or_else(|| "Cargo named no executable of the program's tests".to_string())
+}
+
+/// Checks the successful build's output for generated-code tests. The driver
+/// uses quiet Cargo with JSON messages, so stderr should be empty.
+#[cfg(test)]
+fn check_output(messages: &[u8], printed: &[u8]) -> Result<(), String> {
+    let messages = std::str::from_utf8(messages)
+        .map_err(|error| format!("Cargo stdout is not UTF-8: {error}"))?;
+    let printed = std::str::from_utf8(printed)
+        .map_err(|error| format!("Cargo stderr is not UTF-8: {error}"))?;
+    let mut warnings = Vec::new();
+    for line in messages.lines() {
+        let message: Value = serde_json::from_str(line)
+            .map_err(|error| format!("invalid Cargo message: {error}: {line}"))?;
+        match message["reason"].as_str() {
+            Some("compiler-message") => {
+                let diagnostic = &message["message"];
+                match diagnostic["level"].as_str() {
+                    Some("warning") => warnings.push(
+                        diagnostic["rendered"]
+                            .as_str()
+                            .or_else(|| diagnostic["message"].as_str())
+                            .unwrap_or(line)
+                            .to_owned(),
+                    ),
+                    Some(_) => {}
+                    None => return Err(format!("invalid compiler diagnostic: {line}")),
+                }
+            }
+            Some("compiler-artifact" | "build-script-executed" | "build-finished") => {}
+            _ => return Err(format!("unexpected Cargo message: {line}")),
+        }
+    }
+    if !printed.is_empty() {
+        warnings.push(format!("unexpected Cargo stderr: {printed}"));
+    }
+    if warnings.is_empty() {
+        Ok(())
+    } else {
+        Err(warnings.join("\n"))
+    }
 }
 
 /// Cargo's option for a build directory that is the workspace's own `target`.
@@ -258,6 +302,42 @@ mod tests {
              error[E0308]: mismatched types\n --> crates/a/src/lib.rs:3:5\n\
              error: could not compile `a` (lib) due to 1 previous error"
         );
+    }
+
+    #[test]
+    fn generated_builds_reject_warnings_and_unreadable_output() {
+        let finished = br#"{"reason":"build-finished","success":true}"#;
+        assert_eq!(check_output(finished, b""), Ok(()));
+        let warning = br#"{"reason":"compiler-message","message":{"level":"warning","rendered":"warning: injected warning"}}"#;
+        assert_eq!(
+            check_output(warning, b"").unwrap_err(),
+            "warning: injected warning"
+        );
+        for (stdout, stderr, reason) in [
+            (
+                finished.as_slice(),
+                b"unexpected".as_slice(),
+                "unexpected Cargo stderr",
+            ),
+            (
+                b"not JSON".as_slice(),
+                b"".as_slice(),
+                "invalid Cargo message",
+            ),
+            (
+                b"\xff".as_slice(),
+                b"".as_slice(),
+                "Cargo stdout is not UTF-8",
+            ),
+            (
+                finished.as_slice(),
+                b"\xff".as_slice(),
+                "Cargo stderr is not UTF-8",
+            ),
+        ] {
+            let error = check_output(stdout, stderr).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     /// Anything else is Cargo's to say: a host with no linker, or a rustup with
