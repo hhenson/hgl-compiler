@@ -244,6 +244,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `map(twice, prices)` | In a graph, of a list or a dictionary: a child for each member, started as it enters and stopped as it leaves | [MAP-1][map], [MAP-7][map] |
 | `map(letters, names)` | Of a `set<str>`, where `letters` takes a `str`: a child for each member, and a dictionary by member. A dictionary or `keys` may stand beside the set | [MAP-2][map], [MAP-5][map] |
 | `quote: atomic<Quote>?`, `map(bid_spread, quotes, reference: reference)` | Each child gets one quote and the whole reference connection. The atomic input's `?` allows omission. An ordinary `i64?` can publish `null` | [MAP-2][map], [TYPE-14][types], [UNIT-8][unit] |
+| `map(charged, prices, fn(price) => price + fee)` | A function given whole: each child gets one price and the function, with what it captures | [MAP-2][map], [FN-17][fn] |
 | `map(note, prices)` | Of a function that gives no result, over a list or a dictionary: a statement, with a child for each member too | [MAP-10][map] |
 
 ## When something fails
@@ -446,6 +447,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `increment_entry` with two `each` alternatives | A generic body can pass a reflected member to an integer-only function when both alternatives restrict every member to `i64` | none | [GEN-7c][gen], [GEN-10][gen], [GEN-17][gen] |
 | `requires any p in arg_keys(Ts) { n == p } && n != 0` | The first key must also pass the sibling test. `first_data_key("header", 7, 8)` skips 0 and returns 1 | `requires=` | [GEN-3c][gen], [GEN-10b][gen] |
 | `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack gives `combined` to `regrouped`, whose required law is checked at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
+| `passed_on(apply_to, one_more, 2)` | The pack can hold a function. `passed_on` gives it on with `f(...args)`, or to another operator with `f` itself | none | [FN-8][fn], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
 | `native fn paced(price: f64) -> f64`, `native const fn age<T>(input: endpoint<T>) -> duration` | A node or a function in C++. An `endpoint<T>` borrows the input or `out` itself. Both borrows are forbidden in `start`, and an endpoint parameter cannot be marked `const` | a C++ node | [NATIVE-1][native], [TYPE-12][types], [TIME-5][time], [TIME-7][time], [TIME-9][time] |

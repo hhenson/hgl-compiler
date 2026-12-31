@@ -4,7 +4,8 @@
 //! ([`super`]).
 
 use super::callback_evidence::CallbackInputs;
-use super::fit::takes_input_count;
+use super::dependent_packs::PackTypes;
+use super::fit::{function_type, operator_callback_type, takes_input_count};
 use super::modes::Modes;
 use super::read_state::{Expected, Read};
 use crate::values::SourceUse;
@@ -14,8 +15,9 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use crate::hir::{AnonymousFunction, AnonymousSpecialization, Callee, ExprKind, ValueCategory};
 use crate::program::{DeclarationKind, OperatorRef, Phase, Role};
+use crate::substitution::Specialization;
 use crate::types::{FunctionParameter, FunctionType, Type};
-use crate::{codes, error};
+use crate::{Detail, codes, error};
 
 impl<'a> Typer<'a> {
     /// The function a call gives to a parameter that takes `template`, with
@@ -39,6 +41,14 @@ impl<'a> Typer<'a> {
                 if node.configuration().next().is_some() {
                     self.options_of_no_service(node, &name);
                     return None;
+                }
+                if self.modes.given_functions()
+                    && actual.named_pack.is_some()
+                    && let Some(given) = self.given_function(local)
+                {
+                    // GEN-39g.2: placement sees no parameter here.
+                    self.results.record_forwarded_call(node.at());
+                    return Some(given);
                 }
                 let callee = Callee::Parameter {
                     parameter: local,
@@ -79,6 +89,48 @@ impl<'a> Typer<'a> {
             "FN-17",
         ));
         None
+    }
+
+    /// The function that this instance is given at the parameter `slot`, with
+    /// its type (FN-17). A parameter whose type names a pack reflects its
+    /// inputs, and only the function given says what they are (GEN-17): a
+    /// call that passes the parameter on selects by them (GEN-7).
+    fn given_function(&self, slot: usize) -> Option<(Callee, FunctionType)> {
+        let program = self.env.program;
+        let given = self.env.inputs.pack_functions.iter();
+        let (_, target) = given.clone().find(|(parameter, _)| *parameter == slot)?;
+        if let Callee::Anonymous(function) = target {
+            return Some((target.clone(), function.template.clone()));
+        }
+        let (module, declaration) = target.declaration()?;
+        let owner = &program.modules[module];
+        let Detail::Callable(signature) = &owner.details[declaration] else {
+            return None;
+        };
+        let map: Vec<_> = (signature.generics.iter())
+            .map(|generic| generic.at)
+            .zip(target.generics())
+            .collect();
+        let packs = PackTypes::new(&signature.generics, target.type_packs());
+        let project = |ty: &Type| {
+            program.resolve_instance_type(packs.project(ty, &map).unwrap_or(Type::Unknown))
+        };
+        let mut taken = signature.clone();
+        for parameter in &mut taken.parameters {
+            parameter.ty = project(&parameter.ty);
+        }
+        taken.result = signature.result_at_call(target.generics()).map(project);
+        let value = owner.declarations[declaration].kind.role() == Some(Role::Value);
+        let actual = match target {
+            Callee::Candidate { operator, .. }
+                if let Detail::Callable(public) =
+                    &program.modules[operator.0].details[operator.1] =>
+            {
+                operator_callback_type(public, &taken, value)
+            }
+            _ => function_type(&taken, value),
+        };
+        Some((target.clone(), actual))
     }
 
     /// FN-4 and FN-17: the temporal template lets a callback compose.
@@ -318,6 +370,7 @@ impl<'a> Typer<'a> {
                 pack_pass_keys: self.anonymous_pass_keys(),
                 ..Default::default()
             },
+            given: false,
         }));
         Some((callee, actual))
     }

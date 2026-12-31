@@ -931,6 +931,7 @@ fn nothing_of(base: Expr, at: Location) -> ExprKind {
         captures: Vec::new(),
         pack_captures: Vec::new(),
         specialization: AnonymousSpecialization::default(),
+        given: false,
     };
     ExprKind::Call {
         callee: Callee::Anonymous(Box::new(function)),

@@ -269,14 +269,37 @@ impl<'a> Typer<'a> {
             self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }
-        self.call_operator_with(
-            name,
-            list,
-            operator,
-            expected,
-            generics,
-            OperatorRead::Source,
-        )
+        let read = |typer: &mut Self| {
+            typer.call_operator_with(
+                name,
+                list,
+                operator,
+                expected,
+                generics,
+                OperatorRead::Source,
+            )
+        };
+        let mark = self.mark();
+        let called = read(self);
+        // GEN-7, FN-17: a call that passes on `f: const fn(...{Ps}) -> R` can
+        // select only by the inputs of the function the instance is given. A
+        // call that reports or selects as the declaration reads it stands.
+        let unread = matches!(
+            called.0,
+            ExprKind::Call {
+                callee: hir::Callee::Unread,
+                ..
+            }
+        );
+        if !unread
+            || self.modes.given_functions()
+            || self.env.inputs.pack_functions.is_empty()
+            || self.results.diagnostics.len() != mark.results.diagnostics
+        {
+            return called;
+        }
+        self.take_back(mark, false);
+        self.with_position(Modes::GIVEN_FUNCTIONS, true, read)
     }
 
     /// Read the named call, reusing settled argument readings in an instance.

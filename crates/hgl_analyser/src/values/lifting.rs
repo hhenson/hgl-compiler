@@ -1807,10 +1807,12 @@ fn function_capture_arguments(
         return;
     }
     captured.sort_by_key(|(parameter, _)| *parameter);
+    // The slots of each parameter start where those before it end. A pack
+    // can hold several functions, whose slots follow in the entries' order.
     let mut next = original;
-    let mut ranges = vec![None; original];
+    let mut starts = vec![None; original];
     for (parameter, count) in captured {
-        ranges[parameter] = Some(next);
+        starts[parameter].get_or_insert(next);
         next += count;
     }
     // An instance may already carry captures from its uninstantiated
@@ -1826,7 +1828,11 @@ fn function_capture_arguments(
         let holds = argument.parameter.zip(carried(locals, &argument));
         arguments.push(argument);
         if let Some((parameter, values)) = holds {
-            let start = ranges[parameter].expect("capture slots were reserved");
+            let slots = starts[parameter]
+                .as_mut()
+                .expect("capture slots were reserved");
+            let start = *slots;
+            *slots += values.len();
             arguments.extend(values.into_iter().enumerate().map(|(offset, value)| {
                 crate::hir::Argument {
                     parameter: Some(start + offset),

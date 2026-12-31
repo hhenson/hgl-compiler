@@ -295,6 +295,18 @@ test each_last_fill_uses_the_same_reference {
 }
 ```
 
+A function is passed whole too. Each child of `gross_sizes` gets one position
+and the function that measures it ([MAP-2][core-mapping]):
+
+```hgl
+fn measured(position: i64, measure: fn(i64) -> i64) -> i64 => measure(position)
+```
+
+```hgl
+export fn gross_sizes(fill: atomic<Fill>) -> dict<str, i64> =>
+    map(measured, positions(fill), gross)
+```
+
 A key need not be a scalar. `traded` keeps a total for each side of the
 market, its key an enum ([TYPE-1][types]); a struct or a tuple can be
 one too:

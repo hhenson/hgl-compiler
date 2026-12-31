@@ -531,6 +531,7 @@ impl Typer<'_> {
                     pack_pass_keys: self.anonymous_pass_keys(),
                     ..Default::default()
                 },
+                given: false,
             }))
         } else if result.is_none() {
             // FN-7, FN-17c: a graph's call that keeps no callee still

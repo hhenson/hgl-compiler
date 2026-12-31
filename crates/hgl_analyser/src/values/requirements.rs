@@ -4363,10 +4363,10 @@ fn law_unknown(laws: &[LawAnswer]) -> bool {
 /// of them with a function whose law its `requires` asks and does not hold.
 /// The body that names its parameter `f` knows nothing of that `requires`
 /// (FN-17e), so `f(plus, ...args)` is judged where `f` is known.
-pub(super) fn given_law_unmet(
+pub(super) fn given_law_unmet<'a>(
     program: &Program,
     call: &Expr,
-    functions: &[(usize, Callee)],
+    mut functions: impl Iterator<Item = &'a Callee>,
     test_candidates: Option<crate::TestCandidateScope>,
 ) -> Option<Diagnostic> {
     let ExprKind::Call {
@@ -4387,9 +4387,7 @@ pub(super) fn given_law_unmet(
     let target = (*module, *declaration);
     let unit = &program.modules[target.0];
     let item = &unit.declarations[target.1];
-    let given = functions
-        .iter()
-        .any(|(_, function)| function.declaration() == Some(target));
+    let given = functions.any(|function| function.declaration() == Some(target));
     if !given || item.requirement(program).is_none() {
         return None;
     }
