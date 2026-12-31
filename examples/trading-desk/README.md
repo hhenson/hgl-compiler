@@ -856,9 +856,10 @@ Any knob works live too: `--arg quote_every=100ms`, or
 
 ### Narrower lines
 
-To read the desk beside its blotter, put the sources in lines of at most
-100 columns. `hgl format` names each file that it changes, and the
-program stays the same:
+To read the desk beside its blotter, lay the sources out for 100 columns.
+Code is broken to fit where it can be. A comment is never wrapped, so the
+one at the head of `desk.hgl` stays longer. `hgl format` names each file
+that it changes, and the program stays the same:
 
 ```console
 $ hgl format --width 100 .

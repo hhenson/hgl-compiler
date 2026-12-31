@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::Written;
-use super::candidates::settled_operator_error;
+use super::candidates::{declared_arguments, settled_operator_error};
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
@@ -121,11 +121,16 @@ pub(super) fn header_constants<'a>(
         if diagnostics.has_errors() && !refused && declaration.kind != DeclarationKind::Enum {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(program, &signature.generics, &default, ty, report)
-                    && !sink.as_slice().iter().any(|previous| {
-                        previous.code == report.code && previous.primary == report.primary
-                    })
-                {
+                if settled_operator_error(
+                    program,
+                    &signature.generics,
+                    &default,
+                    ty,
+                    report,
+                    &|call| declared_arguments(program, call),
+                ) && !sink.as_slice().iter().any(|previous| {
+                    previous.code == report.code && previous.primary == report.primary
+                }) {
                     sink.emit(report.clone());
                 }
             }
@@ -553,6 +558,8 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
+        /// The view of a test that calls the function (TST-1).
+        test_candidates: Option<crate::TestCandidateScope>,
         expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
     },
@@ -591,14 +598,21 @@ pub(crate) fn reread_parameter_default(
     let no_arguments: &[Argument] = &[];
     let no_packs: &[TypePackArgument] = &[];
     let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
-    let (arguments, type_packs, expected, project) = match reading {
+    let (arguments, type_packs, view, expected, project) = match reading {
         ParameterDefaultRead::Specialization {
             arguments,
             type_packs,
+            test_candidates,
             expected,
             project,
-        } => (arguments, type_packs, Some(expected), project),
-        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, identity),
+        } => (
+            arguments,
+            type_packs,
+            test_candidates,
+            Some(expected),
+            project,
+        ),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, None, identity),
     };
     let map: Vec<_> = read
         .generics
@@ -665,7 +679,7 @@ pub(crate) fn reread_parameter_default(
             }),
             ..Default::default()
         },
-        ..super::Env::new(program, owner, declared, &signature, found)
+        ..super::Env::new(program, owner, declared, &signature, found).with_test_candidates(view)
     };
     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
     if lexical {
