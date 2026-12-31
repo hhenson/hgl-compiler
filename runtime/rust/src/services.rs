@@ -6,10 +6,12 @@
 //! during that walk send leaves through the same path as key changes.
 //! Stops at graph shutdown have no further cycle and no book (CRUN-6).
 
+use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::numbers::ByNumber;
 use crate::stored::registered;
+use crate::wants::Wantable;
 use crate::{
     Cx, Dict, Fault, In, NodeDesc, NodeId, Out, Piece, Place, Set, Stored, Time, Wakes, Wire,
     Wiring,
@@ -70,6 +72,8 @@ impl<T: Stored + Copy + Default> Subscription<'_, T> {
 pub(crate) struct Service {
     pub(crate) gather: NodeId,
     pub(crate) entry: Option<NodeId>,
+    /// Makes an empty book, with keys of the service's type.
+    book: fn() -> Box<dyn Closes>,
 }
 
 impl Wiring {
@@ -98,7 +102,7 @@ impl Wiring {
         self.service(book, Some(entry), assigned, clients).0
     }
 
-    fn reserve_book(&mut self) -> usize {
+    pub(crate) fn reserve_book(&mut self) -> usize {
         assert!(self.outer.is_none(), "a service is wired at the root");
         let book = self.services.len();
         self.services.push(None);
@@ -120,6 +124,33 @@ impl Wiring {
                 scope: PhantomData,
             },
         );
+        let stage = if entry.is_some() {
+            Stage::Close(book)
+        } else {
+            Stage::Direct(book)
+        };
+        let keys = self.gather(stage);
+        self.services[book] = Some(Service {
+            gather: keys.node(),
+            entry: entry.map(Wire::node),
+            book: || Box::new(Book::<i64>::default()),
+        });
+        (result, keys)
+    }
+
+    /// MESH-3. The same for a mesh, whose host takes the changes itself in
+    /// the next cycle. All who ask it from outside are wired.
+    pub(crate) fn close_book<K: Wantable>(&mut self, book: usize, host: NodeId) {
+        let gather = self.gather(Stage::Close(book)).node();
+        self.services[book] = Some(Service {
+            gather,
+            entry: Some(host),
+            book: || Box::new(Book::<K>::default()),
+        });
+    }
+
+    /// The node that gathers a book, after every node so far.
+    fn gather(&mut self, stage: Stage) -> Wire<Set<i64>> {
         // These are ordering dependencies only. In particular, a host
         // with a silent result need not publish to wake the gather.
         let rank = self
@@ -130,37 +161,54 @@ impl Wiring {
             .max()
             .unwrap_or(0)
             + 1;
-        let stage = if entry.is_some() {
-            Stage::Close(book)
-        } else {
-            Stage::Direct(book)
-        };
         let keys = self.node::<Keys>(stage, ());
         self.graph.nodes[keys.node().index as usize].rank = rank;
-        self.services[book] = Some(Service {
-            gather: keys.node(),
-            entry: entry.map(Wire::node),
-        });
-        (result, keys)
+        keys
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Books {
-    books: Vec<Book>,
+    books: Vec<Box<dyn Closes>>,
     pub(crate) paused: bool,
 }
 
 impl Books {
-    pub(crate) fn new(count: usize) -> Self {
+    pub(crate) fn new(services: &[Service]) -> Self {
         Self {
-            books: (0..count).map(|_| Book::default()).collect(),
+            books: services.iter().map(|service| (service.book)()).collect(),
             paused: false,
         }
     }
 
     pub(crate) fn delivers(&self, index: usize, now: Time) -> bool {
-        self.books[index].due.is_some_and(|at| at <= now)
+        self.books[index].due().is_some_and(|at| at <= now)
+    }
+
+    /// The book of a service, or `None` once the run has ended (CRUN-6).
+    pub(crate) fn of<K: Wantable>(&mut self, index: usize) -> Option<&mut Book<K>> {
+        let book: &mut dyn Any = &mut **self.books.get_mut(index)?;
+        Some(book.downcast_mut().expect("a book has keys of one type"))
+    }
+}
+
+/// A book, for code that does not know the type of its keys.
+trait Closes: Any + Send + Sync {
+    /// When its changes go to the adaptor or the mesh.
+    fn due(&self) -> Option<Time>;
+    /// CSVC-5. Gathers a cycle. What changed in it, if anything, goes out at `at`.
+    fn close(&mut self, at: Time) -> Option<Time>;
+}
+
+impl<K: Wantable> Closes for Book<K> {
+    fn due(&self) -> Option<Time> {
+        self.due
+    }
+
+    fn close(&mut self, at: Time) -> Option<Time> {
+        self.gather();
+        self.due = (!self.touched.is_empty()).then_some(at);
+        self.due
     }
 }
 
@@ -173,18 +221,19 @@ struct Count {
 }
 
 #[derive(Default)]
-struct Book {
-    counts: ByNumber<i64, Count>,
-    touched: Vec<i64>,
+pub(crate) struct Book<K> {
+    counts: ByNumber<K, Count>,
+    touched: Vec<K>,
     due: Option<Time>,
 }
 
-impl Book {
-    fn change(&mut self, key: i64, join: bool) {
-        let count = self.counts.entry(key).or_default();
+impl<K: Wantable> Book<K> {
+    /// A client joins or leaves a key (SVC-9).
+    pub(crate) fn change(&mut self, key: &K, join: bool) {
+        let count = self.counts.entry(key.clone()).or_default();
         if count.before.is_none() {
             count.before = Some(count.held != 0);
-            self.touched.push(key);
+            self.touched.push(key.clone());
         }
         if join {
             count.held += 1;
@@ -209,6 +258,26 @@ impl Book {
         });
     }
 
+    /// MESH-3, SVC-23. Tells of each key that got its first client or lost its
+    /// last one, once the cycle for that has come.
+    pub(crate) fn deliver(&mut self, now: Time, mut each: impl FnMut(K, bool)) {
+        if self.due.is_none_or(|at| at > now) {
+            return;
+        }
+        self.due = None;
+        for key in self.touched.drain(..) {
+            let count = self.counts.get_mut(&key).expect("a changed key");
+            count.before = None;
+            let held = count.held != 0;
+            if !held {
+                self.counts.remove(&key);
+            }
+            each(key, held);
+        }
+    }
+}
+
+impl Book<i64> {
     fn publish(&mut self, out: &mut Out<'_, Set<i64>>) -> Result<(), Fault> {
         if out.valid() && self.touched.is_empty() {
             return Ok(());
@@ -244,22 +313,21 @@ struct Client {
 }
 registered! { [] Client { Self { held } } }
 
-impl Client {
-    fn send(&mut self, index: &Index, next: Option<i64>, cx: &Cx<'_>) {
-        if next == self.held {
-            return;
-        }
-        let mut services = cx.given().services.borrow_mut();
-        if let Some(book) = services.books.get_mut(index.0) {
-            if let Some(old) = self.held {
-                book.change(old, false);
-            }
-            if let Some(new) = next {
-                book.change(new, true);
-            }
-        }
-        self.held = next;
+/// SVC-9. A client of a book leaves the key that it held, and joins the next
+/// one. After the run there is no cycle to tell of it, and no book.
+pub(crate) fn send<K: Wantable>(book: usize, held: &mut Option<K>, next: Option<K>, cx: &Cx<'_>) {
+    if next == *held {
+        return;
     }
+    if let Some(book) = cx.given().services.borrow_mut().of::<K>(book) {
+        if let Some(old) = held {
+            book.change(old, false);
+        }
+        if let Some(new) = &next {
+            book.change(new, true);
+        }
+    }
+    *held = next;
 }
 
 impl Piece for Client {
@@ -288,7 +356,7 @@ impl Piece for Client {
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         // CSVC-29. Invalidity leaves the key even without a new value.
-        self.send(index, key.value().copied(), cx);
+        send(index.0, &mut self.held, key.value().copied(), cx);
         Ok(())
     }
 
@@ -299,7 +367,7 @@ impl Piece for Client {
         _: In<'_, ()>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        self.send(index, None, cx);
+        send(index.0, &mut self.held, None, cx);
         Ok(())
     }
 }
@@ -355,25 +423,20 @@ impl Piece for Keys {
         out: &mut Out<'_, Set<i64>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
+        const LENT: &str = "the root lends its books to the walk";
         let mut services = cx.given().services.borrow_mut();
         match *stage {
             Stage::Direct(i) => {
-                let book = &mut services.books[i];
+                let book = services.of::<i64>(i).expect(LENT);
                 book.gather();
                 book.publish(out)
             }
-            Stage::Entry(i) => services.books[i].publish(out),
+            Stage::Entry(i) => services.of::<i64>(i).expect(LENT).publish(out),
             Stage::Close(i) => {
-                let book = &mut services.books[i];
-                book.gather();
                 // CSVC-5. Keep a single net delta, including on a rewalk.
-                if book.touched.is_empty() {
-                    book.due = None;
-                    self.wakes.clear();
-                } else {
-                    let at = cx.now() + 1;
-                    book.due = Some(at);
-                    self.wakes.at(at);
+                match services.books[i].close(cx.now() + 1) {
+                    Some(at) => self.wakes.at(at),
+                    None => self.wakes.clear(),
                 }
                 Ok(())
             }

@@ -1,12 +1,14 @@
 //! The hand-wired Rust engine's dictionary. One Table owns membership,
 //! identity and the deltas of both planes. The slots hold
 //! ordinary 3a values, each published as a whole. A mapped member can
-//! live without a value (MAP-10). Nested endpoint writes belong to 3c.
+//! live without a value (MAP-10). An entry that is a composite is also written by
+//! its parts. Other nested endpoint writes belong to 3c.
 //! What a node of a graph sees of it is in [`endpoint`](super::endpoint).
 
 use super::{
     EntryId, Field, HELD, INVALIDATED, NEVER, Table, Time, VALID, WRITTEN, hash, record, set::Keys,
 };
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::Stamped;
 use crate::stored::registered;
 use crate::types::{Str, Value};
@@ -332,6 +334,42 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         self.table
             .latest_slots(now, self.table.entries_at, |change| change.entry)
             .map(|at| self.change(at, self.table.valid(at)))
+    }
+}
+
+impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
+    /// TIME-7, TYPE-16. Changes the parts of one entry in place. One that has no value
+    /// begins without any, so what it held before in this cycle is lost (TYPE-16i). A
+    /// change that does nothing makes no entry and marks none.
+    pub(super) fn change_parts(&mut self, key: K, change: P::Change) {
+        let now = self.table.open;
+        let gives = P::gives(&change);
+        let found = self.table.find(&key).filter(|&at| self.table.valid(at));
+        let (at, valid) = if let Some(at) = found {
+            let Payload::Full(entry) = &mut self.table.slots[at].entry.0 else {
+                unreachable!("a valid entry has a value");
+            };
+            let parts = &mut entry.inside_mut().0;
+            if !parts.change(change, now) {
+                return;
+            }
+            (at, parts.holds())
+        } else if gives {
+            let (at, previous) = self.slot(key, true);
+            let old = &self.table.slots[previous.unwrap_or(at)].entry;
+            let mut parts = P::emptied(old.place().map(|old| &old.inside().0), now);
+            parts.change(change, now);
+            self.table.slots[at].entry.put(InPlace(parts));
+            (at, true)
+        } else {
+            return;
+        };
+        self.table.index.advance(&self.table.slots);
+        if valid {
+            self.table.edit(at, 0, HELD | VALID | WRITTEN);
+        } else {
+            self.table.edit(at, VALID | WRITTEN, HELD);
+        }
     }
 }
 

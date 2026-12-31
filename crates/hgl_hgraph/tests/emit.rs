@@ -4117,8 +4117,9 @@ fn a_struct_with_no_field_applied_to_an_atomic_is_written() {
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
 /// whose delta the held value cannot take, one with a
-/// `timezone?` or `zoned_time?` position, and a delta of a nullable tuple a declaration publishes,
-/// `yield`ed, returned or written as a trace cell, are reported, not written.
+/// `timezone?` or `zoned_time?` position, and a delta of a nullable tuple a
+/// declaration publishes, `yield`ed, returned or written as a trace cell, are
+/// reported, not written.
 /// So is one returned by an instance of a user's generic function, which a
 /// capture reaches: only core's `replay` is exempt, whose cells are whole
 /// or null (TIME-7, ERR-7). In `wrapped`, the atomic position makes the
