@@ -34,8 +34,8 @@ use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::substitution::{
-    Agreement, TypePart, agree_as, fixed_pack_position, for_each_part, opened, place_pack_keys,
-    project_pack_member, tests_a_pack_key,
+    Agreement, TypePart, agree_as, constants_agree_as, fixed_pack_position, for_each_part, opened,
+    place_pack_keys, project_pack_member, tests_a_pack_key,
 };
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
@@ -3485,6 +3485,18 @@ fn differs(parent: &Introduced, ty: &Type) -> bool {
 /// any type.
 pub(crate) fn agree(left: &Type, right: &Type) -> bool {
     agree_as(left, right, Agreement::Known)
+}
+
+/// NATIVE-2, GEN-8: after positional renaming the parameters are fixed.
+/// Only unknown types and unresolved constant comparisons remain open.
+pub(crate) fn agree_with_fixed_parameters(left: &Type, right: &Type) -> bool {
+    agree_as(left, right, Agreement::FixedParameters)
+}
+
+/// NATIVE-2, GEN-8: a bare value slot in a served channel has the same
+/// identity as it does inside a parameter or result type.
+pub(crate) fn fixed_constants_agree(left: &Constant, right: &Constant) -> bool {
+    constants_agree_as(left, right, Agreement::FixedParameters)
 }
 
 /// True when two types are one but for what of either is not read: a

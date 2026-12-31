@@ -1,5 +1,7 @@
 module sheet.link part provider
 
+native const fn pick<A, B>(a: A, b: B) -> A {}
+
 native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}
 
 # NATIVE-2, GEN-36. The bid and ask must have different types.

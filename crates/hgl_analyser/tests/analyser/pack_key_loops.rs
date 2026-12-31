@@ -650,6 +650,8 @@ fn a_guard_that_is_an_if_expands_its_spread() {
         r#"if k == "a" { c > 0 } else { true }"#,
         r#"if k == "a" { c > 0 } else { 1 > 0 }"#,
         r#"if k == "b" { true }"#,
+        // TYPE-18: the integer entry skips the runtime arm.
+        r#"if type(xs[k]) == type("") { c > 0 } else { true }"#,
         r#"if !(if k == "a" { true } else { true }) { c > 0 } else { true }"#,
     ] {
         let checked = module(&format!(
@@ -672,6 +674,27 @@ fn a_guard_that_is_an_if_expands_its_spread() {
         });
         assert_eq!(given, [1], "{guard}");
     }
+}
+
+/// FN-19a.3, CTRL-16, TYPE-18: the string entry selects the runtime arm.
+/// The probe must still know the query's answer when it checks that read.
+#[test]
+fn a_type_query_selects_a_runtime_pack_guard() {
+    let checked = module(
+        r#"const fn one(b: i64 = 7) -> i64 => b
+const fn g<...Ts>(runtime: bool, xs: ...{Ts}) -> i64 =>
+    one(...{for k in arg_keys(Ts): if (if type(xs[k]) == type("") { runtime } else { true }) { 1 }})
+const fn use_g(runtime: bool) -> i64 => g(runtime, b: "text")
+"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(
+        finding.message,
+        "a pack loop condition must be a constant bool"
+    );
 }
 
 /// FN-19a.3, FN-1: a guard that reads a runtime binding in any part is no

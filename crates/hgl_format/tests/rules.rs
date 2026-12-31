@@ -163,6 +163,16 @@ fn a_line_break_keeps_its_form() {
 }
 
 #[test]
+fn a_padded_trace_keeps_the_break_before_its_opening_bracket() {
+    // LEX-15: the CRLF before the unlabelled row stays in an LF file.
+    let source = "module m\n\ntest rows {\n    assert eval echo(\r\n[1,2,3],) == [10,20,30]\n}\n";
+    assert_eq!(
+        formatted(source),
+        "module m\n\ntest rows {\n    assert eval echo(\r\n          [ 1,  2,  3],\n    ) ==  [10, 20, 30]\n}\n"
+    );
+}
+
+#[test]
 fn an_added_line_feed_joins_no_carriage_return() {
     let source = "module m\n\nconst A: i64 = 1\r/** B. */\rconst B: i64 = 1\r";
     assert_eq!(
