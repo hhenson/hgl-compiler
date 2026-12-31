@@ -2007,7 +2007,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns are equal (FN-3).
+- A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns, and the types and values of their constants, are equal (FN-3, #4578).
 - Left: Core's graph candidates, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, a `?` connection, and `{engine_time}`.
 
 ## FMT-7
