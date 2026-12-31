@@ -1,0 +1,6 @@
+[project.dependencies]
+curves = { path = "curves" }
+
+[[library]]
+name = "curves"
+path = "curves"

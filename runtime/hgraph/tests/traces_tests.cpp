@@ -211,7 +211,7 @@ TEST_CASE("a list's cells are its delta or a whole value, which replaces what it
                                Dense<Values>{Whole<Values>{{1, 2}}, changed, Whole<Values>{Values{1}}}));
     CHECK(hglrt::testing::same(recorded, Dense<Values>{grown, Whole<Values>{{1, 5}}, shrunk}));
     CHECK(said(recorded, Dense<Values>{grown, changed, Whole<Values>{{1, 2}}}) ==
-          "the traces differ at 2us from the start: the eval has delta<list<i64>>(updated: [], removed: [1], "
+          "the traces differ at 2us from the start: the eval has delta<list<i64>>(removed: {1,}, "
           "size_modified: 1), holding [1], and the trace written out has [1, 2]");
     // Replayed, a whole list sets each position, removes the tail the input
     // held past it, and gives the new size where it moves; a delta's size
@@ -255,9 +255,8 @@ TEST_CASE("a fixed list's whole cells name each position (TST-5, TYPE-16)") {
     CHECK(hglrt::testing::same(recorded, written));
     CHECK(hglrt::testing::replay_items(written, start) == recorded.entries);
     CHECK(said(recorded, Dense<Flags>{Whole<Flags>{{false, false}}}) ==
-          "the traces differ at 1us from the start: the eval has delta<list<bool, 2>>(updated: [0: true, 1: "
-          "false], "
-          "removed: []), holding [true, false], and the trace written out has nothing");
+          "the traces differ at 1us from the start: the eval has delta<list<bool, 2>>(updated: {0: true, 1: "
+          "false}), holding [true, false], and the trace written out has nothing");
 }
 
 TEST_CASE("where two traces first differ, and what each has there (TST-4)") {
@@ -337,7 +336,13 @@ TEST_CASE("the text of a value, as the language writes it") {
     CHECK(text_of(Values{}) == "[]");
     CHECK(text_of(Flags{true, false}) == "[true, false]");
     CHECK(text_of(ValuesDelta{.updated = {{0, 4}}, .removed = {1}, .size_modified = 1}) ==
-          "delta<list<i64>>(updated: [0: 4], removed: [1], size_modified: 1)");
+          "delta<list<i64>>(updated: {0: 4}, removed: {1,}, size_modified: 1)");
+    CHECK(text_of(ValuesDelta{}) == "delta<list<i64>>()");
+    // Positions are in the order of their numbers, and not of their texts.
+    CHECK(text_of(ValuesDelta{.updated = {{10, 1}, {2, 3}}, .removed = {11, 3}}) ==
+          "delta<list<i64>>(updated: {2: 3, 10: 1}, removed: {3, 11})");
+    CHECK(text_of(PairDelta{{std::nullopt, 8}, {0}}) ==
+          "delta<tuple<i64, i64>>(updated: (null, 8), removed: {0,})");
     CHECK(text_of(hglrt::CmpResult::greater) == "CmpResult.greater");
     CHECK(text_of(hglrt::date{year{2026} / 9 / 3}) == "@2026-09-03");
     CHECK(text_of(hgraph::time_of_day(9, 30)) == "@09:30");
