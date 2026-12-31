@@ -10,16 +10,21 @@ failure belongs. No optimiser, target or provider is needed.
 
 Consider `const N: i64 = total(4)` and a parameter of type `list<i64, N>`.
 Finishing the signature needs N. Computing N needs the typed body of
-`total`. Typing a body today assumes finished signatures. Waiting for the
-end of `values::check` closes that circle. Guessing which overload runs
-can even make an unrelated candidate's zone literal disqualify N.
+`total`. Typing a body today assumes finished signatures.
+`pipeline::prepare_signatures` runs `read::read` and `declared::check`
+before `values::check` types initializers and installs bodies module by
+module. A retry inside the first comparison still lacks the selected
+call. A retry as bodies arrive leaves earlier comparisons and keys stale.
+
+Cut the circle by typing on demand across the whole program.
 
 * Keep `constant_terms`, name resolution, literal decoding, written type
   and argument positions, expected types and source spans. Check the
   written form independently of its value (UNIT-13, GEN-2a, GEN-8c,
   FN-1). A call can initialise N or supply a call's generic value argument.
   Writing that call directly as a size or switch label remains illegal.
-* Collect declaration identities and parameter kinds first. Give each
+* Split `read::read` into indexing and completion. Index all declarations,
+  operator candidates and parameter kinds before completing any. Give each
   pending expression an owner, use, expected type and environment.
   Before ordinary bodies, demand enum numbers (TYPE-7), list and window
   sizes (TYPE-10/11), applied type arguments, generic defaults and
@@ -35,8 +40,8 @@ can even make an unrelated candidate's zone literal disqualify N.
   resume the list type. Use ordinary selection and its trial rollback.
   An undecided candidate blocks a choice. Never publish a trial's
   bindings, diagnostics or provisional type as final.
-* Layer 5 returns a request for missing typed data through the existing
-  `ValueCalls` boundary. Only the driver invokes typing. Retain dependent
+* Extend the `ValueCalls` boundary so layer 5 can return a request for
+  missing typed data. Only the driver invokes typing. Retain dependent
   expressions with generic slots until substitution and replay in the
   concrete instance (GEN-7). Reuse completed bodies in the normal pass.
   Track waiting, active and complete requests by owner/use and context.
@@ -46,6 +51,29 @@ can even make an unrelated candidate's zone literal disqualify N.
   and omitted defaults. Even an untaken value branch counts (UNIT-13).
   A recursive function alone proves no constant cycle. Report a remaining
   scheduling impasse locally with its dependency chain.
+
+### When a type can be compared (#4749, step 6)
+
+Keep pending uses in a separate table. Before `declared::agree`,
+unification, candidate ranking or instance lookup, complete the concrete
+operands recursively, including members of composite constants. Resume
+the waiting operation with the completed types. Run `declared::check`
+on those signatures before the ordinary body sweep. A diagnosed failure
+allows error recovery but supplies no instance key.
+
+For `N = len([1, 2, 3, 4])`, typing the initializer selects the core
+candidate. Only then can the evaluator take the length. For a generic
+helper, first complete its own type and value arguments, build its
+GEN-7 instance and run that instance's loop. If either yields 4, publish
+`list<i64, 4>` immediately to all waiting consumers. Test both against
+literal 4 and 5, reversing file and declaration order and checking the
+number of instances as well as diagnostics.
+
+Budget one saved result per demanded declaration or instance and one
+waiter per dependency edge. Wake only those waiters when a result arrives.
+This moves some body typing earlier and retains the dependency table
+through signature checking. Count retried candidate trials separately
+since rollback can repeat work even when the chosen body is reused.
 
 ## One execution
 
@@ -170,9 +198,11 @@ bodies typed, evaluations, steps and cache hits as each caller moves.
    values and dependencies with existing reads before switching a caller.
    Then enable completed generic instances and loop bodies for them.
 5. Introduce suspended signature requests first for fixed list sizes.
+   Run them alongside current reads in tests, keeping pending results
+   out of published types until all identity consumers can switch.
    Test forward references, a cycle through a default and a rejected
    overload. Migrate remaining early consumers one family at a time,
-   retaining the old path only for unmigrated sites.
+   checking that each computes the same value at every use.
 6. Switch identity and key consumers together (#4749). Check equal
    values share one instance and failures never produce keys. Delete
    the source execution and candidate guesses once their last users move.

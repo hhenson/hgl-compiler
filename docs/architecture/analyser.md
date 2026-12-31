@@ -133,6 +133,8 @@ The import graph, ERR-16 registries, type reading, phase checks, members,
 candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
+The [design](../design/checked-once.md) for sharing typed bodies and
+instances too waits for sign-off (#4678).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -934,6 +936,9 @@ Not read yet in a graph: the traversal forms `elements`, `keys`,
 `values` and `items` (CTRL-8).
 
 ## Constants
+
+See the [plan for one evaluator over typed bodies](constant-evaluation.md)
+for the proposed change to signature checking and constant identity.
 
 A constant, `const name: T = expression` (UNIT-13), is a declaration of
 its module. What is read of it:
