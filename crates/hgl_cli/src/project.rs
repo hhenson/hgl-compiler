@@ -264,7 +264,7 @@ fn missing_std(
     diagnostic: &hgl_diagnostics::Diagnostic,
 ) -> Option<&'static str> {
     if diagnostic.code.as_str() != hgl_analyser::codes::IMPORT_UNKNOWN_MODULE
-        && !hgl_driver::source::is_undeclared_by_project(diagnostic)
+        && !diagnostic.project_lacks_entry
     {
         return None;
     }

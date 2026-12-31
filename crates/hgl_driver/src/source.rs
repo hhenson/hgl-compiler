@@ -17,7 +17,7 @@ use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
-use crate::tree::{OF_PROJECT, SourcePath, SourceTrees, Tree, closeness};
+use crate::tree::{SourcePath, SourceTrees, Tree, closeness};
 
 /// The local code of a module outside the names its manifest gives it, or in
 /// those of a library of the build (LIB-16). The specification catalogues
@@ -28,13 +28,6 @@ pub const MODULE_OWNER: &str = "module.owner";
 /// file does not name the library (LIB-12). The specification catalogues
 /// none, as for [`MODULE_OWNER`].
 pub const IMPORT_UNDECLARED_LIBRARY: &str = "import.undeclared_library";
-
-/// Whether `diagnostic` refuses a `use` for a name the project's own manifest
-/// has to have, and not a library's. The advice of LIB-14 is for it where the
-/// name is `std`.
-pub fn is_undeclared_by_project(diagnostic: &Diagnostic) -> bool {
-    diagnostic.code.as_str() == IMPORT_UNDECLARED_LIBRARY && diagnostic.message.contains(OF_PROJECT)
-}
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -646,13 +639,14 @@ fn check_uses(
                 continue;
             }
             let (message, notes) = tree.refusal(&module, owners[0], trees.all());
-            let refused = Diagnostic::error(
+            let mut refused = Diagnostic::error(
                 Category::Module,
                 Code::Local(IMPORT_UNDECLARED_LIBRARY),
                 Location::new(file.file, path.syntax().span()),
                 message,
             )
             .with_rule("LIB-12");
+            refused.project_lacks_entry = tree.as_library().is_none();
             diagnostics.emit(notes.into_iter().fold(refused, Diagnostic::with_note));
         }
     }

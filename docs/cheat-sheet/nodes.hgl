@@ -21,6 +21,18 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# ERR-14, TIME-4. An untyped `let` is another name of the input, read under its guard.
+fn once_valid(price: i64) -> i64 {
+    when valid([]) {
+        let now = price
+        if valid(now) { return now }
+    }
+}
+
+test reads_an_input_by_another_name {
+    assert eval once_valid(price: [_, 2, _]) == [_, 2, _]
+}
+
 # GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
 fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }

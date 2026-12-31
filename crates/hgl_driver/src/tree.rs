@@ -56,10 +56,6 @@ pub struct Tree {
     pub entry: String,
 }
 
-/// What a refusal calls the project's manifest, and no library's:
-/// [`crate::source::is_undeclared_by_project`] looks for it.
-pub(crate) const OF_PROJECT: &str = "which the project's ";
-
 /// LIB-14: what a project that does not name `std` is told.
 pub const MISSING_STD: &str = "`std` is missing from `hgl.toml`. Run `hgl add std`";
 
@@ -91,7 +87,7 @@ impl Tree {
 
     /// The name of the library this tree is; `None` for the project's own,
     /// which no manifest of the build names.
-    fn as_library(&self) -> Option<&str> {
+    pub(crate) fn as_library(&self) -> Option<&str> {
         match self.kind {
             TreeKind::Project | TreeKind::Tests => None,
             TreeKind::Path | TreeKind::Fetched => self.library.as_deref(),
@@ -137,7 +133,11 @@ impl Tree {
             "does not name"
         };
         let project = self.as_library().is_none();
-        let which = if project { OF_PROJECT } else { "which " };
+        let which = if project {
+            "which the project's "
+        } else {
+            "which "
+        };
         let message =
             format!("module `{module}` is of the library `{library}`, {which}{manifest} {named}");
         let mut notes = Vec::new();

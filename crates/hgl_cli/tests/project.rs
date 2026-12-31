@@ -845,6 +845,43 @@ fn a_librarys_types_are_used_without_naming_their_library() {
     run(dir, &["check"], 0);
 }
 
+/// LIB-12, LIB-14: the project's advice is not for a library that lacks the
+/// entry, whatever its directory is called.
+#[test]
+fn a_library_that_lacks_std_gets_no_advice_for_the_project() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "[dependencies]\nstd = { path = '../std' }\n");
+    let named = "which the project's a";
+    write(
+        dir,
+        "hgl.toml",
+        &format!(
+            "{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\na = {{ path = \"{named}\" }}\n"
+        ),
+    );
+    write(dir, "src/app.hgl", "module app\n");
+    write(dir, "local/lib/p.hgl", "module pricing\n");
+    path_library(dir, "std", "", "module std.stream\n");
+    write(
+        dir,
+        &format!("{named}/hgl.toml"),
+        "source = ['lib']\n[library]\nname = 'a'\n",
+    );
+    write(
+        dir,
+        &format!("{named}/lib/m.hgl"),
+        "module a\nuse std.stream as s\n",
+    );
+    run(dir, &["fetch"], 0);
+    let error = undeclared(dir, &["check"]);
+    assert!(
+        error.contains(named) && error.contains("Run `hgl add std` in that directory"),
+        "{error}"
+    );
+    assert!(!error.contains(HINT), "{error}");
+}
+
 /// LIB-6, LIB-10, LIB-11: fetch cannot repair an invalid lock or an
 /// unreadable or invalid manifest in a tree that is already present.
 #[test]

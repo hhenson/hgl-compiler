@@ -27,6 +27,7 @@ pub(crate) fn expanded(
                 kind: LocalKind::Parameter,
                 ty: parameter.ty.clone(),
                 category: ValueCategory::Value,
+                holds: None,
             })
             .collect(),
         statements: Vec::new(),
