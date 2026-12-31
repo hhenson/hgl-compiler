@@ -10,7 +10,7 @@ use super::{BACKTEST, TICKS, argument, hgl_in, scratch, sdk_named, text, write};
 
 /// Follow a debugger description with the exact arguments, working directory
 /// and environment additions supplied by the driver.
-fn run_debug_launch(launch: &Value) -> Output {
+pub(super) fn run_debug_launch(launch: &Value) -> Output {
     Command::new(launch["executable"].as_str().unwrap())
         .args(
             launch["arguments"]
@@ -100,7 +100,7 @@ fn builds_an_isolated_debug_application_without_running_it() {
 /// Inspect the native addresses a debugger can bind to (RUN-1). Line 18 is
 /// an assignment in count_of, which this application never wires.
 #[cfg(target_os = "linux")]
-fn check_backtest_line_table(executable: &str) {
+pub(super) fn check_backtest_line_table(executable: &str) {
     let dump = Command::new("readelf")
         .args(["--debug-dump=decodedline", executable])
         .env("LC_ALL", "C")
