@@ -658,7 +658,7 @@ hgraph: partial
 - Casts keep the target even when `S?` flattens to `S` (TYPE-14). Lifted tests and casts wait for admission, then read the operand whole, including list gaps (FN-11, FN-12, `demo.lifted_admission.hgl`, #4829).
 - A test, a cast and a proof of a plain connection as the graph is built.
 - A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9): the struct's own fields, which may be valid alone (TYPE-9), and no node. In a generic graph a target that is no struct gives a null (condition 3). Tests: `given.casts` (#4055).
-- A branch can read a cast held by a `let`. A cast to a plain abstract struct can give a complete nullable value (#4724): the target holds an `S?` of such a struct whole, and the cast fails its node while only some fields are valid (TYPE-9).
+- A branch can read a cast held by a `let`. A cast to a plain abstract struct can give a complete nullable value (#4724): the target holds an `S?` of such a struct whole, so the cast publishes nothing while only some fields are valid, and loses its value where the struct is no longer `all_valid` (TYPE-9, FN-11). Tests: `given.boundaries`.
 - Left: in a graph, a part of a connection of `S?` whose S is an abstract struct, and that connection where a null test has proved it, are declined. A hook reads its fields of the whole value.
 
 hgl-rust: partial

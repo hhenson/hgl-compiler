@@ -231,19 +231,16 @@ hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_s
 
 /// The node of `cast_port` for a plain abstract struct, whose whole values are
 /// `S`: its nullable, `Form`, is one endpoint of the whole optional, as `S?`
-/// names no struct whose children it could have (TIME-9a). A struct valid with
-/// some of its fields alone cannot be held there, and fails here (TYPE-9).
+/// names no struct whose children it could have (TIME-9a). `whole_port` gives
+/// `fields`, and withholds a struct that is valid with some of its fields alone.
+/// One that is no longer whole takes the value with it.
 template <class S, class Form>
 struct NullableStruct {
     static constexpr auto name = "hgl.nullable_struct";
 
-    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
-                     hgraph::Scalar<"hgl.caller", Caller> caller, hgraph::Out<Form> out) {
-        if (detail::admits_whole(fields)) {
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<Form> out) {
+        if (fn_valid(fields)) {
             hglrt::publish(out, std::optional<schema_value_t<S>>{detail::value_of(fields)});
-        } else if (fn_valid(fields)) {
-            fail_uncoded("a cast connection of a struct that is valid and not all valid is not written yet",
-                         caller.value().where);
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -263,8 +260,8 @@ hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
         if (cast.present()) {
             if constexpr (detail::plain_abstract<R>) {
                 using Whole = hgraph::TS<detail::struct_of_schema_t<R>>;
-                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(
-                    wiring, whole_port(wiring, cast.value(), where), Caller{where});
+                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(wiring,
+                                                                         whole_port(wiring, cast.value(), where));
             } else {
                 return made<Form>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), cast.value());
             }

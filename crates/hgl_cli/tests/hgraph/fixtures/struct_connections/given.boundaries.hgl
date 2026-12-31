@@ -336,6 +336,9 @@ test cast_fields {
     assert eval partial(side: [true, false], a: [delta<Round>(radius: 3.0)]) == [3.0, 0.0]
     assert eval parent(a: [Round(name: "a", radius: 1.0)]) == [true]
     assert eval parent_name(a: [Round(name: "a", radius: 1.0)]) == ["a"]
+    # A round with only a radius is held back until its name is there.
+    assert eval parent(a: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, true]
+    assert eval parent_name(a: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, "a"]
 }
 
 # eval-run: compiler, 4 tests: concrete fields across hgraph child graphs and whole reads #4724

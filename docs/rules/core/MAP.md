@@ -200,9 +200,14 @@ hgl-rust: partial
 
 ## MAP-11
 
-hgraph: planned
+hgraph: partial
 
-- `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- Value `map` runs core's HGL (#2513). The fixture
+  `private_natives::private_calls_bind_the_value_providers` passes an `any`
+  dictionary key to the callback and checks emission of the private set
+  lookup (#5127).
+- This fixture leaves positional maps, joins across inputs and missing
+  entries untested.
 
 ## MAP-12
 

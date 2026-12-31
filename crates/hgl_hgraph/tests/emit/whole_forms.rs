@@ -727,6 +727,33 @@ fn plain_abstract_connections_cross_graph_boundaries() {
     }
 }
 
+/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct as the one
+/// endpoint it is, and one of a concrete struct by its children.
+#[test]
+fn all_valid_of_an_abstract_nullable_asks_its_one_endpoint() {
+    let named = |declared: &str| {
+        written(&format!(
+            "module m\n\
+             abstract struct Shape {{ name: str }}\n\
+             struct Round : Shape {{ radius: f64 }}\n\
+             fn named(s: {declared}?) -> str {{\n\
+             \x20   when all_valid(s) {{\n\
+             \x20       if s == null {{ return \"none\" }}\n\
+             \x20       return s.name\n\
+             \x20   }}\n\
+             }}\n"
+        ))
+    };
+    let whole = named("Shape");
+    assert!(whole.contains("::hglrt::fn_valid("), "{whole}");
+    assert!(whole.contains("::hglrt::nullable_payload("), "{whole}");
+    for absent in ["::hglrt::fn_all_valid(", "::hglrt::held_view("] {
+        assert!(!whole.contains(absent), "{absent}\n{whole}");
+    }
+    let parted = named("Round");
+    assert!(parted.contains("::hglrt::fn_all_valid("), "{parted}");
+}
+
 /// ERR-7, FN-16: a saved reference must designate the original endpoint.
 /// Decline a captured abstract reference until its slot carries that route.
 #[test]
