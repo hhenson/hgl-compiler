@@ -1043,6 +1043,10 @@ struct gives_value<hgraph::TSL<C, N>> {
 
 // ---- Wiring a child (TIME-1, TIME-9) ---------------------------------------
 
+/// The name of the node `FixedElement`, by which a capture knows it, as
+/// `selected_element_name`.
+inline constexpr auto fixed_element_name = "hgl.list_element";
+
 /// The node that designates the element of a fixed list that a live index
 /// selects, for a connection of it in a graph (`element_port` of a port):
 /// its result is a reference to the position the index names, published
@@ -1058,7 +1062,7 @@ struct gives_value<hgraph::TSL<C, N>> {
 /// would not.
 template <class C, auto N>
 struct FixedElement {
-    static constexpr auto name = "hgl.list_element";
+    static constexpr auto name = fixed_element_name;
     // TIME-10: publish the first designation even if neither input ticks at graph start.
     static constexpr bool schedule_on_start = true;
 
@@ -1127,7 +1131,8 @@ template <class S, class Key>
 void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
                  const GivenSource& source, std::optional<GivenSource>& selected, Caller site = {}) {
     auto& wiring = parent.checked_wiring();
-    const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name}, site);
+    const auto here = ::hglrt::shared_node<SelectsPart<S, Key>>(wiring, parent, key,
+                                                                configured<schema_value_t<Key>>{name}, site);
     const auto choice = key_ticks::watch_choice<part_schema_t<S>>(
         wiring, {here.erased(), std::nullopt}, selected ? &selected->source : nullptr, &source.source);
     selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(), choice, selected, source);

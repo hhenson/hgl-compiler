@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::equal_types::EqualTypes;
 use super::read_state::{BoundPack, ChildOrigin};
-use super::requirements::equal_types::EqualTypes;
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,

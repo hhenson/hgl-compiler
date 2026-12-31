@@ -9,9 +9,9 @@
 use super::fields::FieldCondition;
 use super::options::written_options;
 use super::{
-    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms,
-    equal_types::EqualTypes, field_view, forwarded_parameter, guaranteed_member, identity,
-    named_operator, pack_view, required, requires_holds, strip_null_where_resolved,
+    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
+    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
+    requires_holds, strip_null_where_resolved,
 };
 use crate::body::terms::{CollectionMode, Operand, Predicate};
 use crate::body::{Site, TokenSite};
@@ -26,6 +26,7 @@ use crate::program::{Binding, LocalKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
+use crate::values::equal_types::EqualTypes;
 use crate::values::fit::{is_or_inherits, known_same, whole};
 use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;

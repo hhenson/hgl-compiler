@@ -2,20 +2,20 @@
 //! parameters (GEN-3b.5, GEN-7d.1), for the conversions of a generic body.
 //!
 //! `P == T? && P == list<U> && Q == P` puts `P`, `Q`, `T?` and `list<U>` in
-//! one class. [`super::finite`] gives the written equalities; the body's
-//! conversions ([`Typer::holds_as_listed`](crate::values::Typer)) and the
-//! check of what a `requires` rules out ([`super::stated`]) read the classes.
+//! one class. The checks of a `requires` give the written equalities and ask
+//! the classes what they rule out. The state of the body being read holds
+//! them for its conversions, so this stands below both.
 
-use super::finite::combinations;
-use super::{equated, mentions, same_type, strip_null_where_resolved, substitute_within};
-use crate::declared::types_may_meet;
+use crate::declared::{same_type, types_may_meet};
+use crate::substitution::{strip_null_where_resolved, substitute_within};
+use crate::type_facts::{mentions, mentions_any};
 use crate::types::{Argument, Type};
 use hgl_diagnostics::Location;
 
 /// One type for each parameter that the `requires` equates with some, still
 /// written with other parameters. `P == T? && P == U?` has two such readings,
 /// and both hold of every instance.
-pub(in crate::values) type Reading = Vec<(Location, Argument)>;
+pub(super) type Reading = Vec<(Location, Argument)>;
 
 /// Types that are one type in every instance.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -38,7 +38,7 @@ impl EqualClass {
 
 /// The classes of one declaration. Two classes have no type in common.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(in crate::values) struct EqualTypes {
+pub(super) struct EqualTypes {
     classes: Vec<EqualClass>,
 }
 
@@ -200,7 +200,7 @@ impl EqualTypes {
     }
 
     /// The parameters that some equality names.
-    pub(in crate::values) fn names(&self) -> impl Iterator<Item = Location> + '_ {
+    pub(super) fn names(&self) -> impl Iterator<Item = Location> + '_ {
         (self.classes.iter()).flat_map(|class| class.names.iter().map(|(at, _)| *at))
     }
 
@@ -208,7 +208,7 @@ impl EqualTypes {
     /// those that such a type names in turn. No other equality counts towards
     /// the limit on what is tried; past it there is no reading, which proves
     /// nothing.
-    pub(in crate::values) fn readings(&self, named: &[Location]) -> Vec<Reading> {
+    pub(super) fn readings(&self, named: &[Location]) -> Vec<Reading> {
         // The classes reached, those that a type of a reached one names too.
         let mut reached: Vec<usize> = Vec::new();
         let mut waiting: Vec<usize> = (self.classes.iter().enumerate())
@@ -259,7 +259,7 @@ impl EqualTypes {
             for (slot, ty) in choice {
                 shapes[slot] = Some(ty);
             }
-            equated::resolve_nested_shapes(&locations, &mut shapes);
+            resolve_nested_shapes(&locations, &mut shapes);
             let mut reading = Reading::new();
             for (index, shape) in reached.iter().zip(shapes) {
                 let names = &self.classes[*index].names;
@@ -346,4 +346,73 @@ fn equal_parts(left: &Type, right: &Type, is_pack: &dyn Fn(Location) -> bool) ->
     (parts.into_iter())
         .map(|(left, right)| (left.clone(), right.clone()))
         .collect()
+}
+
+/// Every combination of the members of `memberships`, one member for
+/// each generic parameter, each as an instance would give the
+/// parameters: for `T in {i64, f64}` and `U in {str}`, `(i64, str)` and
+/// `(f64, str)`. None where there is no membership.
+pub(super) fn combinations<K: Clone, V: Clone>(memberships: &[(K, Vec<V>)]) -> Vec<Vec<(K, V)>> {
+    if memberships.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<Vec<(K, V)>> = vec![Vec::new()];
+    for (at, members) in memberships {
+        let mut next = Vec::new();
+        for combination in &all {
+            for member in members {
+                let mut more = combination.clone();
+                more.push((at.clone(), member.clone()));
+                next.push(more);
+                // Past the bound on instances there are too many to try.
+                if next.len() > crate::INSTANCES {
+                    return next;
+                }
+            }
+        }
+        all = next;
+    }
+    all
+}
+
+/// GEN-3c: substitute inner shapes before their enclosing patterns.
+/// Only a slot with no remaining dependencies enters the queue. A cycle
+/// thus keeps its written outer shapes without expanding recursively.
+pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option<Argument>]) {
+    let mut dependents = vec![Vec::new(); shapes.len()];
+    let mut needs = vec![Vec::new(); shapes.len()];
+    let mut ready = Vec::new();
+    for (slot, shape) in shapes.iter().enumerate() {
+        let Some(Argument::Type(ty)) = shape else {
+            continue;
+        };
+        if mentions_any(ty) {
+            for (inner, at) in locations.iter().enumerate() {
+                if shapes[inner].is_some() && mentions(ty, std::slice::from_ref(at)) {
+                    needs[slot].push(inner);
+                    dependents[inner].push(slot);
+                }
+            }
+        }
+        if needs[slot].is_empty() {
+            ready.push(slot);
+        }
+    }
+    let mut remaining: Vec<_> = needs.iter().map(Vec::len).collect();
+    while let Some(inner) = ready.pop() {
+        for &slot in &dependents[inner] {
+            remaining[slot] -= 1;
+            if remaining[slot] == 0
+                && let Some(Argument::Type(ty)) = &shapes[slot]
+            {
+                let map: Vec<_> = needs[slot]
+                    .iter()
+                    .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
+                    .collect();
+                let resolved = strip_null_where_resolved(substitute_within(ty, &map));
+                shapes[slot] = Some(Argument::Type(resolved));
+                ready.push(slot);
+            }
+        }
+    }
 }

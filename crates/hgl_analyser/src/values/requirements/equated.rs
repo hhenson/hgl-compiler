@@ -24,6 +24,7 @@ use crate::type_facts::mentions_any;
 use crate::types::{
     Argument, ConstantValue, GenericKind, GenericParameter, NamedKind, Scalar, Type,
 };
+use crate::values::equal_types::resolve_nested_shapes;
 use crate::values::{SourceUse, Typer};
 
 /// The arguments available to a positive quantifier during one
@@ -613,48 +614,6 @@ fn itself(generic: &GenericParameter) -> ConstantValue {
     ConstantValue::Parameter {
         name: generic.name.clone(),
         at: generic.at,
-    }
-}
-
-/// GEN-3c: substitute inner shapes before their enclosing patterns.
-/// Only a slot with no remaining dependencies enters the queue. A cycle
-/// thus keeps its written outer shapes without expanding recursively.
-pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option<Argument>]) {
-    let mut dependents = vec![Vec::new(); shapes.len()];
-    let mut needs = vec![Vec::new(); shapes.len()];
-    let mut ready = Vec::new();
-    for (slot, shape) in shapes.iter().enumerate() {
-        let Some(Argument::Type(ty)) = shape else {
-            continue;
-        };
-        if mentions_any(ty) {
-            for (inner, at) in locations.iter().enumerate() {
-                if shapes[inner].is_some() && mentions(ty, std::slice::from_ref(at)) {
-                    needs[slot].push(inner);
-                    dependents[inner].push(slot);
-                }
-            }
-        }
-        if needs[slot].is_empty() {
-            ready.push(slot);
-        }
-    }
-    let mut remaining: Vec<_> = needs.iter().map(Vec::len).collect();
-    while let Some(inner) = ready.pop() {
-        for &slot in &dependents[inner] {
-            remaining[slot] -= 1;
-            if remaining[slot] == 0
-                && let Some(Argument::Type(ty)) = &shapes[slot]
-            {
-                let map: Vec<_> = needs[slot]
-                    .iter()
-                    .filter_map(|&i| Some((locations[i], shapes[i].as_ref()?)))
-                    .collect();
-                let resolved = strip_null_where_resolved(substitute_within(ty, &map));
-                shapes[slot] = Some(Argument::Type(resolved));
-                ready.push(slot);
-            }
-        }
     }
 }
 

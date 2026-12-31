@@ -224,11 +224,18 @@ impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
     requires N == 2 => "integer pair"
 impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
+# GEN-5j. The type requested of a call gives the size in a result type.
+operator filled<T, R>(value: T) -> R
+impl const fn filled<const N: i64>(value: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
+impl const fn filled(value: f64) -> list<f64, 3> => [value, value, value]
+const fn three_filled() -> list<f64, 3> => filled(1)
+
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
     assert range_kind(make_bounds(1, 2)) == "real"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
+    assert three_filled() == [1.0, 1.0, 1.0]
 }
 
 test operators_and_packs {
