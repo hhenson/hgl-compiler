@@ -30,7 +30,7 @@ test a_part_is_assigned {
     assert get(book, "a", 0) == 2
 }
 
-test a_compound_place_is_evaluated_once {
+test a_compound_place_is_evaluated_once { # EXPR-18
     var items: list<i64> = [10, 20]
     var at = 0
     items[at] += {
@@ -50,7 +50,7 @@ test a_compound_place_is_evaluated_once {
     assert get(book, "a", 0) == 3
 }
 
-test a_condition_holds_assertions {
+test a_condition_holds_assertions { # TST-3, TST-10
     assert ({
         let n = 1
         assert n == 1

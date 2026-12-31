@@ -561,7 +561,8 @@ fn scalar_value_functions_and_assertions() {
 }
 
 /// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,
-/// among its runs and assertions. The test `statements_of_a_test_on_the_sdk` of
+/// among its runs and assertions. EXPR-18: a compound assignment evaluates its place
+/// once, and reads it after the right operand. The test `statements_of_a_test_on_the_sdk` of
 /// `hgl_cli` holds hgraph to the same file.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -573,7 +574,8 @@ fn statements_of_a_test_have_one_record_on_both_targets() {
 }
 
 /// TST-3, ERR-17: a failure in an ordinary statement ends its test, and is reported
-/// at that statement. So is a false assertion inside one.
+/// at that statement. So is a false assertion inside one. TST-11: no `raises` takes
+/// that (`not_caught`). ERR-6: a compound assignment to an absent key fails (`no_key`).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_failed_statement_is_reported_at_its_place() {
@@ -598,7 +600,7 @@ test false_in_a_condition {
         true
     })
 }
-test not_caught {
+test not_caught { # TST-11
     assert raises("numeric.division_by_zero") {
         assert ({
             assert false
@@ -612,7 +614,7 @@ test failure_in_a_condition {
         true
     })
 }
-test no_key {
+test no_key { # ERR-6
     var book: dict<str, i64> = {"a": 1}
     book["b"] += 1
 }
