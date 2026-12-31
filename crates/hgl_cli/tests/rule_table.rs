@@ -49,7 +49,7 @@ use walkdir::WalkDir;
 const STAGES: [(&str, &[&str]); 12] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
-    ("formatter", &[]),
+    ("formatter", &["hgl_format"]),
     (
         "analyser",
         &["hgl_program", "hgl_analyser", "hgl_value_rules"],

@@ -65,6 +65,10 @@ expected output.
    ```
    ````
 
+   What a program writes to standard output is part of what `hgl run`
+   prints, before the run's publications. What it writes to standard error
+   is not compared.
+
    A `console no-run` fence is shown only, for a run whose output is not
    fixed, such as one in real time; the text says so.
 2. **Targets.** A document claims a target by showing a command that runs
