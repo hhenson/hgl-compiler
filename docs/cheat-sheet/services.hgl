@@ -55,6 +55,31 @@ test a_desk {
     assert eval fee() == [7]
 }
 
+const fn members(symbols: set<str>) -> i64 {
+    var number = 0
+    for symbol in symbols { number += 1 }
+    return number
+}
+const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+
+# SVC-9, FN-6. The function reads the keys, so the call it is given to is
+# a connection, and so is the `let` that holds it.
+adaptor busy{prices: dict<str, i64>} serves fee, price {
+    let number = applied(fn(base: i64) => base + members(price.keys), 10)
+    fee = number
+    price = prices
+}
+fn fee_beside(symbol: str) -> i64 {
+    let cost = price(symbol)
+    return fee()
+}
+
+test a_function_that_reads_the_keys {
+    bind busy{prices: {"VOD.L": 70}}
+    # SVC-23. The fee reads the keys one step after the client joins.
+    assert eval fee_beside(symbol: [_, "VOD.L"]) == [10, _, 11]
+}
+
 struct Event {
     who: str
     what: str

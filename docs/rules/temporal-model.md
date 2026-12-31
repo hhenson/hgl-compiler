@@ -14,7 +14,7 @@ analyser: partial
 - An anonymous function that is a value function captures the endpoint of an input, or of an entry of an enclosing pack, whose child it reads as `CheckedChild`, or which it reads whole into a `T?` or a `result` place (FN-14, ERR-14, #2403, #2436)
 - `CheckedChild` records whether `all_valid` of the child's parent admits it (TIME-9, #2608). The parent is named when the program is compiled: no guard proves `rows[i]`, so a child of it is not admitted so
 - A checked child or cycle read given to `result<T, error>?` keeps the result whole (ERR-14, ERR-15). A null comparison in an immediately called function keeps the checked read in the body (FN-14).
-- An inferred `let` holds a child endpoint. A hook's `var` reads its value at initialization (ERR-14).
+- An inferred `let` holds the endpoint of a child or of a whole input. A hook's `var` reads its value at initialization (ERR-14).
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
 - Left: a function value kept in a `state` or a `cache`, which carries a read into a later evaluation, and which the rules give no type
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `return quote`, `rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole

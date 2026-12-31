@@ -213,9 +213,13 @@ impl<'a> Typer<'a> {
                     |order, branch| {
                         order.and(if constructed_or_tagged(branch) {
                             // A constructor here is compared by its fields as
-                            // they were read, without what is written.
-                            let node =
-                                node.filter(|_| !matches!(branch.kind, ExprKind::Construct { .. }));
+                            // the direct one is, with what it writes in them.
+                            let node = match branch.kind {
+                                ExprKind::Construct { .. } => {
+                                    node.and_then(|node| written_value(node, branch.at))
+                                }
+                                _ => node,
+                            };
                             self.aggregate_entry_match((branch, alone), node, left, right, widening)
                         } else {
                             alone_match(alone.unwrap_or(&branch.ty), left, right)
