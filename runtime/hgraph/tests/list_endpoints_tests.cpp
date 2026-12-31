@@ -886,19 +886,20 @@ struct WatchSilentBook {
     }
 };
 
+template <class Rows>
 struct ReadVacantList {
     static constexpr auto name = "test::read_vacant_list";
     static inline std::vector<std::size_t> sizes;
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>>,
-                     hgraph::In<"xs", Growing, hgraph::InputValidity::Unchecked> xs) {
+                     hgraph::In<"xs", Rows, hgraph::InputValidity::Unchecked> xs) {
         sizes.push_back(xs.size());
     }
 };
 
 TEST_CASE("a saved list loses its vacant extent without waking its silent book "
           "(TIME-7, END-5, TIME-10, END-10, TYPE-16, EXPR-7)") {
-    ReadVacantList::sizes.clear();
+    ReadVacantList<Growing>::sizes.clear();
     WatchSilentBook::seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
@@ -907,10 +908,48 @@ TEST_CASE("a saved list loses its vacant extent without waking its silent book "
         const auto saved = hgraph::wire<SaveEntry<Growing>>(wiring, once, books).as<Growing>();
         const auto book = hgraph::wire<SaveBook<ListBook>>(wiring, once, books).as<ListBook>();
         hgraph::wire<WatchSilentBook>(wiring, book);
-        hgraph::wire<ReadVacantList>(wiring, steps, saved);
+        hgraph::wire<ReadVacantList<Growing>>(wiring, steps, saved);
     });
-    CHECK(ReadVacantList::sizes == std::vector<std::size_t>{1, 1, 0});
+    CHECK(ReadVacantList<Growing>::sizes == std::vector<std::size_t>{1, 1, 0});
     CHECK(WatchSilentBook::seen == std::vector<bool>{true, false});
+}
+
+using TupleBooks = hgraph::TSL<hgraph::TSD<i64, TupleRows>>;
+
+struct DropSilentTupleBook {
+    static constexpr auto name = "test::drop_silent_tuple_book";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TupleBooks> out) {
+        using Delta = hglrt::endpoint_read<TupleBooks>::delta_type;
+        using Rows = hglrt::endpoint_read<TupleRows>::delta_type;
+        using Inner = list_delta<list<i64>>;
+        if (step.value() == 0) {
+            const Inner full{.updated = {{0, 7}}};
+            const Rows rows{.updated = {{0, {{full}}}}};
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, rows}}}}}});
+        } else if (step.value() == 1) {
+            const Inner emptied{.removed = {0}};
+            const Rows rows{.updated = {{0, {{emptied}}}}};
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, rows}}}}}});
+            // The mapped dictionary loses its last value but keeps the key.
+            hglrt::keyed_detail::withdraw_value(out[0].base());
+        } else {
+            hglrt::publish(out, Delta{.size_modified = 0});
+        }
+    }
+};
+
+TEST_CASE("a saved list of tuples with no value loses its extent with its silent book "
+          "(TIME-7, END-7, TIME-10, END-10, TYPE-16, #4388)") {
+    ReadVacantList<TupleRows>::sizes.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
+        const auto books = hgraph::wire<DropSilentTupleBook>(wiring, steps);
+        const auto saved =
+            hgraph::wire<SaveEntry<TupleRows>>(wiring, replayed(wiring, Dense<i64>{1}), books).as<TupleRows>();
+        hgraph::wire<ReadVacantList<TupleRows>>(wiring, steps, saved);
+    });
+    CHECK(ReadVacantList<TupleRows>::sizes == std::vector<std::size_t>{1, 1, 0});
 }
 
 using Warming = hgraph::TSW<i64, 3, 2>;
