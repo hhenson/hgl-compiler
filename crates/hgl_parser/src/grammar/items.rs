@@ -310,7 +310,7 @@ impl Parser<'_> {
                     "a dispatch name"
                 });
                 // GEN-40: a mesh's key may name its parts, as a `subscribe`'s.
-                self.callable_header(item == Item::Mesh);
+                self.callable_header(item == Item::Mesh, true);
                 self.function_body(false);
                 self.finish();
             }
@@ -579,7 +579,7 @@ impl Parser<'_> {
         }
         self.expect(KwFn);
         self.expect_name("a function name");
-        self.callable_header(false);
+        self.callable_header(false, true);
         self.expect_clauses();
         self.function_body(true);
         self.finish();
@@ -702,7 +702,7 @@ impl Parser<'_> {
     /// The part of a declaration shared by functions, operators, native
     /// functions and interfaces: `[ generic_parameters ], [ configuration_parameters ],
     /// function_signature, [ requires_clause ]`.
-    pub(super) fn callable_header(&mut self, subscription: bool) {
+    pub(super) fn callable_header(&mut self, subscription: bool, trailing: bool) {
         if self.at(Lt) && !self.nl() {
             self.generic_params();
         }
@@ -710,7 +710,7 @@ impl Parser<'_> {
         if self.at(LBrace) && !self.cut() {
             self.configuration_params();
         }
-        self.signature(subscription);
+        self.signature(subscription, trailing);
         // A `requires` clause may stand on its own line.
         if self.at(KwRequires) && !self.nl() {
             self.requires_clause();
@@ -739,7 +739,7 @@ impl Parser<'_> {
     /// function_signature = "(", [ parameters ], ")", [ "->", [ "ref" ], type ] ;
     /// parameters = parameter, { ",", parameter }, [ "," ] ;
     /// ```
-    fn signature(&mut self, subscription: bool) {
+    fn signature(&mut self, subscription: bool, trailing: bool) {
         // The parameter list is required, so one line break before it is
         // ignored: the declaration is incomplete without it.
         if self.at(LParen) && !self.cut() {
@@ -749,7 +749,7 @@ impl Parser<'_> {
             self.start(ParamList);
             self.bump();
             self.nested(Context::PLAIN, |parser| {
-                parser.list(RParen, "a parameter", true, |parser| {
+                parser.list(RParen, "a parameter", trailing, |parser| {
                     parser.parameter(subscription)
                 });
             });
@@ -1118,7 +1118,7 @@ impl Parser<'_> {
         self.eat(KwExport);
         self.expect(KwOperator);
         self.expect_name("an operator name");
-        self.callable_header(false);
+        self.callable_header(false, true);
         self.no_expect_clauses("an operator's declaration");
         // LEX-10: `properties` is a name with a meaning only here. Like
         // `requires`, a properties clause may stand on its own line.
@@ -1311,7 +1311,7 @@ impl Parser<'_> {
         }
         self.expect(KwFn);
         self.expect_name("a function name");
-        self.callable_header(false);
+        self.callable_header(false, true);
         self.no_expect_clauses("a native declaration");
         // NATIVE-3: no body is a declaration; `{}` and `{ when; }` are
         // implementations. A brace on the next line still opens that
