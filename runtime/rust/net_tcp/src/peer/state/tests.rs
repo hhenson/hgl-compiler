@@ -1,5 +1,5 @@
 //! #3859. Drive the actual submission decisions on virtual time. No
-//! sockets, clock reads or sleeps, including for heartbeat and loss.
+//! clock reads or sleeps. Only the completion test needs loopback sockets.
 use super::*;
 use hgl_net::{ChannelId, SessionId, mux};
 
@@ -349,4 +349,75 @@ fn simultaneous_retry_prevents_even_a_transient_live_event() {
         assert!(!high.state.active(high.tag));
         assert!(!high.log.events.iter().any(|e| matches!(e, Event::Live(..))));
     }
+}
+
+/// #4135: a failed arrival leaves the listener ready for resubmission.
+/// A failed dial retires its tag before the next read or write.
+#[test]
+fn socket_failures_before_admission() {
+    use crate::peer::{Completion, Done, Peer, TcpListener, TcpStream, io};
+
+    let (state, mut log, tag, _) = start(1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut peer = Peer {
+        state,
+        listener: Some(listener),
+        address,
+        sockets: BTreeMap::new(),
+        connecting: 1,
+        limit: 1,
+    };
+    let completion = |tag, done| Completion {
+        tag,
+        done,
+        cleanup_error: None,
+    };
+    let reset = |_: &TcpStream| Err(io::ErrorKind::InvalidInput.into());
+    for error in [
+        io::ErrorKind::ConnectionReset.into(),
+        io::ErrorKind::TimedOut.into(),
+        io::ErrorKind::NetworkDown.into(),
+        rustix::io::Errno::PROTO.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::NOPROTOOPT.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::HOSTDOWN.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::NONET.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::OPNOTSUPP.into(),
+    ] {
+        let failed = Done::Accepted(peer.listener.take().unwrap(), Err(error));
+        peer.complete(at(1), completion(0, failed), reset).unwrap();
+    }
+    let listener = peer.listener.take().unwrap();
+    let client = TcpStream::connect(address).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        // The same errno from setsockopt must still stop the run.
+        let setup = rustix::io::Errno::NOPROTOOPT;
+        let error = crate::peer::configured(&server, |_| Err(setup.into())).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(setup.raw_os_error()));
+    }
+    let accepted = Done::Accepted(listener, Ok(server));
+    peer.complete(at(1), completion(0, accepted), reset)
+        .unwrap();
+    assert!(peer.listener.is_some());
+    assert_eq!(peer.state.paths.len(), 1);
+    let connected = Done::Connected(Ok(client));
+    peer.complete(at(1), completion(tag, connected), reset)
+        .unwrap();
+    assert_eq!(peer.connecting, 0);
+    assert!(peer.sockets.is_empty());
+    peer.state.finish(at(1), 0, &mut log).unwrap();
+    assert!(!peer.state.active(tag));
+
+    let listener = peer.listener.take().unwrap();
+    let failed = Done::Accepted(listener, Err(io::ErrorKind::PermissionDenied.into()));
+    let error = peer
+        .complete(at(2), completion(0, failed), reset)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 }

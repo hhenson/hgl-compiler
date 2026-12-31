@@ -184,8 +184,9 @@ return flag for checking the enclosing body's flow (CTRL-10).
 
 Constructions, places, child paths, endpoint bindings, designations,
 partial writes and loops still have typed forms, as have calls in a
-graph's wiring. An element of a list or of a window's held list keeps a
-plan beside its typed read (`Value::element`, EXPR-7, TYPE-11). Typed containers use
+graph's wiring. Both writers read `ValueKind::Element` for an element of a
+list or a window's held list (EXPR-7, TYPE-11). It carries the operands,
+their order and how to hold the list (EXPR-2). Typed containers use
 the same lowering entry for values, bindings and publications. The
 hgraph families still choose the physical view of a local or question.
 

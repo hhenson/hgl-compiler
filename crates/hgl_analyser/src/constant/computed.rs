@@ -121,7 +121,13 @@ pub(crate) fn computed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    compute(used, expected, scope, None)
+    compute(used, expected, scope, None, false)
+}
+
+/// EXPR-9, GEN-10: the generic slot identifies dictionary braces, but
+/// its pack has yet to supply the types of the entries.
+pub(crate) fn computed_dictionary(used: (OwnerId, Use), scope: &Scope) -> Result<Typed, Fault> {
+    compute(used, None, scope, None, true)
 }
 
 /// GEN-2d, EXPR-6: compute only the value of a generic default or its guard.
@@ -131,7 +137,7 @@ pub(crate) fn computed_default(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    compute(used, expected, scope, Some(used.0))
+    compute(used, expected, scope, Some(used.0), false)
 }
 
 fn compute(
@@ -139,9 +145,12 @@ fn compute(
     expected: Option<&Type>,
     scope: &Scope,
     default_owner: Option<OwnerId>,
+    dictionary: bool,
 ) -> Result<Typed, Fault> {
-    Ok(follow_calls(used, expected, scope, default_owner)?
-        .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+    Ok(
+        follow_calls(used, expected, scope, default_owner, dictionary)?
+            .unwrap_or_else(|| Typed::unevaluated(expected.cloned())),
+    )
 }
 
 /// CTRL-10, LEX-12: distinguish a reading that reached the selected
@@ -152,6 +161,7 @@ fn follow_calls(
     expected: Option<&Type>,
     scope: &Scope,
     default_owner: Option<OwnerId>,
+    dictionary: bool,
 ) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
@@ -176,7 +186,12 @@ fn follow_calls(
         constants: &constants,
         ..*scope
     };
-    match super::typed(used, expected, &calling) {
+    let read = if dictionary {
+        super::braced(at.own(), super::Keyed::Key, None, &calling)
+    } else {
+        super::typed(used, expected, &calling)
+    };
+    match read {
         Err(Fault::NotConstant) => Ok(None),
         // A constant that fails is reported where it is declared, and says
         // nothing more here (ERR-9).
@@ -205,7 +220,7 @@ pub(super) fn of_constant(
     let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
         return Ok(hold(None));
     };
-    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None) else {
+    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None, false) else {
         return Ok(hold(None));
     };
     if read.failed {

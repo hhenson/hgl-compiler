@@ -93,7 +93,7 @@ mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, computed_default, fails_in_part};
+pub(crate) use computed::{computed, computed_default, computed_dictionary, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -1082,7 +1082,7 @@ fn fit_or_inherit(
 /// The set or the dictionary of `parts`, each given the type `of` now. Two
 /// that were read as different constants can be the same one in it: `1` and
 /// `1.0` are one `f64` (EXPR-5, EXPR-9).
-fn refitted(
+pub(crate) fn refitted(
     parts: Vec<Typed>,
     kind: Keyed,
     of: &Type,

@@ -7,6 +7,7 @@ use super::*;
 use crate::body::terms::Operand;
 use crate::hir::dictionary_entries;
 use crate::values::Written;
+use crate::values::lifting::no_else_type;
 use crate::values::operands::SourceOperands;
 
 impl<'a> Typer<'a> {
@@ -334,12 +335,11 @@ impl<'a> Typer<'a> {
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
     /// `parent` takes it as an atomic of a struct S inherits from. The
     /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
-    /// on the argument or a parameter is a mark of omission and not part
-    /// of the comparison (TYPE-14).
+    /// that marks omission has already been removed from each parameter.
+    /// A nullable value parameter still widens the payload (TYPE-14).
     fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
-        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, unmarked(exact)) && self.widens(held, parent))
+        matches!((argument.ty().omission_removed(), parent), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, exact) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -407,8 +407,46 @@ impl<'a> Typer<'a> {
         widening: bool,
         member: bool,
     ) -> Option<bool> {
+        if member
+            && let Type::Nullable(payload) = expected
+            && self.member_already_nullable(value, payload)
+        {
+            return Some(false);
+        }
         self.written_widening(value, expected, widening)
             .or_else(|| member.then_some(matches!(expected, Type::Nullable(_))))
+    }
+
+    /// CTRL-10, CTRL-13: without its enum, a member has unknown type and
+    /// `nullable(Unknown)` stays unknown. Check the branch values for null
+    /// and use the enum payload to classify a missing else in a graph.
+    fn member_already_nullable(&self, value: &Expr, payload: &Type) -> bool {
+        if matches!(value.ty, Type::Nullable(_))
+            || matches!(value.kind, ExprKind::Literal(hir::Value::Null))
+        {
+            return true;
+        }
+        if let ExprKind::If {
+            condition,
+            then,
+            otherwise: None,
+            ..
+        } = &value.kind
+        {
+            if !self.modes.graph() {
+                return true;
+            }
+            let selects = self.category(condition);
+            let ty = no_else_type(payload.clone(), selects, self.category(then));
+            if matches!(ty, Type::Nullable(_)) {
+                return true;
+            }
+        }
+        value.kind.branch_values().is_some_and(|branches| {
+            branches
+                .into_iter()
+                .any(|branch| self.member_already_nullable(branch, payload))
+        })
     }
 
     /// GEN-5l (R5): the same for an argument its place gives a type.

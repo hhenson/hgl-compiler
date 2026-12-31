@@ -212,6 +212,7 @@ fn engine_order_on_the_sdk() {
     // MAP-7, TIME-5. Stop observations are outside the result trace.
     for (case, expected) in [
         ("split_at_stop", "run 7\nstop 42\n"),
+        ("position_at_stop", "run 0\nstop 42\n"),
         ("split_departure", "close 1 7 8 9\narrival\n"),
         ("other_key_before_removal", "quiet 7 1\n"),
         ("equal_switch", "switched 7 1\n"),
