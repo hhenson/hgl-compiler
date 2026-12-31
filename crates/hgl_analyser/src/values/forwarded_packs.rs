@@ -35,6 +35,41 @@ use crate::program::{Binding, DeclarationKind, LocalKind, Role};
 use crate::types::{Argument, Constant, ConstantValue, Pack, Parameter, Scalar, Type};
 use crate::{codes, error};
 
+/// TYPE-25.7: type arguments by callee parameter, shared by calls
+/// retained in the body and those read only in a spread argument trial.
+pub(super) fn call_key_arguments<'a>(
+    program: &'a crate::Program,
+    call: &'a Expr,
+) -> Option<impl Iterator<Item = (Location, &'a Type)>> {
+    let ExprKind::Call {
+        callee:
+            Callee::Function {
+                module,
+                declaration,
+                generics,
+                ..
+            },
+        ..
+    } = &call.kind
+    else {
+        return None;
+    };
+    let crate::types::Detail::Callable(callee) = &program.modules[*module].details[*declaration]
+    else {
+        return None;
+    };
+    Some(
+        callee
+            .generics
+            .iter()
+            .zip(generics)
+            .filter_map(|(generic, argument)| match argument {
+                Argument::Type(ty) => Some((generic.at, ty)),
+                _ => None,
+            }),
+    )
+}
+
 /// Binding and written-type passes still record source information for
 /// both arms. Keep their diagnostics with the innermost CTRL-16 arm.
 pub(crate) fn defer_pack_branch_reports(
@@ -135,7 +170,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
-        named_tuple: bool,
+        check_written: bool,
         read_written: impl FnOnce(&mut Self) -> ExprKind,
     ) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
@@ -179,7 +214,7 @@ impl<'a> Typer<'a> {
             .cloned()
             .unwrap_or(Type::Unknown);
         // The call below keeps the arguments it reads, or drops them.
-        let keeps = computed || named_tuple;
+        let keeps = computed || check_written;
         let connects = self.spread_connects(list) || !keeps && self.written_connects(list);
         self.record_pack_connection(list.at(), connects);
         if keeps {

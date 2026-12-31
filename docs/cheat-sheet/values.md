@@ -8,6 +8,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `x: i64 = 1`<br>`is`<br>`: i64 = 2` | A second field named `is` defaults to 2. One line break may precede its colon | [LEX-5][lex], [LEX-9][lex] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type, including when `order: atomic<Order>` in a graph. | [EXPR-19][expr], [TYPE-5][types], [GEN-5d][gen] |
+| `const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)` | Tuple positions use their own equality. Two `Fee` values held as `Leg` match when their costs have the same amount because `Money` defines `compare_` on the amount alone. | [OPS-2][ops], [OPS-12][ops], [OPS-14][ops] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |
 | `struct Frame : values::Shape { inner: atomic<values::Shape?> = null }`<br>`struct Group : values::Shape { parts: dict<str, atomic<values::Shape>> = {:} }` | A struct that can hold its own kind by way of a parent in another module, which the field names inside an `atomic`. The field can be null or empty, so that the values end. On hgraph, connect one as `atomic<Group>` or `atomic<values::Shape>`, not as a plain `Group` | [TYPE-6][types] |
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
@@ -26,7 +27,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one | [GEN-8][gen], [GEN-2][gen] |
-| `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))` | A `const fn` or an `if` of constants where a call needs a constant: a generic value argument, or a `const` parameter in value code or a hook | [GEN-8][gen], [FN-1][fn] |
+| `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))`, `fixed_success(ok(1))`, `keep_fixed(advance(a))` | A `const fn` call with constant inputs or an `if` of constants can supply a generic value argument or a `const` parameter. With `requires advance(T) -> T` and `const a: T`, `next_fixed(3)` returns 4. A result constructor with constant inputs also supplies a `const` parameter | [GEN-8][gen], [GEN-16b][gen], [FN-1][fn] |
 | `flag<(!(LEFT == RIGHT))>()` | A Boolean generic argument negates the comparison of two `any?` values. If both calls return `null`, the comparison is true and the flag is false | [EXPR-6][expr], [GEN-8][gen], [TYPE-14][types] |
 | `flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()` | `&&` and `\|\|` join such comparisons in a Boolean generic argument, and short-circuit as elsewhere | [EXPR-6][expr], [GEN-8][gen] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
@@ -35,6 +36,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
 | `const x: Boxed<T> = Boxed(v: make())`, `const x: T = pass<T>(make())` | A generic default with a call chosen by its result: `boxed_default<i64>()` takes the `make` for `i64`. **Not yet** run ([4747][i4747]) | [GEN-2d][gen], [GEN-5][gen] |
 | `struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }` | The bare type `Sized` takes N from the first field of `WeekRow` that fits, before the default. With a `marks: list<i64, 5>` it is `Sized<5>` | [GEN-2d][gen], [GEN-10b][gen] |
+| `missing_batch(pair)` | A `list<i64, 2>?` fits a `list<i64>?` parameter without widening. The checker keeps null intact. HGraph still needs the conversion ([2467][i2467]) | [TYPE-10][types], [GEN-5][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R`. It holds no `state`, `cache` or hook: `node.in_value_function` there, `node.in_composition` where a `fn` is expected | [FN-17][fn] |
 | `let f = fn(n: i64) => n + 1` | Rejected with `function.value`, with `var` too: a local holds no function | [FN-17][fn] |
 | `const fn(x: i64, x: i64) -> i64` | A callback signature with a repeated parameter name reports `name.duplicate` at the second `x`. Parameters may also be unnamed. | [FN-17][fn], [UNIT-5][unit] |
@@ -84,6 +86,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index is ordinary | [EXPR-15][expr] |
 | `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
+| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false` | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
 | `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
 | `struct Kept<T> { value: T }`, `kept: Kept<delta<set<str>>>` | A delta as the type argument. As a connection, `kept.value` carries each change whole | [TYPE-16][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
@@ -152,6 +155,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
+[i2467]: https://github.com/hhenson/hgl-compiler/issues/2467
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056

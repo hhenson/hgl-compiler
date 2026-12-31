@@ -39,6 +39,7 @@ mod pack_instances;
 mod pack_keys;
 mod pack_predicates;
 mod part_reads;
+mod reflected_types;
 mod rejections;
 mod solving;
 mod stated;
@@ -168,6 +169,18 @@ pub(super) use named_operators::{
     Required, StatedUse, determined_public_result, named_operator, result_for_inputs,
 };
 use stated_types::{MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMember};
+
+/// GEN-3: a predicate site and its trial answer, if known.
+type PredicateAnswer = (crate::body::Site, Option<bool>);
+
+/// GEN-3, GEN-7c: occurrences under opposite negations need a single
+/// consistent answer for each binding of the caller.
+#[derive(Default)]
+struct Reflection {
+    views: Option<Vec<reflected_types::View>>,
+    favourable: Vec<PredicateAnswer>,
+    both_ways: Vec<Vec<crate::body::Site>>,
+}
 
 /// The operands of a `requires`.
 #[ext(RequirementSource)]
@@ -657,7 +670,14 @@ impl<'a> Typer<'a> {
                 // rejected where it is.
                 if prove() {
                     let before = self.results.diagnostics.len();
-                    self.check_stated_requirements(at, callee, (generics, &[]), &condition, laws);
+                    self.check_stated_requirements(
+                        at,
+                        callee,
+                        (generics, &[]),
+                        &condition,
+                        laws,
+                        &Reflection::default(),
+                    );
                     self.results.drop_diagnostics(before);
                 } else if self.solver.past_requiring() == past_requiring {
                     // One no report of its own would leave to the instances
@@ -705,6 +725,7 @@ impl<'a> Typer<'a> {
                     (generics, &[]),
                     &condition,
                     laws,
+                    &Reflection::default(),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
@@ -810,64 +831,63 @@ impl<'a> Typer<'a> {
             callee,
             generics,
             type_packs,
-            both_ways,
             judge: &judge,
             open: None,
         };
-        let laws = match self.answer_laws(&mut search, &mut Vec::new(), &laws) {
-            LawsFound::Met(laws) => laws,
-            // One that is refused is reported with the first answers that
-            // what the body states does not settle, if there are any.
-            LawsFound::Unmet(_) => search.open.unwrap_or_else(|| {
-                let each = vec![Some(true); search.both_ways.len()];
-                answered(&laws, &search.both_ways, &each)
-            }),
-        };
+        let laws =
+            match Self::consistent_answers(&both_ways, &mut Vec::new(), &laws, &mut |answers| {
+                self.met_with_answers(&mut search, answers)
+            }) {
+                AnswersFound::Met(laws) => laws,
+                // One that is refused is reported with the first answers that
+                // what the body states does not settle, if there are any.
+                AnswersFound::Unmet(_) => search.open.unwrap_or_else(|| {
+                    let each = vec![Some(true); both_ways.len()];
+                    answered(&laws, &both_ways, &each)
+                }),
+            };
         judge(self, &laws);
     }
 
-    /// Answers the laws of `search` after those `chosen`, until the call is
-    /// met with one answer for each. `favourable` has the answer at each site
-    /// that lets the condition hold: a condition refused with those at the
-    /// sites not yet chosen is refused whatever they are chosen to be. So a
-    /// law is tried the other way only where a refusal turns on it, and laws
-    /// that a condition joins by `&&` are not tried in every combination.
-    fn answer_laws(
-        &mut self,
-        search: &mut LawSearch<'_, 'a>,
+    /// GEN-3, GEN-18: try one answer per repeated predicate. If the
+    /// favourable answers fail, find which choices caused the refusal
+    /// so the search can skip choices that cannot change the result.
+    fn consistent_answers(
+        both_ways: &[Vec<crate::body::Site>],
         chosen: &mut Vec<Option<bool>>,
-        favourable: &[LawAnswer],
-    ) -> LawsFound {
-        let laws = answered(favourable, &search.both_ways, chosen);
-        if !self.met_with_answers(search, &laws) {
+        favourable: &[PredicateAnswer],
+        met: &mut dyn FnMut(&[PredicateAnswer]) -> bool,
+    ) -> AnswersFound {
+        let answers = answered(favourable, both_ways, chosen);
+        if !met(&answers) {
             // The choices that make it so whatever the others are.
             let mut needed = chosen.clone();
             for asked in 0..needed.len() {
                 let choice = needed[asked].take();
-                let without = answered(favourable, &search.both_ways, &needed);
-                if self.met_with_answers(search, &without) {
+                let without = answered(favourable, both_ways, &needed);
+                if met(&without) {
                     needed[asked] = choice;
                 }
             }
             let turns_on = (0..needed.len()).filter(|asked| needed[*asked].is_some());
-            return LawsFound::Unmet(turns_on.collect());
+            return AnswersFound::Unmet(turns_on.collect());
         }
         let next = chosen.len();
-        if next == search.both_ways.len() {
-            return LawsFound::Met(laws);
+        if next == both_ways.len() {
+            return AnswersFound::Met(answers);
         }
         let mut turns_on = BTreeSet::new();
         for answer in [true, false] {
             chosen.push(Some(answer));
-            let found = self.answer_laws(search, chosen, favourable);
+            let found = Self::consistent_answers(both_ways, chosen, favourable, met);
             chosen.pop();
             match found {
-                LawsFound::Unmet(other) if other.contains(&next) => turns_on.extend(other),
+                AnswersFound::Unmet(other) if other.contains(&next) => turns_on.extend(other),
                 found => return found,
             }
         }
         turns_on.remove(&next);
-        LawsFound::Unmet(turns_on)
+        AnswersFound::Unmet(turns_on)
     }
 
     /// Whether the call that `search` is for is met with `laws`. Nothing is
@@ -945,7 +965,7 @@ impl<'a> Typer<'a> {
             // GEN-17: a function parameter's reflected shape is supplied
             // by the caller of the enclosing declaration. A law of the
             // function is not: the body states it or has it not (GEN-18b).
-            self.forwarded_laws_met(at, callee, (generics, type_packs), laws);
+            self.reflected_requirements(at, callee, (generics, type_packs), laws);
             return true;
         }
         let member_fault = std::cell::RefCell::new(None);
@@ -1005,6 +1025,7 @@ impl<'a> Typer<'a> {
                     (generics, type_packs),
                     &condition,
                     laws,
+                    &Reflection::default(),
                 );
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
@@ -1137,8 +1158,13 @@ impl<'a> Typer<'a> {
                 None
             };
         }
-        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
-            self.source_constant(node, ty).ok()
+        let map: Vec<_> = generics
+            .iter()
+            .map(|parameter| parameter.at)
+            .zip(arguments.iter())
+            .collect();
+        let constant = |node: &SourceUse, ty: Option<&Type>| {
+            self.requirement_constant(node, ty, generics, &map)
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             equal_operands((left, right), generics, given, (program, &self.constants))
@@ -1151,9 +1177,12 @@ impl<'a> Typer<'a> {
             &arguments,
             condition,
             &Told {
+                named_types: &[],
                 reads: None,
                 field: None,
                 stated: &[],
+                deferred: &[],
+                reflected_views: &[],
                 value_types: &[],
                 used_value_type: None,
                 options: &[],
@@ -1232,9 +1261,11 @@ impl<'a> Typer<'a> {
         arguments: (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
+        pending: &Reflection,
     ) -> bool {
         let before = self.results.diagnostics.len();
-        let ordinary = self.check_requirement_trials(at, callee, arguments, condition, laws);
+        let ordinary =
+            self.check_requirement_trials(at, callee, arguments, condition, laws, pending);
         // GEN-7e, GEN-16: the types a trial lists may each select another
         // candidate for a requirement of the callee. Each instance reads
         // the call again and answers it with its own.
@@ -1271,6 +1302,7 @@ impl<'a> Typer<'a> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         condition: &SourceUse,
         laws: &[LawAnswer],
+        pending: &Reflection,
     ) -> bool {
         let program = self.env.program;
         let own = self.stated_for();
@@ -1429,7 +1461,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|argument| match argument {
                         Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in(program, argument, &given, &own),
+                        _ => given_in((program, &self.constants), argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
                 let placed_packs = type_packs
@@ -1443,18 +1475,20 @@ impl<'a> Typer<'a> {
                     .collect::<Vec<_>>();
                 let before = self.solver.past_requiring();
                 let reports = self.results.diagnostics.len();
-                let held = self
-                    .requires_for_trial(
-                        callee,
-                        (&placed_generics, &placed_packs),
-                        None,
-                        TrialFacts {
-                            stated: &stated,
-                            laws,
-                            ..TrialFacts::default()
-                        },
-                    )
-                    .map(|(_, held, _)| held);
+                // GEN-7c.2: when a value type still has choices, leave
+                // reflection open until each of those choices is tried.
+                let wait_for_types = !pending.favourable.is_empty()
+                    && value_trials
+                        .get_or_init(|| self.stated_type_trials(generics))
+                        .is_some();
+                let empty = Reflection::default();
+                let held = self.binding_holds(
+                    callee,
+                    (&placed_generics, &placed_packs),
+                    laws,
+                    (&stated, if wait_for_types { &empty } else { pending }),
+                    (&[], None),
+                );
                 if held == Some(Some(true)) {
                     return None;
                 }
@@ -1476,7 +1510,7 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         trials,
                         laws,
-                        &stated,
+                        (&stated, pending),
                     ) && self.results.diagnostics.len() == reports
                     {
                         return None;
@@ -1573,6 +1607,76 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-7c, GEN-17: try this binding with reflection left open.
+    /// Only an unknown verdict needs a second pass that gives unresolved
+    /// reflected predicates the answers most favourable to the caller.
+    fn binding_holds(
+        &mut self,
+        callee: (usize, usize),
+        given: (&[Argument], &[hir::TypePackArgument]),
+        laws: &[LawAnswer],
+        (stated, pending): (&[crate::body::Site], &Reflection),
+        (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
+    ) -> Option<Option<bool>> {
+        let judge = |typer: &mut Self,
+                     deferred: &[PredicateAnswer],
+                     reflected_views: &[hir::TypePackArgument]| {
+            typer
+                .requires_for_trial(
+                    callee,
+                    given,
+                    None,
+                    TrialFacts {
+                        laws,
+                        stated,
+                        deferred,
+                        reflected_views,
+                        value_types,
+                        used_value_type,
+                        ..TrialFacts::default()
+                    },
+                )
+                .map(|(_, held, _)| held)
+        };
+        let held = judge(self, &[], &[]);
+        if held != Some(None) || pending.favourable.is_empty() {
+            return held;
+        }
+        // GEN-10a: one choice of input types serves every witness and
+        // universal check, including every pass of an enclosing quantifier.
+        if let Some(views) = &pending.views
+            && let Some(trials) = reflected_types::trials(self, callee, given, views)
+        {
+            for selection in &trials.selections {
+                let mark = self.mark();
+                let result = judge(self, &trials.other, selection);
+                if result == Some(Some(true)) {
+                    return result;
+                }
+                self.take_back(mark, false);
+            }
+            return held;
+        }
+        if pending.both_ways.is_empty() {
+            return judge(self, &pending.favourable, &[]);
+        }
+        let found = Self::consistent_answers(
+            &pending.both_ways,
+            &mut Vec::new(),
+            &pending.favourable,
+            &mut |answers| {
+                let mark = self.mark();
+                let met = judge(self, answers, &[]) == Some(Some(true));
+                self.take_back(mark, false);
+                met
+            },
+        );
+        match found {
+            AnswersFound::Met(answers) => judge(self, &answers, &[]),
+            AnswersFound::Unmet(_) => held,
+        }
+    }
+
     /// GEN-7c: try direct value-type evidence on the arguments of the
     /// call after substituting the ordinary D3 trial.
     fn prove_stated_types(
@@ -1581,7 +1685,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        stated: &[crate::body::Site],
+        (stated, pending): (&[crate::body::Site], &Reflection),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
@@ -1589,21 +1693,14 @@ impl<'a> Typer<'a> {
         trials.iter().all(|types| {
             let mut types = types.clone();
             plain_forwarding(program, callee, generics, &mut types, &own)
-                && self
-                    .requires_for_trial(
-                        callee,
-                        (generics, packs),
-                        None,
-                        TrialFacts {
-                            laws,
-                            stated,
-                            value_types: &types,
-                            used_value_type: Some(&used_value_type),
-                            ..TrialFacts::default()
-                        },
-                    )
-                    .is_some_and(|(_, held, _)| held == Some(true))
-        }) && used_value_type.get()
+                && self.binding_holds(
+                    callee,
+                    (generics, packs),
+                    laws,
+                    (stated, pending),
+                    (&types, Some(&used_value_type)),
+                ) == Some(Some(true))
+        }) && (used_value_type.get() || !pending.favourable.is_empty())
     }
 
     /// Reports a `requires` that does not hold, or is not told for a
@@ -1711,29 +1808,160 @@ impl<'a> Typer<'a> {
         (laws, both_ways)
     }
 
-    /// The `requires` of `callee`, where it asks a law, at a call that passes
-    /// on a pack that only the body's own caller supplies. What turns on that
-    /// pack waits for the caller. A condition false whatever the pack is does
-    /// not (GEN-3), nor does one on a law that the `requires` cannot hold
-    /// without and the body does not state (GEN-18b).
-    fn forwarded_laws_met(
+    /// GEN-3: as for laws, only predicates asked both ways need a choice.
+    fn reflection_answers(&self, leaves: Vec<(SourceUse, bool)>) -> Reflection {
+        let mut pending = Reflection {
+            views: Some(Vec::new()),
+            ..Reflection::default()
+        };
+        // GEN-10a: each existential can use a different witness. Within
+        // one witness, repeated questions about the entry must agree.
+        let mut work = vec![(leaves, true)];
+        while let Some((leaves, outer)) = work.pop() {
+            let mut predicates = Vec::new();
+            let mut groups: Vec<Vec<(crate::body::Site, bool)>> = Vec::new();
+            for (node, wanted) in leaves {
+                let body = self.witness_predicates(&node);
+                if outer && let Some(views) = &mut pending.views {
+                    let view = body.as_ref().and_then(|predicates| {
+                        reflected_types::View::read(self.env.program, &node, predicates)
+                    });
+                    if let Some(view) = view {
+                        views.push(view);
+                    } else {
+                        pending.views = None;
+                    }
+                }
+                if let Some(body) = body {
+                    work.push((body, false));
+                }
+                let site = (node.site(), wanted);
+                pending.favourable.push((node.site(), Some(wanted)));
+                match predicates
+                    .iter()
+                    .position(|other| self.same_reflected_predicate(&node, other))
+                {
+                    Some(index) => groups[index].push(site),
+                    None => {
+                        predicates.push(node);
+                        groups.push(vec![site]);
+                    }
+                }
+            }
+            pending
+                .both_ways
+                .extend(super::law_calls::opposite_sites(groups));
+        }
+        pending
+    }
+
+    /// GEN-10a: a witness makes an any body true or an each body false.
+    /// Keep predicates independent of the unknown entry out of the choices.
+    fn witness_predicates(&self, node: &SourceUse) -> Option<Vec<(SourceUse, bool)>> {
+        let existential = node.quantifier()? == CollectionMode::Any;
+        let bound = Location::new(node.view().at().file, node.quantifier_name()?.span);
+        let (_, pack) = pack_view(node.iteration_domain()?)?;
+        let Binding::Local { at: source, .. } = self.binding(&pack)? else {
+            return None;
+        };
+        let leaves = super::law_calls::wanted_leaves(&node.iteration_body()?, &|part| {
+            let domain = part.iteration_domain();
+            let read = domain.as_ref().unwrap_or(part);
+            crate::body::walk::references(read.body(), read.used).any(|name| {
+                matches!(self.env.program.binding_of(read.owner, name), Some(Binding::Local { at, .. })
+                    if *at == bound || at == source)
+            })
+        });
+        Some(
+            leaves
+                .into_iter()
+                .map(|(leaf, positive)| (leaf, positive == existential))
+                .collect(),
+        )
+    }
+
+    /// GEN-7c, GEN-18b: check independent conditions and laws while
+    /// reflection still waits for the caller's pack.
+    fn reflected_requirements(
         &mut self,
         at: Location,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
     ) {
-        if laws.is_empty() {
-            return;
-        }
         let program = self.env.program;
-        let Some((_, condition)) = required(program, callee) else {
+        let Some((parameters, condition)) = required(program, callee) else {
             return;
         };
+        // GEN-17: on an instance reread the spread already has concrete
+        // entries, but its callback can still name the original pack.
+        let mut placed = type_packs.to_vec();
+        if let Some(inputs) = self.env.inputs.type_packs {
+            for pack in &mut placed {
+                inputs.place_forwarded(pack);
+            }
+        }
+        let given = (generics, placed.as_slice());
+        let mut stated = self.stated_parts(callee, given, &condition);
+        stated.extend(&self.left_to_instance);
+        let mut parts = Vec::new();
+        conjoined_terms(
+            &condition,
+            &|part| part.predicate() != Some(Predicate::And),
+            &mut parts,
+        );
         let cycles_before = self.solver.cycles();
-        // GEN-17: a quantifier over the pack can be false of the part of it
-        // that is known here, so it is left untold.
-        let refused = self.condition_refuses(callee, (generics, type_packs), &[], &condition);
+        let mut pending = Vec::new();
+        let mut prove = false;
+        let refused = parts.iter().any(|part| {
+            // GEN-3: the pack reader leaves only the reflected view
+            // unknown. A written entry can settle even a negated disjunction.
+            let held = self
+                .requires_for_trial(
+                    callee,
+                    given,
+                    None,
+                    TrialFacts {
+                        stated: &stated,
+                        laws,
+                        part: Some(part),
+                        supplied_packs: true,
+                        ..TrialFacts::default()
+                    },
+                )
+                .and_then(|(_, held, _)| held);
+            if let Some(held) = held {
+                return !held;
+            }
+            let reflected = |at| {
+                placed.iter().any(|pack| {
+                    pack.forwarded_from.is_some()
+                        && !pack.holds_its_source()
+                        && parameters
+                            .get(pack.parameter)
+                            .is_some_and(|parameter| parameter.at == at)
+                })
+            };
+            // GEN-18b: an unstated law cannot wait for reflection.
+            let asks_law = part
+                .operations()
+                .any(|node| laws.iter().any(|(site, _)| *site == node.site()));
+            if !asks_law {
+                // GEN-7c: in !(A || B), deferring B still requires !A.
+                // Enter a quantifier over a known domain to keep the
+                // independent obligations in its body as well.
+                let leaves = super::law_calls::wanted_leaves(part, &|node| {
+                    node.iteration_domain()
+                        .as_ref()
+                        .unwrap_or(node)
+                        .generic_reads(program)
+                        .any(reflected)
+                });
+                pending.extend(leaves);
+            }
+            prove = true;
+            false
+        });
         // A repeat is not reported, but is rejected all the same (GEN-3).
         if unmet_reported(self.results.diagnostics, at) {
             if refused {
@@ -1751,26 +1979,9 @@ impl<'a> Typer<'a> {
             self.reject(report, callee, generics, type_packs);
             return;
         }
-        let mut asked = Vec::new();
-        conjoined_terms(
-            &condition,
-            &|term| {
-                term.predicate() != Some(Predicate::And)
-                    && term
-                        .operations()
-                        .any(|node| laws.iter().any(|(site, _)| *site == node.site()))
-            },
-            &mut asked,
-        );
-        for part in &asked {
-            let held = self.condition_part_holds(callee, (generics, type_packs), (laws, &[]), part);
-            let report = match held {
-                Some(true) => continue,
-                Some(false) => unmet(program, callee, at, &condition),
-                None => untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN),
-            };
-            self.reject(report, callee, generics, type_packs);
-            return;
+        if prove {
+            let pending = self.reflection_answers(pending);
+            self.check_stated_requirements(at, callee, given, &condition, laws, &pending);
         }
     }
 }
@@ -1978,9 +2189,6 @@ struct LawSearch<'s, 'a> {
     callee: (usize, usize),
     generics: &'s [Argument],
     type_packs: &'s [hir::TypePackArgument],
-    /// The sites of each law asked both plainly and under a `!`: it has one
-    /// answer at all of them.
-    both_ways: Vec<Vec<crate::body::Site>>,
     /// Judges the call with these answers, and reports it where refused.
     judge: &'s dyn Fn(&mut Typer<'a>, &[LawAnswer]),
     /// The first answers that leave the condition open and that the body's
@@ -1988,11 +2196,11 @@ struct LawSearch<'s, 'a> {
     open: Option<Vec<LawAnswer>>,
 }
 
-/// What [`Typer::answer_laws`] comes to.
-enum LawsFound {
+/// What [`Typer::consistent_answers`] comes to.
+enum AnswersFound {
     /// The call is met with these answers.
-    Met(Vec<LawAnswer>),
-    /// It is met with none, for the choices made of these laws.
+    Met(Vec<PredicateAnswer>),
+    /// It is met with none, for the choices made for these predicates.
     Unmet(BTreeSet<usize>),
 }
 
