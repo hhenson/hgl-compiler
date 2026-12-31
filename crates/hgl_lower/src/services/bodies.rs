@@ -891,7 +891,9 @@ impl<'a, 't> Walk<'a, 't> {
         match &value.kind {
             // A run inside a run's arguments is a run of its own.
             ExprKind::Eval { .. } => false,
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.block(statements, value.as_deref());
                 false
             }
