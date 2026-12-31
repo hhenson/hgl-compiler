@@ -1739,9 +1739,9 @@ hgraph: partial
 - A reference split loses validity when its source is invalid and has no
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
-- A direct scalar dictionary input in `stop` sees the current entry,
-  including a first arrival before gather. A continuing binding keeps
-  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- A direct scalar split in `stop` reads the current dictionary entry or list
+  position, including a first arrival before gather. A continuing binding
+  keeps the child's own sample time (MAP-8, TIME-5, END-6, #2151, #4998).
 - Left: child lifetimes for several split growing lists (#370) and
   checking first arrivals of composite entries in `stop`.
 

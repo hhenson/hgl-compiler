@@ -203,3 +203,23 @@ test stop_reads { eval together([], []) }
         "{text}"
     );
 }
+
+/// MAP-7, MAP-9, TIME-5. A stop read needs the list and position even
+/// when the callback does not request its key.
+#[test]
+fn stop_reads_the_original_list_by_position() {
+    let text = unit(
+        r#"fn closing(x: i64) {
+    when { }
+    stop { if valid(x) { debug_print("{}", x) } }
+}
+fn positions(xs: list<i64>) { map(closing, xs) }
+test list_stop { eval positions([[1]]) }
+"#,
+    );
+    assert!(
+        text.contains("map_entry(input_0_.erased(), stop_book_0_.erased(), stop_key_.erased()"),
+        "{text}"
+    );
+    assert!(!text.contains("::hglrt::map_split_references("), "{text}");
+}

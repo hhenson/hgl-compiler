@@ -179,12 +179,11 @@ impl Emitter<'_> {
                     }
                     if split_source {
                         split.push(input_ports.len());
-                        // MAP-7, MAP-8. The original dictionary can already have
+                        // MAP-7, TIME-5. The original collection can already have
                         // changed when a failure prevents the map from gathering.
                         if stop_readers.contains(&position)
                             && matches!(ty, Type::Scalar(_))
-                            && let Some(key) =
-                                super::keyed::key_connection(self.program, &source.binding.ty)
+                            && let Some(key) = split_key(self.program, &source.binding.ty)
                         {
                             let Some(book) = self.temporal_schema(&source.binding.ty, at) else {
                                 return "0".to_string();
@@ -282,13 +281,8 @@ impl Emitter<'_> {
             |position: usize| matches!(map.inputs[position].source, MapSource::Split(_));
         if key_parameter.is_none()
             && let Some((_, _, ty)) = held_given.iter().find(|held| split_given(held.0))
+            && let Some(key) = split_key(self.program, ty)
         {
-            let key = match ty {
-                Type::Dict { key, .. } => {
-                    super::keyed::whole_key(self.program, key).unwrap_or_else(|| (**key).clone())
-                }
-                _ => Type::Scalar(Scalar::I64),
-            };
             let Some(key) = self.temporal_schema(&key, map.at) else {
                 return "0".to_string();
             };
@@ -535,6 +529,14 @@ impl Emitter<'_> {
         let parameter = format!("::hgraph::Scalar<{label}, {held}> {name}");
         let read = configuration::read(self.program, ty, name);
         Some((parameter, written, read))
+    }
+}
+
+/// MAP-9: a child receives its dictionary key or its zero-based list position.
+fn split_key(program: &hgl_analyser::Program, collection: &Type) -> Option<Type> {
+    match collection {
+        Type::List { .. } => Some(Type::Scalar(Scalar::I64)),
+        _ => super::keyed::key_connection(program, collection),
     }
 }
 

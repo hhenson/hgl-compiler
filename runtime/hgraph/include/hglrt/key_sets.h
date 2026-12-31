@@ -180,14 +180,26 @@ template <bool Reference, class Input, class Key, class Book, class Prior>
 auto stop_sample(const Input& sample, const Key& key, const Book& book, const Prior& prior) {
     StopSample<Reference, Input> read{sample};
     const auto& source = book.base();
-    if (source.schema()->kind != hgraph::TSTypeKind::TSD || !key.valid()) return read;
-    const auto entries = source.as_dict();
+    if (!key.valid()) return read;
     const auto wanted = key.base().value();
-    if (!entries.contains(wanted)) {
+    if (source.schema()->kind == hgraph::TSTypeKind::TSL) {
+        // MAP-7, MAP-9: use the original list even if the host never
+        // gathered the new position. A shorter list has no such child.
+        const auto index = static_cast<std::size_t>(wanted.template checked_as<hgraph::Int>());
+        if (index < source.data_view().indexed_child_count()) {
+            read.entry.emplace(source.indexed_child_at(index));
+        }
+    } else if (source.schema()->kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = source.as_dict();
+        if (entries.contains(wanted)) read.entry.emplace(entries.at(wanted));
+    } else {
+        // A whole argument has the scalar key in place of a collection.
+        return read;
+    }
+    if (!read.entry) {
         read.replaced = true;
         return read;
     }
-    read.entry.emplace(entries.at(wanted));
     const auto& previous = prior.base();
     if (previous.schema()->kind == hgraph::TSTypeKind::REF) {
         // Compare this split's latest designation, even when only another
