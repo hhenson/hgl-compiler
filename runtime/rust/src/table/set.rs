@@ -3,7 +3,9 @@
 //! matters, so the table's key stamp and slot marks suffice.
 
 use super::{Hash, NEVER, Stored, Table, Time};
+use crate::views::Out;
 
+mod endpoint;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +16,12 @@ pub struct Set<K> {
 }
 
 crate::stored::registered! {
-    @checked [K: Stored] Set<K> { Self { table } }
+    @checked [K: Stored + Eq + Hash + Default] Set<K> { Self { table } }
+
+    // END-4. The members go with the whole.
+    fn invalidate_children(out: &mut Out<'_, Self>) {
+        out.edit().invalidate();
+    }
 }
 
 impl<K: Stored + Eq + Hash + Default + Clone> crate::mesh::Moving for Set<K> {

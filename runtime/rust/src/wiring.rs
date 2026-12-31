@@ -19,9 +19,11 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::slice;
 
+use crate::collections::{Collection, Held};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
+use crate::replay::Of;
 use crate::store::Store;
 use crate::stored::registered;
 
@@ -839,16 +841,29 @@ impl Wiring {
     /// CEVAL-4, CEVAL-6. Observe the result through a dependent node, at
     /// the recorder's place in the schedule. Panics if the result has another type.
     pub fn record_result<T: Stored + Clone + Default>(&mut self) {
-        let Some(result) = self.result.take() else {
-            return;
-        };
+        if let Some(input) = self.observed::<T>() {
+            let recorded = self.node::<RecordResult<T, ()>>((), (input,));
+            self.result(recorded);
+        }
+    }
+
+    /// The same for a set or a dictionary. What is recorded is its change, and what it
+    /// holds after that in the cycles that `held` asks for (TST-5).
+    pub fn record_changes<T: Collection>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<T>() {
+            let recorded = self.node::<RecordResult<T, Held>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
+    /// Takes the result, for a node that records it.
+    fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
+        let result = self.result.take()?;
         assert!(
             result.ty == TypeId::of::<T>(),
             "the result has another type"
         );
-        let input = self.wire(result.node);
-        let recorded = self.node::<RecordResult<T>>((), (input,));
-        self.result(recorded);
+        Some(self.wire(result.node))
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
@@ -880,16 +895,41 @@ impl Wiring {
     }
 }
 
+/// What a recorder takes of a result, a `T`, in one cycle.
+trait Observes<T>: Stored {
+    type Record: Stored + Default;
+
+    /// The record of the cycle at `now`, if there is one.
+    fn observe(&self, input: crate::In<'_, T>, now: crate::Time) -> Option<Self::Record>;
+}
+
+// The value itself, which publishes whole.
+impl<T: Stored + Clone + Default> Observes<T> for () {
+    type Record = T;
+
+    fn observe(&self, input: crate::In<'_, T>, _: crate::Time) -> Option<T> {
+        input.value().cloned()
+    }
+}
+
+impl<T: Collection> Observes<T> for Held {
+    type Record = T::Record;
+
+    fn observe(&self, input: crate::In<'_, T>, now: crate::Time) -> Option<T::Record> {
+        T::observe(input, self.at(now))
+    }
+}
+
 /// The result observed at recorder rank, even if a later node fails.
-struct RecordResult<T> {
-    of: PhantomData<fn(T) -> T>,
+struct RecordResult<T, O> {
+    of: PhantomData<Of<T, O>>,
 }
 
 registered! {
-    [T: Stored] RecordResult<T> { Self { of } }
+    [T: Stored, O: Stored] RecordResult<T, O> { Self { of } }
 }
 
-impl<T: Stored + Clone + Default> Piece for RecordResult<T> {
+impl<T: Stored, O: Observes<T>> Piece for RecordResult<T, O> {
     const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
         name: "record",
         at: crate::Place {
@@ -897,23 +937,23 @@ impl<T: Stored + Clone + Default> Piece for RecordResult<T> {
             line: line!(),
         },
     };
-    type Consts = ();
+    type Consts = O;
     type In = (T,);
-    type Out = T;
+    type Out = O::Record;
 
-    fn init((): &()) -> Result<Self, crate::Fault> {
+    fn init(_: &O) -> Result<Self, crate::Fault> {
         Ok(Self { of: PhantomData })
     }
 
     fn run(
         &mut self,
-        (): &(),
+        observes: &O,
         (input,): (crate::In<'_, T>,),
-        output: &mut crate::Out<'_, T>,
-        _: &mut crate::Cx<'_>,
+        output: &mut crate::Out<'_, O::Record>,
+        cx: &mut crate::Cx<'_>,
     ) -> Result<(), crate::Fault> {
-        if let Some(value) = input.value() {
-            output.write(value.clone());
+        if let Some(record) = observes.observe(input, cx.now()) {
+            output.write(record);
         }
         Ok(())
     }
