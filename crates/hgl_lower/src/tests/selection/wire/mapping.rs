@@ -407,6 +407,44 @@ fn node(xs: list<i64>, base: i64) -> list<i64> => map(seen, xs, base)
     assert!(matches!(call.what, Wired::Call { .. }));
 }
 
+/// MAP-2, TYPE-12, TYPE-14: where the atomic is in a field of the struct, the
+/// `?` of the parameter marks omission. The member and the whole are given to
+/// the child as they are, with no view of either as a `T?` (#4107).
+#[test]
+fn an_omissible_struct_parameter_takes_its_connections_directly() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Box<T> { value: T }
+fn seen(member: Box<atomic<Quote>>?, whole: Box<atomic<Quote>>?) -> i64 {
+    when valid(member) { return 1 }
+}
+fn keyed(d: dict<str, Box<atomic<Quote>>>, q: Box<atomic<Quote>>) -> dict<str, i64> => map(seen, d, q)
+fn listed(d: list<Box<atomic<Quote>>>, q: Box<atomic<Quote>>) -> list<i64> => map(seen, d, q)
+"#,
+    )]);
+    for name in ["keyed", "listed"] {
+        let run = steps(&program, name);
+        let [Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{run:?}")
+        };
+        assert!(matches!(map.inputs[0].source, MapSource::Split(_)));
+        assert!(matches!(map.inputs[1].source, MapSource::Whole(_)));
+        for input in &map.inputs {
+            assert!(
+                matches!(input.ty, hgl_analyser::Type::Named { .. }),
+                "{name}: {}",
+                input.ty
+            );
+        }
+        check_child(&map.child, &[0, 1], &[]);
+    }
+}
+
 const NO_RESULT: &str = r#"module m
 publish audit(event: i64)
 fn noted(key: str, value: i64) { when { debug_print("{} {}", key, value) } }

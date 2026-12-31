@@ -10,8 +10,8 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, holds_atomic, holds_itself, holds_window, is_nullable_any, property_type,
-    structs_in, visit_structs, walk_types,
+    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable_any,
+    property_type, structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -273,7 +273,13 @@ fn has_delta_in(program: &Program, ty: &Type, within: Option<Declaring>) -> bool
         delta: true,
     };
     read.members.iter().all(|member| {
-        cpp_type_in_with(program, &property_type(&member.ty), Some(delta), &mut keeps).is_some()
+        cpp_type_in_with(
+            program,
+            &property_type(program, &member.ty),
+            Some(delta),
+            &mut keeps,
+        )
+        .is_some()
     })
 }
 
@@ -386,6 +392,8 @@ fn delta_argument(
 /// * A field written `T?` whose `T` is given an atomic: the `?` then marks
 ///   a field that may be left out and is no part of its delta (TYPE-16),
 ///   where the template's delta would be the nullable's.
+/// * An optional field whose `?` the arguments make such a mark by a part of
+///   its type, `list<T>?` given an `atomic<Quote>` (TYPE-12, TYPE-14).
 /// * An argument that holds an atomic, of a struct with a list or a
 ///   dictionary whose member's delta has no C++ type, `list<Tree<T>>` of a
 ///   `Tree` that holds itself (TYPE-6): the template takes the library's
@@ -610,6 +618,16 @@ fn template_keeps_body(
                 return false;
             }
         }
+    }
+    // A template with no delta layout has no property to differ (TYPE-6,
+    // TYPE-18). Where the search for one reached its limit, which the
+    // declaration reports, the application is declined.
+    if members
+        .iter()
+        .any(|member| argument_marks_omission(program, read, arguments, &member.ty))
+        && declares_delta(program, struct_of) != Some(false)
+    {
+        return false;
     }
     // A struct's parents are written in its template too: `Mid<T> :
     // Base<T?>` converts to `Base<T?>`.
@@ -1250,7 +1268,7 @@ impl Emitter<'_> {
                     delta: true,
                     ..value
                 };
-                cpp_type_in(program, &property_type(&member.ty), Some(delta))
+                cpp_type_in(program, &property_type(program, &member.ty), Some(delta))
             };
             let Some(property) = property else {
                 self.refuse(
@@ -1587,31 +1605,16 @@ fn abstract_class(
 
 #[cfg(test)]
 mod tests {
-    use hgl_analyser::{Argument, CORE_FILES, ParsedFile, Scalar, Type, analyse};
+    use hgl_analyser::{Argument, CORE_FILES, Detail, ParsedFile, Program, Scalar, Type, analyse};
     use hgl_diagnostics::{Diagnostics, render};
     use hgl_lexer::lex;
     use hgl_parser::{Entry, Limits, parse};
     use hgl_source::SourceMap;
 
-    use super::{Keeps, template_keeps};
+    use super::{Keeps, cpp_type, template_keeps};
 
-    /// #2800: a mutual cycle member whose tentative `true` assumed an active
-    /// ancestor is not cached when that ancestor later fails on another field.
-    #[test]
-    fn a_mutual_cycle_member_is_not_cached_before_its_ancestor_finishes() {
-        let source = concat!(
-            "module m\n",
-            "struct A<T> {\n",
-            "    b: B<T>?\n",
-            "    c: C<T>?\n",
-            "}\n",
-            "struct B<T> {\n",
-            "    a: A<T>?\n",
-            "}\n",
-            "struct C<T> {\n",
-            "    bad: T?\n",
-            "}\n",
-        );
+    /// The program of the module `m` that `source` is, with core.
+    fn analysed(source: &str) -> Program {
         let mut sources = SourceMap::new();
         let mut diagnostics = Diagnostics::new();
         let mut trees = Vec::new();
@@ -1640,6 +1643,68 @@ mod tests {
             "{}",
             render::to_string(&sources, &diagnostics)
         );
+        program
+    }
+
+    /// TYPE-14, TYPE-16a: an atomic makes the `?` of `list<T>?` a mark of
+    /// omission, which the template's delta property cannot leave out. A
+    /// struct that stores a `Type` has no delta layout to differ (TYPE-18).
+    #[test]
+    fn an_argument_that_changes_an_optional_field_is_declined() {
+        let program = analysed(concat!(
+            "module m\n",
+            "struct Quote { bid: i64 }\n",
+            "struct Held<T> { xs: list<T>? }\n",
+            "struct Tagged<T> {\n",
+            "    xs: list<T>?\n",
+            "    tag: Type\n",
+            "}\n",
+            "struct Uses {\n",
+            "    whole: Held<atomic<Quote>>\n",
+            "    plain: Held<i64>\n",
+            "    nested: Held<Quote>\n",
+            "    tagged: Tagged<atomic<Quote>>\n",
+            "}\n",
+        ));
+        let module = program
+            .modules
+            .iter()
+            .find(|module| module.path == "m")
+            .expect("module m");
+        let uses = module
+            .declarations
+            .iter()
+            .position(|decl| decl.name == "Uses")
+            .expect("Uses");
+        let Detail::Struct(uses) = &module.details[uses] else {
+            panic!("a struct");
+        };
+        let kept: Vec<bool> = uses
+            .members
+            .iter()
+            .map(|member| cpp_type(&program, &member.ty).is_some())
+            .collect();
+        assert_eq!(kept, [false, true, true, true]);
+    }
+
+    /// #2800: a mutual cycle member whose tentative `true` assumed an active
+    /// ancestor is not cached when that ancestor later fails on another field.
+    #[test]
+    fn a_mutual_cycle_member_is_not_cached_before_its_ancestor_finishes() {
+        let source = concat!(
+            "module m\n",
+            "struct A<T> {\n",
+            "    b: B<T>?\n",
+            "    c: C<T>?\n",
+            "}\n",
+            "struct B<T> {\n",
+            "    a: A<T>?\n",
+            "}\n",
+            "struct C<T> {\n",
+            "    bad: T?\n",
+            "}\n",
+        );
+        let program = analysed(source);
         let module = program
             .modules
             .iter()
@@ -1683,34 +1748,7 @@ mod tests {
                  }}\n"
             ));
         }
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let mut trees = Vec::new();
-        for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
-            let file = sources.add(name, text).expect("add a file");
-            let tokens = lex(&sources, file, &mut diagnostics);
-            let tree = parse(
-                &sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                Limits::default(),
-                &mut diagnostics,
-            );
-            trees.push((file, tree));
-        }
-        let parsed: Vec<ParsedFile> = trees
-            .iter()
-            .map(|(file, tree)| {
-                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
-            })
-            .collect();
-        let program = analyse(&parsed, &mut diagnostics);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
+        let program = analysed(&source);
         let module = program
             .modules
             .iter()

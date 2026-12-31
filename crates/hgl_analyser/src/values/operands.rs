@@ -16,6 +16,7 @@ use crate::body::terms::{
     Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
 };
 use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
+use crate::hir::LocalId;
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
 use crate::signals::is_signal;
@@ -37,6 +38,36 @@ impl<'a> Typer<'a> {
         debug_assert_eq!(*saved, site);
     }
 
+    /// The name by which `node` reads the temporal input `local`: a `let`
+    /// that holds it (ERR-14), or `local` itself. The read is kept, for a
+    /// test of it to find that name again ([`Typer::kept_name`]).
+    pub(super) fn read_name(&mut self, local: LocalId, node: &SourceUse) -> LocalId {
+        let Some(name) = self.holder(local, node.view()) else {
+            return local;
+        };
+        // A group and an argument share the term, and so its one site.
+        let own = node.view().own();
+        let site = Site {
+            owner: own.owner,
+            origin: own.body().term_site(own.used.term),
+        };
+        self.retain_site(Read::Held, node.at(), site);
+        name
+    }
+
+    /// The name that the read of `local` at `at` was written with.
+    pub(super) fn kept_name(&self, local: LocalId, at: Location) -> LocalId {
+        self.retained_operand(Read::Held, at)
+            .and_then(|node| self.holder(local, node))
+            .unwrap_or(local)
+    }
+
+    /// The `let` that `node` names, where it holds the input `local`.
+    fn holder(&self, local: LocalId, node: Written<'_>) -> Option<LocalId> {
+        self.name_use(node)
+            .filter(|&name| self.held_input(name) == Some(local))
+    }
+
     /// Use only when the caller has HIR alone. The current owner distinguishes
     /// an instance's source from any operand supplied by another declaration.
     /// A leaf, a tail and generic arguments are recorded only where a later
@@ -50,8 +81,9 @@ impl<'a> Typer<'a> {
             .and_then(|records| records.get(&(root.owner, role.stored(), at)).copied());
         // ERR-7, ERR-14, TIME-1: a pack read or a capture is the operation
         // that was retained, and not a statement or an argument that has
-        // the same span and no operation of its own.
-        if matches!(role, Read::Pack | Read::Capture) {
+        // the same span and no operation of its own. ERR-14: so is the name
+        // that an input is read by.
+        if matches!(role, Read::Pack | Read::Capture | Read::Held) {
             return self.operation(site?);
         }
         let site = self.carried_site(site)?;
@@ -704,6 +736,14 @@ impl SourceUse {
         self.operations()
             .filter(Self::block)
             .any(|b| b.parts().any(|part| !part.literal()))
+    }
+
+    /// CTRL-10: a block that does something before its value. Reading it
+    /// again would declare or assign again; a block of a value alone would not.
+    pub(crate) fn stateful_block(&self) -> bool {
+        self.operations()
+            .filter(Self::block)
+            .any(|block| matches!(block.term(), Term::Region { steps, .. } if !steps.is_empty()))
     }
 
     /// CTRL-10: an expression conditional, excluding static alternatives.
