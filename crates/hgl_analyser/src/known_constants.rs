@@ -175,6 +175,60 @@ pub(crate) struct Reader<'a> {
     no_value: bool,
 }
 
+/// FN-18: only a callback with configuration has different template
+/// and declaration slots.
+pub(crate) fn configured_callback<'p>(
+    program: &'p Program,
+    target: &Callee,
+) -> Option<&'p Signature> {
+    let (module, declaration) = target.declaration()?;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.configuration)
+        .then_some(signature)
+}
+
+/// FN-17, FN-18: place the template's ordinary inputs in declaration
+/// slots, leaving configuration to its defaults or service options.
+pub(crate) fn place_callback_slots(
+    signature: &Signature,
+    callee: &mut Callee,
+    arguments: &mut Vec<Argument>,
+) {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| !parameter.configuration);
+    for argument in arguments.iter_mut() {
+        argument.parameter = argument
+            .parameter
+            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+    }
+    // SVC-3a items 2 and 3: each call of a service given
+    // with options is a call that writes them.
+    arguments.extend(callee.take_service_options(signature));
+}
+
+/// FN-18, FN-20, FN-19a: a constant condition borrows the written
+/// arguments unless the supplied callback needs them placed again.
+pub(crate) fn callback_arguments<'a>(
+    program: &Program,
+    target: &Callee,
+    arguments: &'a [Argument],
+) -> Cow<'a, [Argument]> {
+    let Some(signature) = configured_callback(program, target) else {
+        return Cow::Borrowed(arguments);
+    };
+    let mut placed = arguments.to_vec();
+    place_callback_slots(signature, &mut target.clone(), &mut placed);
+    Cow::Owned(placed)
+}
+
 /// What a call run while a condition is read has that its callee's
 /// declaration alone does not say. The passes above this reader answer it.
 pub(crate) trait ValueCalls {
@@ -184,14 +238,10 @@ pub(crate) trait ValueCalls {
     fn key_fields(&self, ty: &Type) -> Option<Vec<Type>>;
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
-    fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
-    /// FN-17, FN-18: the arguments of a parameter call in the slots of
-    /// the function supplied, whose configuration the template omits.
-    fn callback_arguments<'a>(
-        &self,
-        target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]>;
+    /// During typing only the declared body is available.
+    fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
+        None
+    }
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -1708,10 +1758,7 @@ impl<'a> Reader<'a> {
             return Err(Unread);
         };
         if let Some((operator, comparison)) = comparison_answer(self.program, expression) {
-            let outcome = self.call_value(&comparison, depth.saturating_sub(1), generics)?;
-            let member =
-                cmp_result_member_name(self.program, self.program.core().ok_or(Unread)?, &outcome)
-                    .ok_or(Unread)?;
+            let member = self.comparison_outcome(&comparison, depth, generics)?;
             let value = match operator {
                 BinaryOperator::Equal => member == "equivalent",
                 BinaryOperator::NotEqual => member != "equivalent",
@@ -1725,6 +1772,19 @@ impl<'a> Reader<'a> {
                 kind: ExprKind::Literal(Value::Bool(value)),
                 ..expression.clone()
             });
+        }
+        // FN-14, FN-19a.3: a direct anonymous call in a constant
+        // guard can close over constants already substituted by the typer.
+        if let Callee::Anonymous(function) = callee
+            && function.captures.is_empty()
+        {
+            let (frame, functions) = self.argument_values(arguments, depth, generics)?;
+            let caller = self.frame.replace(frame);
+            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
+            let result = self.body_value(&[], &function.body, depth, generics);
+            self.functions = outer;
+            self.frame = caller;
+            return result;
         }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
@@ -1750,10 +1810,7 @@ impl<'a> Reader<'a> {
                 self.frame = caller;
                 return result;
             }
-            placed_arguments = self
-                .value_calls
-                .ok_or(Unread)?
-                .callback_arguments(target, arguments);
+            placed_arguments = callback_arguments(self.program, target, arguments);
             (
                 supplied.function.as_ref(),
                 target.as_ref(),
@@ -1846,6 +1903,70 @@ impl<'a> Reader<'a> {
         self.functions = outer;
         self.frame = caller;
         result
+    }
+
+    /// OPS-14: Core's list comparison takes its element comparison from
+    /// the selected requirement. Compare length first, then the positions.
+    fn comparison_outcome(
+        &mut self,
+        comparison: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<&'a str, ConstInputFault> {
+        use ConstInputFault::Unread;
+        let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
+        let program = self.program;
+        let core = program.core().ok_or(Unread)?;
+        if let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    requirements,
+                    test_candidates,
+                    ..
+                },
+            arguments,
+            ..
+        } = &comparison.kind
+            && *module == core
+            && let Detail::Callable(signature) = &program.modules[core].details[*declaration]
+            && let [left, right] = arguments.as_slice()
+            && let [part] = requirements.as_slice()
+            && signature
+                .parameters
+                .iter()
+                .all(|p| matches!(p.ty, Type::List { .. }))
+        {
+            let left = self.read(&left.value, depth, generics)?;
+            let right = self.read(&right.value, depth, generics)?;
+            let (ExprKind::Sequence(left), ExprKind::Sequence(right)) = (left.kind, right.kind)
+            else {
+                return Err(Unread);
+            };
+            match left.len().cmp(&right.len()) {
+                std::cmp::Ordering::Less => return Ok("less"),
+                std::cmp::Ordering::Greater => return Ok("greater"),
+                std::cmp::Ordering::Equal => {}
+            }
+            for (left, right) in left.into_iter().zip(right) {
+                self.step()?;
+                let part = comparison_call(
+                    program,
+                    part,
+                    [left, right],
+                    (*test_candidates, comparison.at),
+                )
+                .ok_or(Unread)?;
+                let outcome = self.comparison_outcome(&part, depth, generics)?;
+                if outcome != "equivalent" {
+                    return Ok(outcome);
+                }
+            }
+            return Ok("equivalent");
+        }
+        let outcome = self.call_value(comparison, depth, generics)?;
+        cmp_result_member_name(program, core, &outcome).ok_or(Unread)
     }
 
     /// FN-17: named and anonymous functions read arguments in the caller.
@@ -2475,22 +2596,41 @@ fn comparison_answer(program: &Program, expression: &Expr) -> Option<(BinaryOper
     } else {
         requirements
     };
-    let [
-        Answer::Candidate {
-            operator,
-            module,
-            declaration,
-            generics,
-            type_packs,
-            defaulted,
-            operator_defaulted,
-            requirements,
-        },
-    ] = answers.as_slice()
+    let [answer] = answers.as_slice() else {
+        return None;
+    };
+    let comparison = comparison_call(
+        program,
+        answer,
+        [left.value.clone(), right.value.clone()],
+        (*test_candidates, expression.at),
+    )?;
+    Some((*op, comparison))
+}
+
+/// Put the operands in the selected compare_ candidate's parameter slots.
+fn comparison_call(
+    program: &Program,
+    answer: &Answer,
+    [left, right]: [Expr; 2],
+    (test_candidates, at): (Option<crate::TestCandidateScope>, Location),
+) -> Option<Expr> {
+    let Answer::Candidate {
+        operator,
+        module,
+        declaration,
+        generics,
+        type_packs,
+        defaulted,
+        operator_defaulted,
+        requirements,
+    } = answer
     else {
         return None;
     };
-    if *module == core || !core_answers(*operator, "compare_") {
+    if program.core() != Some(operator.0)
+        || program.modules[operator.0].declarations[operator.1].name != "compare_"
+    {
         return None;
     }
     let Detail::Callable(signature) = &program.modules[*module].details[*declaration] else {
@@ -2498,44 +2638,43 @@ fn comparison_answer(program: &Program, expression: &Expr) -> Option<(BinaryOper
     };
     let (lhs, rhs) = comparison_operand_slots(signature)?;
     let ty = signature.result.clone()?;
-    Some((
-        *op,
-        Expr {
-            kind: ExprKind::Call {
-                callee: Callee::Candidate {
-                    operator: *operator,
-                    module: *module,
-                    declaration: *declaration,
-                    generics: generics.clone(),
-                    type_packs: type_packs.clone(),
-                    defaulted: defaulted.clone(),
-                    operator_defaulted: operator_defaulted.clone(),
-                    requirements: requirements.clone(),
-                    operator_generics: Vec::new(),
-                    operator_type_packs: Vec::new(),
-                    test_candidates: *test_candidates,
-                },
-                arguments: vec![
-                    Argument {
-                        parameter: Some(lhs),
-                        ..left.clone()
-                    },
-                    Argument {
-                        parameter: Some(rhs),
-                        ..right.clone()
-                    },
-                ],
-                form: Form::Named,
-                text: None,
-                braced: Vec::new(),
-                lifted: false,
+    Some(Expr {
+        kind: ExprKind::Call {
+            callee: Callee::Candidate {
+                operator: *operator,
+                module: *module,
+                declaration: *declaration,
+                generics: generics.clone(),
+                type_packs: type_packs.clone(),
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
+                requirements: requirements.clone(),
+                operator_generics: Vec::new(),
+                operator_type_packs: Vec::new(),
+                test_candidates,
             },
-            at: expression.at,
-            ty,
-            category: ValueCategory::Value,
-            widened: false,
+            arguments: vec![
+                Argument {
+                    parameter: Some(lhs),
+                    pack: None,
+                    value: left,
+                },
+                Argument {
+                    parameter: Some(rhs),
+                    pack: None,
+                    value: right,
+                },
+            ],
+            form: Form::Named,
+            text: None,
+            braced: Vec::new(),
+            lifted: false,
         },
-    ))
+        at,
+        ty,
+        category: ValueCategory::Value,
+        widened: false,
+    })
 }
 
 /// The member produced by evaluating Core's comparison outcome.
@@ -2566,6 +2705,17 @@ fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) ->
         .members
         .get(*member)
         .map(|entry| entry.name.as_str())
+}
+
+/// Encode a normalized const input within the specialization key budget.
+pub(crate) fn input_key(value: &Expr) -> Result<String, ConstInputFault> {
+    let mut key = String::new();
+    key_value(value, &mut key)?;
+    // Strings spend their text budget during the read, before key framing.
+    if key.len() > INPUT_BUDGET && !matches!(value.kind, ExprKind::Literal(Value::Str(_))) {
+        return Err(ConstInputFault::ReaderLimit);
+    }
+    Ok(key)
 }
 
 /// Write keys from normalized values. Brackets frame lists, tuples and named
@@ -2917,6 +3067,7 @@ struct Box {
 }
 impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .less
 const OK: bool = 1.0 == 1
+const fn list_condition() -> bool => [Box(value: 5)] < [Box(value: 2)]
 "#,
             )
             .unwrap();
@@ -3117,6 +3268,24 @@ const OK: bool = 1.0 == 1
         let folded = Reader::new(&program)
             .call_value(&cmp, INPUT_DEPTH, &[])
             .unwrap();
+        assert!(matches!(folded.kind, ExprKind::Literal(Value::Bool(true))));
+
+        let function = program.modules[user_module].scope["list_condition"][0];
+        let body = program.modules[user_module].bodies[function]
+            .as_ref()
+            .unwrap();
+        let [
+            Stmt::Return {
+                value: Some(condition),
+                ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            panic!("expected the source comparison in a return statement");
+        };
+        let mut reader = Reader::new(&program);
+        reader.frame = Some(Vec::new());
+        let folded = reader.read(condition, INPUT_DEPTH, &[]).unwrap();
         assert!(matches!(folded.kind, ExprKind::Literal(Value::Bool(true))));
     }
 }

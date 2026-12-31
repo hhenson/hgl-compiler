@@ -261,7 +261,7 @@ impl<'a> Typer<'a> {
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
         let written_place = expected;
-        let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
+        let ordinary = (!self.in_composition() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         // ERR-12, ERR-15: try the type as written before its singleton bound.
@@ -787,6 +787,16 @@ impl<'a> Typer<'a> {
             return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
         }
         if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
+            return true;
+        }
+        // GEN-7a.1, EXPR-7: fitting the argument must retain the evidence
+        // used to settle a shared pack, including a rebuilt tuple's members.
+        if let (Type::Tuple(places), Type::Tuple(entries)) = (expected, ty)
+            && self.stated_tuple_agrees(places, entries)
+        {
+            return true;
+        }
+        if self.stated_projection_agrees(expected, ty) {
             return true;
         }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.

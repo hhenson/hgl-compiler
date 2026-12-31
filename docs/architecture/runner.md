@@ -104,8 +104,8 @@ Without `--target`, `hgl test` calls `run` with none, and every test is
 `not run`. `hgl test --target hgraph` does not call `run`: the hgraph
 build driver calls `hgl_runner::prepare_all` for the checked cases and
 the surviving program, then writes, builds, launches and reports the
-tests itself (`crates/hgl_driver/src/launch.rs`). The hgl-rust driver does
-the same with Cargo: see [The hgl-rust target](cli.md#the-hgl-rust-target).
+tests itself (`crates/hgl_driver/src/launch.rs`). The hgl-rust driver
+uses `hgl_runner::prepare` and builds with Cargo. See [The hgl-rust target](cli.md#the-hgl-rust-target).
 
 An integration test is left out of a run (TST-17): it is no case of the
 run, and is not listed. `--integration` asks for them all, and `--test`
@@ -123,7 +123,11 @@ Each path must exist within the source roots. The path and name filters
 combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
 and are subject to the path filter. `--rejections-only` checks the
-rejection cases selected by the other filters.
+rejection cases selected by the other filters. Both targets judge only the
+owners selected for the current run. A kept hgraph build records the
+executable inventory and the selectable rejection owners. On reuse it
+checks the selected owners against the current source snapshot. A build with
+`--tests` checks every owner and reports those warnings in source order.
 
 The runner still checks all sources given as roots, including dependencies
 outside the selected paths. A native build's inventory records the file of

@@ -2632,14 +2632,15 @@ fn key_parts_wait_for_a_pack_yet_to_be_expanded() {
         "const fn third(x: Third<i64, i64>) -> Pick<2, i64, i64, Bond with key {.id}> => x.inner\n",
         "const fn first(x: First<i64, i64>) -> Pick<0, i64, i64, Bond> => x.inner\n",
         "const fn end(x: End<i64>) -> Last<i64, Bond with key {.id}> => x.inner\n",
-        "const fn start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
+        // LEX-9: start is reserved for the hook.
+        "const fn from_start(x: Start<i64>) -> Last<Bond, i64> => x.inner\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     for (name, ty) in [
         ("third", "Pick<2, i64, i64, Bond with key {.id}>"),
         ("first", "Pick<0, i64, i64, Bond>"),
         ("end", "Last<i64, Bond with key {.id}>"),
-        ("start", "Last<Bond, i64>"),
+        ("from_start", "Last<Bond, i64>"),
     ] {
         let mut fields = Vec::new();
         hgl_analyser::hir::walk_statements(&common::body(&checked, name).statements, &mut |expr| {

@@ -12,6 +12,7 @@ pub(in crate::values) struct OrderTests {
     active: Vec<OrderTest>,
     refusals: Vec<([Location; 2], OrderRefusal)>,
     counted_repeat: Option<[Type; 2]>,
+    guard_repeats: Vec<([Type; 2], Location)>,
 }
 
 impl OrderTests {
@@ -30,7 +31,6 @@ struct OrderTest {
     operands: [Type; 2],
     requirement_mark: usize,
     guard: Option<Location>,
-    repeated_guard: Option<Location>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -218,14 +218,14 @@ impl<'a> Typer<'a> {
                     element,
                 ),
             )),
-            (ExprKind::Pairs(items), Type::Dict { key, value }) => {
-                let types: Vec<_> = items
-                    .iter()
+            (ExprKind::Pairs(_) | ExprKind::Sequence(_), Type::Dict { key, value: place }) => {
+                let mut pairs = entries.filter(|entry| entry.direct() && entry.pair());
+                let types: Vec<_> = hir::dictionary_entries(value)
                     .map(|(k, v)| {
-                        let pair = entries.next();
+                        let pair = pairs.next();
                         (
                             item_type(k, pair.and_then(|pair| pair.operand(Operand::Key)), key),
-                            item_type(v, pair.and_then(|pair| pair.operand(Operand::Value)), value),
+                            item_type(v, pair.and_then(|pair| pair.operand(Operand::Value)), place),
                         )
                     })
                     .collect();
@@ -236,7 +236,7 @@ impl<'a> Typer<'a> {
                     value: Box::new(
                         self.order_collection_part(
                             types.into_iter().map(|(_, value)| value),
-                            value,
+                            place,
                         ),
                     ),
                 }
@@ -276,13 +276,16 @@ impl<'a> Typer<'a> {
         at: [Location; 2],
     ) -> Option<Vec<OrderRefusal>> {
         let outer = self.order_tests.active.is_empty();
-        let mut repeat = None;
-        let verdict = self.compare_order(operands.clone(), at, &mut repeat);
-        if outer && let Some(guard) = repeat {
+        let verdict = self.compare_order(operands.clone(), at);
+        if !outer {
+            return verdict;
+        }
+        let repeats = std::mem::take(&mut self.order_tests.guard_repeats);
+        for (repeat, guard) in repeats {
             let mark = self.mark();
-            self.order_tests.counted_repeat = Some(operands.clone());
+            self.order_tests.counted_repeat = Some(repeat);
             let counted =
-                self.independent_selection(|typer| typer.compare_order(operands, at, &mut None));
+                self.independent_selection(|typer| typer.compare_order(operands.clone(), at));
             self.order_tests.counted_repeat = None;
             self.take_back(mark, false);
             if let (Some(left_out), Some(counted)) = (&verdict, counted)
@@ -317,7 +320,6 @@ impl<'a> Typer<'a> {
         &mut self,
         operands: [Type; 2],
         at: [Location; 2],
-        repeated_guard: &mut Option<Location>,
     ) -> Option<Vec<OrderRefusal>> {
         let program = self.env.program;
         let Some(operator) = self.selection.identity(program, "compare_") else {
@@ -370,7 +372,16 @@ impl<'a> Typer<'a> {
             if self.order_tests.counted_repeat.as_ref() == Some(&operands) {
                 return Some(Vec::new());
             }
-            self.order_tests.active[repeat].repeated_guard = guard;
+            if self.order_tests.counted_repeat.is_none()
+                && let Some(guard) = guard
+                && !self
+                    .order_tests
+                    .guard_repeats
+                    .iter()
+                    .any(|(seen, _)| seen == &operands)
+            {
+                self.order_tests.guard_repeats.push((operands, guard));
+            }
             return Some(
                 guard
                     .map(|candidate| OrderRefusal {
@@ -416,7 +427,6 @@ impl<'a> Typer<'a> {
             operands,
             requirement_mark: self.solver.order_test_mark(),
             guard: None,
-            repeated_guard: None,
         });
         for (&(module, declaration, _), signature) in candidates.iter().zip(&signatures) {
             let part = &program.modules[module].declarations[declaration];
@@ -513,11 +523,7 @@ impl<'a> Typer<'a> {
                     .map(|condition| condition.condition_term().at()),
             });
         }
-        *repeated_guard = self
-            .order_tests
-            .active
-            .pop()
-            .and_then(|test| test.repeated_guard);
+        self.order_tests.active.pop();
         (!untold || !refusals.is_empty()).then_some(refusals)
     }
 

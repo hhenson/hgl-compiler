@@ -152,6 +152,20 @@ impl NameKey {
         }
     }
 
+    /// GEN-17a: the key selects the same entry in another whole
+    /// forwarding of its source, even before the name is known.
+    pub(super) fn whole_source<'p>(
+        &self,
+        given: &'p TypePackArgument,
+    ) -> Option<(Location, &'p str)> {
+        let source = self.source?;
+        let [Type::Parameter { at, name }] = given.types.as_slice() else {
+            return None;
+        };
+        (*at == source && given.key_source == Some(source) && given.holds_its_source())
+            .then_some((source, name.as_str()))
+    }
+
     /// Whether it is `constant`. GEN-17a, condition 4: a `str` is no `i64`.
     pub(super) fn is(&self, constant: &ConstantValue) -> Option<bool> {
         (self.text && matches!(constant, ConstantValue::Int(_))).then_some(false)

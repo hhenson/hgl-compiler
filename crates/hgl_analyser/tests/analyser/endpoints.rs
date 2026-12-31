@@ -701,7 +701,7 @@ fn the_whole_requires_decides_what_all_valid_takes() {
     }
 }
 
-/// TIME-9, GEN-7 D1: a child of a type parameter is judged in each type the
+/// TIME-9, GEN-7 D1, GEN-7b.2: a child of a type parameter is judged in each type the
 /// `requires` leaves for its receiver, with no call. A receiver it leaves
 /// open is judged in the instance.
 #[test]
@@ -725,6 +725,8 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T in {A, B, C} && T != C",
         "U == T && U in {A, B}",
         "T == A || T in abstract struct",
+        "(!(U != A) && U == T) || T in abstract struct",
+        "U == A && (T == U || T in abstract struct)",
         "T in abstract struct || (T == U && U == A)",
         "T in {A, C} && T != C || T in abstract struct",
         "!(T != A)",
@@ -747,6 +749,10 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T in {A, C} && T != A",
         "T in struct",
         "T == C || T in abstract struct",
+        "(!(U != C) && U == T) || T in abstract struct",
+        "U == C && (T == U || T in abstract struct)",
+        "(U == C && U == T) || T in abstract struct",
+        "!(C != T)",
         "T in {A, C} && T != A || T in abstract struct",
         "T == E<U> && U == A || T == C",
         "(T == E<U> && U in {i64, A} && T != E<i64>) || T == C",

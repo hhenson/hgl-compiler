@@ -204,6 +204,7 @@ impl<'a> Typer<'a> {
                 expected
             };
             match self.instance_default_value(
+                crate::values::part_equalities::core_equality,
                 default.view(),
                 context,
                 (&public.generics, arguments),

@@ -58,8 +58,15 @@ const fn callback(a: Account, b: Account) -> bool => apply(a, b, lt_)
     );
     assert_eq!(
         checked
-            .report
-            .matches("this `compare_` candidate has no order")
+            .findings
+            .iter()
+            .filter(|finding| {
+                let [related] = finding.related.as_slice() else {
+                    return false;
+                };
+                order_related_at(&checked, related, "compare_")
+                    && related.message == "this `compare_` candidate has no order"
+            })
             .count(),
         5,
         "{}",
@@ -87,12 +94,46 @@ const fn rejected(a: Boxed<Account>, b: Boxed<Account>) -> bool => a < b
         "{}",
         checked.report
     );
-    assert_eq!(
-        checked
-            .report
-            .matches("this order requirement does not hold")
-            .count(),
-        1,
+    let [declaration, condition] = checked.findings[0].related.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert!(
+        order_related_at(&checked, declaration, "compare_<T>")
+            && order_related_at(&checked, condition, "lt_(T, T) -> bool}"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(condition.message, "this order requirement does not hold");
+}
+
+/// Check that the label starts at the expected occurrence in the user source.
+fn order_related_at(checked: &Checked, related: &hgl_diagnostics::Related, written: &str) -> bool {
+    let source = checked.sources.file(related.location.file);
+    source.name() == "m.hgl"
+        && source.text().find(written) == Some(related.location.span.start as usize)
+}
+
+/// GEN-47.2: a guard-dependent repeat in an inner order condition is
+/// replayed from the call that started the outer order test.
+#[test]
+fn a_nested_guard_repeat_can_remove_the_outer_order() {
+    let checked = module(
+        "
+abstract struct Sized { size: i64 }
+struct Ring<T> : Sized { item: T }
+impl const fn compare_(lhs: Sized, rhs: Sized) -> CmpResult => lhs.size <=> rhs.size
+impl const fn compare_<T>{ordered: false}(lhs: Ring<T>, rhs: Ring<T>) -> CmpResult
+    requires T in {str} && lt_(Ring<T>, Ring<T>) -> bool => lhs.size <=> rhs.size
+struct Wrapped { size: i64 }
+impl const fn compare_{ordered: requires lt_(Ring<str>, Ring<str>) -> bool}(lhs: Wrapped, rhs: Wrapped) -> CmpResult =>
+    lhs.size <=> rhs.size
+const fn below(a: Wrapped, b: Wrapped) -> bool => a < b
+",
+    );
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.code == "constraint/requires.cycle" && finding.primary == "<"
+        }),
         "{}",
         checked.report
     );

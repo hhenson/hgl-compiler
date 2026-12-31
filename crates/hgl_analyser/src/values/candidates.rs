@@ -1579,7 +1579,7 @@ impl<'a> Typer<'a> {
             Some(false) => return None,
             None => {}
         }
-        let ((admits, counts), ties) = self.with_tie_frame(ties, |typer| {
+        let ((mut admits, counts), ties) = self.with_tie_frame(ties, |typer| {
             let admits = typer.admits_call(
                 (tried.candidate, tried.signature, taken),
                 (operator, public, public_holds == Some(false)),
@@ -1597,10 +1597,7 @@ impl<'a> Typer<'a> {
             match self.order_holds(reading, tried, taken) {
                 Some(true) => {}
                 Some(false) => return None,
-                None => {
-                    admitted.untold = true;
-                    return None;
-                }
+                None => admits = Admits::Unknown(None),
             }
         }
         if counts {
