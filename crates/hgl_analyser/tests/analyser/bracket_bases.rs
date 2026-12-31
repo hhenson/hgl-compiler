@@ -302,6 +302,17 @@ fn an_assigned_part_asks_for_the_setter() {
             "const fn {name}<U, ...As{{1:*}}>(like: U, xs: tuple<...As>) -> i64 requires each A in types(As) {{ {bound} && getitem_(A, i64) -> i64 }}{beside} {{ var kept = xs[0]\n    kept[0] += 1\n    return 1 }}\n"
         )
     };
+    // 89 ways lead from `U0` to the one type `bytes`, more than are listed.
+    let ways = |name: &str, bound: &str| {
+        let generics: String = (0..=10).map(|at| format!("U{at}, ")).collect();
+        let likes: String = (0..=10).map(|at| format!("like{at}: U{at}, ")).collect();
+        let links: String = (0..9)
+            .map(|at| format!("U{at} in {{U{}, U{}, V}} && ", at + 1, at + 2))
+            .collect();
+        format!(
+            "const fn {name}<T, {generics}V>(value: T, {likes}other: V) -> i64 requires T in {{U0, V}} && {links}U9 in {{U10, V}} && U10 == bytes{bound} && getitem_(T, i64) -> i64 {{ var kept = value\n    kept[0] += 1\n    return 1 }}\n"
+        )
+    };
     let bodies = [
         body(
             "read_only",
@@ -402,6 +413,8 @@ fn an_assigned_part_asks_for_the_setter() {
             " && U == bytes",
         ),
         entry("entry_left", "A in {list<i64>, bytes, U}", ""),
+        ways("ways_ruled_out", " && T != bytes"),
+        ways("ways_left", ""),
     ]
     .concat();
     let declared = format!(
@@ -443,6 +456,7 @@ fn an_assigned_part_asks_for_the_setter() {
             "m.hgl:80:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:86:5 operator/operator.no_candidate GEN-7, GEN-20",
             "m.hgl:98:5 operator/operator.no_candidate GEN-7, GEN-20",
+            "m.hgl:104:5 operator/operator.no_candidate GEN-7, GEN-20",
         ],
         "{report}"
     );

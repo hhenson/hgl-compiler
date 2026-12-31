@@ -769,6 +769,7 @@ pub(super) struct ReadOnlyType {
     pub(super) ty: Type,
     /// What the parameters that `ty` was found through have to be for it: the
     /// `bytes` of `T in {U, V} && U == bytes` is one of T where U is `bytes`.
+    /// Empty where nothing is told of them, which leaves more.
     pub(super) given: Vec<(Location, Argument)>,
 }
 
@@ -784,6 +785,32 @@ impl ReadOnlyType {
 
     pub(super) fn is_unlisted(&self) -> bool {
         self.ty == Type::Unknown
+    }
+
+    /// Whether it is left wherever `other` is.
+    fn stands_for(&self, other: &Self) -> bool {
+        self.ty == other.ty && (self.given.is_empty() || self.given == other.given)
+    }
+
+    pub(super) fn is_among(&self, listed: &[Self]) -> bool {
+        listed.iter().any(|kept| kept.stands_for(self))
+    }
+
+    /// Lists each type of `listed` once, whatever it was found through. More
+    /// than `most` of them are the one that is not listed.
+    pub(super) fn each_type_once(listed: Vec<Self>, most: usize) -> Vec<Self> {
+        let mut once: Vec<Self> = Vec::new();
+        for mut found in listed {
+            found.given.clear();
+            if !found.is_among(&once) {
+                once.push(found);
+            }
+        }
+        if once.len() > most {
+            vec![Self::unlisted()]
+        } else {
+            once
+        }
     }
 }
 

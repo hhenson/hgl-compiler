@@ -105,9 +105,10 @@ type Judge<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> HasPart + 'j;
 /// What a listed type says of the part, beside the rest of the `requires`.
 type Listed<'j, 'a> = dyn FnMut(&mut Typer<'a>, &Type) -> Said + 'j;
 
-/// How many read-only types are listed for one parameter. Each of a chain of
-/// parameters can double them, `T in {result<U, error>, result<U?, error>}`,
-/// so more are held as the one [`ReadOnlyType::unlisted`].
+/// How many read-only types are listed for one parameter, each with what it was
+/// found through. A chain of parameters can double them at each link, by the
+/// ways to one type or by wrapping it. More are listed by type alone, and more
+/// types than this are the one [`ReadOnlyType::unlisted`].
 const READ_ONLY_TYPES: usize = 64;
 
 impl<'a> Typer<'a> {
@@ -167,15 +168,18 @@ impl<'a> Typer<'a> {
         }
         let mut said = Said::Lacks;
         for found in found {
-            if read_only.contains(&found) {
+            if found.is_among(read_only) {
                 said = Said::ReadOnly;
             } else if self.leaves_type(of, condition, &found) {
                 said = Said::ReadOnly;
-                if read_only.len() == READ_ONLY_TYPES {
-                    *read_only = vec![ReadOnlyType::unlisted()];
-                    break;
-                }
                 read_only.push(found);
+                if read_only.len() > READ_ONLY_TYPES {
+                    let listed = std::mem::take(read_only);
+                    *read_only = ReadOnlyType::each_type_once(listed, READ_ONLY_TYPES);
+                    if unlisted(read_only) {
+                        break;
+                    }
+                }
             }
         }
         said
