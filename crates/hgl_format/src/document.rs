@@ -269,3 +269,70 @@ impl Document {
         Some(total)
     }
 }
+
+/// A printed line. A token of several lines, such as a text block, is
+/// within one.
+#[derive(Debug, Default)]
+pub(crate) struct Line {
+    /// The printed text up to any trailing comment.
+    pub(crate) text: String,
+    /// The comment that ends the line, without the spaces before it.
+    pub(crate) comment: Option<String>,
+    /// The line break, or nothing at the end of the text.
+    pub(crate) end: String,
+}
+
+impl Line {
+    fn indentation(&self) -> usize {
+        let last = self.text.rsplit(['\n', '\r']).next().unwrap_or("");
+        last.len() - last.trim_start_matches(' ').len()
+    }
+
+    /// The columns up to the comment.
+    fn columns(&self) -> usize {
+        columns(self.text.rsplit(['\n', '\r']).next().unwrap_or(""))
+    }
+}
+
+/// Ends the last line of `out` with the line break `form`. LEX-15: a carriage
+/// return and the line feed directly after it are one break. A space keeps
+/// them two.
+pub(crate) fn push_break(out: &mut String, form: &str) {
+    if out.ends_with('\r') && form.starts_with('\n') {
+        out.push(' ');
+    }
+    out.push_str(form);
+}
+
+/// The lines as text. The comments at the ends of consecutive lines of one
+/// indentation stand under one another.
+pub(crate) fn text_of(lines: &[Line], width: usize) -> String {
+    const COMMENT_GAP: usize = 2;
+    let mut out = String::new();
+    let together = |left: &Line, right: &Line| {
+        left.comment.is_some()
+            && right.comment.is_some()
+            && left.indentation() == right.indentation()
+    };
+    for run in lines.chunk_by(together) {
+        let widest = run.iter().map(Line::columns).max().unwrap_or(0);
+        // A long comment can already run past the width. In that case,
+        // keep the usual two spaces throughout the run.
+        let fits = run.iter().all(|line| {
+            line.comment
+                .as_ref()
+                .is_none_or(|comment| widest + COMMENT_GAP + columns(comment) <= width)
+        });
+        for line in run {
+            out.push_str(&line.text);
+            if let Some(comment) = &line.comment {
+                let extra = if fits { widest - line.columns() } else { 0 };
+                let spaces = COMMENT_GAP + extra;
+                out.extend(std::iter::repeat_n(' ', spaces));
+                out.push_str(comment);
+            }
+            push_break(&mut out, &line.end);
+        }
+    }
+    out
+}

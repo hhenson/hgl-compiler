@@ -3,4 +3,4 @@ application examples.order_side_replay.orders
 use examples.order_side_replay.market::{replay}
 use examples.order_side_replay.market as market
 
-eval replay(market::Side.buy)
+eval replay<1s>(market::Side.buy)

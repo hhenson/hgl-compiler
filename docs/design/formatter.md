@@ -82,7 +82,7 @@ It keeps the style most of the code already has. Where the code is mixed, the ru
 | First try the contents together on one indented line | followed for items without a label |
 | A comma after the last item keeps the list broken | followed |
 | An operator starts its line | followed |
-| Two spaces before a comment at the end of a line | followed; comments on consecutive lines are also aligned |
+| Two spaces before a comment at the end of a line | followed; comments on consecutive lines are also aligned where they fit |
 | A long chain breaks at the loosest operator | followed |
 | No aligned columns | not followed: tables of `eval` are aligned |
 | A body always starts a new line | not followed: a one-statement body may stay on its line |
@@ -282,7 +282,7 @@ In core, std and the examples 828 such neighbours stand together and 332 are spa
 
 ### Comments
 
-A comment on its own line stays before the token it precedes, at that token's indentation. A comment at the end of a line follows after two spaces; comments on consecutive lines of the same indentation are aligned. It never makes its line break, and it is never wrapped.
+A comment on its own line stays before the token it precedes, at that token's indentation. A comment at the end of a line follows after two spaces. Comments on consecutive lines of the same indentation are aligned where the whole group fits. If alignment would take any line past the width, each comment in the group follows after two spaces. A comment never makes its line break, and it is never wrapped.
 
 ```hgl
 state sum: i64 = 0   # over the day
