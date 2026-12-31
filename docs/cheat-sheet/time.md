@@ -49,7 +49,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
-| `return held` | Of a struct, tuple, list or dictionary that holds a window: **not yet** ([2417][i2417]); `return delta_value(held)` gives what changed | [TIME-7][time] |
+| `when { return held }` | Returning a whole struct, tuple, list or dictionary that holds a window is **not yet** supported ([2417][i2417]). Use `return delta_value(held)` to publish what changed | [TIME-7][time] |
 | `end_of_month(day)` | **Not yet** ([core 744][c744]) | [TEN-10][ten] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
