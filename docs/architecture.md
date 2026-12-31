@@ -237,7 +237,9 @@ the sources, `hgl_parser` supplies declarations and comment tokens,
 owners. The command checks placement and metadata without running cases.
 Use `--map FILE` to write the derived map, `--map -` for JSON on stdout,
 or `--check-map FILE` to detect a stale map. The former committed map
-must stay absent. To compare with the pinned script, run
+must stay absent. The command checks placement at every source path and
+refuses dangling output links. Exit 1 indicates a validation failure and
+2 an input or output error. To compare with the pinned script, run
 `CONFORMANCE_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts conformance_matches_python_on_pin_and_unknown_rule -- --ignored`.
 
 ## Dependencies

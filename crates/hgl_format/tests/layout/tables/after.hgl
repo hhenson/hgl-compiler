@@ -81,4 +81,4 @@ test ordinary {
     ]
 }
 
-# eval-run: compiler, 1 test: the layout of an `eval`, which is parsed and not run
+# eval-run: compiler, 5 tests: trace layouts for `eval` assertions parsed by the formatter

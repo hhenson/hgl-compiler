@@ -25,7 +25,12 @@ pub(super) struct Rules {
 }
 
 // Keep ranges compact even when a chapter gives a very large upper bound.
-fn statements(text: &str) -> Vec<(&str, u32, u32, &str)> {
+enum Scope<'a> {
+    Single(&'a str),
+    Range(&'a str, u32, u32),
+}
+
+fn statements(text: &str) -> Vec<(Scope<'_>, &str)> {
     static STATED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"\b([A-Z]+-[0-9]+)\s+(?:is|(?:to|through)\s+",
@@ -36,25 +41,35 @@ fn statements(text: &str) -> Vec<(&str, u32, u32, &str)> {
     STATED
         .captures_iter(text)
         .filter_map(|m| {
-            let (family, first) = rule_parts(m.get(1)?.as_str())?;
-            let (other, last) = match m.get(2) {
-                Some(id) => rule_parts(id.as_str())?,
-                None => (family, first),
+            let id = m.get(1)?.as_str();
+            let scope = if let Some(end) = m.get(2) {
+                let (family, first) = rule_parts(id)?;
+                let (other, last) = rule_parts(end.as_str())?;
+                (family == other).then_some(Scope::Range(family, first, last))?
+            } else {
+                Scope::Single(id)
             };
-            (family == other).then_some((family, first, last, m.get(3)?.as_str()))
+            Some((scope, m.get(3)?.as_str()))
         })
         .collect()
 }
 
-fn status(id: &str, body: &str, section: bool, ranges: &[(&str, u32, u32, &str)]) -> &'static str {
+fn status(id: &str, body: &str, section: bool, ranges: &[(Scope<'_>, &str)]) -> &'static str {
     static PROPOSED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bProposed(?:\s*,[^:\n]*)?:").unwrap());
     static AGREED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bAgreed:").unwrap());
     let (family, n) = rule_parts(id).unwrap();
+    // Ranges generate decimal IDs without padding. Single statements
+    // refer to the exact spelling, just as the heading index does.
+    let decimal = id == format!("{family}-{n}");
     let stated = |word: &str| {
-        ranges
-            .iter()
-            .any(|&(f, a, b, s)| family == f && (a..=b).contains(&n) && word == s)
+        ranges.iter().any(|(scope, status)| {
+            *status == word
+                && match scope {
+                    Scope::Single(key) => id == *key,
+                    Scope::Range(f, a, b) => decimal && family == *f && (*a..=*b).contains(&n),
+                }
+        })
     };
     let proposal = PROPOSED.find(body);
     let whole = section || stated("proposed") || proposal.is_some_and(|m| m.start() == 0);
@@ -77,14 +92,18 @@ impl Rules {
             files.retain(|f| f.path().extension().is_some_and(|ext| ext == "md"));
             files.sort_by_key(|f| f.file_name());
             if files.is_empty() {
-                return Err(format!("no chapters in {}", dir.display()).into());
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("no chapters in {}", dir.display()),
+                )
+                .into());
             }
             for file in files {
                 let source = dir
                     .join(file.file_name())
                     .to_string_lossy()
                     .replace('\\', "/");
-                let text = fs::read_to_string(file.path())?.replace("\r\n", "\n");
+                let text = crate::rule_heads::chapter(&file.path())?;
                 let ranges = statements(&text);
                 let mut lines = text.lines().peekable();
                 let mut section = false;

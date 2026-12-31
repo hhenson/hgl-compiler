@@ -10,6 +10,7 @@ use hgl_source::Span;
 use super::{ACCEPTED, REALTIME, REJECTED, RUNTIME};
 use crate::Result;
 
+#[derive(Debug)]
 pub(super) struct Case {
     pub name: String,
     pub suite: String,
@@ -56,7 +57,10 @@ struct Comments {
 impl Comments {
     fn read(root: &SyntaxNode) -> Result<Self> {
         let mut result = Self::default();
-        let mut block = None;
+        // A contiguous group of # lines is one record. Only a group with
+        // metadata can supersede a doc comment. A new doc always supersedes it.
+        let mut attached = Ok(None);
+        let mut block = false;
         let mut lines = String::new();
         let mut breaks = 0;
         for token in root
@@ -64,47 +68,56 @@ impl Comments {
             .filter_map(|e| e.into_token())
         {
             let at = token.span().start;
+            let annotation =
+                token.kind() == K::LineComment && token.text().starts_with("# expect-error(");
+            if token.kind() == K::LineComment && !annotation {
+                lines.push_str(&token.text()[1..]);
+                lines.push('\n');
+                breaks = 0;
+                continue;
+            }
+            if token.kind() == K::Newline {
+                breaks += 1;
+                if breaks < 2 {
+                    continue;
+                }
+            }
+            if token.kind() == K::Whitespace {
+                continue;
+            }
+            let group = metadata(&lines);
+            if !matches!(group, Ok(None)) {
+                attached = group;
+                block = false;
+            }
+            lines.clear();
+            breaks = 0;
             match token.kind() {
                 K::DocComment => {
                     let text = token
                         .text()
                         .trim_start_matches("/**")
                         .trim_end_matches("*/");
-                    if let Some(doc) = metadata(text)?
-                        && block.replace(doc).is_some()
-                    {
-                        return Err("multiple case comments".into());
-                    }
+                    attached = metadata(text);
+                    block = true;
                 }
-                K::LineComment if token.text().starts_with("# expect-error(") => {
-                    if block.is_none() {
-                        continue;
-                    }
+                K::LineComment if annotation && block => {
                     return Err("expect-error between documentation and declaration".into());
                 }
-                K::LineComment => {
-                    if breaks > 1 && metadata(&lines)?.is_none() {
-                        lines.clear();
-                    }
-                    breaks = 0;
-                    lines.push_str(&token.text()[1..]);
-                    lines.push('\n');
-                }
-                K::Newline => breaks += 1,
                 k if k.is_trivia() => {}
                 k => {
-                    if let Some(doc) = metadata(&lines)?.or(block.take()) {
+                    if let Some(doc) = attached? {
                         result.docs.insert(at, doc);
                     }
-                    lines.clear();
-                    breaks = 0;
+                    attached = Ok(None);
+                    block = false;
                     if matches!(k, K::KwRun | K::KwEval) {
                         result.calls.push((at, k));
                     }
                 }
             }
         }
-        if block.is_some() || metadata(&lines)?.is_some() {
+        if metadata(&lines)?.is_some() || attached?.is_some() {
             return Err("unattached Rules:/Status:".into());
         }
         Ok(result)
@@ -112,7 +125,7 @@ impl Comments {
 }
 
 // UNIT-1: use the parser's path segments, including across continuations.
-pub(super) fn module(root: &SyntaxNode) -> Result<String> {
+pub(super) fn module(root: &SyntaxNode, missing_break: impl Fn(u32) -> bool) -> Result<String> {
     let decl = root
         .first_child()
         .and_then(ModuleDecl::cast)
@@ -129,6 +142,19 @@ pub(super) fn module(root: &SyntaxNode) -> Result<String> {
         .path()
         .filter(|p| p.is_complete())
         .ok_or("invalid module path")?;
+    // LEX-5: recovery leaves a complete path even when another token
+    // follows it on the same logical line. Ignore errors in later items.
+    let end = decl.syntax().span().end;
+    if let Some(next) = root
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .skip_while(|t| t.span().start < end)
+        .take_while(|t| t.kind() != K::Newline)
+        .find(|t| !t.kind().is_trivia() || t.kind() == K::Unknown)
+        && (next.kind() == K::Unknown || missing_break(next.span().start))
+    {
+        return Err("malformed module declaration".into());
+    }
     Ok(path.dotted())
 }
 

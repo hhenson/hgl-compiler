@@ -4,11 +4,11 @@ mod cases;
 mod rules;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::{fs, io};
 
-use hgl_driver::source::parse_program_as_written;
+use hgl_driver::source::{ProgramSources, discover_sources, parse_sources_as_written};
 use hgl_driver::tree::SourcePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -94,8 +94,20 @@ impl Layout {
             .iter()
             .map(|path| SourcePath::given(root.join(path)))
             .collect();
-        let parsed = parse_program_as_written(&inputs, Default::default(), false)
-            .map_err(|_| "cannot read source roots")?;
+        // The driver reads one file for all its aliases. Placement applies
+        // to every written path, including links into another pack.
+        let mut paths: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+        let files = discover_sources(&inputs, |path, _, first| {
+            paths
+                .entry(first.to_owned())
+                .or_default()
+                .insert(path.to_owned());
+        })
+        .map_err(|_| io::Error::other("cannot discover source roots"))?;
+        let inputs = ProgramSources::read_paths(&files)
+            .map_err(|_| io::Error::other("cannot read sources"))?;
+        let parsed = parse_sources_as_written(&inputs, Default::default(), false)
+            .map_err(|_| io::Error::other("cannot parse sources"))?;
         let mut owners: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for owner in
             hgl_runner::rejection_sources(&parsed.sources, &parsed.files, &parsed.diagnostics)
@@ -107,16 +119,33 @@ impl Layout {
         let mut cases = Vec::new();
         for file in parsed.files.iter().filter(|f| !f.compiler_supplied) {
             let source = parsed.sources.file(file.file);
-            let path = Path::new(source.name()).strip_prefix(root)?;
-            let module =
-                cases::module(&file.root).map_err(|e| format!("{}: {e}", path.display()))?;
+            let first = Path::new(source.name());
+            let module = cases::module(&file.root, |at| {
+                parsed.diagnostics.as_slice().iter().any(|d| {
+                    d.primary.file == file.file
+                        && d.rule == Some("LEX-5")
+                        && d.primary.span.start == at
+                })
+            })
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{}: {e}", first.display()),
+                )
+            })?;
             let rejected = owners.remove(&file.file).unwrap_or_default();
-            let (suite, program) =
-                self.placement(path, &module, &mut programs, !rejected.is_empty())?;
-            cases.extend(
-                cases::read(&file.root, source, &module, suite, program, &rejected)
-                    .map_err(|e| format!("{}: {e}", path.display()))?,
-            );
+            let aliases = paths
+                .get(first)
+                .ok_or_else(|| io::Error::other("unrecognized source path"))?;
+            for alias in aliases {
+                let path = alias.strip_prefix(root)?;
+                let (suite, program) =
+                    self.placement(path, &module, &mut programs, !rejected.is_empty())?;
+                cases.extend(
+                    cases::read(&file.root, source, &module, suite, program, &rejected)
+                        .map_err(|e| format!("{}: {e}", path.display()))?,
+                );
+            }
         }
         for (program, rejected) in programs.rejected {
             if !rejected {
@@ -198,8 +227,11 @@ fn generate(
 }
 
 fn resolved(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return Ok(path.canonicalize()?);
+    // A dangling link would let fs::write create a forbidden target.
+    match path.symlink_metadata() {
+        Ok(_) => return Ok(path.canonicalize()?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     let path = std::path::absolute(path)?;
     Ok(path
@@ -209,13 +241,23 @@ fn resolved(path: &Path) -> Result<PathBuf> {
         .join(path.file_name().ok_or("missing filename")?))
 }
 
-/// Read all inputs before writing anything. Validation alone leaves the checkout unchanged.
+/// Exit 2 for input/output failures. Case and map validation errors exit 1.
 pub(crate) fn check(
     root: &Path,
     layout: &Path,
     map: Option<&Path>,
     check_map: Option<&Path>,
 ) -> Result<u8> {
+    match run(root, layout, map, check_map) {
+        Err(e) if e.is::<io::Error>() || e.is::<toml::de::Error>() => {
+            eprintln!("check-conformance: {e}");
+            Ok(2)
+        }
+        result => result,
+    }
+}
+
+fn run(root: &Path, layout: &Path, map: Option<&Path>, check_map: Option<&Path>) -> Result<u8> {
     let root = root.canonicalize()?;
     let layout: Layout = toml::from_str(&fs::read_to_string(layout)?)?;
     let suites: Vec<_> = layout.suites.keys().cloned().collect();
@@ -225,24 +267,23 @@ pub(crate) fn check(
         || layout.chapters.is_empty()
         || layout.sources.is_empty()
     {
-        return Err("missing suites, chapters or source roots".into());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "missing suites, chapters or source roots",
+        )
+        .into());
     }
     let former = root.join(&layout.former_map);
     let destination = map
         .filter(|p| *p != Path::new("-"))
         .map(resolved)
         .transpose()?;
-    if former.exists() || destination.as_ref() == Some(&resolved(&former)?) {
+    if former.try_exists()? || matches!(destination, Some(path) if path == resolved(&former)?) {
         return Err(format!("{} must remain absent", former.display()).into());
     }
-    let revision = match revision(&root.join(&layout.revision_root)) {
-        Ok(head) => head,
-        Err(error) => {
-            eprintln!("{error}");
-            return Ok(2);
-        }
-    };
     let rules = Rules::read(&root, &layout.chapters, &suites)?;
+    let revision =
+        revision(&root.join(&layout.revision_root)).map_err(|e| io::Error::other(e.to_string()))?;
     let document = generate(layout.cases(&root)?, rules, suites, &revision)?;
     if let Some(path) = check_map {
         let existing: Value = serde_json::from_str(&fs::read_to_string(path)?)?;
@@ -256,10 +297,7 @@ pub(crate) fn check(
             print!("{text}");
             return Ok(0);
         }
-        if let Err(error) = fs::write(path, text) {
-            eprintln!("cannot write {}: {error}", path.display());
-            return Ok(2);
-        }
+        fs::write(path, text)?;
     }
     println!(
         "cases by suite {}\nrules {} ({} named nowhere)",
@@ -274,12 +312,7 @@ pub(crate) fn check(
 mod tests {
     use super::*;
 
-    #[test]
-    fn maps_rejection_owners_and_checks_pack_and_rule_status() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let root = tmp.path();
-        let layout: Layout = toml::from_str(
-            r#"
+    const LAYOUT: &str = r#"
             chapters = ["chapters"]
             revision_root = "."
             sources = ["cases"]
@@ -290,8 +323,13 @@ mod tests {
             language_rejected = { directory = "cases/no", modules = ["no"] }
             runtime = { directory = "cases/live", modules = ["live"] }
             runtime_realtime = { directory = "cases/clock", modules = ["clock"] }
-        "#,
-        )?;
+        "#;
+
+    #[test]
+    fn maps_rejection_owners_and_checks_pack_and_rule_status() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let layout: Layout = toml::from_str(LAYOUT)?;
         let suites: Vec<_> = layout.suites.keys().cloned().collect();
         fs::create_dir(root.join("chapters"))?;
         fs::write(
@@ -320,6 +358,118 @@ mod tests {
         assert!(read().unwrap_err().to_string().contains("proposed rule"));
         fs::write(&file, text.replace("module sample", "module yes"))?;
         assert!(read().unwrap_err().to_string().contains("fixed module"));
+        Ok(())
+    }
+
+    #[test]
+    fn last_record_and_module_boundary_control_the_case() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let layout: Layout = toml::from_str(LAYOUT)?;
+        fs::create_dir_all(root.join("cases/live"))?;
+        let file = root.join("cases/live/a.hgl");
+        let lines = "# Rules:\n# ABC-1\n# Status:\n# agreed\n";
+        let block = "/**\nRules:\nUNLISTED-999\nStatus:\nagreed\n*/\n";
+        let test = "test a { assert true }\n";
+        for (comments, id) in [
+            (format!("{lines}{block}"), "UNLISTED-999"),
+            (format!("{block}{lines}"), "ABC-1"),
+            (
+                format!("{lines}\n{}", lines.replace("ABC-1", "ABC-2")),
+                "ABC-2",
+            ),
+        ] {
+            fs::write(&file, format!("module live\n{comments}{test}"))?;
+            assert_eq!(layout.cases(root)?[0].rules, [id]);
+        }
+        // UNIT-1, LEX-5: reject recovery after a complete path, but keep
+        // an intentional parse error inside a TST-12 rejection owner.
+        fs::write(&file, format!("module live extra\n{lines}{test}"))?;
+        assert!(
+            layout
+                .cases(root)
+                .unwrap_err()
+                .to_string()
+                .contains("malformed module")
+        );
+        fs::remove_file(file)?;
+        fs::create_dir_all(root.join("cases/no"))?;
+        fs::write(
+            root.join("cases/no/b.hgl"),
+            format!(
+                "module no\n{lines}# expect-error(parse, \"syntax.expected_token\")\nerrors {{ }}\n"
+            ),
+        )?;
+        assert_eq!(layout.cases(root)?[0].suite, REJECTED);
+        Ok(())
+    }
+
+    #[test]
+    fn lone_cr_and_exact_status_spelling() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        fs::write(
+            root.join("chapter.md"),
+            concat!(
+                "ABC-1 is proposed. ABC-02 to ABC-03 are reviewed.\r",
+                "- **ABC-1.** One.\r- **ABC-01.** Also one.\r",
+                "- **ABC-2.** Two.\r- **ABC-02.** Also two.\r"
+            ),
+        )?;
+        let rules = Rules::read(root, &[".".into()], &[])?;
+        assert_eq!(rules.entries["ABC-1"].status, "proposed");
+        assert_eq!(rules.entries["ABC-01"].status, "agreed");
+        assert_eq!(rules.entries["ABC-2"].status, "reviewed");
+        assert_eq!(rules.entries["ABC-02"].status, "agreed");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_chapters_and_output_parent_are_input_errors() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let layout = root.join("layout.toml");
+        fs::write(&layout, LAYOUT)?;
+        for create in [false, true] {
+            if create {
+                fs::create_dir(root.join("chapters"))?;
+            }
+            let error = run(root, &layout, None, None).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::NotFound
+            );
+            assert_eq!(check(root, &layout, None, None)?, 2);
+        }
+        let output = root.join("missing/map.json");
+        assert!(resolved(&output).unwrap_err().is::<io::Error>());
+        assert_eq!(check(root, &layout, Some(&output), None)?, 2);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_cannot_hide_placement_or_create_the_former_map() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let layout: Layout = toml::from_str(LAYOUT)?;
+        fs::create_dir_all(root.join("cases/live"))?;
+        fs::create_dir_all(root.join("cases/yes"))?;
+        let file = root.join("cases/live/a.hgl");
+        fs::write(&file, "module live\n")?;
+        symlink(&file, root.join("cases/yes/b.hgl"))?;
+        assert!(
+            layout
+                .cases(root)
+                .unwrap_err()
+                .to_string()
+                .contains("requires directory")
+        );
+        let link = root.join("derived.json");
+        symlink(&layout.former_map, &link)?;
+        assert!(resolved(&link).is_err());
+        assert!(!root.join(layout.former_map).exists());
         Ok(())
     }
 }

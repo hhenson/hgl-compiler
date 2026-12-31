@@ -95,16 +95,18 @@ struct Index {
     errors: Vec<String>,
 }
 
+/// Normalize CRLF and lone CR for both raw heading and case map readers.
+pub(crate) fn chapter(path: &Path) -> std::io::Result<String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
 impl Index {
     fn read(&mut self, path: &Path) -> Result<()> {
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = chapter(path)?;
         self.files += 1;
-        for (i, line) in text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .split('\n')
-            .enumerate()
-        {
+        for (i, line) in text.split('\n').enumerate() {
             let strong = strong_count(line);
             if strong == 0 && !candidate(line) {
                 continue;
