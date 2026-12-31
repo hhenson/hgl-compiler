@@ -326,7 +326,7 @@ impl Typer<'_> {
                     })
                     .collect();
                 places.iter().any(uses)
-                    && places.iter().all(constant)
+                    && places.iter().all(|place| constant(place, &[]))
                     && base.is_none_or(|base| self.place_decides_type(&base, slice))
             }
             _ => false,
