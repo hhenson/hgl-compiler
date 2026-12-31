@@ -928,12 +928,12 @@ fn temporal_argument(at: At) -> Option<Scalar> {
 /// CTRL-10, EXPR-3: inspect a block in its lexical scope, extending
 /// the parameter types with the types of its lets. Do not evaluate an
 /// initializer just to determine the type of an unselected arm.
-pub(super) fn arm_type(at: At, scope: &Scope) -> super::NumericOperand {
+pub(super) fn arm_type(at: At, scope: &Scope) -> super::OperandType {
     let Term::Region { steps, tail } = at.term() else {
         return super::arm_expression(at, scope);
     };
     let Some(tail) = tail else {
-        return super::NumericOperand::Other;
+        return super::OperandType::settled(None);
     };
     let mut locals = std::collections::HashMap::new();
     for step in steps {
@@ -955,7 +955,7 @@ pub(super) fn arm_type(at: At, scope: &Scope) -> super::NumericOperand {
                     parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
                     ..*scope
                 };
-                super::arm_expression(at.to(initial), &inner).ty()
+                super::arm_expression(at.to(initial), &inner).ty
             }),
         };
         if let Some(ty) = ty {
@@ -971,7 +971,7 @@ pub(super) fn arm_type(at: At, scope: &Scope) -> super::NumericOperand {
 
 /// CTRL-10, GEN-5h: the type of a name or call without reading its value.
 /// The scope keeps the declared types of parameters and preceding lets.
-pub(super) fn operand_type(at: At, scope: &Scope) -> Option<Type> {
+pub(super) fn declared_operand_type(at: At, scope: &Scope) -> Option<Type> {
     if let Term::Ref(_) = at.term() {
         if let Binding::Local { at, .. } = bound(at, scope)?.1 {
             return (scope.parameter)(*at);
@@ -1163,9 +1163,8 @@ pub(super) fn conditional(
     // CTRL-10, NUM-1: even without an outer hint (notably for /),
     // a floating arm gives an integer literal in its sibling that type.
     let float = Type::Scalar(Scalar::F64);
-    let expected = expected.or_else(|| {
-        (super::numeric_operand(at, scope) == super::NumericOperand::Float).then_some(&float)
-    });
+    let expected = expected
+        .or_else(|| (super::operand_type(at, scope).ty.as_ref() == Some(&float)).then_some(&float));
     let end = decided(at, arms, (expected, None), scope, &mut |arm| {
         let body = arm.ok_or(Fault::NotConstant)?;
         let end = region(at.to(body), expected, None, scope)?;

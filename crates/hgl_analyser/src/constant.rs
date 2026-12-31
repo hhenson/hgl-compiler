@@ -3525,31 +3525,40 @@ fn operands<'b>(at: At<'b>) -> Result<(At<'b>, At<'b>, BinaryOperator), Fault> {
     Ok((left, right, operator))
 }
 
-/// GEN-5h: a literal may take either numeric type. A declared number
-/// fixes the type of the other arm of an if (CTRL-10).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NumericOperand {
-    Flexible,
-    Integer,
-    Float,
-    Other,
+/// CTRL-10, GEN-5h: keep the type without a surrounding hint and
+/// whether the place can still make an integer literal an f64.
+struct OperandType {
+    ty: Option<Type>,
+    flexible: bool,
 }
 
-impl NumericOperand {
-    fn settled(ty: Option<Type>) -> Self {
-        match ty {
-            Some(Type::Scalar(Scalar::I64)) => Self::Integer,
-            Some(Type::Scalar(Scalar::F64)) => Self::Float,
-            _ => Self::Other,
+impl OperandType {
+    fn integer_literal() -> Self {
+        Self {
+            ty: Some(Type::Scalar(Scalar::I64)),
+            flexible: true,
         }
     }
 
-    /// The type without a surrounding hint (EXPR-5).
-    fn ty(self) -> Option<Type> {
-        match self {
-            Self::Integer | Self::Flexible => Some(Type::Scalar(Scalar::I64)),
-            Self::Float => Some(Type::Scalar(Scalar::F64)),
-            Self::Other => None,
+    fn settled(ty: Option<Type>) -> Self {
+        Self {
+            ty,
+            flexible: false,
+        }
+    }
+
+    /// GEN-5h: classify only the final operands of a floating result.
+    fn hint(&self, peer: &Self) -> NumericHint {
+        if self.flexible {
+            match peer.ty {
+                Some(Type::Scalar(Scalar::F64)) => NumericHint::Plain,
+                Some(Type::Scalar(Scalar::I64)) => NumericHint::Float,
+                _ => NumericHint::Deferred,
+            }
+        } else if self.ty == Some(Type::Scalar(Scalar::I64)) {
+            NumericHint::Plain
+        } else {
+            NumericHint::Float
         }
     }
 }
@@ -3568,49 +3577,48 @@ fn numeric_base(mut at: At) -> At {
 
 /// EXPR-5, CTRL-10: inspect arm types without evaluating guards,
 /// statements or calls. Only the chosen arm runs.
-fn numeric_operand(at: At, scope: &Scope) -> NumericOperand {
-    use NumericOperand::{Flexible, Float, Other};
+fn operand_type(at: At, scope: &Scope) -> OperandType {
     let at = numeric_base(at);
     match at.term() {
-        Term::Atom(Literal::Integer(_)) => Flexible,
-        Term::Atom(Literal::Float(_)) => Float,
+        Term::Atom(Literal::Integer(_)) => OperandType::integer_literal(),
+        Term::Atom(atom) => OperandType::settled(literal(atom).map(|(_, ty)| Type::Scalar(ty))),
         Term::Select {
             subject: None,
             arms,
         } => {
-            let mut kind = Flexible;
+            let mut result = OperandType::integer_literal();
             for arm in arms {
                 let next = computed::arm_type(at.to(arm.body).own(), scope);
-                match (kind, next) {
-                    (Flexible, _) => kind = next,
-                    (_, Flexible) => {}
-                    _ if kind == next => {}
-                    _ => return Other,
+                if result.flexible {
+                    result = next;
+                } else if !next.flexible && result.ty != next.ty {
+                    return OperandType::settled(None);
                 }
             }
-            kind
+            result
         }
-        _ => NumericOperand::settled(computed::operand_type(at, scope)),
+        _ => OperandType::settled(computed::declared_operand_type(at, scope)),
     }
 }
 
-/// CTRL-10, NUM-1: a compound arm or local initializer supplies its
-/// result type. Walk left-associated chains iteratively as in `binary`.
+/// CTRL-10, OPS-1, NUM-1: keep the full type of each intermediate
+/// operand. For example, duration // duration yields i64 while duration
+/// / duration yields f64. Walk left-associated chains as in `binary`.
 /// The ordinary folding path already computes these types as it goes.
-fn arm_expression(at: At, scope: &Scope) -> NumericOperand {
+fn arm_expression(at: At, scope: &Scope) -> OperandType {
     let mut at = numeric_base(at);
     let mut links = Vec::new();
     while at.form() == WrittenForm::Binary {
         let Ok((left, right, op)) = operands(at) else {
-            return NumericOperand::Other;
+            return OperandType::settled(None);
         };
         links.push((op, right));
         at = numeric_base(left);
     }
-    let mut kind = numeric_operand(at, scope);
+    let mut kind = operand_type(at, scope);
     for (op, right) in links.into_iter().rev() {
         let rhs = arm_expression(right, scope);
-        kind = NumericOperand::settled(binary_type(op, kind.ty().as_ref(), rhs.ty().as_ref()));
+        kind = OperandType::settled(binary_type(op, kind.ty.as_ref(), rhs.ty.as_ref()));
     }
     kind
 }
@@ -3666,21 +3674,15 @@ fn operand_hints(
     scope: &Scope,
 ) -> [NumericHint; 2] {
     use BinaryOperator as Op;
-    use NumericHint::{Deferred, Float, Plain};
-    use NumericOperand::{Flexible, Integer, Other};
+    use NumericHint::{Float, Plain};
     if !expected.is_some_and(is_float) {
         return [Plain; 2];
     }
     match operator {
         Op::Add | Op::Subtract | Op::Multiply => {
-            let a = numeric_operand(left, scope);
-            let b = numeric_operand(right, scope);
-            let hint = |operand, peer| match (operand, peer) {
-                (Integer, _) | (Flexible, NumericOperand::Float) => Plain,
-                (Flexible, Other) => Deferred,
-                _ => Float,
-            };
-            [hint(a, b), hint(b, a)]
+            let a = operand_type(left, scope);
+            let b = operand_type(right, scope);
+            [a.hint(&b), b.hint(&a)]
         }
         Op::FloorDivide | Op::Modulo => [Float; 2],
         _ => [Plain; 2],

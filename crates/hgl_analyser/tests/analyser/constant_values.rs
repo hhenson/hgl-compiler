@@ -956,6 +956,34 @@ fn division_respects_the_conditional_operand_type() {
     );
 }
 
+/// CTRL-10, OPS-1, NUM-2: duration floor division fixes an integer
+/// arm, while true division fixes a floating arm. Check both selections
+/// and the type retained by an inferred duration local.
+#[test]
+fn duration_quotients_set_the_conditional_operand_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn counts(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else { a // c }) - 9007199254740992.0\n",
+            "const fn ratios(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else { a / c }) / 3.0\n",
+            "const fn local(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else {\n",
+            "    let span = a + 1s\n",
+            "    span // c\n",
+            "}) - 9007199254740992.0\n",
+            "const fn first(x: FBox<counts(true, 6s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn second(x: FBox<counts(false, 6s, 2s)>) -> FBox<-9007199254740989.0> => x\n",
+            "const fn third(x: FBox<ratios(true, 6s, 2s)>) -> FBox<3002399751580330.5> => x\n",
+            "const fn fourth(x: FBox<ratios(false, 6s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn fifth(x: FBox<local(true, 5s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn sixth(x: FBox<local(false, 5s, 2s)>) -> FBox<-9007199254740989.0> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// CTRL-10, UNIT-13, NUM-2: replaying each guard would turn 13 calls
 /// into 8191 and exhaust the reader's budget for one required constant.
 #[test]
