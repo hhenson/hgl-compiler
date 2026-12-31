@@ -6,6 +6,8 @@
 
 analyser: partial
 
+- In an `expect` condition, whole struct keys include the concrete type arguments even when a parameter names an abstract parent (GEN-2, FN-20, tested in `expected_calls.rs`).
+- In an `expect` condition, inserting an `any` that holds an unstable type into a set or as a dictionary key fails the evaluation of that line. Later lines can still reject the call (FN-20, tested in `expected_calls.rs`).
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes either side of a result, window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
@@ -269,6 +271,7 @@ hgraph: done
 
 analyser: partial
 
+- When looking up, counting or iterating entries in an `expect` condition, the reader compares boxed keys by payload type and contents, including boxes inside a struct. Projected keys still wait for the run (FN-20, TYPE-25, tested in `expected_calls.rs`).
 - Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. A required generic `any` retains a nullable payload’s type even when it holds null. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with

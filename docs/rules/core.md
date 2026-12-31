@@ -2241,6 +2241,10 @@ hgraph: partial
 
 ## COLL-1
 
+analyser: partial
+
+- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). Projected keys and `bytes` remain unsupported.
+
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
