@@ -1415,7 +1415,7 @@ fn boolean_conditional(at: At<'_>, arms: &[Arm], scope: &Scope) -> Result<Typed,
             Term::Region {
                 steps,
                 tail: Some(tail),
-            } if steps.is_empty() => at.to(*tail),
+            } if steps.is_empty() => at.to(computed::tail_expression(at, *tail)),
             _ => return Err(Fault::NotConstant),
         };
         let mut selected = value(tail, Some(&boolean), &scope)?;
