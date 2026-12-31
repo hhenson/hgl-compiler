@@ -82,7 +82,7 @@ hgraph: done
 
 ## CAP-6
 
-analyser: done
+analyser: partial
 
 - `get`, `has` and `put` on the global store, through core's candidates: the key a `str` that is a constant expression (`argument.constant`, FN-1), and `get` gives a `result<V, error>`, with V written by the caller or inferred from the place
 - A `"run.output"` key the text fixes is rejected (`store.reserved_key`):
@@ -97,7 +97,10 @@ analyser: done
   instance is made to check each key such a cycle reaches; an instance
   another check needs still leaves the key to the run (TIME-12).
 - A known key is used with one type in a program. A `put` or a `get` of a
-  different type than an earlier use is `store.key_type` (TIME-12).
+  different type than an earlier use is `store.key_type` (TIME-12). So is one
+  in the body of an anonymous function called on the spot (FN-7, #4404).
+  Left: such a body in a generic function, where the type is the instance's
+  (#4729).
 - Core's private `_store_put` participates in the same key and type checks as `put`.
 - A helper outside the cycle given a changing key is the run's on that
   route, even where it formats its key and an instance is made for each
