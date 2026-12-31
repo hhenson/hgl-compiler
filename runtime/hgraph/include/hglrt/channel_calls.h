@@ -329,6 +329,8 @@ struct CallSite {
     std::string_view name;
     Form form;
     std::optional<i64> max_burst{};
+    /// A fallback member occupies a position but never calls the instance.
+    bool member_only = false;
 };
 
 namespace detail {

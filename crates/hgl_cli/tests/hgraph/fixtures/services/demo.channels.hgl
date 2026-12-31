@@ -624,6 +624,26 @@ test what_the_second_site_in_a_child_sends {
     bind echo
     assert eval hears() == [_, _, _, _, _, 10, 10]
 }
+# SVC-17, CTRL-15. Preserve the existing first-site fallback pending #4862.
+adaptor connecting_stub serves sink { sink.status = ok(.connecting) }
+adaptor maybe_sender{enabled: bool} serves link_state {
+    for i in 0..<0 { sink{path: "a"}(i) }
+    if enabled { sink{path: "b"}(1) }
+    link_state = seen(sink.status)
+}
+test the_first_member_when_no_site_is_composed {
+    bind maybe_sender{enabled: false}
+    bind connecting_stub at "a"
+    bind drains at "b"
+    assert eval sees() == ["connected", "connecting"]
+}
+test a_composed_site_overrides_the_first_member {
+    bind maybe_sender{enabled: true}
+    bind connecting_stub at "a"
+    bind drains at "b"
+    assert eval sees() == ["connected", "failed"]
+}
+
 # SVC-17: the members are those of the call composed, read before it or after.
 adaptor follows{first: bool} serves link_state {
     link_state = seen(sink.status)
@@ -688,4 +708,4 @@ test a_call_in_one_pass_of_a_loop_that_an_ordinary_value_chooses {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-# eval-run: compiler, 55 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
+# eval-run: compiler, 57 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

@@ -33,7 +33,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
-use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table, key};
+use super::bodies::{Bodies, BodyId, ChannelCall, Composed, Id, Path, Received, Sites, Table, key};
 use super::unmade::{Searched, Unmade, Use as Used, WhyUnmade};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
@@ -516,6 +516,7 @@ impl Step<'_, '_, '_> {
             applied,
             serves,
             burst_checks: Vec::new(),
+            member_inputs: BTreeMap::new(),
         });
     }
 
@@ -725,7 +726,7 @@ impl Step<'_, '_, '_> {
             self.fail(self.unmade(unmade));
         }
         for (instance, at) in reached {
-            self.called(instance, at, graph);
+            self.require_instance(instance, at, graph, true);
         }
     }
 
@@ -848,10 +849,16 @@ impl Step<'_, '_, '_> {
         true
     }
 
-    /// Joins `instance`, called at `at`, to what serves it (SVC-11 item
+    /// Joins a call or member input to what serves it (SVC-11 item
     /// 7), a generic binding instantiated for it where none is written for
     /// its arguments (SVC-3b items 5 and 6).
-    fn called(&mut self, instance: usize, at: Location, graph: Option<usize>) {
+    fn require_instance(
+        &mut self,
+        instance: usize,
+        at: Location,
+        graph: Option<usize>,
+        called: bool,
+    ) {
         if self.state.unread_bind || self.may_be_another(instance, at) {
             return;
         }
@@ -859,7 +866,7 @@ impl Step<'_, '_, '_> {
             return;
         }
         if let Some(serving) = self.state.plan.serving.get_mut(&instance) {
-            serving.called = true;
+            serving.called |= called;
             return;
         }
         let mut report = failure(
@@ -987,7 +994,14 @@ impl Step<'_, '_, '_> {
                 .table
                 .number(program, channel.channel, arguments, path);
             let Some(instance) = number else { continue };
-            self.called(instance, channel.at, Some(graph));
+            let member_only = channel.composed == Composed::MemberOnly;
+            self.require_instance(instance, channel.at, Some(graph), !member_only);
+            if member_only {
+                self.state.plan.graphs[graph]
+                    .member_inputs
+                    .insert(call, instance);
+                continue;
+            }
             let first = *self
                 .state
                 .callers
@@ -1050,21 +1064,43 @@ impl Step<'_, '_, '_> {
                 continue;
             };
             for channel in &sites.skipped_bursts {
-                let path = channel
-                    .path
-                    .clone()
-                    .or_else(|| self.state.plan.graphs[graph].path.clone());
-                let instance = self.shared.table.find(
-                    self.shared.bodies.program,
-                    channel.channel,
-                    (&channel.generics, &channel.type_packs),
-                    path,
-                );
-                let bound = instance.filter(|id| self.state.plan.serving.contains_key(id));
+                let bound = self.burst_instance(graph, channel);
                 self.check_burst(graph, bound, &channel.received);
                 self.state.plan.graphs[graph].burst_checks.push(bound);
             }
         }
+    }
+
+    /// SVC-16 items 2 and 4: positivity needs no instance. Only a
+    /// matching binding with a written queue limit needs an unread path.
+    fn burst_instance(&mut self, graph: usize, channel: &ChannelCall) -> Option<usize> {
+        let program = self.shared.bodies.program;
+        let arguments = (&channel.generics[..], &channel.type_packs[..]);
+        let find = |path| {
+            self.shared
+                .table
+                .find(program, channel.channel, arguments, path)
+        };
+        if let Some(at) = channel.unread_path {
+            let needs_path = self.state.plan.serving.iter().any(|(&id, serving)| {
+                let instance = &self.shared.table.all[id];
+                let binding = self.state.plan.graphs[serving.graph].binding;
+                instance.interface == channel.channel
+                    && self
+                        .written(binding)
+                        .is_some_and(|bind| bind.max_pending.is_some())
+                    && find(instance.path.clone()) == Some(id)
+            });
+            if needs_path {
+                self.unread(at);
+            }
+            return None;
+        }
+        let path = channel
+            .path
+            .clone()
+            .or_else(|| self.state.plan.graphs[graph].path.clone());
+        find(path).filter(|id| self.state.plan.serving.contains_key(id))
     }
 
     /// True if the comparison must wait for the options at startup.

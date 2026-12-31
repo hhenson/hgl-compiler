@@ -17,6 +17,7 @@
 #pragma once
 
 #include <hglrt/hglrt.h>
+#include <hglrt/testing.h>
 
 #include <hgraph/runtime/evaluation_clock.h>
 #include <hgraph/runtime/node_scheduler.h>

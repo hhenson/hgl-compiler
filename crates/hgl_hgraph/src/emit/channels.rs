@@ -34,7 +34,8 @@ use hgl_analyser::hir::{Bind, Body, ReceivingForm, ServiceMember};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, ServicePlan, ServiceTypes, Sites,
+    AdaptorBody, BodyId, ChannelSite, ChannelWiring, Composed, Received, ServicePlan, ServiceTypes,
+    Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -125,6 +126,23 @@ impl Emitter<'_> {
         for called in &adaptor.calls {
             self.piece.channels = true;
             let name = names.local(&adaptor.body.locals, called.name);
+            let alternatives = self
+                .sites
+                .map(|sites| sites.alternatives(called.call))
+                .unwrap_or_default();
+            if self
+                .sites
+                .is_some_and(|sites| sites.channels[called.call].composed == Composed::MemberOnly)
+            {
+                // A lone fallback is already a direct member parameter.
+                // With alternatives it supplies the initial value only.
+                if let Some(&first) = alternatives.first() {
+                    groups.entry(first).or_default().push(format!(
+                        "{{.name = {name}, .form = {LIBRARY}::Form::plain, .member_only = true}}"
+                    ));
+                }
+                continue;
+            }
             let (form, most) = match &called.received {
                 Received::Each => (form(None), None),
                 Received::Conflate => (form(Some(ReceivingForm::Conflate)), None),
@@ -133,8 +151,7 @@ impl Emitter<'_> {
             let most = most.map(|most| self.expression(&mut scope, most));
             lines.append(&mut scope.before);
             let most = most.map(|most| format!(", {most}")).unwrap_or_default();
-            let alternatives = self.sites.map(|sites| sites.alternatives(called.call));
-            match alternatives.unwrap_or_default().first() {
+            match alternatives.first() {
                 Some(&first) => {
                     let said = format!("{{{name}, {form}{most}}}");
                     groups.entry(first).or_default().push(said);
@@ -276,10 +293,17 @@ impl Emitter<'_> {
             return Some(given);
         };
         for (place, call) in sites.channels.iter().enumerate() {
-            let mut sends = plan.sends.iter();
-            let send = sends.find(|send| send.graph == graph && send.call == place)?;
-            let channel = opened.get(&send.instance)?;
-            given.push(names::string(&services.name(self.program, send.instance)));
+            let instance = match plan.graphs[graph].member_inputs.get(&place) {
+                Some(&instance) => instance,
+                None => {
+                    plan.sends
+                        .iter()
+                        .find(|send| send.graph == graph && send.call == place)?
+                        .instance
+                }
+            };
+            let channel = opened.get(&instance)?;
+            given.push(names::string(&services.name(self.program, instance)));
             given.push(format!("{channel}.wake"));
             for member in [ServiceMember::Status, ServiceMember::Error] {
                 if sites.reads(call.channel, member) {

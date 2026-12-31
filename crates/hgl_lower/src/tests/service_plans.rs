@@ -353,6 +353,73 @@ fn a_channel_call_whose_path_is_not_worked_out_fails() {
     assert_eq!(unread(both, "quotes(s)"), [PATH_UNREAD]);
 }
 
+/// SVC-16 items 2 and 3, SVC-3 item 2: checking positivity does not
+/// require a path. Supplying a member does require the instance.
+#[test]
+fn a_skipped_call_with_an_unread_path_keeps_its_obligations() {
+    let check = |most: i64, read: &str| {
+        let text = format!(
+            r#"{UNREAD}
+fn entry(s: str) -> f64 => quotes(s)
+adaptor idle{{most: i64}} serves quotes {{
+    for i in 0..<0 {{ let skipped = burst{{max_burst: most}}(wire{{path: VENUE}}(1)) }}
+    {read}
+    quotes = all(quotes.keys)
+}}
+test t {{
+    bind idle{{most: {most}}}
+    let seen = eval entry(["x"])
+}}
+"#
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    assert_eq!(
+        check(0, ""),
+        ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"]
+    );
+    assert!(check(1, "").is_empty());
+    assert_eq!(check(1, "let state_of_link = wire.status"), [PATH_UNREAD]);
+}
+
+/// SVC-13 item 4, SVC-17: the first written site supplies a fallback
+/// member when no site is composed. It does not occupy the caller slot.
+#[test]
+fn a_member_input_is_not_a_second_caller() {
+    let text = r#"module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+feed other() -> i64
+adaptor idle{enabled: bool} serves heard {
+    for i in 0..<0 { let skipped = wire{path: "a"}(i) }
+    if enabled { let possible = wire{path: "b"}(1) }
+    let status = wire.status
+    heard = 5
+}
+adaptor sender serves other { other = wire{path: "a"}(2) }
+adaptor echo serves wire { wire = wire.send }
+test t {
+    bind idle{enabled: false}
+    bind sender
+    bind echo at "a"
+    bind echo at "b"
+    let seen = eval heard()
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let plan = only(lowered);
+        let names = instances(lowered);
+        let sent: Vec<_> = plan
+            .sends
+            .iter()
+            .map(|s| names[s.instance].as_str())
+            .collect();
+        assert_eq!(sent, ["wire at b", "wire at a"]);
+        let fallback = plan.graphs[0].member_inputs[&0];
+        assert_eq!(names[fallback], "wire at a");
+    });
+}
+
 /// A path that is not worked out fails only a run that reaches it.
 #[test]
 fn a_path_not_worked_out_and_not_reached_is_admitted() {
@@ -838,6 +905,24 @@ fn a_skipped_burst_checks_the_bound_servers_limit() {
         failed[0].starts_with("admission.max_burst SVC-16 `20_000`"),
         "{failed:#?}"
     );
+}
+
+/// SVC-3 item 2, SVC-16 item 4: a written queue limit makes an
+/// otherwise skipped path necessary for comparison.
+#[test]
+fn a_skipped_burst_must_resolve_which_queue_limit_applies() {
+    let market = with(
+        MARKET,
+        "export adaptor fix serves ticks, quotes, place {",
+        r#"const fn same<T>(value: T) -> T => value
+const UNKNOWN: str = same("venue.a")
+export adaptor fix serves ticks, quotes, place {
+    while false {
+        let skipped = burst{max_burst: 2}(fix_channel{path: UNKNOWN}(outbound(place.requests, quotes.keys)))
+    }"#,
+    );
+    let failed = failures(&[(market.0, &market.1), LIVE]);
+    assert_eq!(failed, [PATH_UNREAD.replace("VENUE", "UNKNOWN")]);
 }
 
 /// SVC-13 item 4: "An instance of a channel has at most one caller", two

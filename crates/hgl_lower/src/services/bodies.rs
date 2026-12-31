@@ -329,6 +329,9 @@ pub enum Composed {
     /// second one then fails the graph's construction (RUN-4), which is
     /// the target's to do.
     CountedAtConstruction,
+    /// A skipped site retained solely for its member input if no call
+    /// is composed. It never sends or selects a receiving form.
+    MemberOnly,
 }
 
 /// How the arrivals of a channel call are received (SVC-16).
@@ -368,6 +371,8 @@ pub struct ChannelCall {
     /// its adaptor is bound at (SVC-12), which each run's
     /// [`Send`](super::Send) says.
     pub path: Option<String>,
+    /// A skipped call can check a written limit without resolving its path.
+    pub(super) unread_path: Option<Location>,
     /// How its arrivals are received.
     pub received: Received,
     /// Its `reset`, a connection (SVC-47).
@@ -391,13 +396,17 @@ impl ChannelCall {
         if calls.iter().any(|call| call.at == at) {
             return;
         }
-        let Ok(path) = named.path.known() else { return };
+        let (path, unread_path) = match named.path.known() {
+            Ok(path) => (path, None),
+            Err(value) => (None, Some(value.at)),
+        };
         calls.push(Self {
             at,
             channel: named.interface,
             generics: named.arguments.0.to_vec(),
             type_packs: named.arguments.1.to_vec(),
             path,
+            unread_path,
             received,
             reset: named.reset.cloned(),
             child,
@@ -511,7 +520,7 @@ pub struct Sites {
     /// True where one of [`Sites::unread`] or [`Sites::unmade`] stands in it
     /// at any depth, or a choice needs the run's view.
     pub(super) reaches_unknown: bool,
-    /// The channel calls of an adaptor's body.
+    /// Channel sites in an adaptor, including any fallback member inputs.
     pub channels: Vec<ChannelCall>,
     /// SVC-16: written bounds to check without registering a caller.
     pub(super) skipped_bursts: Vec<ChannelCall>,
@@ -1233,38 +1242,55 @@ impl<'a, 't> Walk<'a, 't> {
                     named,
                     received,
                     None,
-                    Composed::CountedAtConstruction,
+                    Composed::MemberOnly,
                 );
             }
             true
         });
     }
 
-    /// Preserve the existing member inputs when a read has only skipped
-    /// sites. Which member a zero-site graph sees is open (#4862).
+    /// Preserve the first written member input if construction might
+    /// select no call. The zero-site rule remains open (#4862).
     fn keep_member_inputs(&mut self) {
         if self.skipped.is_empty() {
             return;
         }
         // Statement bodies are collected before comprehension entries.
-        // Keep written order for the existing choice of member inputs.
         self.skipped.sort_by_key(|call| call.at.span.start);
-        let live: HashSet<_> = self
+        let mut settled: HashSet<_> = self
             .sites
             .channels
             .iter()
+            .filter(|call| call.composed == Composed::Once)
             .map(|call| call.channel)
             .collect();
         for call in self.skipped.drain(..) {
-            if !live.contains(&call.channel)
-                && [ServiceMember::Status, ServiceMember::Error]
+            // SVC-16: the bound is independent of any member input.
+            if matches!(call.received, Received::Burst(Some(_))) {
+                self.sites.skipped_bursts.push(call.clone());
+            }
+            if !settled.insert(call.channel)
+                || ![ServiceMember::Status, ServiceMember::Error]
                     .iter()
                     .any(|&member| self.sites.reads(call.channel, member))
             {
-                self.sites.channels.push(call);
-            } else if matches!(call.received, Received::Burst(Some(_))) {
-                self.sites.skipped_bursts.push(call);
+                continue;
             }
+            let first = self
+                .sites
+                .channels
+                .iter()
+                .position(|other| other.channel == call.channel);
+            if first.is_some_and(|i| self.sites.channels[i].at.span.start < call.at.span.start) {
+                continue;
+            }
+            if let Some(at) = call.unread_path {
+                self.sites.unread.push(at);
+                continue;
+            }
+            // Keep the fallback first, before any conditional sites.
+            let place = first.unwrap_or(self.sites.channels.len());
+            self.sites.channels.insert(place, call);
         }
     }
 

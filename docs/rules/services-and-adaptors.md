@@ -224,7 +224,7 @@ analyser: partial
 lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
-- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). Existing member inputs remain when only skipped calls name the channel, pending clarification (#4862).
+- Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). When no call is guaranteed, a skipped first site keeps its existing fallback member input without registering a caller, pending clarification (#4862).
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial
@@ -266,7 +266,7 @@ analyser: partial
 
 lowering: done
 
-- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`. A zero-pass loop still checks its written limit without requiring a caller or server.
+- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`. A zero-pass loop still checks positivity even if its path is unresolved. A member input or a possible comparison with a written queue limit needs the instance and reports an unresolved path (SVC-3).
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
 - Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
