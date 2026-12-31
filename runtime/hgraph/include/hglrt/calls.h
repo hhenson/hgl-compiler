@@ -124,11 +124,12 @@ struct MapReader<Node, void (*)(Eval...), void (*)(Stop...), std::tuple<Readers.
 
     using signature_args = decltype(std::tuple_cat(
         std::declval<typename decltype(original())::type>(),
-        std::declval<std::tuple<StopKey, typename Readers::Collection..., typename Readers::Binding...>>()));
+        std::declval<std::tuple<StopKey, typename Readers::Collection..., typename Readers::Binding...,
+                                hgraph::Scalar<"hgl.stop.instance", hgraph::Int>>>()));
 
     static void stop(Stop... inputs, StopKey key, typename Readers::Collection... books,
                      typename Readers::Binding... previous) {
-        Node::map_stop(inputs..., key, books..., previous...);
+        Node::map_stop(std::move(inputs)..., std::move(key), std::move(books)..., std::move(previous)...);
     }
 };
 
@@ -315,10 +316,14 @@ class Calls {
     // the generic private inputs. The public header has only generated.h.
     template <class Mapped, class... Args>
     static detail::PortRef wire_reader(hgraph::Wiring& wiring, const Args&... args) {
-        if constexpr (requires { wire<Mapped>(wiring, args...).erased(); }) {
-            return wire<Mapped>(wiring, args...).erased();
+        // FN-3. Two fixed positions can wire identical ports in separate
+        // Calls tables on one Wiring. A fresh scalar per miss keeps SDK
+        // interning from sharing their state after schema resolution.
+        const auto instance = static_cast<hgraph::Int>(detail::producer_id());
+        if constexpr (requires { wire<Mapped>(wiring, args..., instance).erased(); }) {
+            return wire<Mapped>(wiring, args..., instance).erased();
         } else {
-            wire<Mapped>(wiring, args...);
+            wire<Mapped>(wiring, args..., instance);
             return {};
         }
     }

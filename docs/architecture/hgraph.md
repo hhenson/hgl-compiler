@@ -83,7 +83,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | A block that gives a connection (CTRL-10) | Its statements where the statement that reads it stands, then its tail; each local has a C++ name of its own |
 | An `if` over an ordinary value whose value is a connection (CTRL-1, CTRL-13) | C++'s `if` where the graph is built, in a lambda called where it stands; a branch of no value `::hglrt::never` |
 | A `const` parameter of a node, a source, a lifted call or a branch (FN-1) | Its `hgraph::Scalar` (`emit/configuration.rs`): of the value's own type where hgraph has a scalar or nominal bundle for it, a scalar, an enum, a struct hgraph holds as a nominal bundle and can hash, so one with no `result` at any depth (`configuration::bundle`, hgraph#1834), a non-empty tuple or fixed list whose every part is a supported native part and a nullable of one (`configuration::native`, hgraph#2000), an unsized list of a value the library names (`hglrt::type_name`), and a nullable of a value it names that `std::hash` also hashes (`configuration::hashed`); and of `::hglrt::configured<T>` for any other value, a set or a dictionary on its own, a struct hgraph does not hold as a bundle or cannot hash, an empty tuple or fixed list or one with an unsupported part, or a nullable whose payload is neither native nor both named and hashed (`tuple<set<i64>, i64>?`). A supported native part is a scalar other than `any`, `timezone` and `zoned_time`, `error`, an enum, a bundled struct, such a tuple or fixed list, or an unsized list or a nullable that is of its own type here; so a `timezone` alone is direct, and `tuple<timezone, i64>` and `list<timezone, 2>` are `configured<T>`. A direct unsized list or nullable may hold sets and dictionaries (`list<set<i64>>`, `set<i64>?`): it is an opaque scalar and a supported part (`tuple<set<i64>?, i64>`). The store's boundary is distinct (CAP-6, the `get`, `has`, `put` row): it holds `tuple<timezone, i64>` and `list<timezone, 2>` natively, and a tuple or fixed list with an unsized list or nullable part in `Stored<V>`; an eligible fixed-list part is native, recursively. `configured<T>` holds it whole as an atomic of hgraph's with the value's hash and equality for SDK transport. A configuration containing an error and no erased or abstract value uses `identified<T>` for transport. Both wrappers use the same call lookup, which compares error context and source locations at every depth (ERR-4, ERR-17). Wiring constructs the chosen wrapper from the value. A hook reads `name.value().held` and can narrow a nullable value after a null check (ERR-12) |
-| Equal node calls (FN-3) | `hglrt::shared_node` looks up the selected specialization and each bound argument before wiring a new node with `Wiring::add_unique_node`. A sink leaves an entry too. The first caller supplies the diagnostic location. A different caller location alone does not distinguish calls (ERR-17). A call that takes a result whole and one that takes its nullable (ERR-15) look up the same node, whose output is a bundle of both, and each is given its field. |
+| Equal node calls (FN-3) | `hglrt::shared_node` looks up the selected specialization and each bound argument before wiring a new node. It uses `Wiring::add_unique_node` for concrete nodes and a fresh scalar identifier for mapped stop readers that need schema resolution. A sink leaves an entry too. The first caller supplies the diagnostic location. A different caller location alone does not distinguish calls (ERR-17). A call that takes a result whole and one that takes its nullable (ERR-15) look up the same node, whose output is a bundle of both, and each is given its field. |
 | `eval target(value: [1, _, 3])` (TST-5 to TST-8, CEVAL-1) | `::hglrt::testing::evaluate<T>` of an entry that wires core's `replay` instance of each trace written to its input, the target's wiring function, and core's `record` of the result under `"run.output"`; `run target(...)` in real time; for a result whose delta is no T, a node of the entry's own, `held_00_`, which keeps the result read whole at each publication (`::hglrt::testing::hold`, none where the read fails), so that a cell written whole is compared with it (TST-5); a target with no result `::hglrt::testing::run`. A value function's is its lifted node, given the replays as its inputs and each default the call leaves out as configuration: a struct `lifted_0F_O_` (the file and the offset of the call) of the test's namespace, ahead of the test |
 | `eval{start: s, length: l} call` (RUN-6, CRUN-2) | The run given `::hglrt::testing::Bounds{.start = s, .length = l}`, each field the configuration names (`lifecycle`); the configuration and then the call's arguments held first, in the order written, where more than one may fail (EXPR-2, EXPR-13). In an integration test that injects `run_config`, a field the eval does not name is the injected one's, `.end = run_config.end()` |
 | `inject run_config{length: 3s}` in an integration test (TST-17, RUN-6) | `const ::hglrt::RunConfig run_config = ::hglrt::RunConfig{::hglrt::RunConfig::Fields{.length = ...}};`: `hgl test` supplies nothing, and the defaults stand. `run_config.start` is `(run_config).start()`, a `std::optional` |
@@ -920,6 +920,7 @@ variant. Compare user plus system CPU time including child processes.
 Ninja's log gives elapsed time per edge. Count compiled objects separately
 from PCH and link steps, including across the full SDK gate.
 
+The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
 invocation (#4228). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
@@ -1278,6 +1279,9 @@ Abseil of its own shares nothing with the library's.
 Implementation units that wire scalar stop readers include
 `<hgraph/types/graph_wiring.h>` to resolve the private key, dictionary
 and designation inputs from the map's actual ports (MAP-7, TIME-5).
+Each new mapped reader gets a private scalar identifier after call lookup.
+This keeps the SDK from sharing a reader between fixed positions on the
+same wiring when their input ports coincide (FN-3).
 Only implementation units that instantiate `capture` include
 `<hgraph/types/subgraph_wiring.h>` for the typed `nested_<G>` call.
 It starts the initial child with the parent and lets teardown failures
@@ -1416,9 +1420,33 @@ last statement the test marked with `statement()`. A test held to a time
 limit (TST-17) is named `NAME@MICROSECONDS`: it runs on a thread of its
 own, and at its limit its runs are asked to stop, as a host stops a run in
 real time, and it has failed; one that has not ended five seconds later
-ends the process, with the status 3. Its entry unit can include `host.h`
-alone, which compiles in 0.06 s where `hglrt.h` through the precompiled
-header takes 0.57 s (GCC 15, `-O0`).
+ends the process, with the status 3.
+
+Each test entry includes only `host.h`. The compiler writes a string
+literal for each test identity (TST-15). The host copies that name into
+its registry. Taking the literal as `const char*` keeps `<string_view>`
+out of every entry, which compiles without a precompiled header.
+`tests/host_entry.cpp` builds with `-nostdinc++` to check this.
+
+For #4745, compiling the 22 files in
+`crates/hgl_hgraph/tests/goldens/*/tests/*.cpp` on Linux took the following
+processor seconds (median of three serial passes, user plus system) and
+peak KiB (largest compiler process across the passes). Each pass rebuilt
+all objects with C++23, `-O0 -ffunction-sections -fdata-sections -MD`.
+The host was busy. These figures cover entry compilation alone.
+
+| Compiler | With `<string_view>`, s | Without, s | Peak KiB before | Peak KiB after |
+| --- | ---: | ---: | ---: | ---: |
+| GCC 15.2 | 2.381 | 0.418 | 45,644 | 20,004 |
+| GCC 15.2 with `-g1` | 2.254 | 0.429 | 46,652 | 19,948 |
+| Clang 21.1 | 3.488 | 0.583 | 64,428 | 48,984 |
+
+One serial GCC pass over the 169 test entries emitted for the 17
+`fixtures::` directories in `gate.txt` took 24.26 CPU seconds before
+and 5.54 after. All 582 emitted C++ sources had distinct text, even
+after discounting include lines and quoted HGL filenames. This sample
+measures neither object reuse across the rest of the gate nor total
+gate time.
 
 Built with CMake, once for each SDK. A build is given:
 

@@ -43,6 +43,19 @@ impl Timer {
 mod plan;
 pub use plan::*;
 
+/// FN-17. Anonymous calls read their captured slots as hidden arguments.
+pub(crate) fn captured_inputs(expr: &Expr) -> &[usize] {
+    let callee = match &expr.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee.as_ref(),
+        _ => return &[],
+    };
+    match callee {
+        Callee::Anonymous(function) => &function.captures,
+        _ => &[],
+    }
+}
+
 /// The inputs among `inputs` that the condition of an `expect` line of
 /// a node reads, in the order of `inputs` (FN-20). An empty list is a
 /// line that reads no input: "checked once, as the node starts". Any
@@ -53,15 +66,7 @@ pub use plan::*;
 fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
     let mut read = Vec::new();
     condition.walk(&mut |part| {
-        let callee = match &part.kind {
-            ExprKind::Call { callee, .. } => Some(callee),
-            ExprKind::StaticCallable(callee) => Some(callee.as_ref()),
-            _ => None,
-        };
-        let captured = match callee {
-            Some(Callee::Anonymous(function)) => function.captures.as_slice(),
-            _ => &[],
-        };
+        let captured = captured_inputs(part);
         let direct = match part.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
             _ => None,

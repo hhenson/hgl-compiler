@@ -42,9 +42,14 @@ TEST_CASE("a passive dictionary supplies the first split value in stop (MAP-7, T
         const auto key = replayed(wiring, Dense<i64>{1});
         const auto book = hgraph::wire<Clears>(wiring, replayed(wiring, Dense<i64>{0}));
         hglrt::Calls::map_entry(split.erased(), book.erased(), key.erased(), false);
-        hglrt::shared_node<ClosingReader>(wiring, split);
+        // FN-3. Share within each position, never across positions.
+        for (int i = 0; i < 2; ++i) {
+            hglrt::Calls position{hglrt::Calls::Position{}};
+            hglrt::shared_node<ClosingReader>(wiring, split);
+            hglrt::shared_node<ClosingReader>(wiring, split);
+        }
     });
-    CHECK(ClosingReader::observations == std::vector<i64>{7});
+    CHECK(ClosingReader::observations == std::vector<i64>{7, 7});
 }
 
 TEST_CASE("a child that clears its value keeps its key until it stops (MAP-10, SET-1, TIME-7, TIME-9, END-4)") {

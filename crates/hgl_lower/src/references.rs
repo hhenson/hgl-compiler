@@ -453,7 +453,10 @@ pub fn stop_inputs(signature: &Signature, statements: &[Stmt]) -> BTreeSet<usize
         ExprKind::EndpointOf(local) => {
             reads.insert(*local);
         }
-        _ => reads.extend(expr.local_read()),
+        _ => {
+            reads.extend(expr.local_read());
+            reads.extend(crate::nodes::captured_inputs(expr));
+        }
     });
     reads.retain(|&local| signature.parameters.get(local).is_some_and(|p| !p.constant));
     reads

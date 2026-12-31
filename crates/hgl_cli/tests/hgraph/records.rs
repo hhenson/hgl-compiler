@@ -216,6 +216,10 @@ fn engine_order_on_the_sdk() {
         ("other_key_before_removal", "quiet 7 1\n"),
         ("equal_switch", "switched 7 1\n"),
         ("price_repeat", "repeat 7 1\n"),
+        ("captured_arrival", "captured arrival\n"),
+        ("sold_behind", "separate 9 1\n"),
+        ("history_ab_bb_ab", "side 2\nside 2\n"),
+        ("history_ab_bb_bb", "side 2\nside 2\n"),
     ] {
         let split = super::formatting::run_test_case(
             &kept,
@@ -317,6 +321,16 @@ fn fixed_parts_on_the_sdk() {
 fn rolling_windows_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("windows", "", 0);
+    }
+}
+
+/// TST-3, EXPR-3, CTRL-6, CTRL-12. Same record as the generated Rust runner's
+/// `statements_of_a_test_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn statements_of_a_test_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("statements", "", 0);
     }
 }
 

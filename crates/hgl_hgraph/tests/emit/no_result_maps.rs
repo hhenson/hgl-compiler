@@ -166,15 +166,15 @@ fn a_set_of_sets_is_split_by_its_sets() {
     }
 }
 
-/// MAP-7, MAP-8. A stop guard alone needs the dictionary. Passing
-/// the other split through a producer ends the direct binding.
+/// MAP-7, MAP-8, FN-17. An anonymous stop guard captures the direct
+/// split. Passing the other split through a producer ends its binding.
 #[test]
 fn stop_tracks_the_forwarded_split_only() {
     let text = unit(
         r#"fn held(x: i64) -> i64 { when { return x } }
 fn close(a: i64, b: i64) {
     when { }
-    stop { if valid(a) && valid(b) { debug_print("present") } }
+    stop { if (fn() => valid(a))() && valid(b) { debug_print("present") } }
 }
 fn forward(x: i64, y: i64) {
     let direct = y
