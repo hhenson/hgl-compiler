@@ -248,6 +248,7 @@ impl Values<'_> {
             {
                 self.entries(entries)
             }
+            // EXPR-9, TYPE-11. A list arriving in a window can be unsized.
             (ExprKind::Sequence(entries), Type::List { .. }) => self.entries(entries),
             _ => return None,
         };

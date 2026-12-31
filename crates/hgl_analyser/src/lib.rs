@@ -101,6 +101,7 @@ use hgl_program::{
 
 #[cfg(test)]
 mod boundary;
+mod brackets;
 pub mod call_inputs;
 mod channel_sites;
 mod channels;
@@ -146,14 +147,15 @@ mod type_values;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use pipeline::{
-    RejectionChecks, analyse, analyse_every_call, analyse_for_rejections, analyse_open_calls,
-    analyse_production, analyse_with_selections,
+    RejectionChecks, analyse, analyse_errors, analyse_every_call, analyse_for_rejections,
+    analyse_open_calls, analyse_production, analyse_with_selections,
 };
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod values;
 mod warnings;
 pub mod written;
+mod written_use;
 
 // What later stages ask of a type of `hgl_program`, by trait: a method of its own
 // can only be written in its own crate.

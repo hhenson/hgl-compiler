@@ -49,8 +49,9 @@ fn an_atomic_argument_is_kept_in_the_schema_and_the_delta() {
         "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{of}Base_hgl, ::hgraph::BundleParents<>>>"
     );
     for expected in [
+        format!("using schema_0_ = {parent};"),
         format!(
-            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<::hglrt::applied_t<{held}, {delta}>, ::hgraph::BundleParents<{parent}>, {field}>, {field}>"
+            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<::hglrt::applied_t<{held}, {delta}>, ::hgraph::BundleParents<{of}schema_0_>, {field}>, {field}>"
         ),
         format!("::hgraph::NativeTSB<{held}>"),
         format!("{delta}{{"),
@@ -71,7 +72,7 @@ fn a_generic_delta_field_holds_the_change_itself() {
                 "const fn held(x: Slot<i64>) -> i64 => x.value\n",
                 "const fn names(x: Slot<set<str>>) -> set<str> => x.value.added\n",
                 "test a { assert held(Slot<i64>(value: 1)) == 1 }\n",
-                "test b { assert names(Slot<set<str>>(value: delta<set<str>>(added: [\"a\"]))) == {\"a\",} }\n",
+                "test b { assert names(Slot<set<str>>(value: delta<set<str>>(added: {\"a\",}))) == {\"a\",} }\n",
             ),
         )],
         &|_| true,
@@ -273,4 +274,38 @@ fn valid_deep_type_6_cycle_emits_without_exponential_work() {
     source.push_str(&format!("const fn top(x: S{depth}<i64>) -> i64 => 1\n"));
     let emitted = emit_with(&[("demo.cycle_diamond.hgl", source.as_str())], &|_| true);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+}
+
+/// TYPE-3, TYPE-4, TYPE-9: a shared held ancestor needs one definition,
+/// even when 65,536 paths lead to it.
+#[test]
+fn shared_held_parents_have_bounded_output() {
+    let mut source = String::from("module m\nabstract struct Root {}\n");
+    let mut parents = String::from("Root");
+    for i in 0..=15 {
+        for name in ["A", "B"] {
+            source.push_str(&format!("abstract struct {name}{i} : {parents} {{}}\n"));
+        }
+        parents = format!("A{i}, B{i}");
+    }
+    source.push_str(
+        "struct Order { q: i64 }
+struct Box<T> : A15, B15 { value: T }
+fn whole(o: atomic<Order>) -> Box<atomic<Order>> {
+    when { return Box<Order>(value: o) }
+}
+",
+    );
+    let emitted = emit_with(&[("m.hgl", &source)], &|_| true);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    let roots = written
+        .matches("HeldNominalBundle<::hgl::m_hgl::m_::Root_hgl,")
+        .count();
+    assert_eq!(roots, 1);
 }

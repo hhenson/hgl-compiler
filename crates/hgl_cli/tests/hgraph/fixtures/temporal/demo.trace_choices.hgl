@@ -53,7 +53,7 @@ test optional_collection_results {
     let saved = if true { seen }
     let alias = saved
     assert same_publications(alias, seen)
-    let change = eval list_change([delta<list<i64>>(updated: [0: 3], size_modified: 1)])
+    let change = eval list_change([delta<list<i64>>(updated: {0: 3}, size_modified: 1)])
     let selected = if true { change }
     assert same_publications(selected, change)
 }

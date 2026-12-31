@@ -54,6 +54,8 @@ pub struct Dispatched {
     pub name: String,
     /// GEN-39a.4: the public result after substitution, before any contextual read.
     pub result: Option<Type>,
+    /// GEN-39a.4: expanded input types in call order, even with no arms.
+    pub inputs: Vec<Type>,
     /// The place of the selector among the call's inputs.
     pub selector: usize,
     /// The struct S of the `atomic<S>` that the selector's connection has.
@@ -213,7 +215,7 @@ impl Builder<'_, '_> {
     ) -> Result<Operand, Unwritten> {
         let at = held.named.unwrap_or(expr.at);
         let program = self.site.program;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "GEN-39");
         let id = callee.declaration().ok_or_else(unknown)?;
         let mut public = Public::of(program, callee, arguments).ok_or_else(unknown)?;
         let (declared, known) =
@@ -269,6 +271,12 @@ impl Builder<'_, '_> {
             call.dispatch = Some(Box::new(Dispatched {
                 name: program.instance_text(id, callee.generics(), callee.type_packs()),
                 result: public.signature.result,
+                inputs: public
+                    .signature
+                    .parameters
+                    .into_iter()
+                    .map(|p| p.ty)
+                    .collect(),
                 selector,
                 given,
                 declared: struct_declared,
@@ -288,7 +296,7 @@ impl Builder<'_, '_> {
     ) -> Result<Arm, Unwritten> {
         let program = self.site.program;
         let instances = self.site.instances;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "GEN-39");
         let arguments = found.arguments(arguments);
         let instance = if instances.instanced_call(program, &found.callee) {
             let made = instances.find_call(program, &found.callee, &arguments);

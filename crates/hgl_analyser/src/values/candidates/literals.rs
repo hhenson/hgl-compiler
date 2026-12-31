@@ -4,6 +4,7 @@
 //! counts at R3 (GEN-5j).
 
 use super::adapting::{WrittenTypes, adapts, literal_call_places};
+use super::pack_literals::{Found, PackLiteralSearch};
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
@@ -489,6 +490,8 @@ pub(super) fn has_literals(given: &[Given]) -> bool {
 }
 
 /// GEN-5j: a generic value written in an input type is part of that type.
+/// So is one written in the result type alone, which the requested output
+/// binds before the inputs are fitted (GEN-5c; ruled in #4775).
 fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '_ {
     signature
         .generics
@@ -498,7 +501,9 @@ fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '
             !signature
                 .parameters
                 .iter()
-                .any(|parameter| mentions(&parameter.ty, &[generic.at]))
+                .map(|parameter| &parameter.ty)
+                .chain(&signature.result)
+                .any(|ty| mentions(ty, &[generic.at]))
         })
         .map(|generic| generic.at)
 }
@@ -804,8 +809,8 @@ impl<'a> Typer<'a> {
 
     /// GEN-5j: what the conditions of the `requires` of `callee` that count
     /// with its types come to. A quantifier, and a condition on an option, a
-    /// value parameter that no parameter's type writes, do not count with
-    /// them.
+    /// value parameter that no parameter's type and no result type writes,
+    /// do not count with them.
     pub(super) fn types_told(
         &mut self,
         callee: (usize, usize),

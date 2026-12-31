@@ -10,6 +10,7 @@
 //! | `key`, a `const` parameter read in a hook | `key.value()`, the node's `hgraph::Scalar` |
 //! | `valid(a)`, `valid(a, b)`, `valid()`, `valid([])` (END-1) | `::hglrt::fn_valid(a)`, each of them, every temporal input, `true` |
 //! | `modified(a)`, `modified(a, b)`, `modified()` (END-2) | `::hglrt::fn_modified(a)`, any of them, any temporal input |
+//! | `modified([])` in a handler (TIME-3) | lowered to `true` in the selected body, otherwise no temporal input counts as modified |
 //! | `delta_value(a)` (END-3, ERR-14) | the plain read, or the read whose place takes a `result` where the analyser recorded it so ([`ExprKind::CheckedDelta`]): `::hglrt::fn_delta_value(a)`, `fn_delta_value_checked(a)` for a scalar |
 //! | `last_modified(a)` (END-6) | `::hglrt::fn_last_modified(a)` |
 //! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
@@ -19,12 +20,12 @@
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
 //! `is_active`, `activate` and `passivate` of an input are the `activity`
-//! family's, `scheduled()` and `modified([])` read as a value in a
+//! family's, `scheduled()` read as a value in a
 //! handler the `scheduling` family's, and `all_valid` of a window the
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
 pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
@@ -414,12 +415,21 @@ impl Family for Endpoints {
                         read
                     })
                 }
-                // TIME-7, TYPE-9: scalar and atomic writes update the
-                // whole value of the output view used by the hook.
-                Role::Out if matches!(locals[*local].ty, Type::Scalar(_) | Type::Atomic(_)) => {
+                // TIME-1, TIME-7, ERR-12: read the current whole output,
+                // taking just its payload after a non-null test.
+                Role::Out
+                    if matches!(
+                        locals[*local].ty,
+                        Type::Scalar(_) | Type::Nullable(_) | Type::Atomic(_)
+                    ) =>
+                {
                     scope.read = true;
                     scope.acted = true;
-                    Some(format!("::{lib}::checked_whole({OUT})"))
+                    Some(if value.is_narrowed() {
+                        format!("::{lib}::nullable_payload({OUT})")
+                    } else {
+                        format!("::{lib}::checked_whole({OUT})")
+                    })
                 }
                 // TIME-7: "`inject out` exposes that same result for
                 // reads": a set, a dictionary or a list result is read
@@ -587,11 +597,20 @@ fn endpoint(
         return emitter.missing(value.at, &format!("`{}` here", operation.name()));
     }
     let locals = &scope.body.locals;
-    // With no argument, every temporal input (TIME-3).
+    // TIME-3. Lowering folds modified([]) to true in the selected body.
+    // Elsewhere in a handler it negates modified(), including samples.
+    let none_modified = operation == EndpointOperation::Modified && inputs == Some(&[]);
+    if none_modified && emitter.kind() != Some(Kind::Hook(Hook::When)) {
+        return emitter.missing(value.at, "`modified([])` as a value");
+    }
     let every: Vec<usize> = (0..locals.len())
         .filter(|&local| emitter.role(local) == Role::Input)
         .collect();
-    let named: &[usize] = inputs.unwrap_or(&every);
+    let named: &[usize] = if none_modified {
+        &every
+    } else {
+        inputs.unwrap_or(&every)
+    };
     let views: Option<Vec<String>> = named
         .iter()
         .map(|&local| {
@@ -621,8 +640,7 @@ fn endpoint(
             ),
         },
         // END-2, TIME-3: "`modified(a, b)` ... requires a publication on
-        // at least one of them". `modified([])` read as a value is the
-        // timers' work (TIME-3).
+        // at least one of them".
         EndpointOperation::Modified => {
             let tests: Vec<String> = named
                 .iter()
@@ -630,7 +648,8 @@ fn endpoint(
                 .map(|(&local, view)| emitter.modified_test(local, view))
                 .collect();
             match tests.as_slice() {
-                [] => emitter.missing(value.at, "`modified([])` as a value"),
+                [] => none_modified.to_string(),
+                _ if none_modified => format!("!({})", tests.join(" || ")),
                 [one] => one.clone(),
                 several => format!("({})", several.join(" || ")),
             }
