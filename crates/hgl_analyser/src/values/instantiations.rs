@@ -729,7 +729,7 @@ fn materialize_operator(
                 continue;
             }
             let bound_by = request.bound_with(typer, implementation, (&bound.asked, &bound.public));
-            if let Some(given) = request.closed(public, &fixed, &supplied, &bound_by)
+            if let Some(given) = request.closed(public, &supplied, &bound_by)
                 && !closed.contains(&given)
             {
                 closed.push(given);
@@ -754,7 +754,7 @@ fn materialize_operator(
         report_no_candidate(typer, at, operator_declaration, complete);
     }
     if closed.is_empty() {
-        closed.extend(request.closed(public, &fixed, &supplied, &[]));
+        closed.extend(request.closed(public, &supplied, &[]));
     }
     Judged { closed, requests }
 }
@@ -997,14 +997,13 @@ impl<'r> Requested<'r> {
     }
 
     /// What the request gives the operator's parameters, where it leaves none
-    /// open (GEN-8a.3). `written` and `supplied` are its written arguments: a
-    /// pack takes all that are left, so a parameter after it is written by none
-    /// (GEN-8b). A named pack is never written. `bound_with` is what an admitted
-    /// candidate binds ([`Self::bound_with`]), empty without one.
+    /// open (GEN-8a.3). `completed` includes the written fixed arguments.
+    /// `supplied` holds the positional pack, which takes all remaining
+    /// arguments (GEN-8b). A named pack is never written. `bound_with` is
+    /// what an admitted candidate binds ([`Self::bound_with`]), empty without one.
     fn closed(
         &self,
         public: &Signature,
-        written: &[(Location, &Argument)],
         supplied: &[hir::TypePackArgument],
         bound_with: &[Option<&Argument>],
     ) -> Option<Closed> {
@@ -1017,15 +1016,11 @@ impl<'r> Requested<'r> {
                 }
                 continue;
             }
-            // `completed` leaves out a written `any`, which fills its slot.
-            let written = || {
-                (written.iter())
-                    .find(|(at, argument)| *at == generic.at && is_resolved_argument(argument))
-                    .map(|(_, argument)| *argument)
-            };
-            let given = (bound_with.get(index).copied().flatten())
-                .or(self.completed[index].as_ref())
-                .or_else(written)?;
+            let given = bound_with
+                .get(index)
+                .copied()
+                .flatten()
+                .or(self.completed[index].as_ref())?;
             fixed.push((generic.at, given.clone()));
         }
         Some(Closed {
