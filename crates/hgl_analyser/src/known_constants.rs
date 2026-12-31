@@ -1421,8 +1421,16 @@ impl<'a> Reader<'a> {
         let ExprKind::Pairs(entries) = self.read(base, depth, generics)?.kind else {
             return Err(Unread);
         };
-        let index = self.read(index, depth, generics)?;
-        if index.ty == Type::Scalar(Scalar::Any) {
+        let mut index = self.read(index, depth, generics)?;
+        // EXPR-7, TYPE-8: a lookup boxes the same parts as insertion.
+        // Other readers have no layout queries and compare like types only.
+        let prepared = self.value_calls.is_some();
+        if prepared {
+            let Type::Dict { key, .. } = &base.ty else {
+                return Err(Unread);
+            };
+            self.prepare_key(key, &mut index)?;
+        } else if index.ty == Type::Scalar(Scalar::Any) {
             return Err(Unread);
         }
         let mut wanted = String::new();
@@ -1433,13 +1441,14 @@ impl<'a> Reader<'a> {
             if matches!(key.kind, ExprKind::Unread) {
                 return Err(Unread);
             }
-            compared &= key.ty == index.ty;
-            if key.ty == index.ty {
-                read.clear();
-                key_value(&key, &mut read)?;
-                if read == wanted {
-                    return Ok(value);
-                }
+            if !prepared && key.ty != index.ty {
+                compared = false;
+                continue;
+            }
+            read.clear();
+            key_value(&key, &mut read)?;
+            if read == wanted {
+                return Ok(value);
             }
         }
         // EXPR-7: a key the dictionary does not hold fails.
@@ -2907,7 +2916,16 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
             arguments,
             ..
         } => {
-            let _ = write!(output, "struct({module},{declaration})[");
+            // TYPE-1, GEN-2: descendants of one abstract key type can
+            // instantiate the same declaration with different arguments.
+            let ty = crate::constant::non_null(&value.ty);
+            if !matches!(ty, Type::Named { module: m, declaration: d, .. }
+                if m == module && d == declaration)
+            {
+                return Err(Unread);
+            }
+            let identity = ty.identity().ok_or(Unread)?;
+            let _ = write!(output, "struct:{}:{identity}[", identity.len());
             for argument in arguments {
                 key_value(&argument.value, output)?;
                 output.push(',');

@@ -486,8 +486,8 @@ impl Check<'_> {
             .enumerate()
             .take(own)
             .map(|(slot, parameter)| {
-                let input =
-                    role == Some(Role::Temporal) && !parameter.constant && !parameter.configuration;
+                // FN-18, FN-20. Braces name inputs too, unless marked const.
+                let input = role == Some(Role::Temporal) && !parameter.constant;
                 self.given((callee, arguments), slot, parameter, input)
             })
             .collect();

@@ -34,6 +34,11 @@ fn floored(price: f64, floor: f64?) -> f64
 {
     when modified(price) && valid(price) { return price }
 }
+fn braced{floor: f64?}(price: f64) -> f64
+    expect floor != null raises "order.floor"
+{
+    when modified(price) && valid(price) { return price }
+}
 const fn stepped(step: i64) -> result<i64, error>
     expect step > 0 raises "numeric.out_of_range"
 {
@@ -139,6 +144,17 @@ fn each_row_that_compiles() {
     ] {
         assert_eq!(found(&format!("{call}\n")), NONE, "{call}");
     }
+}
+
+/// FN-18, FN-20, UNIT-8. A missing braced input never publishes. A written
+/// null supplies an ordinary value that the condition can reject.
+#[test]
+fn braced_inputs_distinguish_omission_from_null() {
+    assert_eq!(found("fn f(x: f64) -> f64 => braced(x)\n"), NONE);
+    assert_eq!(
+        found("fn f(x: f64) -> f64 => braced{floor: null}(x)\n"),
+        ["1 constraint/order.floor braced{floor: null}(x)"]
+    );
 }
 
 /// FN-20: the "report gives the condition as written and names the line of
@@ -1288,4 +1304,57 @@ const fn trial() -> i64 => same(
 )
 "#;
     assert_eq!(found_deep(source), NONE);
+}
+
+/// FN-20, EXPR-7, TYPE-8: the index and the stored key box the same
+/// values. Only a missing key or a true condition reaches the second line.
+#[test]
+fn dictionary_lookup_boxes_the_index_like_the_key() {
+    let source = r#"struct Wrapped { item: any }
+const fn nested(book: dict<Wrapped, i64>) -> i64
+    expect book[Wrapped(item: 1)] > 0 raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const fn direct(book: dict<any, i64>, key: any) -> i64
+    expect book[key] > 0 raises "order.floor"
+    expect false raises "order.price"
+=> 1
+const fn a() -> i64 => nested({Wrapped(item: 1): 0})
+const fn b() -> i64 => direct({1: 0}, 1)
+const fn c() -> i64 => direct({1: 0}, "1")
+const fn d() -> i64 => nested({Wrapped(item: 1): 2})
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "10 constraint/order.lot nested({Wrapped(item: 1): 0})",
+            "11 constraint/order.floor direct({1: 0}, 1)",
+            r#"12 constraint/order.price direct({1: 0}, "1")"#,
+            "13 constraint/order.price nested({Wrapped(item: 1): 2})",
+        ]
+    );
+}
+
+/// TYPE-1, GEN-2, FN-20: the two batches have the same fields and
+/// declaration. Their concrete type arguments distinguish the keys.
+#[test]
+fn abstract_keys_keep_the_concrete_struct_arguments() {
+    let source = r#"abstract struct Base {}
+struct Batch<T> : Base { items: list<T> }
+const fn batches(a: Base, b: Base) -> set<Base> => {a, b}
+const fn distinct(a: Base, b: Base) -> i64
+    expect len(batches(a, b)) == 2 raises "order.lot"
+    expect false raises "order.price"
+=> 1
+const NUMBERS: Batch<i64> = Batch<i64>(items: [])
+const WORDS: Batch<str> = Batch<str>(items: [])
+const fn trial() -> i64 => distinct(NUMBERS, WORDS) + distinct(NUMBERS, NUMBERS)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "10 constraint/order.price distinct(NUMBERS, WORDS)",
+            "10 constraint/order.lot distinct(NUMBERS, NUMBERS)",
+        ]
+    );
 }

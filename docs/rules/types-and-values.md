@@ -6,6 +6,7 @@
 
 analyser: partial
 
+- In an `expect` condition, whole struct keys include the concrete type arguments even when a parameter names an abstract parent (GEN-2, FN-20, tested in `expected_calls.rs`).
 - In an `expect` condition, inserting an `any` that holds an unstable type into a set or as a dictionary key fails the evaluation of that line. Later lines can still reject the call (FN-20, tested in `expected_calls.rs`).
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
@@ -121,6 +122,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- TYPE-4, GEN-17: parent field agreements use the expanded arguments even through a wrapper or generic call (#4148).
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
 - A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
 - Reading a composite `atomic<V>` or `atomic<V>?` field of an ordinary struct value yields its payload (`V` or `V?`), while a temporal connection and hook endpoint operations keep the field's `atomic<...>` boundary (TYPE-9, TIME-9).
@@ -177,6 +179,7 @@ hgl-rust: partial
 
 analyser: done
 
+- Cycle and growth checks follow the pack entries that can reach the selected index. Repeated expansions share one length (GEN-10d). A selected nullable field can end recursion inside `atomic` (TYPE-6). Pack arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
 - A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
@@ -268,7 +271,7 @@ hgraph: done
 
 analyser: partial
 
-- When counting or iterating entries in an `expect` condition, the reader compares boxed keys by payload type and contents, including boxes inside a struct. Projected keys still wait for the run (FN-20, TYPE-25, tested in `expected_calls.rs`).
+- When looking up, counting or iterating entries in an `expect` condition, the reader compares boxed keys by payload type and contents, including boxes inside a struct. Projected keys still wait for the run (FN-20, TYPE-25, tested in `expected_calls.rs`).
 - Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. A required generic `any` retains a nullable payload’s type even when it holds null. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with
@@ -552,7 +555,8 @@ analyser: partial
   a fixed-size list at an unsized `list<T>` parameter when the element type
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
   `map` result. A `list<T>?` parameter takes it too, and so does either as
-  a parameter's default (GEN-5d, #2376).
+  a parameter's default (GEN-5d, #2376). A nullable fixed list fits a declared
+  nullable unsized parameter whole, without widening (GEN-5d, #4821).
 - A fixed-size connection does at an input declared `list<T>` or `list<T>?` of
   a node, a graph or a lifted value function, and at a `T` or `T?` that the
   call writes, its place expects, or a function type gives as such a list. An
@@ -573,6 +577,7 @@ analyser: partial
 
 lowering: partial
 
+- Left to lower and emit is the conversion of a nullable fixed list to a nullable unsized list when present (#2467).
 - A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 
@@ -752,6 +757,8 @@ parser: done
 
 analyser: partial
 
+- A written `null` that becomes omission in a generic caller takes the parameter’s default in lowering (UNIT-8). Tests in `omitted`.
+- An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`. The hgraph target still lacks this list shape (#4750).
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
