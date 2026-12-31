@@ -816,7 +816,8 @@ impl<'a> Typer<'a> {
             given,
         );
         let operator = (reading.operator.module, reading.operator.declaration);
-        let told = self.types_told(operator, reading.public, (&arguments, &packs), &[]);
+        let laws = self.public_laws(reading, tried);
+        let told = self.types_told(operator, reading.public, (&arguments, &packs), &laws);
         matches!(told, TypeCondition::Holds | TypeCondition::Open)
     }
 
@@ -845,7 +846,7 @@ impl<'a> Typer<'a> {
         let shown = told != TypeCondition::Untold
             && search.literals.iter().zip(reading).all(|(literal, ty)| {
                 let argument = &search.given[literal.position];
-                group.reads_alike(self.env.program, argument, Some(ty))
+                !group.requires_reading() || group.reads_alike(self.env.program, argument, Some(ty))
             });
         found.unproven |= !shown;
         shown
@@ -861,7 +862,7 @@ impl<'a> Typer<'a> {
             (search.module, search.declaration),
             search.signature,
             (search.generics, type_packs),
-            &[],
+            &search.laws,
         )
     }
 
@@ -883,7 +884,22 @@ impl<'a> Typer<'a> {
         };
         let options: Vec<_> = option_locations(signature).collect();
         let mark = self.mark();
-        let told = self.type_condition_part(callee, generics, &condition, &options, laws);
+        // GEN-5i, GEN-18b: keep each assignment through the whole Boolean
+        // expression, even where options split the two sites of a law.
+        let told = self
+            .consistent_laws(
+                callee,
+                laws,
+                |typer, answers| {
+                    Some(typer.type_condition_part(callee, generics, &condition, &options, answers))
+                },
+                |result| match result {
+                    TypeCondition::Fails => Some(false),
+                    TypeCondition::Untold => None,
+                    TypeCondition::Open | TypeCondition::Holds => Some(true),
+                },
+            )
+            .unwrap_or(TypeCondition::Untold);
         self.take_back(mark, false);
         told
     }

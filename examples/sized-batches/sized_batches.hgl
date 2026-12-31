@@ -112,6 +112,17 @@ operator batch_kind<T>(values: T) -> str
 impl const fn batch_kind(values: list<f64, 2>) -> str => "open and close"
 impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 
+# GEN-5g. A typed replacement keeps the old batch type. A written list
+# can supply its own entries without inheriting the previous batch size.
+operator update_kind<A, B>(previous: A, update: B) -> str
+impl const fn update_kind<T>(previous: tuple<i64, T>, update: T) -> str => "replacement"
+impl const fn update_kind<A, E>(previous: A, update: list<E>) -> str => "batch"
+
+test written_batch {
+    let previous: list<i64, 1> = [8]
+    assert update_kind((0, previous), [9]) == "batch"
+}
+
 /** The opening and closing readings of a batch. */
 struct ReadingBounds<A, B> {
     opening: A
@@ -296,4 +307,12 @@ const fn report_label<const single: bool>() -> str =>
 test a_report_is_labelled_by_its_venue_count {
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
+}
+
+/** MAP-6. Compare only the readings that both batches have. */
+fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
+    map(sub_, current, previous)
+
+test compares_matching_readings {
+    assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
 }

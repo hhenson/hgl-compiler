@@ -1039,3 +1039,25 @@ const fn pass(x: list<list<i64, 2>, 3>?) -> i64 => rows(x)",
         checked.report
     );
 }
+
+/// GEN-5g, FN-3, TYPE-10: brackets supply the wired list extent and stay a list.
+#[test]
+fn temporal_atomic_collected() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator size<C>(items: C) -> str
+impl fn size<T>(items: atomic<list<T>>) -> str { when valid(items) { return "list" } }
+impl fn size<T>(items: atomic<set<T>>) -> str { when valid(items) { return "set" } }
+operator only_set<C>(items: C) -> str
+impl fn only_set<T>(items: atomic<set<T>>) -> str { when valid(items) { return "set" } }
+fn g1() -> str => size([8, 13])
+fn g2() -> str => only_set([8, 13]) #! operator/operator.no_candidate GEN-5
+operator width<C>(items: C) -> i64
+impl fn width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {
+    when valid(items) { return N }
+}
+fn count() -> i64 => width([8, 13])
+"#,
+    )]);
+}

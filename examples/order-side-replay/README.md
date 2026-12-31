@@ -7,18 +7,20 @@ A trader wants to replay a buy or sell signal without editing the application.
 ## Features
 
 - A module alias names the order side ([UNIT-2][units]).
+- The call supplies the delay and infers the signal type ([GEN-8][generics]).
 - An argument override uses a contextual enum member ([RUN-2][run], [TYPE-7][types]).
 
 ## How it works
 
-The replay entry publishes the supplied value once. The application defaults
-to a buy signal and names its enum through `market`.
+The application writes the one-second delay and defaults to a buy signal.
+The call infers `market::Side` from that default, so `--arg value=.sell`
+keeps the same type and delay.
 
 ```hgl
 use examples.order_side_replay.market::{replay}
 use examples.order_side_replay.market as market
 
-eval replay(market::Side.buy)
+eval replay<1s>(market::Side.buy)
 ```
 
 ## Run it
@@ -35,3 +37,4 @@ ran examples.order_side_replay.orders on hgraph: 1 publication
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
