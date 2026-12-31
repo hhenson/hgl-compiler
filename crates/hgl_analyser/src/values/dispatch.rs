@@ -507,7 +507,7 @@ struct Cover<'a> {
     scope: Option<TestCandidateScope>,
     structs: Vec<Type>,
     seen_types: HashSet<String>,
-    uses: Option<Vec<ForwardingInstance>>,
+    pending_instances: Option<Vec<ForwardingInstance>>,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -916,7 +916,7 @@ impl<'a> Cover<'a> {
             scope,
             structs: Vec::new(),
             seen_types: HashSet::new(),
-            uses: Some(Vec::new()),
+            pending_instances: Some(Vec::new()),
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -978,9 +978,9 @@ impl<'a> Cover<'a> {
                 }
             }
             // GEN-8: an explicit request uses its specialization without a call.
-            if let Some(uses) = &mut cover.uses {
+            if let Some(pending) = &mut cover.pending_instances {
                 for request in &module.instantiation_requests {
-                    uses.push(
+                    pending.push(
                         Call::body(DispatchTarget {
                             declaration: request.target,
                             generics: request.generics.clone(),
@@ -1018,7 +1018,7 @@ impl<'a> Cover<'a> {
     fn expression(&mut self, expr: &Expr) {
         self.record(&expr.ty);
         if let Some(callee) = called_or_referenced(expr) {
-            if let Some(uses) = &mut self.uses
+            if let Some(pending) = &mut self.pending_instances
                 && (!callee.generics().is_empty() || !callee.type_packs().is_empty())
                 && let Some(instance) = ForwardingInstance::resolved(self.program, expr)
                 && !self.program.modules[instance.declaration.0].declarations
@@ -1026,7 +1026,7 @@ impl<'a> Cover<'a> {
                     .kind
                     .chooses_per_program()
             {
-                uses.push(instance);
+                pending.push(instance);
             }
             for argument in callee.generics() {
                 if let Argument::Type(ty) = argument {
@@ -1046,7 +1046,7 @@ impl<'a> Cover<'a> {
     // Start only from the expressions and requests visible in this view.
     fn specialized_types(&mut self) {
         let mut seen = HashMap::<Id, HashSet<InstanceKey>>::new();
-        while let Some(mut call) = self.uses.as_mut().and_then(Vec::pop) {
+        while let Some(mut call) = self.pending_instances.as_mut().and_then(Vec::pop) {
             let id = call.declaration;
             call.test_candidates = self.scope;
             if call.constants.outgrown
@@ -1581,7 +1581,7 @@ fn check_view(
         cover.applications(body);
     }
     cover.specialized_types();
-    cover.uses = None;
+    cover.pending_instances = None;
     // A specialized body can introduce another application of a generic
     // struct. Only publish choices once every root has seen all of them.
     loop {
