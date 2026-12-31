@@ -299,6 +299,7 @@ const STATIC: &[Check] = &[
             "body_tree::every_clean_parse_of_the_corpus_lowers_without_gaps",
             "corpus::each_conformance_pack_module_assembles_from_its_parts",
             "corpus::the_conformance_rejections_are_rejected_as_annotated",
+            "corpus::the_example_lists_are_sorted",
         ],
     },
 ];
@@ -716,11 +717,25 @@ fn release_paths_select_the_release_note_check() {
 }
 
 /// An SDK case runs in one of the two lists, never in both (#4146). A new case goes into one
-/// of them and nothing else.
+/// of them and nothing else. Each list, and that of the runtime builds, is in byte order
+/// (`LC_ALL=C sort`), so that two changes seldom add at the same place.
 #[test]
 fn no_sdk_case_is_in_both_lists() {
     let gate = include_str!("../../hgl_cli/tests/hgraph/gate.txt");
     let integration = include_str!("../../hgl_cli/tests/hgraph/integration.txt");
+    let runtime = include_str!("../../hgl_cli/tests/hgraph/runtime.txt");
+    for (list, text) in [
+        ("gate.txt", gate),
+        ("integration.txt", integration),
+        ("runtime.txt", runtime),
+    ] {
+        let names: Vec<_> = text.lines().collect();
+        let unsorted = names.windows(2).find(|p| p[0] >= p[1]);
+        assert!(
+            unsorted.is_none(),
+            "{list}: out of order or repeated: {unsorted:?}"
+        );
+    }
     let mut names: Vec<_> = gate.lines().chain(integration.lines()).collect();
     names.sort_unstable();
     let twice: Vec<_> = names.windows(2).filter(|p| p[0] == p[1]).collect();
