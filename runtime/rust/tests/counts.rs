@@ -166,16 +166,16 @@ fn a_cycle_allocates_nothing() {
     }
 }
 
-/// TYPE-5. A struct and a list that are written whole and read by their parts.
+/// TYPE-5, TIME-7. A struct written by part and a list written whole.
 /// The parts lie in the output of the one node that gives them.
 #[test]
 fn parts_in_place_allocate_nothing() {
-    use common::composites::{Ladder, Split, Spread, Total};
+    use common::composites::{Ladder, PartialQuote, Spread, Total};
 
     let cycles = if cfg!(miri) { 3 } else { 1000 };
     let mut wiring = Wiring::new();
     let source = wiring.node::<Ticks>(cycles, ());
-    let quote = wiring.node::<Split>((), (source,));
+    let quote = wiring.node::<PartialQuote>((), (source,));
     let quote = wiring.parts(quote);
     let spread = wiring.node::<Spread>((), (quote.rest.first, quote.first));
     let ladder = wiring.node::<Ladder>((), (spread,));

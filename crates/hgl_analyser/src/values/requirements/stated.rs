@@ -29,7 +29,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type,
 };
 use crate::values::equal_types::EqualTypes;
-use crate::values::fit::{is_or_inherits, known_same, whole};
+use crate::values::fit::{abstract_struct, is_or_inherits, known_same, never_null, whole};
 use crate::values::inference::unsaid;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -1505,27 +1505,10 @@ pub(super) fn is_or_inherits_as_stated(
 
 /// GEN-7d: a stated category fixes a non-null shape even when the
 /// particular struct or enum is still open.
-pub(in crate::values) fn non_null_payload(program: &Program, ty: &Type) -> bool {
-    let named = Categories::ANY_STRUCT.union(Categories::ENUM);
-    never_null(ty)
-        || matches!(ty, Type::StripNull(_))
-        || category_holds(program, ty, named) == Some(true)
-}
-
-/// Whether no instance can make a nullable type of `ty`.
-fn never_null(ty: &Type) -> bool {
-    match ty {
-        Type::Nullable(_)
-        | Type::StripNull(_)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Expansion { .. }
-        | Type::Unknown => false,
-        // TYPE-9: `atomic<U>` of an `i64?` is an `i64?`.
-        Type::Atomic(_) => !names_parameter(ty),
-        // TYPE-16: even an open delta has its own type or reduces to
-        // a non-null value. A published null is carried inside it.
-        _ => true,
+impl crate::values::fit::PayloadFacts for Program {
+    fn has_named_category(&self, ty: &Type) -> bool {
+        let named = Categories::ANY_STRUCT.union(Categories::ENUM);
+        category_holds(self, ty, named) == Some(true)
     }
 }
 
@@ -2015,18 +1998,6 @@ impl Subject<'_> {
         }
         .said_by(&body, true)
     }
-}
-
-/// Whether `ty` is an abstract struct. `None` where it is not known, as of a
-/// type that an instance gives.
-pub(in crate::values) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
-    if matches!(
-        ty,
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_)
-    ) {
-        return None;
-    }
-    Categories::of(program, ty).map(|category| category == Some(Categories::ABSTRACT_STRUCT))
 }
 
 /// GEN-6: what the operator's condition says of the types and values

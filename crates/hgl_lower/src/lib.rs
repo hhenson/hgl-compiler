@@ -130,6 +130,11 @@ use crate::wire::readers::{Collector, Readers};
 /// field added later breaks no reader.
 #[non_exhaustive]
 pub struct Lowered<'a> {
+    /// UNIT-14: the caller's inventory, before selecting the first view.
+    inventory: &'a Program,
+    /// UNIT-14: the remaining applications when module values differ.
+    /// The first application uses the ordinary fields of this record.
+    pub other_applications: Vec<Lowered<'a>>,
     /// The analysed program, as the analyser handed it over.
     pub program: &'a Program,
     /// The instances of generic declarations the program asks for (GEN-2).
@@ -186,6 +191,11 @@ pub fn lower<'a>(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
+    let inventory = program;
+    let (program, others) = program
+        .application_views
+        .split_first()
+        .unwrap_or((program, &[]));
     let GraphPlans {
         instances,
         services,
@@ -201,6 +211,11 @@ pub fn lower<'a>(
     let constants = code::Functions::constants(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
+        inventory,
+        other_applications: others
+            .iter()
+            .map(|view| in_view(diagnostics, |local| lower(view, limits, passes, local)))
+            .collect(),
         program,
         instances,
         readers,
@@ -215,6 +230,19 @@ pub fn lower<'a>(
     }
 }
 
+/// UNIT-14, ERR-9: keep a shared module's report once when planning
+/// the same declaration for more than one application.
+fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics) -> T) -> T {
+    let mut local = Diagnostics::new();
+    let result = plan(&mut local);
+    for report in local.as_slice() {
+        if !diagnostics.as_slice().contains(report) {
+            diagnostics.emit(report.clone());
+        }
+    }
+    result
+}
+
 /// Checks graph call statements (ERR-10) and the meshes that each application
 /// calls (MESH-10), and admits each run (SVC-11), for a tool that checks a
 /// program and writes none.
@@ -224,7 +252,15 @@ pub fn check_program(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) {
-    graph_plans(program, limits, passes, true, diagnostics);
+    if program.application_views.is_empty() {
+        graph_plans(program, limits, passes, true, diagnostics);
+    } else {
+        for view in &program.application_views {
+            in_view(diagnostics, |local| {
+                check_program(view, limits, passes, local)
+            });
+        }
+    }
 }
 
 struct GraphPlans {
@@ -273,6 +309,12 @@ fn graph_plans(
 /// Admits each run of `program` whose checks found no error (RUN-2, SVC-11),
 /// and warns of a mesh that an application calls for nothing (MESH-10).
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
+    if !program.application_views.is_empty() {
+        for view in &program.application_views {
+            in_view(diagnostics, |local| admit(view, limits, local));
+        }
+        return;
+    }
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
         let meshes = Meshes::of(program, &made, &mut services);
