@@ -16,7 +16,7 @@ use hgl_diagnostics::Location;
 use crate::body::OwnerId;
 use crate::hir::{
     Answer, Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, Form, LocalId,
-    Stmt, UnaryOperator, Value, ValueCategory, selected_case,
+    Stmt, Value, ValueCategory, selected_case,
 };
 use crate::instance_set::Instance;
 use crate::program_tables::ConstInputFault;
