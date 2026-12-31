@@ -957,12 +957,14 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
     facts.candidates = [fixed, old = original.facts(), value = part.given()](
                            const hgraph::ValueView& name, std::vector<GivenSource>& into) {
         const bool replaces = fixed && name.valid() && name.template checked_as<K>() == *fixed;
-        if (!replaces) {
-            part_candidates(old, name, into);
+        // IDX-7: only a fixed replacement rules out an unknown prior source.
+        if (!replaces && !part_candidates(old, name, into)) {
+            return false;
         }
         if (!fixed || replaces) {
             into.push_back(value);
         }
+        return true;
     };
     facts.moving_parts = [moving, old = original.given(), value = part.given(), index = selector.erased(),
                           result = made.erased(), site](hgraph::Wiring& wiring, const Reach& reach) {

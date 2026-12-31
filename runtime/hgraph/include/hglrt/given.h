@@ -319,7 +319,8 @@ struct GivenFacts {
     bool open_parts = false;
     /// TIME-9a.3: enumerate the possible producers at one key without
     /// wiring a read. An empty key asks about positions not named explicitly.
-    std::function<void(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
+    /// Return false if an unknown producer could supply this key.
+    std::function<bool(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
     /// The moving producers, including their fields and which writes
     /// still supply a part after later writes (IDX-7, TIME-9a.1).
     std::function<std::vector<MovingPart>(hgraph::Wiring&, const Reach&)> moving_parts{};
@@ -366,8 +367,9 @@ GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach);
 /// The connection given for one of the parts of `facts`.
 GivenSource given_part(const GivenFacts& facts, const GivenSource& part);
 
-/// Append the sources that can supply one part of a collection.
-void part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into);
+/// Append the sources of one part. A known absence succeeds with no
+/// sources. An unknown source prevents a join at this key (TIME-9a.1).
+bool part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into);
 
 /// TIME-9a.1: resolve a named part, including the result of earlier writes.
 std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFactsRef& facts,

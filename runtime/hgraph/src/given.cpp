@@ -442,12 +442,8 @@ GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, con
         include(after);
         facts.parts = std::make_shared<const GivenParts>(std::move(parts));
         facts.candidates = [before, after](const hgraph::ValueView& key, std::vector<GivenSource>& into) {
-            if (before) {
-                part_candidates(before->facts, key, into);
-            }
-            if (after) {
-                part_candidates(after->facts, key, into);
-            }
+            return (!before || part_candidates(before->facts, key, into)) &&
+                   (!after || part_candidates(after->facts, key, into));
         };
         facts.moving_parts = [before, after, selector = condition.selector](hgraph::Wiring& here, const Reach& reach) {
             std::vector<MovingPart> parts;
@@ -615,10 +611,12 @@ struct Alternatives {
         });
     }
 
-    std::vector<GivenSource> at_key(const hgraph::ValueView& key) const {
+    std::optional<std::vector<GivenSource>> at_key(const hgraph::ValueView& key) const {
         std::vector<GivenSource> parts;
         for (const auto& source : sources) {
-            part_candidates(source.facts, key, parts);
+            if (!part_candidates(source.facts, key, parts)) {
+                return std::nullopt;
+            }
         }
         return parts;
     }
@@ -675,29 +673,37 @@ SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vecto
         return shape;
     }
     if (own->kind == TSTypeKind::TSD || own->is_unbounded_tsl()) {
+        std::vector<hgraph::Value> names;
         for (const auto& source : sources) {
             const auto& facts = source.facts;
             if (facts && facts->none) {
                 continue;
             }
-            if (!facts || !facts->parts || facts->open_parts) {
+            if (!facts || !facts->parts) {
                 return {declared, own, own, {}, {}};
             }
-            // TIME-9a.1: at_key includes moving writes for each named
-            // position. Only those positions have slots across the switch.
-            shape.open_parts |= facts->has_moving_parts();
-            shape.present = facts->present;
+            // TIME-9a.1: the switch can carry a known position even when
+            // a moving write leaves the full collection unknown.
+            shape.open_parts = shape.open_parts || facts->open_parts || facts->has_moving_parts();
+            if (facts->present) {
+                shape.present = facts->present;
+            }
             for (const auto& [key, part] : *facts->parts) {
-                if (key.has_value() && std::ranges::none_of(shape.keys, [&](const auto& prior) {
+                if (key.has_value() && std::ranges::none_of(names, [&](const auto& prior) {
                         return prior.equals(key.view());
                     })) {
-                    shape.keys.push_back(key);
+                    names.push_back(key);
                 }
             }
         }
         shape.children.push_back({own, own, own, {}, {}});
-        for (const auto& key : shape.keys) {
-            shape.children.push_back(join(own->element_ts(), choices.at_key(key.view())));
+        for (auto& key : names) {
+            if (auto parts = choices.at_key(key.view())) {
+                shape.children.push_back(join(own->element_ts(), *parts));
+                shape.keys.push_back(std::move(key));
+            } else {
+                shape.open_parts = true;
+            }
         }
         shape.transport = pair_schema(shape.children);
     } else if (child_count(own)) {
@@ -790,19 +796,27 @@ void check_whole(const WiringPortRef& own, std::source_location where) {
     }
 }
 
-void part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into) {
-    if (!facts || facts->none || !facts->parts) {
-        return;
+bool part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into) {
+    if (facts && facts->none) {
+        return true;
+    }
+    if (!facts || !facts->parts) {
+        return false;
     }
     if (facts->candidates) {
-        facts->candidates(key, into);
-    } else if (key.valid()) {
+        return facts->candidates(key, into);
+    }
+    const auto start = into.size();
+    if (key.valid()) {
         for (const auto& [name, part] : *facts->parts) {
-            if (name.equals(key)) {
+            if (name.has_value() && name.equals(key)) {
                 into.push_back(part);
             }
         }
     }
+    // TIME-9a.1: a prior selection may have transported only named
+    // positions. Its missing slots cannot be treated as absent values.
+    return !facts->open_parts || into.size() != start;
 }
 
 namespace {
@@ -823,7 +837,8 @@ bool whole_selection(const SchemaMeta* declared, const std::vector<GivenSource>&
     }
     if (schema->kind == TSTypeKind::TSD || schema->is_unbounded_tsl()) {
         const auto whole_at = [&](const hgraph::ValueView& key) {
-            return whole_selection(schema->element_ts(), choices.at_key(key));
+            const auto parts = choices.at_key(key);
+            return parts && whole_selection(schema->element_ts(), *parts);
         };
         bool checked_unnamed = false;
         for (const auto& source : sources) {

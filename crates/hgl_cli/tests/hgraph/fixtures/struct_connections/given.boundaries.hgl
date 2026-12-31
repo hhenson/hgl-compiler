@@ -272,6 +272,24 @@ fn written_at(side: bool, i: i64, a: Round, b: Round) -> f64 {
     return radius(chosen[0])
 }
 
+# TIME-9a.1, IDX-7: the second selection keeps the proof for position
+# zero even though the first selection may have other positions.
+fn selected_again(side: bool, again: bool, i: i64, a: Round, b: Round) -> list<Shape> {
+    let original: list<Shape> = [a]
+    var row = original
+    row[i] = b
+    let chosen = if side { row } else { original }
+    return if again { chosen } else { original }
+}
+fn first_again(side: bool, again: bool, i: i64, a: Round, b: Round) -> f64 {
+    let final_row = selected_again(side, again, i, a, b)
+    return radius(final_row[0])
+}
+
+# TIME-9a.2: the named position alone cannot supply a whole list.
+fn count_again(side: bool, again: bool, i: i64, a: Round, b: Round) -> i64 =>
+    count(selected_again(side, again, i, a, b))
+
 # FN-3: a constant's fields keep their own structs.
 fn left(pair: Pair) -> f64 => radius(pair.left)
 fn fixed(const pair: Pair) -> f64 => left(pair)
@@ -286,6 +304,11 @@ test whole_fields {
     assert eval moved_size(i: [1, 0, 1], a: [a], b: [b]) == [7.0, 5.0, 7.0]
     assert eval written(side: [true, false], a: [a], b: [b]) == [10.0, 7.0]
     assert eval written_at(side: [true, _, _, false], i: [0, 1, 0, _], a: [a], b: [b]) == [5.0, 2.0, 5.0, 2.0]
+    assert eval first_again(side: [true, _, _, false], again: [true, false, true, _],
+        i: [0], a: [a], b: [b]) == [5.0, 2.0, 5.0, 2.0]
+    assert raises("struct.unknown") {
+        eval count_again(side: [true], again: [true], i: [1], a: [a], b: [b])
+    }
     assert eval count_row(a: [a], b: [b]) == [2]
     assert eval fixed(pair: Pair(left: a, right: b)) == [2.0]
 }

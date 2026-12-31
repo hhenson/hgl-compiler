@@ -30,7 +30,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let chosen = if side { xs } else { ys }`<br>`radius(chosen[0])` | `[2.0, 1.0]` for two lists of rounds as `side` changes from true to false | [TIME-9a][time] |
 | `if side {`<br>`x = b`<br>`y = a`<br>`}`<br>`radius(x) - radius(y)` | `[-1.0, 1.0]` for radii 2 and 1. The two bindings keep their original order when false | [CTRL-14][ctrl] |
 | `var row: list<Shape> = [a]`<br>`row[i] = b`<br>`sum_radii(row)` | `[3.0]` for rounds of radii 2 and 1 when `i` is 1. The write extends the list and the lifted call reads both rounds | [TIME-9a][time], [FN-11][fn] |
-| `row[i] = b`<br>`let chosen = if side { row } else { original }`<br>`radius(chosen[0])` | `[1.0, 2.0]` when `i` is 0 and `side` changes from true to false. Both possible first elements are rounds | [TIME-9a][time] |
+| `row[i] = b`<br>`let chosen = if side { row } else { original }`<br>`let final_row = if again { chosen } else { original }`<br>`radius(final_row[0])` | `[1.0, 2.0, 1.0]` when `i` is 0, `side` is true and `again` changes from true to false and back. Both possible first elements are rounds | [TIME-9a][time] |
 | `radius(reduce(take_shape, row, seed))` | `[1.0]` for rounds of radii 2 and 1. The ordered fold starts with the seed and skips gaps | [RED-5][map] |
 | `fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)` | `[2.0]` for a constant whose `shape` holds a round of radius 2 | [FN-3][fn], [TIME-9a][time] |
 | `measure(ShapeSample(label: "a", shape: circle))` | `[2.0]` for radius 2. The lifted call waits for the whole round | [FN-11][fn] |
