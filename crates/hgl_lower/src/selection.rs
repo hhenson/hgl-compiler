@@ -45,7 +45,7 @@ use crate::wired_calls::{acts, matters};
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
     block_arm, configured, continued, expression_always_returns, may_return, named_in,
-    nested_return, parts, returning_temporal_if, taken, temporal_return,
+    nested_return, parts, returning_temporal_if, switch_returns, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -341,11 +341,21 @@ pub struct Shared {
     pub settles: Vec<LocalId>,
 }
 
+/// FN-3, CTRL-6: a covered default may return while wiring without
+/// returning from the parent or supplying any of the selection's outputs.
+#[derive(Debug, Clone)]
+pub struct DiscardedReturn {
+    /// The enclosing graph's result type, absent in a sink.
+    pub result: Option<Type>,
+}
+
 /// A child graph and the key that starts it.
 #[derive(Debug, Clone)]
 pub struct Branch {
     /// What selects the branch.
     pub key: Key,
+    /// Returns scoped to the wiring of this child alone (CTRL-6).
+    pub discarded: Option<DiscardedReturn>,
     /// The complete child graph.
     pub body: Graph,
     /// Outer variables needing storage inside the child: first bindings, and
@@ -359,6 +369,17 @@ pub struct Branch {
 }
 
 impl Branch {
+    /// FN-3: isolate the wiring that can return from the final statement
+    /// supplying silent outputs to a selection (CTRL-3, CTRL-6).
+    pub fn split_wiring(&self) -> (&[Statement], &[Statement]) {
+        let body = self.body.body.as_slice();
+        if self.discarded.is_some() {
+            body.split_at(body.len() - usize::from(!self.sources.is_empty()))
+        } else {
+            (&[], body)
+        }
+    }
+
     /// CTRL-3: true where the branch does no work and gives no value, as that
     /// of an `if` with no `else` while the condition is false.
     pub fn idle(&self) -> bool {
@@ -477,27 +498,18 @@ pub(crate) fn statement(
                     (Key::Label(label, case.value.clone()), case.body.clone())
                 })
                 .collect();
+            // CTRL-6: only reachable returns take the continuation.
+            let returns = switch_returns(cases, default.as_deref(), *covered);
             // FN-3, FN-9: even an unreachable temporal default wires once.
             match default {
-                Some(default) => branches.push((Key::Default, default.clone())),
-                // CTRL-6: "An unmatched selector uses default or fails".
+                Some(body) if *covered => branches.push((
+                    Key::Default,
+                    wired_default(site.program, body, returns, *at),
+                )),
+                Some(body) => branches.push((Key::Default, body.clone())),
                 None => branches.push((Key::Unmatched, Vec::new())),
             }
-            if branches
-                .iter()
-                .any(|(_, statements)| may_return(statements))
-            {
-                // CTRL-6, CTRL-14: close a covered default with a silent
-                // result so no continuation is wired through its exit.
-                if *covered
-                    && let Some((Key::Default, body)) = branches.last_mut()
-                    && !always_returns(site.program, body)
-                {
-                    body.push(Stmt::Return {
-                        value: None,
-                        at: *at,
-                    });
-                }
+            if returns {
                 let lowered = returned(site, (selector, Form::Switch), branches, rest, *at);
                 return Some(Selected::Steps(selected(lowered, labels()), true));
             }
@@ -626,9 +638,10 @@ pub(crate) fn statement(
             && (cases
                 .iter()
                 .any(|case| nested_return(site.program, &case.body))
-                || default
-                    .as_deref()
-                    .is_some_and(|default| nested_return(site.program, default))) =>
+                || !covered
+                    && default
+                        .as_deref()
+                        .is_some_and(|default| nested_return(site.program, default))) =>
         {
             let again = Stmt::Switch {
                 selector: selector.clone(),
@@ -645,6 +658,7 @@ pub(crate) fn statement(
                 // and nothing follows.
                 default: default
                     .as_deref()
+                    .filter(|_| !covered)
                     .map(|statements| continued(site.program, statements, rest)),
                 at: *at,
             };
@@ -699,6 +713,21 @@ pub(crate) fn statement(
     }
 }
 
+/// CTRL-6, CTRL-14: close a returning child with silence. The default
+/// wires its own nested continuations and never inherits the parent tail.
+pub(crate) fn wired_default(
+    program: &Program,
+    body: &[Stmt],
+    returns: bool,
+    at: Location,
+) -> Vec<Stmt> {
+    let mut arm = body.to_vec();
+    if (returns || may_return(body)) && !always_returns(program, body) {
+        arm.push(Stmt::Return { value: None, at });
+    }
+    arm
+}
+
 /// CTRL-5, CTRL-14: the statement lists into each of which [`statement`]
 /// writes what follows `statement`, where they reach their end; `None`
 /// where what follows is written once, after it. This follows the cases
@@ -735,19 +764,26 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
             cases,
             default,
             covered,
-            ..
+            at,
         } => {
             // CTRL-6: with no `default`, an unmatched selector fails and
             // continues nowhere.
-            let arms: Vec<_> = cases
+            let mut arms: Vec<_> = cases
                 .iter()
                 .map(|case| case.body.clone())
                 .chain(default.iter().filter(|_| !*covered).cloned())
                 .collect();
             let takes = match selector.is_connection() {
-                true => arms.iter().any(|arm| may_return(arm)),
+                true => switch_returns(cases, default.as_deref(), *covered),
                 false => arms.iter().any(nested),
             };
+            if takes
+                && selector.is_connection()
+                && *covered
+                && let Some(body) = default
+            {
+                arms.push(wired_default(program, body, true, *at));
+            }
             takes.then_some(arms)
         }
         Stmt::Declare {
@@ -904,10 +940,15 @@ fn bound_going_on(
             selector,
             cases,
             default,
+            covered,
             ..
         }) => {
             bound_going_on(program, &[], Some(selector), bound);
-            for body in cases.iter().map(|case| &case.body).chain(default) {
+            for body in cases
+                .iter()
+                .map(|case| &case.body)
+                .chain(default.iter().filter(|_| !covered))
+            {
                 bound_going_on(program, body, None, bound);
             }
             false
@@ -1600,6 +1641,11 @@ fn selection(
             let (body, sources) = child(site, &given, &branch, &gives, at);
             Branch {
                 key: branch.key,
+                discarded: (branch.wiring_only && may_return(&branch.statements)).then(|| {
+                    DiscardedReturn {
+                        result: site.result.cloned(),
+                    }
+                }),
                 declares,
                 sources,
                 body: Graph {
@@ -1645,6 +1691,7 @@ fn child(
         bound,
         hoisted: &[],
         result: match gives {
+            _ if branch.wiring_only => site.result,
             [output] => Some(output.ty(site.locals)),
             _ => None,
         },

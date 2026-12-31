@@ -8,7 +8,7 @@
 use crate::calls::may_fail;
 use crate::wired_calls::matters;
 use hgl_analyser::hir::{
-    Callee, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt, Value, ValueCategory,
+    Callee, Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt, Value, ValueCategory,
     walk_block_nodes_if, walk_statement_nodes,
 };
 use hgl_analyser::{LocalKind, Phase, Program, Type};
@@ -73,12 +73,46 @@ pub fn alternative_statements(otherwise: Option<&Expr>) -> Vec<Stmt> {
 /// True where some path through `statements` has a `return`, at any
 /// depth.
 pub fn may_return(statements: &[Stmt]) -> bool {
+    has_return(statements, None, false)
+}
+
+/// CTRL-5, CTRL-6: only a selectable arm can take the parent continuation.
+pub(crate) fn switch_returns(cases: &[Case], default: Option<&[Stmt]>, covered: bool) -> bool {
+    cases.iter().any(|case| may_return(&case.body)) || !covered && default.is_some_and(may_return)
+}
+
+/// CTRL-6, CTRL-14: a covered default still wires, but cannot return
+/// from the enclosing graph. Skip that path even inside a block or an if.
+fn has_return(body: &[Stmt], tail: Option<&Expr>, temporal: bool) -> bool {
     let mut found = false;
-    hgl_analyser::hir::walk_statement_nodes(statements, &mut |node| {
-        found |= matches!(
-            node,
-            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-        );
+    walk_block_nodes_if(body, tail, &mut |node| {
+        if found {
+            return false;
+        }
+        match node {
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                covered,
+                ..
+            }) => {
+                let nested = temporal && !selector.is_connection();
+                found = has_return(&[], Some(selector), temporal)
+                    || cases
+                        .iter()
+                        .any(|case| has_return(&case.body, None, nested))
+                    || !covered
+                        && default
+                            .as_deref()
+                            .is_some_and(|arm| has_return(arm, None, nested));
+                return false;
+            }
+            Node::Statement(Stmt::Return { .. }) => found = !temporal,
+            Node::Expression(expr) if temporal => found = returning_temporal_if(expr),
+            _ => {}
+        }
+        !found
     });
     found
 }
@@ -438,24 +472,7 @@ pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
 /// CTRL-5, CTRL-10: only a temporal exit needs a copy of the continuation.
 /// A wiring-time exit can return directly before the block's consumer.
 pub(crate) fn temporal_return_in_block(body: &[Stmt], tail: Option<&Expr>) -> bool {
-    let mut found = false;
-    walk_block_nodes_if(body, tail, &mut |node| {
-        found |= match node {
-            Node::Expression(expr) => returning_temporal_if(expr),
-            Node::Statement(Stmt::Switch {
-                selector,
-                cases,
-                default,
-                ..
-            }) if selector.is_connection() => {
-                cases.iter().any(|case| may_return(&case.body))
-                    || default.as_deref().is_some_and(may_return)
-            }
-            _ => false,
-        };
-        !found
-    });
-    found
+    has_return(body, tail, true)
 }
 
 /// True where a statement needs the enclosing continuation to lower a
@@ -615,16 +632,7 @@ pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
 
 /// True where `value`, a branch's value, returns from the graph inside.
 pub fn returning(value: Option<&Expr>) -> bool {
-    let mut found = false;
-    if let Some(value) = value {
-        value.walk_nodes(&mut |node| {
-            found |= matches!(
-                node,
-                hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-            );
-        });
-    }
-    found
+    has_return(&[], value, false)
 }
 
 /// The statements that give what `value`, a block or an `if`, gives,

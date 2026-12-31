@@ -250,6 +250,9 @@ analyser: partial
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
 - A covered `default` is checked. Its exit contributes nothing to assignment, return, proof or invalidation joins (CTRL-11, FN-7, ERR-3, TIME-7, #4814).
+  A temporal default still wires once. Its nested continuation copies count
+  against the limit. Its returns leave later statements in the parent
+  when no named arm returns (FN-3, FN-9, CTRL-5).
 - A selector whose type depends on an operator candidate defers the default's
   reachability to each instance (GEN-7 I3). A switch with no named cases retains
   its default even for an empty enum (#4814).

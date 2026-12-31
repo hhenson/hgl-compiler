@@ -98,10 +98,11 @@ fn live_flag(b: bool, a: i64, c: i64) -> i64 {
 # FN-3, CTRL-6. Every temporal arm is wired before the first tick.
 fn wired_default(b: bool, x: i64, const choice: i64) -> i64 {
     switch b {
-        case true: return x
-        case false: return x
+        case true: {}
+        case false: {}
         default: switch choice { case 1: return x }
     }
+    return x
 }
 
 test a_covered_default_is_wired {

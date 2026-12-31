@@ -2736,11 +2736,13 @@ impl<'a> Typer<'a> {
         // GEN-7 I3: a default makes the switch exhaustive, but whether
         // its exit contributes still depends on the instance's selector.
         // Check the named exits now and reread the join at each call.
+        // Without a default, even both Boolean labels must wait for
+        // placement to confirm the selector type (GEN-7 I3, CTRL-11).
+        let default_may_exit = default.is_some() && !covered && !cases.is_empty();
         let pending_coverage = deferred
-            && !covered
-            && !cases.is_empty()
+            && (!exhaustive || default_may_exit)
             && self.switch_waits_for_instance(&cases, explicit, &seen);
-        let defer_default = default.is_some() && pending_coverage;
+        let defer_default = default_may_exit && pending_coverage;
         if covers && provisional || defer_default {
             self.defer_use(node, Entry::ResultUse, at);
         }

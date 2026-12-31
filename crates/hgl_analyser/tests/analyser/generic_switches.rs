@@ -186,6 +186,11 @@ fn a_deferred_selector_assigns_and_returns_through_an_outer_switch() {
             "        default: return x\n",
             "    }\n",
             "}\n",
+            "fn direct<T>(const input: T, x: i64) -> i64 {\n",
+            "    let side = if predicate(input) { true }\n",
+            "    switch side {\n        case true: return x\n        case false: return -x\n    }\n",
+            "}\n",
+            "fn c(x: i64) -> i64 => direct(1, x)\n",
             "fn a(x: i64) -> i64 => assigned(1, x)\n",
             "fn b(x: i64) -> i64 => nested(1, 0, x)\n",
         )

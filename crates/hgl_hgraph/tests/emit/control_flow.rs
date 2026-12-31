@@ -487,12 +487,20 @@ export fn checked(b: bool, x: i64, const choice: i64) -> i64 {
         default: switch choice { case 1: return x }
     }
 }
+export fn continuing(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: {}
+        case false: {}
+        default: switch choice { case 1: return x }
+    }
+    return x
+}
 ",
         "covered temporal default",
     );
     assert_eq!(
         unit.matches("::codes::switch_unmatched").count(),
-        1,
+        2,
         "{unit}"
     );
 }
