@@ -655,3 +655,58 @@ fn a_guard_that_is_an_if_expands_its_spread() {
         assert_eq!(given, [1], "{guard}");
     }
 }
+
+/// FN-19a.3, FN-1: a guard that reads a runtime binding in any part is no
+/// constant: an entry of a literal, a statement of a block, a `switch` or
+/// the body of an anonymous function it calls.
+#[test]
+fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
+    for guard in [
+        "[c > 0][0]",
+        "(c > 0, true)[0]",
+        "(true, c > 0)[0]",
+        "[xs[k] > 0][0]",
+        "({ let q = c > 0\n        true })",
+        "({ switch c { default: true } })",
+        "(fn() -> bool => c > 0)()",
+    ] {
+        let checked = module(&format!(
+            "const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
+             const fn use_g(c: i64) -> i64 => g(c, b: 1)\n"
+        ));
+        let refused: Vec<_> = (checked.findings.iter())
+            .filter(|finding| finding.code == "type/type.mismatch")
+            .collect();
+        assert_eq!(refused.len(), 1, "{guard}\n{}", checked.report);
+        assert!(
+            checked
+                .report
+                .contains("a pack loop condition must be constant"),
+            "{guard}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-1, FN-19a.3: a constant expression can call a value function and read
+/// a `const` parameter, so neither is refused as a runtime read.
+#[test]
+fn a_guard_of_constants_is_not_a_runtime_read() {
+    for guard in [
+        "pos(1)",
+        "pos(d)",
+        "[d > 0][0]",
+        "(fn(a: i64) -> bool => a > 0)(1)",
+    ] {
+        let checked = module(&format!(
+            "const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn pos(n: i64) -> bool => n > 0\n\
+             const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
+             const fn use_g() -> i64 => g(1, b: 1)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+    }
+}

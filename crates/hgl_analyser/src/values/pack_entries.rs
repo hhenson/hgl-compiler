@@ -7,7 +7,7 @@ use super::constants::bound_constant_type;
 use super::read_state::BoundPack;
 use crate::body::{
     Term,
-    terms::{CoreName, Head, Operand, Role},
+    terms::{CoreName, Head, Operand, Primitive, Role},
 };
 use crate::constant::{Fault, Scope};
 use crate::hir::{
@@ -132,7 +132,10 @@ impl<'a> Typer<'a> {
             .map(|(_, pack)| *pack)
     }
 
-    /// Follow value operands, including fields, indices and call arguments.
+    /// Follow value operands, including fields, indices, call arguments, the
+    /// entries of a literal, each statement of a block, a `switch` and the
+    /// body of an anonymous function. A constant expression reads no runtime
+    /// binding in any of them (FN-1, FN-19a.3).
     /// Type inputs and the symbolic key of a pack pass can stay unresolved.
     pub(super) fn reads_runtime_binding(
         &self,
@@ -168,10 +171,17 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            } => expression
-                .view()
-                .arguments()
-                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain(), key)),
+            } => {
+                expression
+                    .view()
+                    .arguments()
+                    .any(|(_, argument)| self.reads_runtime_binding(&argument.retain(), key))
+                    || expression.callee().is_some_and(|callee| {
+                        let callee = callee.ungrouped();
+                        matches!(callee.term(), Term::Lambda { .. })
+                            && self.reads_runtime_binding(&callee, key)
+                    })
+            }
             Term::Select { .. } if expression.conditional() => {
                 let Some(guard) = expression.guard() else {
                     return false;
@@ -183,9 +193,19 @@ impl<'a> Typer<'a> {
                     Err(_) => self.reads_runtime_binding(&guard, key),
                 }
             }
-            Term::Region { .. } if expression.block() => expression
-                .tail()
-                .is_some_and(|tail| self.reads_runtime_binding(&tail, key)),
+            Term::Region { .. }
+            | Term::Bind { .. }
+            | Term::Lambda { .. }
+            | Term::Leave { .. }
+            | Term::Select {
+                subject: Some(_), ..
+            }
+            | Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(_)),
+                ..
+            } => expression
+                .parts()
+                .any(|part| self.reads_runtime_binding(&part, key)),
             // In particular, a cold type query reads no value (TYPE-18).
             _ => false,
         }
@@ -197,9 +217,12 @@ impl<'a> Typer<'a> {
         };
         let local = self.source_local(expression);
         match kind {
-            LocalKind::Parameter => !local
-                .and_then(|local| self.env.signature.parameters.get(local))
-                .is_some_and(|parameter| parameter.constant),
+            // One of an anonymous function in the guard is no local here:
+            // what its call gives it is judged as an argument.
+            LocalKind::Parameter => local.is_some_and(|local| {
+                !(self.env.signature.parameters.get(local))
+                    .is_some_and(|parameter| parameter.constant)
+            }),
             // A loop without a known iterable is judged where it is
             // written. Its iteration binding does not settle a guard.
             LocalKind::Iteration => local.is_some_and(|local| {

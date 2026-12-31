@@ -34,7 +34,8 @@ use crate::constant::{Constants, Fault, Scope};
 use crate::program::{Declaration, DeclarationKind, Program};
 use crate::read::written_type;
 use crate::substitution::{
-    fixed_pack_position, place_pack_keys, project_pack_member, substitute, tests_a_pack_key,
+    TypePart, fixed_pack_position, for_each_part, place_pack_keys, project_pack_member, substitute,
+    tests_a_pack_key,
 };
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, EnumMember, EnumType, FieldAgreement, FieldRef,
@@ -3937,6 +3938,36 @@ fn delta_may_normalize(of: &Type) -> bool {
         },
         _ => false,
     }
+}
+
+/// GEN-2b, TYPE-16: `ty` with each delta that waits for a type not known
+/// replaced by a type not known. A plain value fits a `delta<T>` for some T,
+/// `delta<i64>` is `i64`, but does not say which. A delta that keeps its
+/// identity whatever T is, `delta<list<T>>`, stays. So does a
+/// `delta<atomic<T>>`: each value that fits one says what T is, so one still
+/// open was given a value that does not fit.
+pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
+    fn open(ty: &mut Type) {
+        match ty {
+            Type::Delta(of)
+                if !matches!(**of, Type::Atomic(_))
+                    && delta_may_normalize(of)
+                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+            {
+                *ty = Type::Unknown;
+            }
+            // A trace's cell names what its endpoint publishes (TST-5), and
+            // a callback's slots are matched on their own (FN-17).
+            Type::Trace { .. } | Type::Endpoint(_) | Type::Function(_) => {}
+            _ => for_each_part(ty, &mut |part| {
+                if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+                    open(inner);
+                }
+            }),
+        }
+    }
+    open(&mut ty);
+    ty
 }
 
 /// These forms cannot be judged by outer shape alone. An atomic or a

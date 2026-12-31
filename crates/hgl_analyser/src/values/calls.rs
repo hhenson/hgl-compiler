@@ -29,7 +29,9 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::{FileId, Span};
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{display_sized_type, no_context, open, placed, unsized_at_sized_pattern, whole};
+use super::fit::{
+    display_sized_type, no_context, open, placed, unknown_argument, unsized_at_sized_pattern, whole,
+};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
@@ -44,7 +46,9 @@ use super::unification::{
     tuple_pack_cardinality, tuple_split, type_pack, whole_parameter,
 };
 use super::{Fact, Read, Typer};
-use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
+use crate::declared::{
+    bind_result, names_parameter, substitute_with_packs, substitute_within, with_open_deltas,
+};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::services::{callable_value_patterns, inferred_value_place};
@@ -1451,12 +1455,12 @@ impl<'a> Typer<'a> {
         packs: &CallPacks,
     ) -> bool {
         let generics = &call.signature.generics;
-        let unknown = Argument::Type(Type::Unknown);
+        let unknown: Vec<_> = generics.iter().map(unknown_argument).collect();
         let map: Vec<_> = generics
             .iter()
-            .zip(&read.read.found)
+            .zip(read.read.found.iter().zip(&unknown))
             .filter(|(generic, _)| !is_pack(generic))
-            .map(|(generic, found)| (generic.at, found.as_ref().unwrap_or(&unknown)))
+            .map(|(generic, (found, unknown))| (generic.at, found.as_ref().unwrap_or(unknown)))
             .collect();
         let known = |index: usize| {
             packs.by_generic[index]
@@ -1503,9 +1507,8 @@ impl<'a> Typer<'a> {
                 })
             };
             let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
-            if !self.admits(&expected, &actual)
-                && !super::fit::fits_declared_input_pattern(&actual, &expected)
-            {
+            let expected = with_open_deltas(expected);
+            if !self.admits_tuple(&expected, &argument.value, &actual) {
                 self.report_tuple_mismatch(argument.value.at, &actual, pattern);
                 return true;
             }
