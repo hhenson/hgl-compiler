@@ -382,6 +382,10 @@ impl Reads for Settled {
     fn checked(&self, _: LocalId) -> bool {
         false
     }
+
+    fn plans_parts(&self) -> bool {
+        true
+    }
 }
 
 impl Pending {
@@ -890,6 +894,8 @@ impl Values<'_> {
                         format: None,
                         element: None,
                         part: None,
+                        member: None,
+                        compare: None,
                         make: None,
                         collection: None,
                     };
