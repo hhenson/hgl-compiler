@@ -3244,6 +3244,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         failed: read.failed || fails,
         invalid_operands,
         mistyped: read.mistyped || of_no_bool,
+        nullable_alias: false,
     })
 }
 
