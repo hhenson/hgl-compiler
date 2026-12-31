@@ -2292,11 +2292,24 @@ fn a_generic_child_read_whole_is_judged_in_each_instance() {
         ),
         // The reproducers of #2923. TIME-7 has such a `return` pass its child
         // on (#2417): only that the instance and the plain node agree is held.
-        (entry, "all_valid(d)", "let held = d[\"a\"]", false),
-        ("d: list<T>", "all_valid(d)", "let held = d[0]", false),
+        (entry, "all_valid(d)", "return d[\"a\"]", false),
+        ("d: list<T>", "all_valid(d)", "return d[0]", false),
+        // The same through an inferred `let`.
+        (
+            entry,
+            "all_valid(d)",
+            "let held = d[\"a\"]\n return held",
+            false,
+        ),
+        (
+            "d: list<T>",
+            "all_valid(d)",
+            "let held = d[0]\n return held",
+            false,
+        ),
     ] {
-        let body =
-            format!("({inputs}) -> T? {{\n when {guard} {{\n {read}\n return held\n }}\n}}\n");
+        let end = if value { "\n return held" } else { "" };
+        let body = format!("({inputs}) -> T? {{\n when {guard} {{\n {read}{end}\n }}\n}}\n");
         let structs = "struct Quote { bid: f64\n ask: f64 }\nstruct Holder<T> { item: T }\n";
         for (ty, composite) in [
             ("Quote", true),
