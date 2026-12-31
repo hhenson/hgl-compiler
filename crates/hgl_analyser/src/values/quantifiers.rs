@@ -1090,7 +1090,7 @@ pub(super) fn view_elements_with_completeness(
         ));
     }
     let keys: Vec<_> = pack
-        .keys
+        .known_keys()
         .iter()
         .filter_map(|key| {
             let value = match key {
@@ -1103,8 +1103,10 @@ pub(super) fn view_elements_with_completeness(
             }))
         })
         .collect();
-    let complete =
-        keys.len() == pack.keys.len() && !pack.infer_from_arguments && pack.types.iter().all(whole);
+    let complete = !pack.keys_pending()
+        && keys.len() == pack.keys.len()
+        && !pack.infer_from_arguments
+        && pack.types.iter().all(whole);
     Some((keys, complete))
 }
 

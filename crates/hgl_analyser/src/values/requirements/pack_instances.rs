@@ -276,7 +276,7 @@ fn positional(pack: &TypePackArgument) -> bool {
     !pack.infer_from_arguments
         && pack.reflected.is_none()
         && !pack.keys_from_arguments
-        && !pack.keys_forwarded
+        && pack.key_source.is_none()
         && pack.holds_its_source()
         && pack
             .keys

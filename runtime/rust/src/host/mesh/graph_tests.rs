@@ -268,6 +268,50 @@ fn instances_and_struct_keys() {
     host.end().unwrap();
 }
 
+// MESH-2.2, TYPE-25.4: only id belongs to the key. The first price
+// stays visible to a reader that joins later with another price.
+#[test]
+fn a_live_member_keeps_the_first_payload() {
+    #[derive(Clone, Default, Eq)]
+    struct Item {
+        id: i64,
+        price: i64,
+    }
+    crate::stored::registered! { [] Item { Self { id, price } } }
+    crate::value_struct! { impl Item, 1, keys::Item { id: i64, price: i64 } }
+
+    impl PartialEq for Item {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+
+    impl std::hash::Hash for Item {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.id.hash(state);
+        }
+    }
+
+    let mut names = Instances::new(2);
+    let (quote, _) = names.intern("quote", "", (), "quote").unwrap();
+    let (reader, _) = names.intern("read", "", (), "read").unwrap();
+    let mut host = Graphs::new(move |instance, _: &Item| usize::from(instance == reader));
+    host.implementation(Wiring::mesh_plan::<Item, _>(|_, key| key), |k| k.clone());
+    host.implementation(
+        Wiring::mesh_plan::<Item, _>(|w, key| w.ask(quote, key, |v: &Item| v.price)),
+        |_| -1_i64,
+    );
+    let first = Item { id: 1, price: 7 };
+    let later = Item { id: 1, price: 9 };
+    host.request(quote, first);
+    assert_eq!(host.cycle(1).unwrap().starts, 1);
+    host.cycle(2).unwrap();
+    host.request(reader, later.clone());
+    assert_eq!(host.cycle(3).unwrap().starts, 1);
+    assert_eq!(host.read::<i64>(reader, &later), Some((3, Some(&7))));
+    host.end().unwrap();
+}
+
 // MESH-4, MESH-5. Member 1 switches to asking its reader at the
 // same time as that reader moves away. The earlier edge must be
 // questioned first. A new reader can still resume the paused member.

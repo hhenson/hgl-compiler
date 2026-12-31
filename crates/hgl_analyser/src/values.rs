@@ -1774,10 +1774,7 @@ fn retry_module_patterns(
         // application's store, one for each statement (#1469).
         // FMT-4, FN-10: a directly invoked anonymous function's typed call
         // holds no body; its kept body is retried where the call is.
-        let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
-        for (kept, function) in module.direct_anonymous.iter().enumerate() {
-            direct_at.entry(function.at).or_default().push(kept);
-        }
+        let direct_at = direct_index(module);
         let mut direct_updates: Vec<(usize, Vec<hir::Stmt>)> = Vec::new();
         let mut retry = |body: &Body, owners: &[Declaration], signature: &Signature, part| {
             let direct = direct_bodies(module, &direct_at, &body.statements);
@@ -2041,6 +2038,41 @@ fn retry_module_patterns(
         if let Some(call) = run {
             module.run_body.as_mut().expect("existing run").call = call;
         }
+    }
+}
+
+/// FN-7: index each reading of a direct anonymous call by its call site.
+pub(crate) fn direct_index(module: &crate::Module) -> HashMap<Location, Vec<usize>> {
+    let mut direct_at: HashMap<Location, Vec<usize>> = HashMap::new();
+    for (kept, function) in module.direct_anonymous.iter().enumerate() {
+        direct_at.entry(function.at).or_default().push(kept);
+    }
+    direct_at
+}
+
+/// FN-7, TIME-12: visit the separately kept bodies reached from this
+/// reading of the enclosing body and its conditions (FN-20).
+pub(crate) fn walk_direct_calls(
+    module: &crate::Module,
+    direct_at: &HashMap<Location, Vec<usize>>,
+    body: &Body,
+    lines: Option<&hir::Expectations>,
+    visit: &mut dyn FnMut(&hir::Expr),
+) {
+    if direct_at.is_empty() {
+        return;
+    }
+    let mut read = |body: &Body| {
+        for kept in direct_bodies(module, direct_at, &body.statements) {
+            crate::instance_set::walk_nested_calls(
+                &module.direct_anonymous[kept].statements,
+                visit,
+            );
+        }
+    };
+    read(body);
+    if let Some(lines) = lines {
+        read(&lines.as_body());
     }
 }
 
