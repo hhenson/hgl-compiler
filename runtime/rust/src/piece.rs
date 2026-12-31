@@ -215,6 +215,16 @@ impl<'r> Cx<'r> {
         }
     }
 
+    /// The same for an output whose parts change apart: for those at `offsets` alone.
+    pub(crate) fn record_parts(&mut self, offsets: &[u32]) {
+        if let Some(all) = &mut self.publications {
+            let slot = self.host.as_ref().map_or(0, |host| host.0);
+            for &offset in offsets {
+                all.part(slot, offset, News::Value);
+            }
+        }
+    }
+
     pub(crate) fn report(&self) -> Option<Report<'_>> {
         let slot = self.host.as_ref().map_or(0, |host| host.0);
         self.publications.as_deref().map(|all| all.frame(slot))

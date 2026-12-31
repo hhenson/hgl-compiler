@@ -37,14 +37,28 @@ impl Typer<'_> {
         self.null_tests_with(condition, nullable)
     }
 
-    /// ERR-12, TYPE-14: read a local under the declaration's bounds,
-    /// including when capturing a type query.
-    pub(in crate::values) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
-        self.read_type_by(local, local)
+    /// TYPE-18: replay runs outside the hook and its guards. Capture the
+    /// proved struct (EXPR-34) or the held value (FN-12, FN-20) here.
+    fn captured_local_type(&self, local: LocalId) -> Cow<'_, Type> {
+        if let Some(proved) = self.flow.proved_struct(local) {
+            return Cow::Borrowed(proved);
+        }
+        // ERR-14: a whole-input alias reads the input under its bounds,
+        // but only a guard of the written name can refine that read.
+        let input = self.held_input(local).unwrap_or(local);
+        let (ty, _) = self.read_type_by(input, local);
+        if self.reads_payload(input) {
+            return Cow::Owned(crate::values::held::held_type(
+                self.env.program,
+                self.omission_removed(&ty),
+            ));
+        }
+        ty
     }
 
-    /// [`Typer::local_read_type`], where `name` is what `local` is read by: a
-    /// `let` that holds the input has facts of its own (ERR-12, ERR-14).
+    /// Read under the declaration's bounds (ERR-12, TYPE-14). A `let`
+    /// that holds the input has facts of its own (ERR-14), so use the
+    /// name by which the local is read.
     pub(in crate::values) fn read_type_by(
         &self,
         local: LocalId,
@@ -60,12 +74,12 @@ impl Typer<'_> {
 
     /// TYPE-18: read a cold operand with the types visible to the body.
     pub(in crate::values) fn type_query_operand(&mut self, query: &SourceUse) -> (Type, QueryType) {
-        self.type_query_operand_with(query, |typer, local| typer.local_read_type(local).0)
+        self.type_query_operand_with(query, |typer, local| typer.captured_local_type(local))
     }
 
     /// TYPE-18: remember the cold operands in a written expression.
     pub(in crate::values) fn remember_type_queries_in(&mut self, node: &SourceUse) {
-        self.remember_type_queries_with(node, |typer, local| typer.local_read_type(local).0);
+        self.remember_type_queries_with(node, |typer, local| typer.captured_local_type(local));
     }
 
     /// TYPE-18, GEN-8: evaluate a deferred constant in the body's lexical scope.
@@ -77,7 +91,7 @@ impl Typer<'_> {
         place: Option<&str>,
     ) -> ConstantValue {
         self.resolve_deferred_constant_with(expr_at, written, expected, place, |typer, local| {
-            typer.local_read_type(local).0
+            typer.captured_local_type(local)
         })
     }
 
@@ -271,7 +285,10 @@ impl Typer<'_> {
                 present.push(member);
                 continue;
             }
-            let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
+            let written = |node: &SourceUse| {
+                let node = node.ungrouped();
+                self.env.written_of(node.owner, node.used)
+            };
             if relation.predicate() == Some(Predicate::Equal) {
                 let (Some(left), Some(right)) = (written(&left), written(&right)) else {
                     continue;

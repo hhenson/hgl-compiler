@@ -288,7 +288,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-7 D1: a singleton requirement supplies the shape for
     /// declaration-time checks while the HIR still awaits specialization.
-    fn declaration_child_type(&self, value: &Expr) -> Type {
+    pub(super) fn declaration_child_type(&self, value: &Expr) -> Type {
         let ty = match &value.kind {
             ExprKind::DeferredMember {
                 base,
@@ -508,7 +508,7 @@ impl<'a> Typer<'a> {
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.pack_entries_of(root)?;
         let (key, ty) = match &value.kind {
-            ExprKind::PackEntry { pack, key } => (
+            ExprKind::PackEntry { pack, key, .. } => (
                 EntryKey::Key(key.clone()),
                 self.packed_input_type(*pack, Some(key))?,
             ),
@@ -561,7 +561,7 @@ impl<'a> Typer<'a> {
 
     fn packed_read_type(&self, value: &Expr) -> Option<&Type> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
+            ExprKind::PackEntry { pack, key, .. } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
                 let base = self
                     .retained_operand(Read::Pack, value.at)?
@@ -1057,7 +1057,13 @@ impl<'a> Typer<'a> {
             return value;
         }
         if dependent_projection(&value) && self.following_read(node).is_some() {
-            return value;
+            // GEN-7 D1, TIME-1, FN-16: a projection into an atomic
+            // payload or window reads the child here. Only another
+            // temporal step can take over its admission check.
+            let ty = self.declaration_child_type(&value);
+            if collection(&ty) || dependent_child_type(&ty) || ty == Type::Unknown {
+                return value;
+            }
         }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
         // `quote.bid`, are endpoints, not values ... A read of the value
@@ -2606,7 +2612,7 @@ impl<'a> Typer<'a> {
         value: &Expr,
     ) -> Vec<Fact> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => child_facts(
+            ExprKind::PackEntry { pack, key, .. } => child_facts(
                 operation,
                 ChildPath::pack_entry(*pack, EntryKey::Key(key.clone())),
             ),
@@ -2699,7 +2705,7 @@ impl<'a> Typer<'a> {
     /// key before it knows the shape of that entry (FN-19, GEN-7).
     pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
+            ExprKind::PackEntry { pack, key, .. } => Some(PackEndpointSelection {
                 pack: *pack,
                 key: Some(key.clone()),
             }),

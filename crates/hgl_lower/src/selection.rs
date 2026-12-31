@@ -44,8 +44,8 @@ use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
     ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
-    block_arm, configured, continued, expression_always_returns, may_return, named_in,
-    nested_return, parts, returning_temporal_if, switch_returns, taken, temporal_return,
+    block_arm, configured, continued, escaping_writes, expression_always_returns, may_return,
+    named_in, nested_return, parts, returning_temporal_if, switch_returns, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -1550,11 +1550,10 @@ fn selection(
         if let Some(value) = &branch.value {
             value.walk_nodes(&mut visit);
         }
-        let writes = assigned_outside(&branch.statements, branch.value.as_ref());
         if !continues && !branch.wiring_only {
-            assigned.extend_from_slice(&writes);
+            assigned.extend(escaping_writes(&branch.statements, branch.value.as_ref()));
         }
-        branch_writes.push(writes);
+        branch_writes.push(assigned_outside(&branch.statements, branch.value.as_ref()));
     }
     // CTRL-4, CTRL-13, CTRL-14: the expression precedes the final bindings,
     // in local order. Every arm forwards the bindings it leaves alone.

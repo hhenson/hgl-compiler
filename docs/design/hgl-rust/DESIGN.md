@@ -545,7 +545,8 @@ layout. Beside them some features keep a list of types of their own, and a new s
 | --- | --- |
 | `given!(scalars: ..)`, `stored.rs` | What may lie in a frame, and move between the members of a mesh |
 | `Scalar`, `wiring/lifted.rs` | The identity of a node's configuration (FN-3) |
-| `BranchScalar` and `Selector`, `wiring/branch.rs` | What a branch gives, and what a `switch` selects by |
+| `scalars!`, `branch/result.rs` | The scalars that a branch gives |
+| `Selector`, `wiring/branch.rs` | What a `switch` selects by |
 | `recorded!`, `runtime/rust/test_host/src/lib.rs` | What a test records and compares |
 | The names in `crates/hgl_rust/src/program.rs` | Which instances of generic nodes and graphs the target writes. Lowering has made them all; one for another type is left out. Value functions are not held to this list |
 

@@ -257,7 +257,11 @@ impl Writer<'_> {
                 };
                 (held, place, shape, of.path.as_slice())
             };
-        for step in path {
+        // EXPR-2, TIME-7. A selector can itself write out. Check each
+        // position in path order before borrowing any of the output views.
+        let fixed_out = binding.role == Role::Out && self.edited().is_some();
+        let mut selectors = String::new();
+        for (nth, step) in path.iter().enumerate() {
             shape = match (shape, step) {
                 (Shape::Members(mut members), Step::Member(nth)) if *nth < members.len() => {
                     place.push_str(&member(*nth));
@@ -272,10 +276,16 @@ impl Writer<'_> {
                     }
                     // EXPR-7. An index outside the list fails the read.
                     let index = self.value(index, depth);
-                    place = if held == Held::Plain {
+                    place = if held == Held::Plain || fixed_out {
                         let found = format!("{PATH}::place_of({length}, {index})");
                         let found = self.take(found, "value.index_out_of_range", at);
-                        format!("{place}.0[{found}]")
+                        if fixed_out {
+                            let slot = nth + 5;
+                            let _ = write!(selectors, "let temp{slot}: usize = {found}; ");
+                            format!("{place}[temp{slot}]")
+                        } else {
+                            format!("{place}.0[{found}]")
+                        }
                     } else {
                         let found = format!("{PATH}::position(&{place}, {index})");
                         self.take(found, "value.index_out_of_range", at)
@@ -287,6 +297,9 @@ impl Writer<'_> {
                     return None;
                 }
             };
+        }
+        if !selectors.is_empty() {
+            place = format!("{{ {selectors}{place} }}");
         }
         Some(Found { held, place, shape })
     }
