@@ -291,6 +291,7 @@ analyser: partial
 lowering: partial
 
 - A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
+- `hgl_lower::equality` plans the structural `==` of two ordinary values: how each part is compared, at every depth, and the function that a program declares for a part's type (#4683). A result and a type that holds itself have no plan. The hgraph target does not read it yet.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -330,6 +331,11 @@ hgl-rust: partial
 - The shared generic `compare_` candidate uses concrete scalar types, including
   text and unzoned temporal values. Byte connections, general enum connections
   and zoned equality remain open.
+- Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
+  members part by part, each by the `==` that its type selects (#4683).
+- Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
+  instance of another module's generic function, core's `!=` among them, that would have to
+  call an `==` of a module whose crate uses its own.
 
 ## OPS-3
 
@@ -498,7 +504,9 @@ hgl-rust: partial
 
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
-  Scalar comparisons use core’s ordered defaults and the concrete comparison operation. Composite emission remains open.
+  Scalar comparisons use core’s ordered defaults and the concrete comparison operation.
+- A part's own `compare_` or `eq_` decides the `==` of the whole in value code (#4683).
+- Left: the order of composites, and all of these as lifted calls.
 
 ## OPS-13
 

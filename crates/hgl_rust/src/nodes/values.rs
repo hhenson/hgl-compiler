@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
-use hgl_analyser::{Detail, NamedKind, Scalar, Type};
+use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
     Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
@@ -13,74 +13,48 @@ use hgl_lower::code::{
 };
 use hgl_lower::nodes::Role;
 
-use crate::collections::Keyed;
 use crate::composites::Shape;
 use crate::natives::{self, Native};
 use crate::program::place;
 
+use super::repr::{MEMBER, Repr};
 use super::{Writer, indent, scalar_type};
 
-/// Ordinary values. Iteration over a collection takes its entries in order.
-/// Graph ports have a separate, smaller set of types.
-#[derive(Clone, Copy)]
-pub(super) enum Repr {
-    Scalar(&'static str),
-    Optional(&'static str),
-    Elements(&'static str),
-    Entries(&'static str, &'static str),
-    /// The change of a set or a dictionary (TYPE-16).
-    Delta(Keyed),
-    /// The engine's form of a composite, for the result of a node and what it is
-    /// made of (`composites`), and for a struct or a tuple in a local. It is only
-    /// expected: a list in a local is [`Elements`](Self::Elements), of a fixed length
-    /// too.
-    Composite,
-}
-
-const BYTES: &str = "::std::vec::Vec<u8>";
-
-impl Repr {
-    pub(super) fn of(ty: &Type) -> Option<Self> {
-        match ty {
-            Type::Named {
-                kind: NamedKind::Enum,
-                ..
-            } => Some(Self::Scalar(scalar_type(ty).unwrap_or("usize"))),
-            Type::List { element, .. } | Type::Set(element) => {
-                scalar_type(element).map(Self::Elements)
-            }
-            Type::Dict { key, value } => {
-                Some(Self::Entries(scalar_type(key)?, scalar_type(value)?))
-            }
-            Type::Delta(of) => Keyed::of(of).map(Self::Delta),
-            Type::Scalar(Scalar::Bytes) => Some(Self::Scalar(BYTES)),
-            Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Bytes) => {
-                Some(Self::Optional(BYTES))
-            }
-            Type::Nullable(inner) => scalar_type(inner).map(Self::Optional),
-            _ => scalar_type(ty).map(Self::Scalar),
-        }
-    }
-
-    pub(super) fn text(self) -> String {
-        match self {
-            Self::Scalar(ty) => ty.into(),
-            Self::Elements(ty) => format!("::std::vec::Vec<{ty}>"),
-            Self::Entries(key, value) => format!("::std::vec::Vec<({key}, {value})>"),
-            Self::Delta(of) => of.value("Delta"),
-            Self::Optional(ty) => format!("::std::option::Option<{ty}>"),
-            Self::Composite => unreachable!("no type of its own has this form"),
-        }
-    }
-}
-
 impl Writer<'_> {
+    /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
+    /// a dictionary of some have the engine's form instead where that is another: they hold
+    /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
+    /// form of the engine's, a list of them say, has none: a local and its element would be of
+    /// two Rust types.
+    pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
+        let repr = Repr::of(self.lowered.program, ty)?;
+        if self.node.is_none()
+            || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
+        {
+            return Some(repr);
+        }
+        let engines = match self.shape(ty) {
+            Some(shape) => Some(shape.value()),
+            None => self.entries(ty).map(|entries| entries.value()),
+        };
+        let formed = match engines {
+            Some(engines) => engines == repr.text(),
+            None => {
+                let parts = self.lowered.program.equality_parts(ty);
+                parts.iter().all(|part| self.repr(part).is_some())
+            }
+        };
+        formed.then_some(repr)
+    }
+
     /// What is expected of the value of a local of the type `ty`, and the Rust type of
-    /// that. A struct, a tuple or a dictionary of some has a form in a node alone, where
-    /// lowering plans what is read of it. A dictionary has no other form to expect.
+    /// that. The engine's form of a composite, or of a dictionary of some, stands in a node
+    /// alone, where lowering plans what is read of it. A dictionary has no other form to
+    /// expect.
     fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
-        if let Some(repr) = Repr::of(ty) {
-            return Some((Some(repr), repr.text()));
+        if let Some(repr) = self.repr(ty) {
+            let text = repr.text();
+            return Some((Some(repr), text));
         }
         self.node?;
         if let Some(shape) = self.shape(ty) {
@@ -100,7 +74,7 @@ impl Writer<'_> {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
                     if let Some((repr, ty)) = self.local_form(ty) {
-                        let from = self.fitted(value, repr, depth);
+                        let from = self.fitted(value, repr.as_ref(), depth);
                         let name = &self.locals[*local];
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
                     } else if value.has_call_text() {
@@ -139,7 +113,7 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                 } => {
                     // TIME-7. The whole value is evaluated before it is written.
-                    let expected = self.publishes_parts().then_some(Repr::Composite);
+                    let expected = self.publishes_parts().then_some(&Repr::Composite);
                     let written = self.fitted(value, expected, depth);
                     let value = self.written(value, written);
                     // TYPE-11, END-5. A value given to a window of a tick count
@@ -157,19 +131,21 @@ impl Writer<'_> {
                     let _ = writeln!(text, "{tab}return Ok(());");
                 }
                 StatementKind::Give(value) => {
-                    let result = self.result.and_then(Repr::of);
-                    let value = value
-                        .as_ref()
-                        .map_or_else(|| "()".into(), |v| self.fitted(v, result, depth));
+                    let result = self.result.and_then(|ty| self.repr(ty));
+                    let value = value.as_ref().map_or_else(
+                        || "()".into(),
+                        |value| self.fitted(value, result.as_ref(), depth),
+                    );
                     let _ = writeln!(text, "{tab}return Ok({value});");
                 }
                 StatementKind::Var { local, value } => {
-                    let Some((repr, ty)) = self.local_form(&self.bindings[*local].ty) else {
-                        self.decline(statement.at, "a non-scalar variable");
+                    let ty = &self.bindings[*local].ty;
+                    let Some((repr, ty)) = self.local_form(ty) else {
+                        self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
                     let init = match value {
-                        Some(v) => format!(" = {}", self.fitted(v, repr, depth)),
+                        Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
                         None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
                         None => String::new(),
                     };
@@ -181,7 +157,8 @@ impl Writer<'_> {
                     effect: Effect::Store(local),
                 } => {
                     let form = self.local_form(&self.bindings[*local].ty);
-                    let from = self.fitted(value, form.and_then(|(repr, _)| repr), depth);
+                    let repr = form.and_then(|(repr, _)| repr);
+                    let from = self.fitted(value, repr.as_ref(), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
                 }
                 StatementKind::Do { value, .. } => {
@@ -265,11 +242,11 @@ impl Writer<'_> {
                     // A list of scalars has another form in an entry than in a local.
                     let mut first = String::new();
                     let entries = self.entries(&value.ty);
-                    let pattern = match (Repr::of(&value.ty), binds.as_slice()) {
+                    let pattern = match (self.repr(&value.ty), binds.as_slice()) {
                         (None, [(key, _), (held, _)]) if let Some(entries) = &entries => {
                             let held_name = &self.locals[*held];
                             if matches!(entries.shape, Shape::List(..))
-                                && Repr::of(&self.bindings[*held].ty).is_some()
+                                && self.repr(&self.bindings[*held].ty).is_some()
                             {
                                 first =
                                     format!("{tab}    let {held_name} = {held_name}.0.to_vec();\n");
@@ -336,10 +313,16 @@ impl Writer<'_> {
 
     /// TYPE-14, ERR-15. Propagate the expected representation into an
     /// untyped null or branch, and wrap a present scalar where required.
-    pub(super) fn fitted(&mut self, value: &Value, expected: Option<Repr>, depth: usize) -> String {
+    pub(super) fn fitted(
+        &mut self,
+        value: &Value,
+        expected: Option<&Repr>,
+        depth: usize,
+    ) -> String {
         use ValueKind as K;
         let at = value.at;
-        let intrinsic = Repr::of(&value.ty);
+        let intrinsic = self.repr(&value.ty);
+        let intrinsic = intrinsic.as_ref();
         let composite = matches!(expected, Some(Repr::Composite));
         if composite && !self.composes(value) {
             let what = format!("this value of the type `{}`", value.ty);
@@ -371,29 +354,39 @@ impl Writer<'_> {
             }
             K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
             K::Literal(Constant::Named(module, declaration)) => {
-                let Some(literal) = Constant::literal(self.lowered.program, *module, *declaration)
-                else {
-                    return self.missing(at, "a computed named constant");
-                };
-                let written = self.literal(literal, repr, at);
-                if matches!(repr, Some(Repr::Optional(_))) && !matches!(literal, Literal::Null) {
-                    format!("Some({written})")
-                } else {
-                    written
+                match Constant::literal(self.lowered.program, *module, *declaration) {
+                    None => self.constant((*module, *declaration), at),
+                    Some(literal) => {
+                        let written = self.literal(literal, repr, at);
+                        if matches!(repr, Some(Repr::Optional(_)))
+                            && !matches!(literal, Literal::Null)
+                        {
+                            format!("Some({written})")
+                        } else {
+                            written
+                        }
+                    }
                 }
             }
             K::Read(local) if composite => self.whole(*local, at),
-            K::Read(local) => self.read(*local, at),
+            K::Read(local) => {
+                let read = self.read(*local, at);
+                // ERR-12. A read that a test proved present has the payload's type.
+                let declared = &self.bindings[*local].ty;
+                if matches!(declared, Type::Nullable(_))
+                    && intrinsic.is_some_and(|read| !matches!(read, Repr::Optional(_)))
+                {
+                    self.take(read, "value.null", at)
+                } else {
+                    read
+                }
+            }
             K::Proved(local) => {
                 // ERR-12. Lowering records which read uses the refined binding.
                 let read = self.read(*local, at);
                 self.take(read, "value.null", at)
             }
             K::Ask(operation, inputs) => self.ask(*operation, inputs.as_deref(), at),
-            // GEN-6d, TYPE-14: a candidate supplying the plain scalar.
-            K::Convert(of) if matches!(intrinsic, Some(Repr::Optional(_))) => {
-                format!("Some({})", self.value(of, depth))
-            }
             K::Convert(_) if matches!(value.ty, Type::Result { .. }) => {
                 self.missing(at, "a result or child payload")
             }
@@ -401,13 +394,10 @@ impl Writer<'_> {
             K::Convert(_) if value.ty == Type::Scalar(Scalar::Any) => {
                 self.missing(at, "a boxed nullable")
             }
-            K::Convert(_) if matches!(value.ty, Type::Nullable(_)) => {
+            K::Convert(_) if matches!(value.ty, Type::Nullable(_)) && intrinsic.is_none() => {
                 self.missing(at, "a nullable with an unsupported payload type")
             }
-            K::Convert(of) => {
-                // EXPR-5, NUM-1. The numeric conversion widens to f64.
-                format!("({} as f64)", self.value(of, depth))
-            }
+            K::Convert(of) => self.converted(of, value, depth),
             K::Take(Taken::Nullable, of) => {
                 // ERR-12. The operand carries the optional type, even if it folded to null.
                 let read = self.value(of, depth);
@@ -453,13 +443,20 @@ impl Writer<'_> {
             K::Call(call) => self.call(call, value, depth),
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.part => self.part(of, value, composite, depth),
+            K::Typed(_)
+                if let Some(of) = &value.part
+                    && (value.member.is_none() || self.through_engine(of)) =>
+            {
+                self.part(of, value, composite, depth)
+            }
             K::Typed(_) if let Some(of) = &value.collection => self.collection(of, value, depth),
+            K::Typed(_) if let Some(of) = &value.member => self.member(of, value, depth),
+            K::Typed(_) if let Some(of) = &value.compare => self.compare(of, value, depth),
             K::Typed(_) if let Some(make) = &value.make => {
                 if composite {
                     self.make(make, value, depth)
                 } else {
-                    self.make_list(make, value, depth)
+                    self.make_value(make, value, depth)
                 }
             }
             K::Typed(_) if value.has_call_text() => {
@@ -468,12 +465,59 @@ impl Writer<'_> {
             K::Typed(_) => self.missing(at, "a `Typed` expression"),
             K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
         };
-        if matches!(expected, Some(Repr::Optional(_))) && matches!(intrinsic, Some(Repr::Scalar(_)))
-        {
-            format!("Some({rust})")
-        } else {
-            rust
+        let (Some(expected), Some(given)) = (expected, intrinsic) else {
+            return rust;
+        };
+        match (expected, given) {
+            _ if composite || expected == given => rust,
+            // EXPR-5, NUM-1. The numeric conversion widens to f64.
+            _ if widens(given, expected) => format!("({rust} as f64)"),
+            // TYPE-14. A T is a value where a `T?` is expected.
+            (Repr::Optional(payload), _) if **payload == *given => format!("Some({rust})"),
+            (Repr::Optional(payload), _) if widens(given, payload) => {
+                format!("Some({rust} as f64)")
+            }
+            _ => self.missing(
+                at,
+                format_args!(
+                    "a value of the type `{}` where another is expected",
+                    value.ty
+                ),
+            ),
         }
+    }
+
+    /// GEN-6d, EXPR-5, NUM-1, TYPE-14. The value `of` as one of the type of `value`: an
+    /// i64 as an f64, and a T as a `T?`.
+    fn converted(&mut self, of: &Value, value: &Value, depth: usize) -> String {
+        let (from, to) = (self.repr(&of.ty), self.repr(&value.ty));
+        let Some(to) = to else {
+            let what = format!("a conversion to the type `{}`", value.ty);
+            return self.missing(value.at, what);
+        };
+        // An untyped null takes the type of its place.
+        let Some(from) = from else {
+            return self.fitted(of, Some(&to), depth);
+        };
+        if let (Repr::Optional(held), Repr::Optional(wanted)) = (&from, &to)
+            && widens(held, wanted)
+        {
+            let held = self.value(of, depth);
+            return format!("({held}).map(|temp3| temp3 as f64)");
+        }
+        self.fitted(of, Some(&to), depth)
+    }
+
+    /// UNIT-13. The value of the computed constant `id`, which its function works out
+    /// where it is first read and keeps.
+    fn constant(&mut self, id: (usize, usize), at: Location) -> String {
+        let constants = &self.lowered.constants;
+        let written = constants.get(id, None).and_then(|of| of.result.as_ref());
+        if written.is_none_or(|ty| self.repr(ty).is_none()) {
+            return self.missing(at, "a computed named constant");
+        }
+        self.piece.reach.uses.insert((id.0, id.1, None));
+        format!("{}()?", self.names.path(self.module, id, None))
     }
 
     /// NATIVE-7, ERR-17.3. Choose the same operation body as a lifted call
@@ -496,13 +540,20 @@ impl Writer<'_> {
                 Pass::Place { .. } => "Pass::Place",
                 Pass::CopyBack => "Pass::CopyBack",
                 Pass::Endpoint(_) => "Pass::Endpoint",
-                Pass::Entries => "Pass::Entries",
+                // TYPE-10. In a local a fixed list has the form of any other.
+                Pass::Entries if !self.entries_of_local(&argument.value) => "Pass::Entries",
                 _ => continue,
             };
             return self.missing(at, format_args!("`{form}` in a call of `{name}`"));
         }
         if let Some((_, _, stop)) = &call.stop {
             return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
+        }
+        if let Ok(Target::Operation(id)) = call.target
+            && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
+            && natives::is_structural(id, ty)
+        {
+            return self.structural(call, ty, depth);
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_length(*id)) {
             return self.length(call, depth);
@@ -526,7 +577,7 @@ impl Writer<'_> {
             },
             _ => &natives::BOOL_EQUAL,
         };
-        if !matches!(Repr::of(&value.ty), Some(Repr::Scalar(_))) {
+        if !matches!(self.repr(&value.ty), Some(Repr::Scalar(_))) {
             return self.missing(
                 at,
                 format_args!("the result type `{}` of `{name}`", value.ty),
@@ -539,7 +590,7 @@ impl Writer<'_> {
     pub(super) fn argument(
         &mut self,
         argument: &hgl_lower::code::Argument,
-        repr: Repr,
+        repr: &Repr,
         depth: usize,
     ) -> String {
         if let Source::Default(scope) = &argument.source {
@@ -550,6 +601,29 @@ impl Writer<'_> {
         } else {
             self.fitted(&argument.value, Some(repr), depth)
         }
+    }
+
+    /// Notes a call at `at` of a function of `module`, which can stand in a crate that uses
+    /// this one: an instance of a generic function stands in the crate of its own module and
+    /// can call a candidate of a module that it does not import (GEN-2, GEN-16). Whether the
+    /// crates would then use each other is known once all are written
+    /// (`program::decline_cycles`). `false` where the call is declined here: nearly every
+    /// crate uses that of core.
+    pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
+        let program = self.lowered.program;
+        if module == self.module || program.core() == Some(module) {
+            return true;
+        }
+        if program.core() == Some(self.module) {
+            self.decline(at, "a core specialization that calls back into the program");
+            return false;
+        }
+        let mut files = program.modules[self.module].files.iter();
+        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
+        if !imported {
+            self.piece.unimported.push((module, at));
+        }
+        true
     }
 
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
@@ -570,28 +644,30 @@ impl Writer<'_> {
                 format_args!("the call of `{name}` without a lowered function"),
             );
         };
-        if Some(self.module) == self.lowered.program.core() && id.0 != self.module {
-            return self.missing(
-                call.site,
-                "a core specialization that calls back into the program",
-            );
+        if !self.may_call(id.0, call.site) {
+            return String::new();
+        }
+        // A `Vec` that the function gives, where this node has the engine's row.
+        if let Some(ty) = &function.result
+            && self.repr(ty).is_none()
+            && Repr::of(self.lowered.program, ty).is_some()
+        {
+            let what = format!("a value of the type `{ty}` that a function gives to a node");
+            return self.missing(call.site, what);
         }
         if function.parameters != call.order.len() {
             return self.missing(call.site, "an incomplete value call");
         }
         let mut before = String::new();
         for (index, argument) in evaluation(call) {
-            let Some(ty) = function
-                .locals
-                .get(argument.parameter)
-                .and_then(|l| Repr::of(&l.ty))
-            else {
-                return self.missing(call.site, "a non-scalar function argument");
+            let Some(parameter) = function.locals.get(argument.parameter) else {
+                return self.missing(call.site, "an incomplete value call");
             };
-            let mut operand = self.argument(argument, ty, depth);
-            if matches!(ty, Repr::Scalar("f64")) && scalar_type(&argument.value.ty) == Some("i64") {
-                operand = format!("({operand} as f64)");
-            }
+            let Some(ty) = self.repr(&parameter.ty) else {
+                let what = format!("a function argument of the type `{}`", parameter.ty);
+                return self.missing(call.site, what);
+            };
+            let operand = self.argument(argument, &ty, depth);
             let _ = write!(before, "let temp{}: {} = {operand}; ", index + 3, ty.text());
         }
         let args = call
@@ -620,7 +696,7 @@ impl Writer<'_> {
         if matches!(native.name, "all_" | "any_") {
             self.piece.rules = true;
             let args = evaluation(call)
-                .map(|(_, arg)| self.argument(arg, Repr::Scalar("bool"), depth))
+                .map(|(_, arg)| self.argument(arg, &Repr::Scalar("bool"), depth))
                 .collect::<Vec<_>>()
                 .join(", ");
             return format!("{{ let values = &[{args}]; {} }}", native.rust);
@@ -641,7 +717,6 @@ impl Writer<'_> {
             let Some(parameter) = signature.parameters.get(argument.parameter) else {
                 return self.missing(at, "an expanded native argument");
             };
-            let value = &argument.value;
             if !tolerance
                 && native.name == "eq_"
                 && parameter.configuration
@@ -650,19 +725,16 @@ impl Writer<'_> {
                 continue;
             }
             let ty = argument.fits.as_ref().unwrap_or(&argument.held);
-            let Some(repr @ Repr::Scalar(rust_ty)) = Repr::of(ty) else {
+            let Some(Repr::Scalar(rust_ty)) = self.repr(ty) else {
                 return self.missing(
                     at,
                     format_args!("the argument type `{ty}` of `{}`", native.name),
                 );
             };
-            if rust_ty == "usize" {
+            if rust_ty == MEMBER {
                 return self.missing(at, "an enum argument without a native representation");
             }
-            let mut operand = self.argument(argument, repr, depth);
-            if rust_ty == "f64" && scalar_type(&value.ty) == Some("i64") {
-                operand = format!("({operand} as f64)");
-            }
+            let mut operand = self.argument(argument, &Repr::Scalar(rust_ty), depth);
             if hold {
                 let temporary = format!("temp{}", index + 3);
                 let _ = write!(before, "let {temporary}: {rust_ty} = {operand}; ");
@@ -708,16 +780,24 @@ impl Writer<'_> {
     }
 
     /// LEX-7, TYPE-1, TYPE-14. Write decoded literals with their Rust types.
-    fn literal(&mut self, literal: &Literal, repr: Option<Repr>, at: Location) -> String {
+    fn literal(&mut self, literal: &Literal, repr: Option<&Repr>, at: Location) -> String {
+        let held = match repr {
+            Some(Repr::Optional(of)) => Some(&**of),
+            repr => repr,
+        };
         match literal {
+            // EXPR-5. An integer written where an f64 is expected.
+            Literal::Int(value) if matches!(held, Some(Repr::Scalar("f64"))) => {
+                format!("({value}_i64 as f64)")
+            }
             Literal::Int(value) => format!("{value}_i64"),
             // Debug prints a round-trippable float with a decimal or an exponent.
             Literal::Float(value) => format!("{value:?}_f64"),
             Literal::Bool(value) => value.to_string(),
             Literal::Null => {
-                let ty = match repr {
-                    Some(Repr::Optional(ty)) => ty,
-                    _ => "()",
+                let ty = match (repr, held) {
+                    (Some(Repr::Optional(_)), Some(held)) => held.text(),
+                    _ => "()".to_owned(),
                 };
                 format!("None::<{ty}>")
             }
@@ -753,18 +833,10 @@ impl Writer<'_> {
             }
             Role::Setting | Role::Plain | Role::Cell => {
                 let name = self.name(local);
-                match Repr::of(&self.bindings[local].ty) {
-                    Some(
-                        Repr::Elements(_)
-                        | Repr::Entries(..)
-                        | Repr::Delta(_)
-                        | Repr::Scalar(crate::graphs::STR | BYTES)
-                        | Repr::Optional(crate::graphs::STR | BYTES),
-                    )
-                    | None => {
-                        format!("{name}.clone()")
-                    }
-                    _ => name,
+                match self.repr(&self.bindings[local].ty) {
+                    Some(repr) if repr.copied() => name,
+                    // `None` where a node has the engine's form of it.
+                    _ => format!("{name}.clone()"),
                 }
             }
             _ => self.missing(at, "a read of a capability"),
@@ -823,6 +895,11 @@ impl Writer<'_> {
         self.decline(at, what);
         String::new()
     }
+}
+
+/// EXPR-5, NUM-1. Whether a value of the form `from` is an i64 where an f64 is expected.
+fn widens(from: &Repr, to: &Repr) -> bool {
+    matches!((from, to), (Repr::Scalar("i64"), Repr::Scalar("f64")))
 }
 
 /// EXPR-18. Read the compound assignment receiver after the right operand.
