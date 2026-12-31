@@ -201,8 +201,7 @@ analyser: partial
 - An index whose base has a known type outside lists, tuples, dictionaries, `str`, `bytes` and windows reports `type.mismatch`, including when that base settles in a graph instance or through concrete generic instantiations (direct, forwarded, or wrapped in `T?`, `atomic<T>`, or `result<T, E>`) (GEN-7). A set has no indexed place to assign (EXPR-3).
 - A member or an element of a nullable's payload is read where a null test proves it present (ERR-12), and a result's payload through its tag (ERR-3)
 - A structural projection of a `ref` parameter in a hook, `xs[i]` or `quote.bid`, selects its child, an endpoint, and reads no payload; an atomic projection of one, `quote.bid` of `ref quote: atomic<Quote>`, reads its payload and is `ref.read` (FN-16)
-- Left: A bare type parameter can still be indexed without a requirement
-  establishing a valid bracket base (GEN-7).
+- A bracket or a member of a type parameter that nothing bounds rejects where it is declared (GEN-7b, GEN-19).
 
 lowering: partial
 

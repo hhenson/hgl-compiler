@@ -3,6 +3,9 @@
 //! GEN-17, GEN-30), and how much the result weighs, which is bounded before it
 //! is made (GEN-10, GEN-13d).
 //!
+//! [`same_type`] compares types before and after opening their generic parameters
+//! for the constant reader and the declaration pass (GEN-3, GEN-13).
+//!
 //! [`infer`] goes the other way: it finds what the parameters stand for from
 //! a type that a pattern has to be (GEN-2).
 //!
@@ -2326,6 +2329,48 @@ pub(crate) fn infer_with_parts(
     found: &mut [Option<Argument>],
     partial: &mut dyn FnMut(Location, &Type),
 ) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Partial(partial),
+    );
+}
+
+/// GEN-2b.6: report every complete type at a matching parameter,
+/// including later occurrences which cannot change the first binding.
+/// The caller supplies scratch bindings for tuple splits (GEN-10).
+pub(crate) fn infer_type_occurrences(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    visit: &mut dyn FnMut(Location, &Type),
+) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Complete(visit),
+    );
+}
+
+/// Callback inference observes partial shapes and pack captures.
+/// Widening observes complete types in the same structural walk.
+enum InferenceNotes<'a> {
+    Partial(&'a mut dyn FnMut(Location, &Type)),
+    Complete(&'a mut dyn FnMut(Location, &Type)),
+}
+
+fn infer_noting(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    notes: &mut InferenceNotes<'_>,
+) {
     match (pattern, actual) {
         (_, Type::Unknown) => {}
         (Type::Parameter { at, .. }, actual) => {
@@ -2336,9 +2381,12 @@ pub(crate) fn infer_with_parts(
             }) {
                 // An open size leaves a type partial, as an open type does.
                 if !incomplete(actual) {
+                    if let InferenceNotes::Complete(note) = notes {
+                        note(*at, actual);
+                    }
                     find(*at, Argument::Type(actual.clone()), generics, found);
-                } else {
-                    partial(*at, actual);
+                } else if let InferenceNotes::Partial(note) = notes {
+                    note(*at, actual);
                 }
             }
         }
@@ -2347,11 +2395,11 @@ pub(crate) fn infer_with_parts(
                 .ordinary_parameters()
                 .zip(actual.ordinary_parameters())
             {
-                infer_with_parts(pattern.ty(), actual.ty(), generics, found, partial);
+                infer_noting(pattern.ty(), actual.ty(), generics, found, notes);
             }
             match (&pattern.result, &actual.result) {
                 (Some(pattern), Some(actual)) => {
-                    infer_with_parts(pattern, actual, generics, found, partial)
+                    infer_noting(pattern, actual, generics, found, notes)
                 }
                 (Some(Type::Parameter { at, .. }), None) if pattern.result_admits_none => {
                     // FN-17: a result-only parameter takes the absence
@@ -2362,12 +2410,10 @@ pub(crate) fn infer_with_parts(
             }
         }
         (Type::Nullable(pattern), Type::Nullable(actual)) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
         // A `T` given where a `T?` is expected (TYPE-14).
-        (Type::Nullable(pattern), actual) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
-        }
+        (Type::Nullable(pattern), actual) => infer_noting(pattern, actual, generics, found, notes),
         (
             Type::Named {
                 module,
@@ -2384,7 +2430,7 @@ pub(crate) fn infer_with_parts(
         ) if (module, declaration) == (actual_module, actual_declaration) => {
             let mut each = |pattern: &Argument, actual: &Argument| match (pattern, actual) {
                 (Argument::Type(pattern), Argument::Type(actual)) => {
-                    infer_with_parts(pattern, actual, generics, found, partial);
+                    infer_noting(pattern, actual, generics, found, notes);
                 }
                 (Argument::Constant(pattern), Argument::Constant(actual)) => {
                     infer_constant(pattern, actual, generics, found);
@@ -2400,11 +2446,11 @@ pub(crate) fn infer_with_parts(
             if let Some((patterns, actuals)) = split.middle
                 && let (Some(patterns), Some(actuals)) = (types_of(patterns), types_of(actuals))
             {
-                infer_tuple(&patterns, &actuals, generics, found, partial);
+                infer_tuple(&patterns, &actuals, generics, found, notes);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {
-            infer_tuple(patterns, actuals, generics, found, partial);
+            infer_tuple(patterns, actuals, generics, found, notes);
         }
         (
             Type::List { element, size },
@@ -2413,7 +2459,7 @@ pub(crate) fn infer_with_parts(
                 size: actual_size,
             },
         ) => {
-            infer_with_parts(element, actual, generics, found, partial);
+            infer_noting(element, actual, generics, found, notes);
             if let (Some(size), Some(actual_size)) = (size, actual_size) {
                 infer_constant(size, actual_size, generics, found);
             }
@@ -2432,32 +2478,32 @@ pub(crate) fn infer_with_parts(
                     if matches!(actual_of.as_ref(), Type::Atomic(_))
                         || !matches!(Type::atomic((**actual_of).clone()), Type::Atomic(_)) =>
                 {
-                    infer_with_parts(pattern_of, actual_of, generics, found, partial);
+                    infer_noting(pattern_of, actual_of, generics, found, notes);
                 }
                 actual
                     if !matches!(actual, Type::Nullable(_))
                         && Type::delta(Type::atomic(actual.clone())) == *actual =>
                 {
-                    infer_with_parts(inner, actual, generics, found, partial);
+                    infer_noting(inner, actual, generics, found, notes);
                 }
                 _ => {}
             }
         }
         // TYPE-25.8: explicit parts constrain the key but do not bind T.
         (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
-        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_with_parts(
+        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_noting(
             &pattern.without_key_parts(),
             &actual.without_key_parts(),
             generics,
             found,
-            partial,
+            notes,
         ),
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
         | (Type::Delta(pattern), Type::Delta(actual)) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
         // A generic target's trace has its parameter's own type as its
         // cell, and a tuple's trace the tuple it is of (TST-5,
@@ -2466,9 +2512,9 @@ pub(crate) fn infer_with_parts(
             Type::Delta(of)
                 if matches!(**of, Type::Tuple(_)) && !matches!(**pattern, Type::Delta(_)) =>
             {
-                infer_with_parts(pattern, of, generics, found, partial)
+                infer_noting(pattern, of, generics, found, notes)
             }
-            _ => infer_with_parts(pattern, actual, generics, found, partial),
+            _ => infer_noting(pattern, actual, generics, found, notes),
         },
         // TYPE-9: "For non-composite S, `atomic<S>` normalizes to S
         // before matching". An `atomic<T>` given a value of a type that
@@ -2476,13 +2522,7 @@ pub(crate) fn infer_with_parts(
         (Type::Atomic(pattern), actual)
             if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
         {
-            infer_with_parts(
-                &pattern.without_key_parts(),
-                actual,
-                generics,
-                found,
-                partial,
-            )
+            infer_noting(&pattern.without_key_parts(), actual, generics, found, notes)
         }
         (
             Type::Dict { key, value },
@@ -2491,8 +2531,8 @@ pub(crate) fn infer_with_parts(
                 value: actual_value,
             },
         ) => {
-            infer_with_parts(key, actual_key, generics, found, partial);
-            infer_with_parts(value, actual_value, generics, found, partial);
+            infer_noting(key, actual_key, generics, found, notes);
+            infer_noting(value, actual_value, generics, found, notes);
         }
         (
             Type::RollingWindow {
@@ -2506,7 +2546,7 @@ pub(crate) fn infer_with_parts(
                 minimum: actual_minimum,
             },
         ) => {
-            infer_with_parts(value, actual, generics, found, partial);
+            infer_noting(value, actual, generics, found, notes);
             infer_constant(maximum, actual_maximum, generics, found);
             // TYPE-11: "Omitted minimum equals maximum."
             if let Some(minimum) = minimum {
@@ -2521,8 +2561,8 @@ pub(crate) fn infer_with_parts(
                 error: actual_error,
             },
         ) => {
-            infer_with_parts(value, actual_value, generics, found, partial);
-            infer_with_parts(error, actual_error, generics, found, partial);
+            infer_noting(value, actual_value, generics, found, notes);
+            infer_noting(error, actual_error, generics, found, notes);
         }
         _ => {}
     }
@@ -2590,7 +2630,7 @@ fn infer_tuple(
     actuals: &[Type],
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
-    partial: &mut dyn FnMut(Location, &Type),
+    notes: &mut InferenceNotes<'_>,
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
     let width = |index| match &found[index] {
@@ -2625,7 +2665,7 @@ fn infer_tuple(
                         Type::Expansion {
                             pack: passed,
                             pattern: one,
-                        } => infer_each(pattern, one, (index, length), generics, found).map(
+                        } => infer_each(pattern, one, (index, length), generics, found, notes).map(
                             |element| {
                                 if matches!(&element, Type::Parameter { at, .. } if at == passed) {
                                     element
@@ -2637,7 +2677,7 @@ fn infer_tuple(
                                 }
                             },
                         ),
-                        _ => infer_each(pattern, actual, (index, length), generics, found),
+                        _ => infer_each(pattern, actual, (index, length), generics, found, notes),
                     })
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
@@ -2646,7 +2686,9 @@ fn infer_tuple(
                 // GEN-10d, FN-17b: every occurrence constrains the same
                 // sequence, even if the first supplied only its width.
                 let tuple = Type::Tuple(captured);
-                partial(generics[index].at, &tuple);
+                if let InferenceNotes::Partial(note) = notes {
+                    note(generics[index].at, &tuple);
+                }
                 if found[index].is_none() {
                     found[index] = Some(Argument::Type(tuple));
                 }
@@ -2656,7 +2698,7 @@ fn infer_tuple(
             let Some(actual) = actuals.get(position) else {
                 return;
             };
-            infer_with_parts(pattern, actual, generics, found, partial);
+            infer_noting(pattern, actual, generics, found, notes);
             position += 1;
         }
     }
@@ -2673,6 +2715,7 @@ fn infer_each(
     (pack, length): (usize, usize),
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
+    notes: &mut InferenceNotes<'_>,
 ) -> Option<Type> {
     // GEN-30, condition 2: an expansion of the pack written inside its
     // pattern, `...Ts` in `tuple<Ts, ...Ts>`, is every type of the pack.
@@ -2684,7 +2727,12 @@ fn infer_each(
     each[pack].kind = GenericKind::Type;
     let mut local = found.to_vec();
     local[pack] = None;
-    infer(&pattern, actual, &each, &mut local);
+    // GEN-31: the expansion's local bindings stay local, but each
+    // occurrence of another type parameter can still supply a parent.
+    match notes {
+        InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
+        InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
+    }
     let element = match local[pack].take() {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,
@@ -2821,6 +2869,251 @@ fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
             _ => None,
         })
         .collect()
+}
+
+/// Whether two types are one: `Some(true)` where they are known to be,
+/// `Some(false)` where they are known to differ, and `None` where a
+/// constant in either is not known, `FBox<X>` beside `FBox<2.0>` with `X`
+/// still to be given. GEN-3: "under negation/disjunction it only tests
+/// already-resolved data", so a type equality has the three answers a
+/// constant's has ([`ConstantValue::same`]). A generic type parameter
+/// not yet given is such data too: `U` may be any type, so `U` beside
+/// `i64` is not known to be it or to differ from it, while `list<U>`
+/// beside `set<i64>` is known to differ whatever `U` is.
+pub(crate) fn same_type(left: &Type, right: &Type) -> Option<bool> {
+    if agree_as(left, right, Agreement::Known) {
+        Some(true)
+    } else if !agree_as(&opened(left, &[]), &opened(right, &[]), Agreement::Possible) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// GEN-6d: whether one constant is a parameter in `fixed` and the other
+/// is another of them or a known value, two that no call makes one.
+fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) -> bool {
+    let own = |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed.contains(at));
+    let known = |value: &ConstantValue| own(value) || value.key().is_some();
+    (own(left) && known(right)) || (known(left) && own(right))
+}
+
+/// `ty` with each generic type parameter it names, but one in `fixed`,
+/// replaced by a type that is not known, which agrees with any
+/// ([`agree_as`]).
+pub(crate) fn opened(ty: &Type, fixed: &[Location]) -> Type {
+    // `any_part` takes a closure that cannot change what it captures,
+    // so the parameters found are kept in a `RefCell`, whose contents
+    // may change behind a shared reference.
+    let found = std::cell::RefCell::new(Vec::new());
+    ty.any_part(
+        &|part| {
+            if let Type::Parameter { at, .. } = part
+                && !fixed.contains(at)
+            {
+                found.borrow_mut().push(*at);
+            }
+            false
+        },
+        &|_| false,
+    );
+    let unknown = Argument::Type(Type::Unknown);
+    let map: Vec<(Location, &Argument)> = found
+        .into_inner()
+        .into_iter()
+        .map(|at| (at, &unknown))
+        .collect();
+    if map.is_empty() {
+        return ty.clone();
+    }
+    substitute(ty, &map, &|_, _, _, _| None, &|_| None, None, None)
+}
+
+/// How to compare unresolved parts of two types during analysis.
+#[derive(Clone, Copy)]
+pub(crate) enum Agreement<'a> {
+    /// Require equal known values.
+    Known,
+    /// TYPE-10 permits a fixed list at an unsized input.
+    InputPattern,
+    /// TYPE-5 permits a public brace schema to leave a part open.
+    BraceInput,
+    /// An instance may resolve unknown arguments to the same value.
+    Possible,
+    /// GEN-6d fixes some parameters. The declaration pass supplies the
+    /// check for result forms that can change under substitution.
+    CandidateResult(&'a [Location], fn(&Type, &Type) -> bool),
+    /// Ignore values the reader could not determine.
+    AsRead,
+}
+
+/// True for a constant that is not valued: it is not even known to be
+/// the same as itself.
+fn unread(constant: &Constant) -> bool {
+    constant.value.same(&constant.value) != Some(true)
+}
+
+// A constant not known agrees with any, as a type not known does:
+// what is wrong with it has been reported, or it is still to be
+// said (ERR-9).
+fn constants_agree_as(left: &Constant, right: &Constant, agreement: Agreement<'_>) -> bool {
+    matches!(left.value, ConstantValue::Unknown)
+        || matches!(right.value, ConstantValue::Unknown)
+        || left
+            .value
+            .same(&right.value)
+            .unwrap_or_else(|| match agreement {
+                Agreement::Possible => true,
+                Agreement::CandidateResult(fixed, _) => {
+                    !known_apart(&left.value, &right.value, fixed)
+                }
+                Agreement::AsRead => unread(left) || unread(right),
+                _ => false,
+            })
+}
+
+/// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
+/// once its unknown payload is resolved.
+fn unread_form(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(_) | Type::Delta(_))
+        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+}
+
+/// Compare the known parts, deciding whether an unresolved constant
+/// can agree according to the kind of comparison.
+pub(crate) fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
+    let agree = |left: &Type, right: &Type| agree_as(left, right, agreement);
+    let constants_agree =
+        |left: &Constant, right: &Constant| constants_agree_as(left, right, agreement);
+    // Two lists of types agree when they are as long as each other and
+    // agree place by place.
+    let all = |left: &[Type], right: &[Type]| {
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(left, right)| agree(left, right))
+    };
+    match (left, right) {
+        (Type::Unknown, _) | (_, Type::Unknown) => true,
+        (Type::PackMember { sequence: Some(_), .. }, _)
+        | (_, Type::PackMember { sequence: Some(_), .. })
+            if matches!(agreement, Agreement::Possible) => true,
+        (_, Type::Scalar(crate::types::Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                widths,
+                ..
+            },
+            Type::Named {
+                module: other_module,
+                declaration: other_declaration,
+                arguments: other_arguments,
+                widths: other_widths,
+                ..
+            },
+        ) => {
+            module == other_module
+                && declaration == other_declaration
+                && widths == other_widths
+                && arguments.len() == other_arguments.len()
+                && arguments
+                    .iter()
+                    .zip(other_arguments)
+                    .all(|pair| match pair {
+                        (Argument::Type(left), Argument::Type(right)) => {
+                            // A known nominal schema has invariant generic arguments.
+                            if matches!(agreement, Agreement::BraceInput) {
+                                agree_as(left, right, Agreement::InputPattern)
+                            } else {
+                                agree(left, right)
+                            }
+                        }
+                        (Argument::Constant(left), Argument::Constant(right)) => {
+                            constants_agree(left, right)
+                        }
+                        (left, right) => left == right,
+                    })
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => all(left, right),
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other_element,
+                size: other_size,
+            },
+        ) => {
+            let sizes = match (size, other_size) {
+                (Some(size), Some(other_size)) => {
+                    constants_agree(size, other_size)
+                        || size.value.same_extent(&other_size.value)
+                        || other_size.value.same_extent(&size.value)
+                }
+                (Some(size), None) if matches!(agreement, Agreement::CandidateResult(..)) => {
+                    size.value.key().is_none() && !matches!((&size.value, agreement),
+                        (ConstantValue::Parameter { at, .. }, Agreement::CandidateResult(fixed, _)) if fixed.contains(at))
+                }
+                (Some(size), None) if matches!(agreement, Agreement::InputPattern | Agreement::BraceInput) => {
+                    !matches!(size.value, ConstantValue::Unbounded)
+                }
+                (size, other_size) => size == other_size,
+            };
+            sizes && agree(element, other_element)
+        }
+        (Type::Keyed(left, a), Type::Keyed(right, b)) => a == b && agree(left, right),
+        (Type::Set(left), Type::Set(right))
+        | (Type::Endpoint(left), Type::Endpoint(right))
+        | (Type::Atomic(left), Type::Atomic(right))
+        | (Type::Delta(left), Type::Delta(right))
+        | (Type::Nullable(left), Type::Nullable(right))
+        // A trace's style is judged where two traces meet (TST-7), and
+        // is no part of what the trace is of.
+        | (Type::Trace { cell: left, .. }, Type::Trace { cell: right, .. }) => agree(left, right),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => agree(key, other_key) && agree(value, other_value),
+        (
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            },
+            Type::RollingWindow {
+                value: other_value,
+                maximum: other_maximum,
+                minimum: other_minimum,
+            },
+        ) => {
+            // TYPE-11: "Omitted minimum equals maximum." A window with
+            // none written has its maximum for one.
+            let minimum = minimum.as_ref().unwrap_or(maximum);
+            let other_minimum = other_minimum.as_ref().unwrap_or(other_maximum);
+            constants_agree(maximum, other_maximum)
+                && constants_agree(minimum, other_minimum)
+                && agree(value, other_value)
+        }
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: other_value,
+                error: other_error,
+            },
+        ) => agree(value, other_value) && agree(error, other_error),
+        (left, right) => {
+            left == right
+                || matches!(agreement, Agreement::CandidateResult(_, open)
+                    if open(left, right) || open(right, left))
+                || (matches!(agreement, Agreement::AsRead)
+                    && (unread_form(left) || unread_form(right)))
+        }
+    }
 }
 
 #[cfg(test)]

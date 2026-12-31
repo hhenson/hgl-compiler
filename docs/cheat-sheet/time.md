@@ -13,7 +13,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `day.year`, `noon.hour`, `getattr_(day, "month")` | A part, an `i64`: `year`, `month`, `day`; `hour`, `minute`, `second`, `microsecond`. Read-only. A `date` has the first three, a `time` or a `zoned_time` the last four, the others all seven | [TYPE-2][types], [IDX-8][idx] |
 | `offset.hour`, `written.hour` | 8 and 12: a `datetime` is read in UTC, a `zoned_datetime` in its zone | [TYPE-2][types], [IDX-8][idx] |
 | `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
-| `1h30m`, `500ms` | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
+| `1h30m`, `500ms`, `0.0000000003125d` (= `27us`) | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |
@@ -30,6 +30,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum. Read the same way of a `rolling_window<...>?` parameter, `prices[-1]`: never, if it is left out | [TYPE-11][types], [GEN-21][gen] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
 | `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field, `out[name].bid = price` a field of an entry. On hgraph, and an entry of a dictionary or a field of one on hgl-rust | [TIME-7][time] |
+| `out[0] = delta<list<i64>>(size_modified: 2)` | In a `dict<i64, list<i64>>` result, the list at key 0 shrinks from `[1, 2, 3]` to `[1, 2]`. Other entries stay unchanged. Omitting `size_modified` here leaves the size unchanged | [TIME-7][time], [TYPE-16e][types] |
 | `out = delta<set<str>>(added: {name,})`<br>`if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }` | A result read between its writes: `len(out)` counts the name just added | [TIME-1][time], [TIME-7][time], [END-5][end] |
 | `out[name] = price`<br>`out["double"] = out[name] * 2.0` | One entry of a dictionary read after its write: `out[name]` is `price` | [TIME-1][time], [TIME-7][time] |
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A negative price clears the result. On hgraph a reader wakes only if the result held a price on entry.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time], [END-4][end] |

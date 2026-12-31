@@ -15,6 +15,8 @@ mod common;
 mod expectations;
 #[path = "rules/key_parts.rs"]
 mod key_parts;
+#[path = "rules/recovery.rs"]
+mod recovery;
 
 use common::run;
 use expectations::{accepted, declarations, statements};

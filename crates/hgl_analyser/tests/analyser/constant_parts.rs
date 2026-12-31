@@ -934,6 +934,22 @@ fn a_generic_argument_may_be_computed() {
     );
 }
 
+/// TYPE-10, GEN-13, GEN-8c: only the parameter itself can accept
+/// any list size. A computed argument must respect the size inside Box.
+#[test]
+fn a_computed_call_keeps_a_boxed_list_size() {
+    let shared = "struct Tag<const n: i64> { value: i64 }\n\
+                  const FIXED: Box<list<i64, 2>> = Box<list<i64, 2>>(value: [1, 2])\n\
+                  const fn fixed_count(x: Box<list<i64, 2>>) -> i64 => 2\n\
+                  const fn growing_count(x: Box<list<i64>>) -> i64 => 3\n";
+    let accepted =
+        format!("{shared}const fn ok_tag(x: Tag<fixed_count(FIXED)>) -> i64 => x.value\n");
+    assert_eq!(found(&accepted), [""; 0]);
+    let rejected =
+        format!("{shared}const fn bad_tag(x: Tag<growing_count(FIXED)>) -> i64 => x.value\n");
+    assert_eq!(found(&rejected), ["28 type/generic.argument_constant"]);
+}
+
 /// FN-1, UNIT-13, and the same ruling: a `const` parameter takes a call of a
 /// value function, a constructor and an `if`, of constants and of the
 /// enclosing function's own `const` parameters, in a value function and in a

@@ -18,6 +18,7 @@ test literals {
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
     assert instant - offset == 4h
     assert elapsed == 90m
+    assert 0.0000000003125d == 27us
     assert day + settles == @2026-10-24
     assert day + 1B == @2026-07-27
     assert day_of_week(day) == DayOfWeek.friday
@@ -202,6 +203,23 @@ fn last_prices(name: str, price: f64) -> dict<str, f64> {
 test one_entry {
     assert eval last_prices(name: ["a", "b"], price: [1.0, 2.0]) ==
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
+}
+
+# TIME-7, TYPE-16e. Shrink the list at key 0 and keep the other entry.
+fn resize_entry(shrink: bool) -> dict<i64, list<i64>> {
+    inject out
+    when {
+        if shrink {
+            out[0] = delta<list<i64>>(size_modified: 2)
+        } else {
+            out = {0: [1, 2, 3], 1: [4]}
+        }
+    }
+}
+
+test resize_one_entry {
+    assert eval resize_entry(shrink: [false, true]) ==
+        [{0: [1, 2, 3], 1: [4]}, {0: [1, 2], 1: [4]}]
 }
 
 /** The first two names: a third is written, counted and taken back. */

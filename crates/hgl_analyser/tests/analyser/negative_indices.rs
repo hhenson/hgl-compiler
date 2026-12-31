@@ -74,7 +74,7 @@ fn tuple_negative_indices_work_in_value_graph_hook_and_atomic_places() {
         "    next[-1] = name\n",
         "    return next\n",
         "}\n",
-        "fn tail<T>(x: T) -> str => x[-1]\n",
+        "fn tail<T>(x: T) -> str requires T in {atomic<tuple<i64, str>>} => x[-1]\n",
         "fn atomic_settled(pair: atomic<tuple<i64, str>>) -> str => tail(pair)\n",
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
@@ -116,9 +116,9 @@ fn tuple_negative_index_rejections_and_messages() {
         "    next[-3] = s\n",
         "    return next\n",
         "}\n",
-        "fn tail<T>(x: T) -> str => x[-1]\n",
+        "fn tail<T>(x: T) -> str requires T in {atomic<tuple<str, i64>>} => x[-1]\n",
         "fn settled_wrong(pair: atomic<tuple<str, i64>>) -> str => tail(pair)\n",
-        "fn low3<T>(x: T) -> str => x[-3]\n",
+        "fn low3<T>(x: T) -> str requires T in {atomic<tuple<i64, str>>} => x[-3]\n",
         "fn settled_low(pair: atomic<tuple<i64, str>>) -> str => low3(pair)\n",
     ));
     assert_eq!(
@@ -131,7 +131,7 @@ fn tuple_negative_index_rejections_and_messages() {
             "m.hgl:8:16 type/type.mismatch EXPR-5",
             "m.hgl:13:10 type/tuple.index EXPR-7",
             "m.hgl:17:59 type/type.mismatch EXPR-5",
-            "m.hgl:19:57 type/tuple.index EXPR-7",
+            "m.hgl:18:68 operator/operator.no_candidate GEN-7, GEN-19",
         ],
         "{}",
         checked.report

@@ -243,7 +243,8 @@ impl<'a> Typer<'a> {
             .all(|(index, parameter)| supplied(index, parameter) || overlook(index))
     }
 
-    /// GEN-5, GEN-6: `report`, that no candidate admits the call, with each
+    /// GEN-5b, GEN-6: explain a rejection by a connection given to a changing
+    /// candidate, or supplement the no-candidate report with each
     /// candidate that only a setting the call leaves out excludes, by that
     /// setting's name. One that another step drops, or that the call would
     /// reject once selected, is not named.
@@ -254,11 +255,34 @@ impl<'a> Typer<'a> {
         candidates: &[Candidate<'a>],
         (given, wanted): (&[Given], &Wanted),
     ) -> Diagnostic {
+        // GEN-5b.3: check each excluded candidate in isolation solely
+        // to explain a refusal. They cannot tie or become a selection.
+        let connection = self.excludes_changing(candidates, given);
+        if let Some(at) = connection {
+            let mut fits = false;
+            self.judge_apart(
+                operator,
+                candidates
+                    .iter()
+                    .filter(|candidate| self.cannot_lift(candidate)),
+                (given, wanted),
+                AdmissionOptions::default(),
+                |_, ((selected, untold), _)| fits |= !untold && !selected.is_empty(),
+            );
+            if fits {
+                let callee =
+                    &self.env.program.modules[operator.module].declarations[operator.declaration];
+                return super::super::lifting::var_connection(&callee.name, at);
+            }
+        }
         let at = report.primary;
-        let requiring = candidates.iter().filter(|(_, _, signature)| {
-            (signature.parameters.iter())
-                .any(|parameter| parameter.configuration && !parameter.has_default)
-        });
+        let requiring = candidates
+            .iter()
+            .filter(|candidate| connection.is_none() || !self.cannot_lift(candidate))
+            .filter(|(_, _, signature)| {
+                (signature.parameters.iter())
+                    .any(|parameter| parameter.configuration && !parameter.has_default)
+            });
         for candidate in requiring {
             let lacking = RefCell::default();
             let options = AdmissionOptions {
@@ -384,12 +408,12 @@ impl<'a> Typer<'a> {
                     match (wanted.place, &wanted.among) {
                         (Some(wanted), _) => format!(" and gives `{wanted}`"),
                         // What the operator's requirement admits.
-                        (None, Some(among)) => {
+                        (None, Some(among)) if !among.is_empty() => {
                             let among: Vec<String> =
                                 among.iter().map(|ty| format!("`{ty}`")).collect();
                             format!(" and gives {}", among.join(" or "))
                         }
-                        (None, None) => String::new(),
+                        (None, _) => String::new(),
                     },
                     // GEN-5c condition 6: what takes the value it passes.
                     (wanted.lifted.as_ref())

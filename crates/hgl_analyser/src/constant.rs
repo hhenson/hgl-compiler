@@ -92,7 +92,7 @@ mod computed;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, fails_in_part};
+pub(crate) use computed::{computed, computed_default, fails_in_part};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -1169,30 +1169,10 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
                     .zip(right)
                     .all(|(left, right)| fits_part(left, right))
         }
-        // GEN-6g, GEN-13: a named default must fit the whole application.
-        // Leave open arguments to the instance that supplies them.
-        (
-            Type::Named {
-                module,
-                declaration,
-                arguments,
-                ..
-            },
-            Type::Named {
-                module: other_module,
-                declaration: other_declaration,
-                arguments: other,
-                ..
-            },
-        ) => {
-            (module, declaration) == (other_module, other_declaration)
-                && arguments.iter().zip(other).all(|pair| match pair {
-                    (Argument::Type(left), Argument::Type(right)) => fits_part(left, right),
-                    (Argument::Constant(left), Argument::Constant(right)) => {
-                        left.value.same(&right.value) != Some(false)
-                    }
-                    _ => true,
-                })
+        // GEN-6g, GEN-13, TYPE-10: a struct's arguments are invariant.
+        // Only a known difference rules out an open application.
+        (Type::Named { .. }, Type::Named { .. }) => {
+            crate::substitution::same_type(ty, expected) != Some(false)
         }
         // A generic parameter's type is known once the parameter is
         // given a value: here it is not.
@@ -3109,6 +3089,25 @@ fn integer_zero_policy<'b>(
     // through parentheses. The base, if written, must bind to Core's
     // enum (UNIT-11). Its member numbers are not yet available here.
     let policy = at.to(option.value);
+    // UNIT-13, NUM-12: after numbering, a named policy also has a member.
+    if names_constant_of(policy, scope).is_some() {
+        let ConstantValue::Member(member) = name(policy, scope).ok()?.value else {
+            return None;
+        };
+        let (module, declaration) = member.of?.declared;
+        if Some(module) != scope.program.core()
+            || scope.program.modules[module].declarations[declaration].name != "ZeroPolicy"
+        {
+            return None;
+        }
+        return match member.name.as_str() {
+            "fail" => Some("fail"),
+            "error" => Some("error"),
+            "nan" => Some("nan"),
+            "ieee" => Some("ieee"),
+            _ => None,
+        };
+    }
     let Term::Apply {
         head: Head::Identity(CoreName::GetAttr),
         ..
@@ -3320,6 +3319,39 @@ fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Ty
     }
 }
 
+/// NUM-12: read the configured operation. The explicit `fail` policy
+/// leaves the ordinary checked arithmetic to the caller.
+fn configured_binary(
+    at: At,
+    operator: BinaryOperator,
+    left: &Typed,
+    right: &Typed,
+    scope: &Scope,
+) -> Result<Option<Typed>, Fault> {
+    match integer_zero_policy(at, operator, left, right, scope) {
+        Some("fail") => Ok(None),
+        Some("error") => {
+            let result = Type::Result {
+                value: Box::new(Type::Scalar(Scalar::I64)),
+                error: Box::new(Type::Error),
+            };
+            // ERR-9: the policy handles only this division. Both
+            // operands must already have evaluated successfully.
+            Ok(Some(Typed {
+                failed: left.failed || right.failed,
+                invalid_operands: left.invalid_operands || right.invalid_operands,
+                ..Typed::unevaluated(Some(result))
+            }))
+        }
+        Some("nan" | "ieee") => {
+            let symbol = walk::operator_token(at.body, at.used).ok_or(Fault::Reported)?;
+            let location = Location::new(scope.file, symbol.span);
+            Err(Fault::IntegerZeroPolicy(location))
+        }
+        _ => configured_value(at, scope, None).map(Some),
+    }
+}
+
 /// `left op right` of the binary operation `at`, its left operand read
 /// as `left`.
 fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
@@ -3335,6 +3367,17 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
+    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
+    // default from supplying a value to an equality before operator checks.
+    if skipped
+        && scope
+            .constants
+            .followed
+            .as_ref()
+            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+    {
+        return Ok(left);
+    }
     let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, operand_hint(operator, expected), scope) {
         // EXPR-6, GEN-2d: the call's type can be known without running it.
@@ -3348,31 +3391,10 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         right.value = left.value.clone();
         right.failed = false;
     }
-    if walk::configured(at.body, at.used) {
-        match integer_zero_policy(at, operator, &left, &right, scope) {
-            // NUM-12: the explicit default uses the same checked
-            // arithmetic below. The other policy gives a tagged result.
-            Some("fail") => {}
-            Some("error") => {
-                let result = Type::Result {
-                    value: Box::new(Type::Scalar(Scalar::I64)),
-                    error: Box::new(Type::Error),
-                };
-                // ERR-9: the policy handles only this division. Both
-                // operands must already have evaluated successfully.
-                return Ok(Typed {
-                    failed: left.failed || right.failed,
-                    invalid_operands: left.invalid_operands || right.invalid_operands,
-                    ..Typed::unevaluated(Some(result))
-                });
-            }
-            Some("nan" | "ieee") => {
-                let symbol = walk::operator_token(at.body, at.used).ok_or(Fault::Reported)?;
-                let location = Location::new(scope.file, symbol.span);
-                return Err(Fault::IntegerZeroPolicy(location));
-            }
-            _ => return configured_value(at, scope, None),
-        }
+    if walk::configured(at.body, at.used)
+        && let Some(read) = configured_binary(at, operator, &left, &right, scope)?
+    {
+        return Ok(read);
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": core's operators take no `T?` operand, a `const A: i64? = 1`
