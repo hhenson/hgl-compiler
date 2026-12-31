@@ -10,6 +10,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 mod analyser_layers;
 mod core_gate;
 mod core_target;
+#[cfg(all(test, unix))]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 mod file_length;
 mod launch;
 mod list_checks;

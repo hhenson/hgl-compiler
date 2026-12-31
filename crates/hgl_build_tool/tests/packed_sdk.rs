@@ -9,14 +9,20 @@ use std::process::{Child, Command, Output, Stdio};
 #[cfg(target_os = "linux")]
 use std::thread::sleep;
 #[cfg(target_os = "linux")]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use rustix::process::{Pid, Signal, kill_process};
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
+
 fn script(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    executable::publish_executable(
+        path,
+        format!("#!/bin/sh\nset -eu\n{body}\n").as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
 }
 
 fn packed_tool() -> &'static Path {
@@ -170,7 +176,7 @@ fn docs_wait_for_the_build_left_by_a_dead_core_leader() {
 fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
-    let child = gate(
+    let mut child = gate(
         root,
         2,
         r#"echo "SDK started" > "$FIXTURE/sdk-started"
@@ -182,15 +188,13 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     );
     // Keep the SDK blocked on stdin and wait for it to publish its startup.
     let started = root.join("sdk-started");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !started.exists() && Instant::now() < deadline {
+    while !started.exists() {
+        assert!(child.try_wait().unwrap().is_none(), "the SDK did not start");
         sleep(Duration::from_millis(10));
     }
-    let sdk_started = started.exists();
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
     let output = wait(child);
     let log = String::from_utf8_lossy(&output.stdout);
-    assert!(sdk_started, "SDK fixture did not start: {output:?}");
     assert_eq!(output.status.code(), Some(143), "{output:?}");
     assert!(log.contains("stale Core gap"), "{log}");
     assert!(log.contains("executable m::example"), "{log}");

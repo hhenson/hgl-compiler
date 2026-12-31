@@ -297,12 +297,9 @@ fn run_diff(tree: &Path, diff: &[u8], errors: &mut impl Write) -> Result<u8> {
 }
 
 #[cfg(test)]
-#[path = "../../../hgl_driver/tests/support/executable.rs"]
-pub(super) mod executable;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executable;
     use std::os::unix::fs::PermissionsExt;
 
     // A workspace pack has the real CLI. Cargo can also test just this

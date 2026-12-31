@@ -344,23 +344,12 @@ fn test(
             }
         }
     };
-    execute_harness(tree, program, report, None, configure, |child| {
-        children::wait(child).map(Some)
-    })?
-    .ok_or_else(|| "workspace harness did not return a status".into())
-}
-
-fn execute_harness(
-    tree: &Path,
-    program: &Program,
-    report: &Report,
-    case: Option<&str>,
-    configure: impl FnOnce(&mut Command),
-    wait: impl FnOnce(Child) -> Result<Option<ExitStatus>>,
-) -> HarnessResult<Option<u8>> {
-    let ended = Harness::start(tree, program, case, configure)?.wait(wait);
+    let ended = Harness::start(tree, program, None, configure)?
+        .wait(|child| children::wait(child).map(Some));
     // Take the lock only once the child has ended.
-    ended.record(report, io::stdout().lock())
+    ended
+        .record(report, io::stdout().lock())?
+        .ok_or_else(|| "workspace harness did not return a status".into())
 }
 
 /// One harness and its transcript. `S` is the child while it runs, then its
