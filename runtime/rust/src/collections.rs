@@ -320,34 +320,42 @@ fn holding(change: String, held: Option<String>) -> String {
 }
 
 /// The properties of a delta that are there: one that is empty is left out (FMT-5).
-fn changed(properties: [(&str, Option<String>); 2]) -> String {
+pub(crate) fn changed(properties: [(&str, Option<String>); 2]) -> String {
     let text = |(name, text): (&str, Option<String>)| Some(format!("{name}: {}", text?));
     let texts: Vec<_> = properties.into_iter().filter_map(text).collect();
     texts.join(", ")
 }
 
 /// Texts in the order of their bytes, as a set and a dictionary promise none.
-fn listed(mut texts: Vec<String>) -> String {
+fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort_unstable();
-    texts.join(", ")
+    texts
 }
 
-/// A set as a program writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
+/// A set of these texts as a program writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
+pub(crate) fn set_literal(members: &[String]) -> String {
+    let comma = if members.len() < 2 { "," } else { "" };
+    format!("{{{}{comma}}}", members.join(", "))
+}
+
+/// A dictionary of these texts, each `key: value`: `{1: 2}` or `{:}` (EXPR-9).
+pub(crate) fn dict_literal(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "{:}".to_owned();
+    }
+    format!("{{{}}}", entries.join(", "))
+}
+
 fn members_text<K: Value>(members: &[K]) -> String {
     let text = |member: &K| {
         let mut out = String::new();
         member.write_text(&mut out, true);
         out
     };
-    let comma = if members.len() < 2 { "," } else { "" };
-    format!("{{{}{comma}}}", listed(members.iter().map(text).collect()))
+    set_literal(&sorted(members.iter().map(text).collect()))
 }
 
-/// A dictionary as a program writes it: `{1: 2}` or `{:}` (EXPR-9).
 fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
-    if entries.is_empty() {
-        return "{:}".to_owned();
-    }
     let text = |(key, value): &(K, V)| {
         let mut out = String::new();
         key.write_text(&mut out, true);
@@ -355,7 +363,7 @@ fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
         value.write_text(&mut out, true);
         out
     };
-    format!("{{{}}}", listed(entries.iter().map(text).collect()))
+    dict_literal(&sorted(entries.iter().map(text).collect()))
 }
 
 /// A set or a dictionary: what its trace gives and what is recorded of it.

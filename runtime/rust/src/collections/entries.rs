@@ -7,7 +7,7 @@
 
 use std::marker::PhantomData;
 
-use super::{DictDelta, Record, holding, listed, members_text};
+use super::{DictDelta, Record, changed, dict_literal, holding, members_text, sorted};
 use crate::composite::{Described, EntryParts, InPlace, Moved, Names};
 use crate::piece::{Fault, Place};
 use crate::replay::Publishes;
@@ -141,7 +141,7 @@ fn entry_text<K: Value>(key: &K, entry: &str) -> String {
 fn wholes_text<K: Value, P: EntryParts>(entries: &[(K, P::Value)], names: &Names) -> String {
     let entries = entries.iter();
     let texts = entries.map(|(key, whole)| entry_text(key, &P::text(whole, names)));
-    listed(texts.collect())
+    dict_literal(&sorted(texts.collect()))
 }
 
 fn delta_text<K: Value, P: EntryParts>(delta: &DictDelta<K, P::Change>, names: &Names) -> String {
@@ -152,10 +152,12 @@ fn delta_text<K: Value, P: EntryParts>(delta: &DictDelta<K, P::Change>, names: &
         };
         Some(entry_text(key, &text))
     });
-    let updated = listed(updated.collect());
-    let removed = members_text(&delta.removed);
+    let updated = sorted(updated.collect());
+    let updated = (!updated.is_empty()).then(|| dict_literal(&updated));
+    let removed = (!delta.removed.is_empty()).then(|| members_text(&delta.removed));
+    let properties = changed([("updated", updated), ("removed", removed)]);
     let (key, value) = (K::NAME, names.ty);
-    format!("delta<dict<{key}, {value}>>(updated: {updated}, removed: {removed})")
+    format!("delta<dict<{key}, {value}>>({properties})")
 }
 
 /// What a test sees of a dictionary of quotes.
@@ -213,8 +215,8 @@ mod tests {
         let seen = published(&mut place, 1, &whole(1));
         assert_eq!(
             seen.to_text(),
-            "delta<dict<i64, m::Quote>>(updated: [1: delta<m::Quote>(bid: 1, ask: 9)], \
-             removed: []), holding [1: m::Quote(bid: 1, ask: 9)]"
+            "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 1, ask: 9)}), \
+             holding {1: m::Quote(bid: 1, ask: 9)}"
         );
         assert!(seen.meets(&EntriesCell::new(whole(1))));
         assert!(!seen.meets(&EntriesCell::new(whole(2))));
@@ -229,7 +231,7 @@ mod tests {
         assert!(seen.meets(&EntriesCell::new(whole(2))));
         assert_eq!(
             EntriesCell::<_, _, Quotes>::new(bid(1)).to_text(),
-            "delta<dict<i64, m::Quote>>(updated: [1: delta<m::Quote>(bid: 2)], removed: [])"
+            "delta<dict<i64, m::Quote>>(updated: {1: delta<m::Quote>(bid: 2)})"
         );
         let seen = published(&mut place, 3, &bid(5));
         assert!(!seen.to_text().contains("holding"), "{}", seen.to_text());
@@ -245,7 +247,7 @@ mod tests {
         let given = |text: &str| Moved::Given(text.to_owned());
         assert_eq!(
             text(Moved::Given(1), Moved::Lost),
-            given("delta<m::Quote>(bid: 1, removed: [\"ask\"])")
+            given("delta<m::Quote>(bid: 1, removed: {\"ask\",})")
         );
         assert_eq!(text(Moved::Kept, Moved::Lost), Moved::Lost);
         assert_eq!(text(Moved::Kept, Moved::Kept), Moved::Kept);
@@ -257,7 +259,7 @@ mod tests {
         assert_eq!(<Quote as EntryParts>::text(&quote(1, 2), &pair), "(1, 2)");
         assert_eq!(
             <Quote as EntryParts>::change_text(&change(Moved::Lost, Moved::Given(2)), &pair),
-            given("delta<tuple<i64, i64>>(updated: (null, 2), removed: [0])")
+            given("delta<tuple<i64, i64>>(updated: (null, 2), removed: {0,})")
         );
         type Three = Row<Leaf<i64>, 3>;
         let list = Names {
@@ -274,7 +276,7 @@ mod tests {
                 &Row([Moved::Kept, Moved::Given(5), Moved::Lost]),
                 &list
             ),
-            given("delta<list<i64, 3>>(updated: [1: 5], removed: [2])")
+            given("delta<list<i64, 3>>(updated: {1: 5}, removed: {2,})")
         );
     }
 }

@@ -249,7 +249,7 @@ fn held(book: dict<str, Quote>, id: str) -> f64 {
         let snapshot: dict<str, Quote> = book
         var sum = 0.0
         for k, q in snapshot { sum += q.bid }
-        for k, q in {id: Quote(bid: 1.0, ask: 2.0)} { sum += q.ask }
+        for k, q in ({id: Quote(bid: 1.0, ask: 2.0)}) { sum += q.ask }
         return if has(snapshot, id) && len(snapshot) > 0 { sum } else { 0.0 }
     }
 }

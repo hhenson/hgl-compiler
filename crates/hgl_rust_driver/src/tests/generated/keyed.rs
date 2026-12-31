@@ -226,7 +226,7 @@ fn snapped(book: dict<str, Quote>, id: str) -> i64 {
         let snapshot: dict<str, Quote> = book
         var sum = 0
         for k, q in snapshot { sum += q.bid }
-        for k, q in {id: Quote(bid: 10, ask: 20)} { sum += q.ask }
+        for k, q in ({id: Quote(bid: 10, ask: 20)}) { sum += q.ask }
         return if has(snapshot, id) { sum + len(snapshot) } else { -sum }
     }
 }

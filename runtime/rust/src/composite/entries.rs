@@ -16,6 +16,7 @@
 use std::any::Any;
 
 use super::{Both, InPlace, Placed, Row};
+use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Stamped, Stored};
 use crate::table::endpoint::{Dict, Key};
 use crate::types::Value;
@@ -367,7 +368,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
             if !removed.is_empty() {
                 // A set is in the order of its texts.
                 removed.sort_unstable();
-                properties.push(format!("removed: [{}]", removed.join(", ")));
+                properties.push(format!("removed: {}", set_literal(&removed)));
             }
         } else {
             let updated: Vec<_> = texts
@@ -379,7 +380,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
                 .collect();
             properties.push(format!("updated: {}", tuple_text(&updated)));
             if texts.contains(&Moved::Lost) {
-                properties.push(format!("removed: [{}]", lost_positions(&texts)));
+                properties.push(format!("removed: {}", lost_positions(&texts)));
             }
         }
         Moved::Given(format!("delta<{}>({})", names.ty, properties.join(", ")))
@@ -484,12 +485,14 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
                 Moved::Kept | Moved::Lost => None,
             })
             .collect();
-        Moved::Given(format!(
-            "delta<{}>(updated: [{}], removed: [{}])",
-            names.ty,
-            updated.join(", "),
-            lost_positions(&texts)
-        ))
+        // One of them is given, or the list is no update.
+        let removed = texts.contains(&Moved::Lost);
+        let removed = removed.then(|| lost_positions(&texts));
+        let properties = changed([
+            ("updated", Some(dict_literal(&updated))),
+            ("removed", removed),
+        ]);
+        Moved::Given(format!("delta<{}>({properties})", names.ty))
     }
 }
 
@@ -518,10 +521,10 @@ fn tuple_text(texts: &[String]) -> String {
     format!("({}{comma})", texts.join(", "))
 }
 
-/// The positions that lost their value, in the order of their numbers.
+/// The set of the positions that lost their value, in the order of their numbers.
 fn lost_positions(texts: &[Moved<String>]) -> String {
     let texts = texts.iter().enumerate();
     let lost = texts.filter(|(_, text)| **text == Moved::Lost);
     let lost: Vec<_> = lost.map(|(nth, _)| nth.to_string()).collect();
-    lost.join(", ")
+    set_literal(&lost)
 }
