@@ -632,7 +632,7 @@ fn expects(value: i64, const n: i64) -> i64
 }
 fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
-fn selects(value: i64, on: bool) -> i64 => if on { value } else { value }
+fn selects(value: i64, on: bool) -> tuple<i64, i64> => if on { (value, 1) } else { (1, value) }
 fn generic<T>(value: T) -> T => value
 struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
@@ -652,7 +652,7 @@ fn instance(value: i64) -> i64 => generic(value)
         said,
         [
             "3: an `expect` line",
-            "9: an `if` over a connection",
+            "9: an `if` that gives a connection of `tuple<i64, i64>`",
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",

@@ -479,11 +479,17 @@ impl Wiring {
         }
     }
 
-    /// Takes back what the child borrowed.
+    /// Takes back what the child borrowed, and its failure (ERR-17). One in what
+    /// follows a selection is left to that ([`Wiring::continues`]).
     pub(super) fn finish_child(&mut self, child: &mut Wiring) {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
         self.globals = std::mem::take(&mut child.globals);
+        if let Some(fault) = child.fault
+            && child.late == 0
+        {
+            self.fail(fault);
+        }
     }
 
     /// TIME-2.3 counts every argument before FN-3 prunes unread ports.

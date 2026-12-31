@@ -662,6 +662,7 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
             panic!("a branch gives one connection")
         };
         assert_eq!(last.silent(source), silent);
+        assert_eq!(branch.idle(), silent);
     }
 }
 

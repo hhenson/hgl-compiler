@@ -305,6 +305,29 @@ pub fn scalar_literal(expr: &Expr) -> Option<&Value> {
     }
 }
 
+/// CTRL-6, UNIT-13. A `case` label that is written out, or the literal of the
+/// constant that it names. `None` for one that is computed, and for a member of
+/// an enum.
+pub fn label<'a>(program: &'a Program, label: &'a Expr) -> Option<Leaf<'a>> {
+    let written = match &label.kind {
+        ExprKind::Constant {
+            module,
+            declaration,
+        } => {
+            let constants = &program.modules[*module].constants;
+            &constants.get(*declaration)?.as_ref()?.value
+        }
+        _ => label,
+    };
+    match scalar_literal(written) {
+        Some(Value::Str(text)) => Some(Leaf::Text(text)),
+        Some(_) => None,
+        None => literal(written)
+            .filter(|value| *value != Simple::Null)
+            .map(Leaf::Simple),
+    }
+}
+
 /// OPS-3. The member index of a core comparison outcome in an operand or trace.
 pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
     let ExprKind::EnumMember {

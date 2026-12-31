@@ -7,27 +7,73 @@ use std::rc::Rc;
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
 use crate::branch::{Branch, Host, Nested, State, nested_switch};
 use crate::memory::{Records, Stored};
-use crate::piece::NodeDesc;
+use crate::piece::{Fault, NodeDesc};
+use crate::types::Str;
+use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 /// Each branch or member collects just the hosts placed in its plan
 /// (FN-3). Only the finished list of typed places goes into the plan.
 pub(super) type NestedHosts = Rc<RefCell<Vec<Nested>>>;
 
 /// Results a host can copy directly (CTRL-13). References and collections
-/// need a resolver, so the private supertrait closes this list.
-pub trait BranchScalar: sealed::Scalar + Stored + Copy + Default {}
+/// need a resolver, so the private supertrait closes this list. A selection
+/// with no result gives `()` (CTRL-3).
+pub trait BranchScalar: sealed::Scalar + Stored + Clone + Default {}
+
+/// What a switch selects by: a truth value, an integer or a text (CTRL-15).
+pub trait Selector: sealed::Selector + Stored + Clone + Eq {
+    /// The value as the path of a failure names it (ERR-4).
+    fn name(&self) -> Box<str>;
+}
 
 mod sealed {
     /// Only the engine chooses which types have scalar delivery.
     pub trait Scalar {}
+    /// And which types select.
+    pub trait Selector {}
 }
 
-impl sealed::Scalar for i64 {}
-impl sealed::Scalar for bool {}
-impl sealed::Scalar for f64 {}
-impl BranchScalar for i64 {}
-impl BranchScalar for bool {}
-impl BranchScalar for f64 {}
+macro_rules! scalars {
+    ($($ty:ty),*) => {$(
+        impl sealed::Scalar for $ty {}
+        impl BranchScalar for $ty {}
+    )*};
+}
+scalars!(
+    (),
+    i64,
+    bool,
+    f64,
+    Str,
+    CmpResult,
+    Date,
+    Time,
+    DateTime,
+    CivilDateTime,
+    Duration
+);
+
+impl sealed::Selector for bool {}
+impl Selector for bool {
+    fn name(&self) -> Box<str> {
+        i64::from(*self).name()
+    }
+}
+
+impl sealed::Selector for i64 {}
+impl Selector for i64 {
+    fn name(&self) -> Box<str> {
+        self.to_string().into()
+    }
+}
+
+impl sealed::Selector for Str {}
+impl Selector for Str {
+    fn name(&self) -> Box<str> {
+        self.as_str().into()
+    }
+}
 
 /// The alternatives of [`Wiring::switch`]. Each closure wires a graph once.
 /// Use [`Wiring::outer`] inside it to read a wire of the surrounding graph.
@@ -36,6 +82,11 @@ pub struct Cases<'a, K, V> {
     branches: Vec<(Option<K>, Wiring)>,
     edges: Vec<Edge>,
     uses: Uses,
+    /// TIME-2. The host depends on all that a branch takes, read or not.
+    rank: u32,
+    /// The first failure in what follows the selection, and how many more
+    /// selections around it that follows ([`Wiring::continues`]).
+    late: Option<(Fault, u32)>,
     result: std::marker::PhantomData<V>,
 }
 
@@ -55,9 +106,20 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
             self.branches.iter().all(|(key, _)| *key != label),
             "duplicate case or default"
         );
+        // ERR-17. Nothing wired after a failure can show.
+        if self.around.fault.is_some() {
+            return;
+        }
         let mut child = self.around.child(None);
         let result = wire(&mut child);
         self.around.finish_child(&mut child);
+        // CTRL-5. The work of a later branch comes before what follows.
+        if let Some(fault) = child.fault
+            && let Some(around) = child.late.checked_sub(1)
+        {
+            self.late.get_or_insert((fault, around));
+        }
+        self.rank = self.rank.max(self.around.child_rank(&child));
         child.result(result);
         let (edges, uses) = child.edges_around(0, |_| false);
         self.edges.extend(edges);
@@ -69,9 +131,17 @@ impl<K: Eq, V: Stored> Cases<'_, K, V> {
 }
 
 impl Wiring {
+    /// CTRL-5. What is wired from here on follows that many of the selections
+    /// around this branch, the innermost first. Each branch that goes on has a
+    /// copy of it. So a failure in it is not the first one while a later branch
+    /// of theirs fails in its own work (ERR-17).
+    pub fn continues(&mut self, selections: u32) {
+        self.follows = self.follows.max(selections);
+    }
+
     /// A temporal switch with fixed cases (CTRL-2, CTRL-6, CTRL-15).
-    /// The selector is an integer or boolean. Each branch gives a scalar,
-    /// possibly a wire brought in with [`outer`](Self::outer).
+    /// The selector is an integer, a boolean or a text. Each branch gives a
+    /// scalar, possibly a wire brought in with [`outer`](Self::outer).
     pub fn switch<K, V>(
         &mut self,
         desc: &'static NodeDesc,
@@ -79,7 +149,7 @@ impl Wiring {
         wire: impl FnOnce(&mut Cases<'_, K, V>),
     ) -> Wire<V>
     where
-        K: BranchScalar + Eq + Into<i64>,
+        K: Selector,
         V: BranchScalar,
     {
         self.conditional(desc, selector, false, wire)
@@ -117,7 +187,7 @@ impl Wiring {
         wire: impl FnOnce(&mut Cases<'_, K, V>),
     ) -> Wire<V>
     where
-        K: BranchScalar + Eq + Into<i64>,
+        K: Selector,
         V: BranchScalar,
     {
         // The record reads the selector first, then each child's ports.
@@ -127,6 +197,8 @@ impl Wiring {
             branches: Vec::new(),
             edges: vec![selector],
             uses: Uses::default(),
+            rank: 0,
+            late: None,
             result: std::marker::PhantomData,
         };
         wire(&mut cases);
@@ -134,8 +206,16 @@ impl Wiring {
             branches,
             edges,
             mut uses,
+            rank,
+            late,
             ..
         } = cases;
+        if let Some((fault, around)) = late
+            && self.fault.is_none()
+        {
+            self.fault = Some(fault);
+            self.late = around.max(self.follows);
+        }
         if self.kinds.nested.is_some() {
             // Even without user hooks, end the live child and drain its
             // wakes before its enclosing branch saves the storage.
@@ -149,7 +229,10 @@ impl Wiring {
             omitted_else,
             place: HostPlace::new(uses.stops),
         });
-        self.host(kind, index, edges, uses)
+        let host = self.host(kind, index, edges, uses);
+        let placed = &mut self.graph.nodes[host.node.index as usize];
+        placed.rank = placed.rank.max(rank);
+        host
     }
 }
 
@@ -158,12 +241,12 @@ struct Pending<K, V> {
     desc: &'static NodeDesc,
     branches: Cell<Vec<(Option<K>, Wiring)>>,
     omitted_else: bool,
-    place: HostPlace<V, State>,
+    place: HostPlace<V, State<K>>,
 }
 
-impl<K: Stored + Copy + Eq + Into<i64>, V: Stored + Copy + Default> PendingHost for Pending<K, V> {
+impl<K: Selector, V: Stored + Clone + Default> PendingHost for Pending<K, V> {
     type Output = V;
-    type State = State;
+    type State = State<K>;
     type Record = Host<K, V>;
     fn place(&mut self) -> &mut HostPlace<Self::Output, Self::State> {
         &mut self.place

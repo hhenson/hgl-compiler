@@ -354,6 +354,18 @@ pub struct Branch {
     pub sources: Vec<Operand>,
 }
 
+impl Branch {
+    /// CTRL-3: true where the branch does no work and gives no value, as that
+    /// of an `if` with no `else` while the condition is false.
+    pub fn idle(&self) -> bool {
+        match (self.body.body.as_slice(), self.sources.as_slice()) {
+            ([], []) => true,
+            ([last], [source]) => last.steps.len() == 1 && last.silent(source),
+            _ => false,
+        }
+    }
+}
+
 /// A form lowering does not express yet, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unwritten {

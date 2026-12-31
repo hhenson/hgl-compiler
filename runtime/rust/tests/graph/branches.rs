@@ -8,7 +8,8 @@ use crate::nodes::{
     Act::{Lose, Write},
     Join, Pass, Play, Run, fail, log, say,
 };
-use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Wire, Wiring, stored};
+use hgl_engine::types::Str;
+use hgl_engine::{Cx, Dict, Fault, In, NodeDesc, Out, Phase, Piece, Place, Wire, Wiring, stored};
 
 node! {
     /// Reports the loss visible to the innermost stop hook.
@@ -392,6 +393,90 @@ fn scalar_samples_and_fresh_state() {
     shows("7 9 8 10 11 7", branches::choose);
     shows("1 2 - _ 1", branches::counter);
     shows("_ 1 3 - 2", branches::in_branch);
+}
+
+/// CTRL-2, CTRL-6, CTRL-15. A text selects. Two texts with no case of their own
+/// are two values, so the default starts fresh. One that repeats keeps it.
+#[test]
+fn a_text_selects() {
+    let long = "a text that lies outside the value itself";
+    shows("5 1 1 _", |w| {
+        let texts = [(0, "buy"), (1, long), (2, "other"), (3, "other")];
+        let side = w.replay(texts.map(|(at, text)| (at, Str::from(text))).to_vec());
+        let x = row(w, "5");
+        w.switch(SWITCH, side, |cases| {
+            cases.case("buy".into(), |b| b.outer(x));
+            cases.default(|b| {
+                let x = b.outer(x);
+                b.node::<crate::common::keyed::Counted>((), (x,))
+            });
+        })
+    });
+}
+
+/// CTRL-13, ERR-4. A branch gives a text, and a failure in one names the text
+/// that selected it.
+#[test]
+fn a_text_is_given_and_named() {
+    let mut w = Wiring::new();
+    let side = w.replay(vec![(0, Str::from("name")), (1, Str::from("fail"))]);
+    let name = w.replay(vec![(0, Str::from("held"))]);
+    let zero = row(&mut w, "0");
+    let result = w.switch(SWITCH, side, |cases| {
+        cases.case("name".into(), |b| b.outer(name));
+        cases.default(|b| {
+            let zero = b.outer(zero);
+            b.node::<branches::Check>((), (zero,));
+            b.outer(name)
+        });
+    });
+    w.result(result);
+    let mut seen = Vec::new();
+    let failed = drive(
+        w,
+        |_| {},
+        |_, text: In<'_, Str>| seen.push(text.value().cloned()),
+    );
+    assert!(seen == [Some(Str::from("held"))]);
+    let steps = failed.unwrap_err().first.path.steps;
+    assert_eq!(&*steps[0].key, "fail");
+}
+
+/// CTRL-5, ERR-17, FN-3. Each branch that goes on has a copy of what follows the
+/// selection. A failure there comes after one in the work of a later branch, and
+/// one in the branch itself before. A failure leaves with its graph.
+#[test]
+fn what_follows_a_selection_fails_last() {
+    let fault = |code| {
+        let Place { file, .. } = SWITCH.at;
+        Fault::new(code, Place { file, line: 1 })
+    };
+    for (follows, second, expected) in [
+        (false, true, "first"),
+        (true, true, "second"),
+        (true, false, "first"),
+    ] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true)]);
+        w.if_else(
+            IF,
+            side,
+            |b| {
+                if follows {
+                    b.continues(1);
+                }
+                b.fail(fault("first"));
+                b.replay::<i64>(vec![])
+            },
+            |b| {
+                if second {
+                    b.fail(fault("second"));
+                }
+                b.replay(vec![])
+            },
+        );
+        assert_eq!(w.failure().unwrap().code, expected);
+    }
 }
 
 /// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us

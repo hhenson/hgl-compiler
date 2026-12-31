@@ -41,6 +41,7 @@ use crate::natives::{self, Node};
 use crate::program::place;
 use crate::{TARGET, codes};
 
+mod branches;
 mod lifted;
 mod structs;
 mod test_body;
@@ -151,6 +152,10 @@ pub(crate) struct Writer<'a> {
     /// Which of them are connections of a struct, whose Rust is no `Copy`.
     structs: Vec<bool>,
     text_locals: Vec<bool>,
+    /// The type of each of them.
+    types: Vec<Type>,
+    /// Where the selections are whose branch is being written, the outermost first.
+    around: Vec<Location>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
     /// The types of the nodes of lifted calls so far, and how many there are.
@@ -171,6 +176,8 @@ impl<'a> Writer<'a> {
             vars: Vec::new(),
             structs: Vec::new(),
             text_locals: Vec::new(),
+            types: Vec::new(),
+            around: Vec::new(),
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
@@ -215,6 +222,7 @@ impl<'a> Writer<'a> {
                 .iter()
                 .map(|local| structs::struct_of(&local.ty).is_some())
                 .collect();
+            self.types = locals.iter().map(|local| local.ty.clone()).collect();
         }
         self.piece.engine.insert("Wiring");
         let mut parameters = String::from("wiring: &mut Wiring");
@@ -342,15 +350,13 @@ impl<'a> Writer<'a> {
             Step::Refused { error, .. } => self.refuse(error),
             Step::KeyedMap(_) => self.decline(at, "a `map`"),
             Step::Reduction(_) => self.decline(at, "a `reduce`"),
-            Step::Selection(selection) => {
-                let what = format!("{} over a connection", keyword(selection.form));
-                self.decline(selection.at, what);
-            }
+            Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
-            Step::Block(block) => self.decline(block.at, "a block in a graph"),
+            Step::Block(block) => return self.block(block, depth, ends),
             Step::Evaluate(_) => self.decline(at, "an ordinary statement in a graph"),
-            Step::Reserve(_) => self.decline(at, "a connection that is given its value later"),
-            Step::Leave => self.decline(at, "a `return` with no value in a graph"),
+            Step::Reserve(local) => return self.reserved(*local, at, depth),
+            // CTRL-14: the result of that path, where there is one, never ticks.
+            Step::Leave => return format!("{}{}\n", indent(depth), self.abort),
         }
         String::new()
     }
@@ -358,11 +364,46 @@ impl<'a> Writer<'a> {
     /// A connection made or named, with what takes it (FN-3, CTRL-14).
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
         let made = self.wired(wire);
+        let mut text = self.placed(
+            wire.gives.as_ref(),
+            wire.declares.is_some(),
+            &made,
+            depth,
+            ends,
+        );
+        // ERR-17. A tail call already returns directly to its caller.
+        if matches!(wire.what, Wired::Call { .. })
+            && !matches!(wire.gives, Some(Output::Returned(_)))
+        {
+            text.push_str(&self.checked(depth));
+        }
+        text
+    }
+
+    /// ERR-17: leaves the graph where what was wired just now failed.
+    fn checked(&self, depth: usize) -> String {
         let indent = indent(depth);
-        let mut text = match &wire.gives {
+        format!(
+            "{indent}if wiring.failure().is_some() {{\n{indent}    {}\n{indent}}}\n",
+            self.abort
+        )
+    }
+
+    /// The statement by which the connection `made` goes where `gives` says.
+    /// `declares` is true where that is a local's declaration (CTRL-14).
+    fn placed(
+        &self,
+        gives: Option<&Output>,
+        declares: bool,
+        made: &str,
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        let indent = indent(depth);
+        match gives {
             Some(Output::Var(local)) => {
                 let name = &self.locals[*local];
-                let binds = match (wire.declares.is_some(), self.vars[*local]) {
+                let binds = match (declares, self.vars[*local]) {
                     (false, _) => "",
                     (true, false) => "let ",
                     (true, true) => "let mut ",
@@ -379,18 +420,7 @@ impl<'a> Writer<'a> {
                 format!("{indent}let {} = {made};\n", names::temporary(name.0))
             }
             None => format!("{indent}{made};\n"),
-        };
-        // ERR-17. A tail call already returns directly to its caller.
-        if matches!(wire.what, Wired::Call { .. })
-            && !matches!(wire.gives, Some(Output::Returned(_)))
-        {
-            let _ = writeln!(
-                text,
-                "{indent}if wiring.failure().is_some() {{\n{indent}    {}\n{indent}}}",
-                self.abort
-            );
         }
-        text
     }
 
     /// The Rust expression of what `wire` connects.

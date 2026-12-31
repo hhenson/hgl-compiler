@@ -1,11 +1,12 @@
 //! Which ordinary values are simple (`simple`).
 
+use hgl_analyser::hir::Stmt;
 use hgl_diagnostics::Diagnostics;
 
 use super::{LIMITS, PASSES, declaration, each_cell, program};
 use crate::selection::Step;
 use crate::services::BodyId;
-use crate::simple::{Simple, literal, micros};
+use crate::simple::{Leaf, Simple, label, literal, micros};
 use crate::wire::Wired;
 
 /// What each argument after the first of the one call in `f` is, `call` being
@@ -55,6 +56,42 @@ fn a_literal_and_a_local_are_simple() {
         arguments("value, -by, 2.5, false"),
         [None, Some(Simple::Float(2.5)), Some(Simple::Bool(false))]
     );
+}
+
+/// CTRL-6, UNIT-13: a label is a literal, or a constant that names one. One that is
+/// computed is no literal.
+#[test]
+fn a_label_is_a_literal_or_names_one() {
+    let source = "module m
+const low: i64 = -3
+const sum: i64 = 1 + 1
+fn numbers(n: i64, x: i64) -> i64 {
+    switch n {
+        case 7: { return x }
+        case low: { return x }
+        case sum: { return x }
+        default: { return x }
+    }
+}
+fn texts(side: str, x: i64) -> i64 {
+    switch side {
+        case \"a\\n\": { return x }
+        default: { return x }
+    }
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let labels = |name| {
+        let body = super::body(&program, "m", name);
+        let Stmt::Switch { cases, .. } = &body.statements[0] else {
+            panic!("a switch")
+        };
+        let labels = cases.iter().map(|case| label(&program, &case.label));
+        labels.collect::<Vec<_>>()
+    };
+    let int = |value| Some(Leaf::Simple(Simple::Int(value)));
+    assert_eq!(labels("numbers"), [int(7), int(-3), None]);
+    assert_eq!(labels("texts"), [Some(Leaf::Text("a\n"))]);
 }
 
 /// The time and the value of each cell of the trace in `eval f(trace)`.

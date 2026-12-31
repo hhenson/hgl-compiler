@@ -1,0 +1,97 @@
+//! `if` and `switch` over a connection, by the record that both targets give.
+
+use super::*;
+
+/// CTRL-2, CTRL-3, CTRL-6, CTRL-13, CTRL-15: with and without `else`, by a text,
+/// one in another, back to a branch with state, a selector that repeats its value
+/// and an input that has no value yet. The test `branches_on_the_sdk` of `hgl_cli`
+/// holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn branches_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../../tests/goldens/branches.hgl"),
+        include_str!("../../../tests/goldens/branches.txt"),
+    );
+}
+
+/// The other places of one: what follows an early `return` (CTRL-5), a `var` that a
+/// branch assigns (CTRL-14), labels of each type and by a constant's name (CTRL-6),
+/// ordinary values in a branch (CTRL-7, FN-3), a branch with no result, and a branch
+/// whose graph fails as it is built (FN-9, ERR-17).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn branches_compile_in_the_other_places() {
+    let source = "module m
+const far: i64 = 9
+fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
+fn early(stop: bool, x: i64) -> i64 {
+    if stop { return x }
+    let twice = doubled(x)
+    return twice + 1
+}
+fn assigned(route: i64, x: i64, y: i64) -> i64 {
+    var last = x
+    switch route {
+        case 1: last = y
+        case far: last = doubled(y)
+        default: last = x
+    }
+    return last
+}
+fn given_later(on: bool, x: i64) -> i64 {
+    var last: i64
+    if on { last = doubled(x) } else { last = x }
+    return last
+}
+fn flagged(on: bool, x: i64) -> i64 {
+    switch on {
+        case true: { return doubled(x) }
+        case false: { return x }
+    }
+}
+fn repeated(on: bool, x: i64, const n: i64) -> i64 {
+    var last = x
+    if on { for k in 0..<n { last = doubled(last) } }
+    return last
+}
+fn named(on: bool, const label: str) -> str => if on { label } else { \"off\" }
+fn strict(side: str, x: i64) -> i64 {
+    var last = x
+    switch side { case \"buy\": last = doubled(x) }
+    return last
+}
+fn check(x: i64) { when { let quotient = 7 // x } }
+fn checked(on: bool, x: i64) { if on { check(x) } }
+fn left(on: bool, x: i64) {
+    if on { return }
+    check(x)
+}
+const fn zero() -> i64 => 0
+const fn bad() -> i64 => 1 // zero()
+fn shifted(x: i64, const by: i64 = bad()) -> i64 => x + by
+fn broken(on: bool, x: i64) -> i64 => if on { shifted(x) } else { x }
+test results {
+    assert eval early([true, false, _], [5, _, 7]) == [5, 11, 15]
+    assert eval assigned([1, 9, 3], [10, _, _], [20, _, _]) == [20, 40, 10]
+    assert eval given_later([true, false], [3, _]) == [6, 3]
+    assert eval flagged([true, false], [3, _]) == [6, 3]
+    assert eval repeated([true, false], [1, _], 2) == [4, 1]
+    assert eval named([true, false, true], \"on\") == [\"on\", \"off\", \"on\"]
+}
+test no_result {
+    eval checked([false], [0])
+    assert raises(\"numeric.division_by_zero\") { eval checked([false, true], [0]) }
+    eval left([true], [0])
+    assert raises(\"numeric.division_by_zero\") { eval left([false], [0]) }
+}
+test failures {
+    assert eval strict([\"buy\"], [1]) == [2]
+    assert raises(\"switch.unmatched\") { eval strict([\"buy\", \"other\"], [1]) }
+    assert raises(\"numeric.division_by_zero\") { eval broken([false], [1]) }
+}
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
