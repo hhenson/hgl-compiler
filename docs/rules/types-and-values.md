@@ -892,8 +892,10 @@ hgraph: partial
   (#1777), and reads one that loses its value as null (FN-11, #2584).
 - A graph's comparison of two connections of one nullable type compares them
   whole, as a lifted `eq_<T>` does. Of two nullable scalars it publishes a
-  Boolean on each publication of either. Of two `Quote?` it waits until each
-  holds a null or a value in every field (FN-11, #1605).
+  Boolean on each publication of either. Of two `Quote?` it publishes nothing
+  while either is valid and has a field with no value. One that is not valid,
+  as before its first publication, is compared as null and is not waited for
+  (FN-11, #1605).
 - A graph's comparison of a `Quote?` with null publishes on each publication,
   of a quote with only some fields valid too (ERR-12, #1605). Test:
   `demo.nullable_children.hgl`.
