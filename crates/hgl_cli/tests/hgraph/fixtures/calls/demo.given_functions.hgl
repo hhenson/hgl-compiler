@@ -87,7 +87,7 @@ fn by_position(items: list<i64, 3>) -> list<i64, 3> {
 }
 
 test a_dictionary_gives_each_child_the_function {
-    assert eval by_key(items: [{1: 2}, {2: 5}]) == [{1: 4}, {1: 4, 2: 10}]
+    assert eval by_key(items: [{1: 2}, {1: 2, 2: 5}]) == [{1: 4}, {1: 4, 2: 10}]
     assert eval keys_of(items: [{1: 2, 3: 4}]) == [{1, 3}]
 }
 

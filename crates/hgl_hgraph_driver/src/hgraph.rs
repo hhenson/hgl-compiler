@@ -295,6 +295,7 @@ impl BuildSession {
             stamp::key(
                 &sources.files,
                 providers::roots(&sources.trees),
+                providers::names(&sources.trees),
                 &self.files,
                 limits,
                 denied,

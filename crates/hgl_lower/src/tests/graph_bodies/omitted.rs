@@ -357,3 +357,46 @@ fn all(ys: list<{ty}>, xs: list<{ty}>?) {{
         assert_eq!(with("View {"), if ordinary { 2 } else { 0 }, "{ty}");
     }
 }
+
+/// UNIT-8, TYPE-14: a default that may be null leaves out only an input whose
+/// type is written `T?`. That of an `atomic<V?>` is published. A `?` that marks omission is no part of
+/// what the constant publishes.
+#[test]
+fn a_default_that_may_be_null_leaves_out_an_optional_input_alone() {
+    let source = r#"module m
+struct Order { lots: i64 }
+const fn none<T>() -> T? => null
+const fn no_levels() -> list<i64>? => null
+fn whole(p: i64, a: atomic<list<i64>?> = no_levels()) -> bool { when { return true } }
+fn marked(p: i64, a: atomic<list<i64>?>? = no_levels()) -> bool { when { return true } }
+fn plain(p: i64, a: i64? = none<i64>()) -> bool { when { return true } }
+fn valued(p: i64, a: atomic<Order>? = Order(lots: 3)) -> bool { when { return true } }
+fn of_whole(p: i64) -> bool => whole(p)
+fn of_marked(p: i64) -> bool => marked(p)
+fn of_plain(p: i64) -> bool => plain(p)
+fn of_valued(p: i64) -> bool => valued(p)
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let lowered = lower(&program);
+    for (name, published, leaves_out) in [
+        ("of_whole", "atomic<list<i64>?>", false),
+        ("of_marked", "atomic<list<i64>?>", true),
+        ("of_plain", "i64?", true),
+        ("of_valued", "atomic<Order>", false),
+    ] {
+        let body = graph(&lowered, name).unwrap().as_ref().unwrap();
+        let constants: Vec<_> = (body.graph.body.iter())
+            .flat_map(|statement| &statement.steps)
+            .filter_map(|step| match step {
+                Step::Wire(wire) => match &wire.what {
+                    Wired::Constant {
+                        ty, silent_null, ..
+                    } => Some((ty.to_string(), *silent_null)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(constants, [(published.to_string(), leaves_out)], "{name}");
+    }
+}
