@@ -271,7 +271,7 @@ name = "runtime-plain"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "plain" }
@@ -302,7 +302,7 @@ name = "runtime-sanitize"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-linux", mode = "sanitize" }
@@ -334,7 +334,7 @@ name = "macos-runtime-plain"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "plain" }
@@ -365,7 +365,7 @@ name = "macos-runtime-sanitize"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
+    "crates/hgl_stamp_and_path/src/**", "scripts/**", "rust-toolchain*", ".cargo/**",
     "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
 ]
 cxx_cache = { source = "ccache-macos", mode = "sanitize" }

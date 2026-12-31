@@ -605,7 +605,7 @@ single warning line to standard error.
 An ordinary build links the optimised libraries: those `HGL_HGRAPH_SDK`
 and `HGL_HGRAPH_DEPS` name, or the release's own. A debug build links
 hgraph's libraries built for debugging where they are given, and the
-optimised ones otherwise (`choose` in `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`):
+optimised ones otherwise (`choose` in `crates/hgl_hgraph_driver/src/hgraph/sdk/choice.rs`):
 those `HGL_HGRAPH_DEBUG` names; else, where neither `HGL_HGRAPH_SDK` nor
 `HGL_HGRAPH_DEPS` is set, those in `../libexec/hgraph-debug` beside the
 resolved executable. Automatic selection requires both `tag` and
@@ -653,12 +653,12 @@ one application and it is unblocked. Its `hgraph` object gives
 
 Every CMake `hgl` runs, for an ordinary build and a debug one, finds
 packages in the SDK and the dependency prefix alone (`CONFINED` in
-`sdk.rs`: no package root, no `PATH` or other environment prefixes, no
+`sdk/cmake.rs`: no package root, no `PATH` or other environment prefixes, no
 system prefixes or registries, and hgraph's package fetches none it
 misses), so that a program never links two copies of fmt, spdlog or
 simdjson, the prefix's and another's. It runs with none of the
 variables of the environment CMake reads for itself (`CMAKE_READS` in
-`sdk.rs`): the toolchain file `CMAKE_TOOLCHAIN_FILE`, which can name
+`sdk/cmake.rs`): the toolchain file `CMAKE_TOOLCHAIN_FILE`, which can name
 prefixes, packages and compilers; the search paths `CMAKE_PREFIX_PATH`,
 `CMAKE_FRAMEWORK_PATH`, `CMAKE_APPBUNDLE_PATH`, `CMAKE_INCLUDE_PATH`,
 `CMAKE_LIBRARY_PATH`, `CMAKE_PROGRAM_PATH`, and `CMAKE_FIND_ROOT_PATH` and
@@ -744,7 +744,7 @@ library in its own cache. One with another key is not taken. macOS, the
 sanitizers and debug builds have no packed library.
 
 What differs between the two families is said in one place, `Family` in
-`crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
+`crates/hgl_hgraph_driver/src/hgraph/sdk/compiler.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their
 dependencies, and `-fuse-ld=lld` where `ld.lld` is on the `PATH`; an
 executable is run with the libraries' directories in `LD_LIBRARY_PATH`.
@@ -1491,7 +1491,7 @@ since to another, even an older one, is refused.
 `arrow=off`, the compiler and the prefix. A Debug stamp has one
 `build-type=Debug` line. A Release stamp omits the field entirely.
 The driver, audit, CMake, provisioning and packaging share
-`crates/hgl_build_tool/src/sdk_stamp.rs`. The reader accepts LF-separated
+`crates/hgl_stamp_and_path/src/sdk_stamp.rs`. The reader accepts LF-separated
 lines with an optional final LF and rejects NUL and CR anywhere. Each
 requested field must occur once with its value exactly as written.
 Standalone CMake and shell builds use `rustc` to build the reader.
