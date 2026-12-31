@@ -20,7 +20,9 @@ analyser: partial
 lowering: partial
 
 - Lowers whole output writes and returns in written handlers to `Publish` (#3296).
-- Left: partial writes, designations and distinct changes for deltas and window arrivals.
+- Plans writes and invalidations of fields and fixed positions alongside
+  their typed statements, including computed indices (#4547).
+- Left: other partial writes, designations and distinct changes for deltas and window arrivals.
 
 hgraph: partial
 
@@ -121,6 +123,7 @@ hgl-rust: partial
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
 - A node gives a struct, a tuple or a fixed list whole. Every part is evaluated
-  before the first is written, and every part ticks (#4543). Writes of one part of
-  such a result remain open.
-- Left: invalidation, partial writes, composite changes and designations.
+  before the first is written, and every part ticks (#4543).
+- A node can write, clear and read back individual fields and positions of
+  these results. An input passed on directly supplies its change (#4547).
+- Left: other partial writes, explicit composite deltas in general and designations.

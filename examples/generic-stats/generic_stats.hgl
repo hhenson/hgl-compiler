@@ -145,6 +145,10 @@ export const fn add_amounts<const Currency: str>(
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 
+# GEN-8, TYPE-5. A fixed charge in pounds.
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
+
 # GEN-3, GEN-7b, GEN-19. Both amount formats have a minor field.
 const fn minor_units<T>(amount: T) -> i64
     requires !(T != Money && T != Amount<"GBP">) => amount.minor
@@ -188,4 +192,21 @@ const fn combine_once<R, ...Ps, ...As>(combine: const fn(...{Ps}) -> R, counts: 
 
 test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
+}
+
+# GEN-44, GEN-45, OPS-12: source identifiers have equality without an order.
+struct SourceId { label: str }
+
+impl const fn compare_{ordered: false}(lhs: SourceId, rhs: SourceId) -> CmpResult =>
+    if lhs.label == rhs.label { .equivalent } else { .unordered }
+
+const SOURCE: SourceId = SourceId(label: "venue")
+
+const fn source_match<const Matches: bool>() -> bool => Matches
+
+test source_identity {
+    assert SourceId(label: "venue") == SourceId(label: "venue")
+    assert SourceId(label: "venue") != SourceId(label: "consolidated")
+    assert source_match<(SOURCE == SourceId(label: "venue"))>()
+    assert !source_match<(SOURCE == SourceId(label: "consolidated"))>()
 }

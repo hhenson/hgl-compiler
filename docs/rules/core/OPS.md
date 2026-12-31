@@ -245,10 +245,13 @@ hgraph: done
 
 analyser: partial
 
-- Admits Core's comparison defaults and guarded native equality fallback. An otherwise unconstrained generic body states `eq_(T, T) -> bool` for `a == b`; a stated `compare_(T, T) -> CmpResult` also supplies equality, inequality and ordering (GEN-7, GEN-16).
+- A `compare_` order declaration restricts `<`, `<=`, `>` and `>=` during candidate admission (GEN-44, GEN-45). Equality, inequality and the comparison outcome are still available.
+
+- Admits Core's comparison defaults and guarded native equality fallback. An otherwise unconstrained generic body states `eq_(T, T) -> bool` for `a == b`; a stated `compare_(T, T) -> CmpResult` also supplies equality and inequality. A generic body asks for ordering separately with a requirement such as `lt_(T, T) -> bool` (GEN-7, GEN-16, GEN-44).
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
-- Left: full comparison-default conformance and native outcome-reader execution (#1050).
+- A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
+- Left: mixed-type and configured constant comparisons, full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
 
@@ -292,12 +295,13 @@ hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); the abstract-struct candidate is native.
 - A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate, and a field whose type a test declares, count in the comparison that its module's tests run, which has a view of its own (TST-1); an application's types count in its own comparisons alone, and not in those that a module's own code makes (UNIT-14). A part that candidates take, with no one selected, is reported at each comparison, `operator.ambiguous` for a tie (GEN-5). A list, tuple or concrete struct with a part that has no order counts by its `==`, wherever that part stands. Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`, `audit.parent_test_types`.
+- Structural equality follows tuple member comparisons and dictionary value equality through nested fields. Abstract values use the held fields’ candidates as in a direct comparison (#5085, SDK `audit.parent_equality`).
 - Core supplies list, tuple, set and dictionary candidates in `collection_order.hgl`. The concrete struct candidate still awaits core (hgl_core#957).
 
 hgl-rust: partial
 
 - The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
-- Generated calls, abstract structs, sets and dictionaries remain to be implemented.
+- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). General comparison calls, abstract structs and dictionary order remain open.
 
 ## OPS-15
 

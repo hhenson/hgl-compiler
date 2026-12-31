@@ -1762,6 +1762,50 @@ const fn trigger() -> bool => build_it<{value}>()
     }
 }
 
+/// GEN-44, GEN-45, OPS-12: a closed order uses the selected comparison
+/// with its omitted option. A scalar comparison still uses Core's order.
+#[test]
+fn a_constant_order_uses_the_selected_comparison_and_its_default() {
+    let checked = module(
+        r#"
+struct Ranked { rank: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked, bias: i64 = 1) -> CmpResult =>
+    if bias == 1 { .less } else { .greater }
+struct Flag<const B: bool> { value: i64 }
+native const fn read_flag<const B: bool>() -> Flag<B>
+const fn ranked() -> Flag<true> => read_flag<(Ranked(rank: 2) < Ranked(rank: 1))>()
+const fn scalar() -> Flag<false> => read_flag<(2 < 1)>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// ERR-9, GEN-7l: a selected comparison that fails has no constant
+/// result and is reported when the instance needs its list extent.
+#[test]
+fn a_failed_struct_comparison_rejects_a_required_constant() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult =>
+    if 1 // (lhs.width - rhs.width) == 0 { .equivalent } else { .unordered }
+const fn extent(x: Settings) -> i64 => if x == x { 2 } else { 1 }
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {
+    let xs = wide<extent(X)>()
+    return true
+}
+const fn trigger() -> bool => build_it<Settings(width: 3, name: "z")>()
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/constant.failure"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
 #[test]
 fn a_struct_comparison_decides_a_negative_size() {

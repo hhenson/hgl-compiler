@@ -54,6 +54,16 @@ fn takes_default_result(
     })
 }
 
+/// GEN-8: a generic construction carries its own name instead of a callee.
+fn default_callee<'p>(program: &'p Program, call: &SourceUse) -> Option<&'p Binding> {
+    call.callee()
+        .and_then(|callee| program.binding_of(callee.owner, callee.used))
+        .or_else(|| {
+            let callee = crate::body::walk::written_callee(call.body(), call.used)?;
+            program.binding_of(call.owner, callee)
+        })
+}
+
 /// GEN-2: a function infers from its result before reading arguments.
 /// For `pass<U>(v: U) -> U`, the requested U also selects a call in v, and
 /// so does the T of `pass<T>(..)`, whatever result is requested (GEN-8). A
@@ -69,13 +79,7 @@ fn call_passes_result(
     let Some(Binding::Declarations {
         module,
         declarations,
-    }) = call
-        .callee()
-        .and_then(|callee| program.binding_of(callee.owner, callee.used))
-        .or_else(|| {
-            let callee = crate::body::walk::written_callee(call.body(), call.used)?;
-            program.binding_of(call.owner, callee)
-        })
+    }) = default_callee(program, call)
     else {
         return false;
     };
@@ -229,10 +233,24 @@ pub(in crate::values) fn reads_type(
     generics: &[GenericParameter],
     default: &SourceUse,
 ) -> bool {
-    default.generic_reads(program).any(|at| {
+    if default.generic_reads(program).any(|at| {
         generics
             .iter()
             .any(|generic| generic.at == at && !matches!(generic.kind, GenericKind::Value(_)))
+    }) {
+        return true;
+    }
+    // TYPE-10, GEN-8d: both nothing<list<i64, N>>() and blank_size<N>()
+    // can carry a fixed-type value parameter into the result's extent.
+    program.module_of(default.owner).is_some_and(|module| {
+        module.applications().any(|(_, args)| {
+            contains_location(default.at(), args.at)
+                && args.arguments.iter().any(|(_, arg)| match arg {
+                    Argument::Type(ty) => crate::type_facts::mentions_any(ty),
+                    Argument::Constant(value) => value.value.names_where(&|_| true),
+                    Argument::NoResult => false,
+                })
+        })
     })
 }
 
@@ -331,6 +349,140 @@ pub(in crate::values) type Implementation<'c> = (
 );
 
 impl<'a> Typer<'a> {
+    /// UNIT-8, GEN-2: infer a possible enclosing substitution from one
+    /// candidate. The whole call must still fit after substitution.
+    fn default_bindings(&self, signature: &Signature, given: &[Given]) -> Vec<Option<Argument>> {
+        let generics = &self.env.signature.generics;
+        let mut found = vec![None; generics.len()];
+        let mut types = HashMap::<Location, Type>::new();
+        for arg in given {
+            let Some(slot) = arg.key.input_parameter(signature) else {
+                continue;
+            };
+            // TYPE-10: an unsized list accepts a fixed list. Keep the
+            // narrower binding across all occurrences, in either order.
+            crate::substitution::infer_type_occurrences(
+                arg.ty(),
+                &signature.parameters[slot].ty,
+                generics,
+                &mut found,
+                &mut |at, ty| {
+                    types
+                        .entry(at)
+                        .and_modify(|previous| {
+                            if fixed_list_for_parameter(previous, ty)
+                                || self.admits(previous, ty) && !self.admits(ty, previous)
+                            {
+                                *previous = ty.clone();
+                            }
+                        })
+                        .or_insert_with(|| ty.clone());
+                },
+            );
+        }
+        for (generic, binding) in generics.iter().zip(&mut found) {
+            if let Some(ty) = types.remove(&generic.at) {
+                *binding = Some(Argument::Type(ty));
+            }
+        }
+        found
+    }
+
+    /// UNIT-8, GEN-5e: each candidate proposes bindings, but a proposal
+    /// must select a unique winner among all candidates. Keep a tie only
+    /// if none of the other substitutions resolves the call.
+    pub(in crate::values) fn default_operand_can_fit(
+        &self,
+        (operator, public): (OperatorRef, &Signature),
+        site: (&str, Location),
+        candidates: &[Candidate<'a>],
+        given: &[Given],
+        wanted: &Wanted,
+    ) -> Result<bool, Box<Diagnostic>> {
+        use crate::type_facts::mentions_any;
+        use crate::values::inference::known_arguments;
+
+        if !given.iter().any(|arg| mentions_any(arg.ty())) {
+            return Ok(false);
+        }
+        let generics = &self.env.signature.generics;
+        let mut tie = None;
+        let mut tried = Vec::new();
+        for &(_, _, signature) in candidates {
+            let found = self.default_bindings(signature, given);
+            if tried.contains(&found) {
+                continue;
+            }
+            let map = known_arguments(generics, &found, None);
+            let project = |ty: &Type| substitute_within(ty, &map);
+            let mut inputs = given.to_vec();
+            for arg in &mut inputs {
+                if mentions_any(arg.ty()) {
+                    arg.value.ty = project(&arg.value.ty);
+                    arg.explicit = arg.explicit.as_ref().map(project);
+                    arg.alone = arg.alone.as_ref().map(project);
+                    arg.spelled = arg.spelled.as_ref().map(project);
+                    arg.retried = false;
+                }
+            }
+            let place = wanted.place.map(project);
+            let said = wanted.said.map(|args| {
+                args.iter()
+                    .map(|arg| {
+                        arg.as_ref()
+                            .map(|value| crate::substitution::placed(value, &map))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let request = Wanted {
+                named_spread: wanted.named_spread,
+                place: place.as_ref(),
+                among: wanted
+                    .among
+                    .as_ref()
+                    .map(|types| types.iter().map(project).collect()),
+                explicit_result: wanted.explicit_result,
+                said: said.as_deref(),
+                lifted: None,
+                callback: None,
+            };
+            // Speculative ranking must leave no diagnostics or selection
+            // records in the declaration's reader.
+            let _apart = self.env.program.read_apart();
+            let selecting = RefCell::default();
+            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+            let mut probe = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
+            probe.flow = self.flow.clone();
+            probe.modes = self.modes.clone();
+            probe.checking_defaults.clone_from(&self.checking_defaults);
+            let ((selected, untold), _) = probe.with_call_requirements(
+                operator,
+                &inputs,
+                &request,
+                site.1,
+                |reader, frame| reader.admitted(operator, candidates, &inputs, &request, frame),
+            );
+            match selected.as_slice() {
+                [winner] if probe.selection_fault(winner, site.1).is_none() => return Ok(true),
+                [] if untold => return Ok(true),
+                [_, _, ..] if tie.is_none() => {
+                    tie = Some(Box::new(probe.no_one_candidate(
+                        site,
+                        public,
+                        (given, wanted),
+                        (true, &selected),
+                    )));
+                }
+                _ => {}
+            }
+            tried.push(found);
+        }
+        match tie {
+            Some(report) => Err(report),
+            None => Ok(false),
+        }
+    }
+
     /// The default a candidate takes, and how far what the call says reads
     /// it (GEN-2, GEN-6).
     pub(super) fn taken_default(
@@ -711,12 +863,13 @@ impl Typer<'_> {
         &mut self,
         default: &SourceUse,
         expected: &Type,
-        declaration: Option<(&[GenericParameter], &Type)>,
+        declaration: Option<(&Signature, &Type)>,
     ) -> Option<Diagnostic> {
         self.read_source(default, Some(expected));
         let program = self.env.program;
         let here = |call: &SourceUse| self.env.call_of(call.owner, call.used);
-        let declared = |call: &SourceUse| declared_arguments(program, call);
+        // Read the original at most once, and only on a projected failure.
+        let original = std::cell::OnceCell::new();
         self.results
             .diagnostics
             .as_slice()
@@ -729,8 +882,46 @@ impl Typer<'_> {
                     expected,
                     report,
                     &here,
-                ) && !declaration.is_some_and(|(generics, ty)| {
-                    settled_operator_error(program, generics, default, ty, report, &declared)
+                ) && !declaration.is_some_and(|(signature, ty)| {
+                    if !settled_operator_error(
+                        program,
+                        &signature.generics,
+                        default,
+                        ty,
+                        report,
+                        &|call| declared_arguments(program, call),
+                    ) {
+                        return false;
+                    }
+                    // ERR-9: a projected operand no longer tells us whether
+                    // any candidate could take its original shape. Replay
+                    // only on failure, with the declaration's written types.
+                    original
+                        .get_or_init(|| {
+                            let scope = (self.env.module, self.env.declaration, signature);
+                            self.read_default_in_instance(scope, default, &[], |reader| {
+                                reader.read_source(default, Some(ty));
+                                reader
+                                    .results
+                                    .diagnostics
+                                    .as_slice()
+                                    .iter()
+                                    // ERR-9: a declaration tie can become a missing
+                                    // candidate for one call. Report the site once.
+                                    .filter(|d| {
+                                        matches!(
+                                            d.code,
+                                            hgl_diagnostics::Code::Catalogued(
+                                                codes::OPERATOR_AMBIGUOUS
+                                                    | codes::OPERATOR_NO_CANDIDATE
+                                            )
+                                        )
+                                    })
+                                    .map(|d| d.primary)
+                                    .collect::<Vec<_>>()
+                            })
+                        })
+                        .contains(&report.primary)
                 })
             })
             .cloned()
@@ -874,7 +1065,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let known = !matches!(value, ConstantValue::Unknown)
             && crate::constant::worked_out(&program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 &self.constants,
                 value,
                 given,
@@ -971,7 +1162,7 @@ impl Typer<'_> {
                 &read.constant.value,
                 &given,
                 known,
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
             )
         });
         read.constant.value = read.constant.value.substituted(&given);
@@ -1044,7 +1235,7 @@ impl Typer<'_> {
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
             let value = program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 &self.constants,
                 &read.constant.value,
                 &given,
@@ -1380,7 +1571,7 @@ impl Typer<'_> {
                 .and_then(|read| crate::constant::fit(read, None, program))
                 .map(|value| {
                     program.specialize_constant(
-                        Some(crate::values::part_equalities::core_equality),
+                        Some(crate::values::part_equalities::compare_constants),
                         &self.constants,
                         &value,
                         given,
@@ -1601,7 +1792,7 @@ impl ReadDefault {
                     &self.constant.value,
                     &given,
                     known,
-                    Some(crate::values::part_equalities::core_equality),
+                    Some(crate::values::part_equalities::compare_constants),
                 )
             })
             .or_else(|| self.left_out.then_some(NoDefault::LeftOut))

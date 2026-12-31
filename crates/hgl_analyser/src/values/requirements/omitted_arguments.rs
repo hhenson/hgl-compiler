@@ -541,7 +541,7 @@ impl Typer<'_> {
             return None;
         }
         self.instance_value_with_keys(
-            crate::values::part_equalities::core_equality,
+            crate::values::part_equalities::compare_constants,
             constant.view(),
             expected,
             bindings,

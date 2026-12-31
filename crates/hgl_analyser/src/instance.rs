@@ -153,9 +153,8 @@ pub struct DefaultInputs<'a> {
 
 impl DefaultInputs<'_> {
     /// TST-1: the tests' view in which `default` is read again: it may select
-    /// another candidate there. An application's view gives none. Its
-    /// defaults have one value for the whole program (UNIT-14,
-    /// `values/application_views.rs`).
+    /// another candidate there. UNIT-14: application-specific defaults are
+    /// already typed in their own program by the pipeline.
     pub(crate) fn tests_view(&self, default: &DefaultExpr) -> Option<crate::TestCandidateScope> {
         self.test_candidates
             .filter(|view| view.is_tests() && default.may_select())
@@ -1671,7 +1670,7 @@ fn place_callee(
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
             value: instance.program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 &constants,
                 &c.value,
                 instance.types,

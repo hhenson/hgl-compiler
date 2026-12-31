@@ -456,6 +456,7 @@ fn analyse_store(
     view: View,
     reports: Option<&values::Reports>,
 ) -> Program {
+    let unbound = store;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
@@ -476,7 +477,7 @@ fn analyse_store(
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, reports);
-    let mut store_key_uses = values::instance_checks::check(&mut program, diagnostics);
+    let (mut store_key_uses, separate) = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
@@ -507,6 +508,41 @@ fn analyse_store(
     diagnostics.publish_warnings();
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
+    }
+    if separate {
+        // UNIT-14, GEN-5: retain common assembly and import reports, including
+        // collisions between applications. A size, generic argument or label
+        // may already have been judged against the first application's value.
+        // Replace those reports with the ones from independent readings.
+        diagnostics.truncate(before_bodies);
+        for module in program.modules.iter().filter(|unit| unit.application) {
+            let mut single = (**unbound).clone();
+            // Keep file and owner positions stable, including omission lists.
+            // Assembly skips a file without a header (UNIT-1).
+            for (index, file) in single.files.iter_mut().enumerate() {
+                if index != module.files[0].header
+                    && file.module.as_ref().is_some_and(|line| line.application)
+                {
+                    file.module = None;
+                }
+            }
+            let mut local = Diagnostics::new();
+            let typed = analyse_store(
+                &Arc::new(single),
+                omitted,
+                rejection_owners,
+                core,
+                &mut local,
+                view,
+                None,
+            );
+            for report in local.as_slice() {
+                if !diagnostics.as_slice().contains(report) {
+                    diagnostics.emit(report.clone());
+                }
+            }
+            program.application_views.push(typed);
+        }
     }
     program
 }

@@ -869,6 +869,10 @@ fn projected_constant_weight(
         ConstantValue::Boxed(ty, value, _) => {
             sum(&mut [weight_with(ty, sizes, replacements), constant_weight(value)].into_iter())
         }
+        ConstantValue::Struct(ty, fields) => {
+            sum(&mut std::iter::once(weight_with(ty, sizes, replacements))
+                .chain(fields.iter().map(|(_, value)| constant_weight(value))))
+        }
         ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes, replacements))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
@@ -1050,7 +1054,7 @@ impl Program {
     /// parameters and type descriptors can occur inside aggregate elements.
     pub(crate) fn specialize_constant(
         &self,
-        select: Option<crate::constant::CoreEquality>,
+        select: Option<crate::constant::CompareConstants>,
         constants: &crate::constant::Constants,
         value: &ConstantValue,
         map: &[(Location, &Argument)],

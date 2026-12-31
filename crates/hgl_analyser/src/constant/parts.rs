@@ -6,7 +6,7 @@
 //! constant, a generic value parameter" in a constant expression, and
 //! GEN-19a has such a read stand in one.
 //!
-//! The value of a struct is not held as a [`ConstantValue`], nor that of a
+//! A named struct may have no computed value here, as may a
 //! dictionary with an entry that has none: the constant is held by its name. A read of one is
 //! worked out from what the constant's declaration writes. It goes from
 //! the constant the read names to its expression, takes the argument, the
@@ -31,8 +31,9 @@ use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
 use super::{
-    At, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound, fit, fits,
-    module_constant, name, names_constant_of, operand, value, written_inputs, written_type,
+    At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound,
+    fit, fits, module_constant, name, names_constant_of, operand, value, written_inputs,
+    written_type,
 };
 use crate::body::terms::{
     Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
@@ -106,7 +107,7 @@ impl<'b> Supplied<'b> {
     /// What the parameter is given: a type or a value, where it is known.
     fn argument(&self, scope: &Scope<'b>) -> Option<Argument> {
         match self.annotation {
-            Some(_) => Some(self.constant(scope)?.1.clone()),
+            Some(_) => Some(self.written_constant(scope)?.1.clone()),
             None => place_type(&self.source, scope).map(Argument::Type),
         }
     }
@@ -114,6 +115,16 @@ impl<'b> Supplied<'b> {
     /// The value given to a generic value parameter, of the type it is
     /// declared with (GEN-8).
     fn constant(&self, scope: &Scope<'b>) -> Option<&(Type, Argument)> {
+        let held = self.written_constant(scope)?;
+        match &held.1 {
+            Argument::Constant(given) if symbolic(&given.value) => None,
+            _ => Some(held),
+        }
+    }
+
+    /// GEN-8: keep a parameter such as C in list<Amount<C>> until
+    /// substitution. Only a projection needs its value immediately.
+    fn written_constant(&self, scope: &Scope<'b>) -> Option<&(Type, Argument)> {
         self.value
             .get_or_init(|| {
                 let ty = place_type(self.annotation.as_ref()?, scope)?;
@@ -126,7 +137,7 @@ impl<'b> Supplied<'b> {
                         .and_then(|read| fit(read, Some(&ty), scope.program))
                 })
                 .ok()?;
-                if symbolic(&read) || matches!(read, ConstantValue::Unevaluated) {
+                if matches!(read, ConstantValue::Unevaluated) {
                     return None;
                 }
                 let given = Argument::Constant(Constant {
@@ -140,7 +151,11 @@ impl<'b> Supplied<'b> {
 }
 
 /// The scope of an expression that names no generic parameter that is given.
-fn plain_scope<'s>(program: &'s Program, file: FileId, constants: &'s Constants) -> Scope<'s> {
+pub(super) fn plain_scope<'s>(
+    program: &'s Program,
+    file: FileId,
+    constants: &'s Constants,
+) -> Scope<'s> {
     fn none(_: Location) -> Option<Type> {
         None
     }
@@ -408,6 +423,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 module,
                 declaration,
                 offset_left_out: false,
+                shape: None,
                 nullable: false,
                 alias: None,
             };
@@ -482,7 +498,7 @@ pub(super) fn read_out(
     value: &ConstantValue,
     program: &Program,
     constants: &Constants,
-    select: Option<super::CoreEquality>,
+    select: Option<super::CompareConstants>,
 ) -> ConstantValue {
     let part = |value: &ConstantValue| read_out(value, program, constants, select);
     let boxed = |value: &ConstantValue| Box::new(part(value));
@@ -515,11 +531,8 @@ pub(super) fn read_out(
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
             let (left, right) = (boxed(left), boxed(right));
-            if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
-                && let Some(equal) =
-                    named_equality(*operator, &left, &right, program, constants, select)
-            {
-                return ConstantValue::Bool(equal == (*operator == BinaryOperator::Equal));
+            if let Some(value) = compare(*operator, [&left, &right], program, constants, select) {
+                return value;
             }
             let read = ConstantValue::Binary(*operator, left, right);
             // TYPE-8, OPS-2: reading an operand drops its mark.
@@ -541,6 +554,15 @@ pub(super) fn read_out(
                 members: members.clone(),
                 from: boxed(from),
             };
+        }
+        ConstantValue::Struct(ty, fields) => {
+            return ConstantValue::Struct(
+                ty.clone(),
+                fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), part(value)))
+                    .collect(),
+            );
         }
         ConstantValue::List(values) => {
             return ConstantValue::List(values.iter().map(part).collect());
@@ -567,25 +589,23 @@ pub(super) fn read_out(
     }
 }
 
-/// OPS-2, OPS-12, GEN-7l: after substitution a guard may compare two
-/// named structs. Compare known fields, since even a field compared
-/// with itself can be unequal (NUM-5). Leave user comparisons alone.
-fn named_equality(
+/// OPS-2, OPS-12, GEN-7l: named and inline operands use the same
+/// scoped comparison. Core structural equality can read the fields here.
+fn compare(
     operator: BinaryOperator,
-    left: &ConstantValue,
-    right: &ConstantValue,
+    operands: [&ConstantValue; 2],
     program: &Program,
     constants: &Constants,
-    select: Option<super::CoreEquality>,
-) -> Option<bool> {
+    select: Option<super::CompareConstants>,
+) -> Option<ConstantValue> {
     if constants.defer_comparisons
-        || !matches!(
-            (left, right),
-            (ConstantValue::Named { .. }, ConstantValue::Named { .. })
-        )
+        || !operator.is_comparison()
+        || operator == BinaryOperator::Membership
+        || !operands.into_iter().any(super::has_comparison_operand)
     {
         return None;
     }
+    let [left, right] = operands;
     let ty = super::given_type(program, left)?;
     if ty != super::given_type(program, right)? {
         return None;
@@ -593,17 +613,90 @@ fn named_equality(
     program.core()?;
     let view = constants.left_out.borrow();
     let candidates = view.candidates();
-    // OPS-12: a separate implementation of != need not complement ==.
-    let check_ne =
-        operator == BinaryOperator::NotEqual && candidates.has_user_comparison(program, operator);
-    if (check_ne || candidates.has_user_comparison(program, BinaryOperator::Equal))
-        && !select?(program, &ty, view.view(), operator)
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    let selected = if equality
+        && !candidates.has_user_comparison(program, BinaryOperator::Equal)
+        && !candidates.has_user_comparison(program, operator)
     {
-        return None;
-    }
+        Comparison::Structural
+    } else {
+        select?(program, &ty, view.view(), operator, operands)
+    };
     drop(view);
-    let mut steps = super::computed::STEPS;
-    equal_fields((program, constants), &ty, (left, right), DEPTH, &mut steps)
+    match selected {
+        Comparison::Value(value) => Some(value),
+        Comparison::Failed => Some(super::computed::failing()),
+        Comparison::Deferred => None,
+        Comparison::Structural => {
+            let mut steps = super::computed::STEPS;
+            let equal = equal_fields((program, constants), &ty, (left, right), DEPTH, &mut steps)?;
+            Some(ConstantValue::Bool(
+                equal == (operator == BinaryOperator::Equal),
+            ))
+        }
+    }
+}
+
+/// UNIT-13, GEN-13: a named struct whose fields can all be read has
+/// the same generic value as the equivalent constructor.
+pub(crate) fn struct_argument(read: Typed, expected: Option<&Type>, scope: &Scope) -> Typed {
+    let known = || {
+        let ConstantValue::Named {
+            offset_left_out: false,
+            ..
+        } = &read.value
+        else {
+            return None;
+        };
+        let ty = read.ty.as_ref()?;
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        // Preserve the declared type at any widening or boxing boundary.
+        if expected != Some(ty) {
+            return None;
+        }
+        let Detail::Struct(structure) = scope.program.modules[*module].details.get(*declaration)?
+        else {
+            return None;
+        };
+        if !structure.parents.is_empty() {
+            return None;
+        }
+        let mut fields = Vec::with_capacity(structure.members.len());
+        let mut room = super::computed::STEPS;
+        for member in &structure.members {
+            let field =
+                ConstantValue::field_of(&read.value, &member.name, ProjectionType::default());
+            let field = read_from_its_name(&field, scope.program, scope.constants)?;
+            if field.failed
+                || field.needs_offset
+                || !super::worked_out(&field.value)
+                || super::needs_evaluation(&field.value)
+            {
+                return None;
+            }
+            for _ in super::computed::copied_parts(&field.value) {
+                room = room.checked_sub(1)?;
+            }
+            fields.push((member.name.clone(), field.value));
+        }
+        Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
+    };
+    match known() {
+        Some(value) => Typed {
+            value,
+            alias: None,
+            ..read
+        },
+        None => read,
+    }
 }
 
 /// GEN-7l, NUM-5: project through nested structs before reading the
@@ -624,7 +717,10 @@ fn equal_fields(
         ..
     } = ty
     else {
-        let read = |field| {
+        let read = |field: &ConstantValue| {
+            if !super::needs_evaluation(field) {
+                return Some(field.clone());
+            }
             let part = read_from_its_name(field, program, constants)?;
             (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
         };
@@ -768,6 +864,20 @@ fn declared<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<Place<'s>> {
             let written = crate::constant_terms::written_type(at.body, binder.annotation)?;
             Some(Place::new(at.to(written), scope.file))
         }
+        Binding::Local {
+            at: declared,
+            kind: LocalKind::Parameter,
+        } if scope.arguments.iter().any(|(at, _)| at == declared) => {
+            // FN-1, UNIT-13: a followed constant call has supplied this
+            // parameter's value. Its annotation types the projections.
+            let binder = at.body.declaration.parameters.iter().find(|binder| {
+                binder
+                    .parameter_name()
+                    .is_some_and(|name| Location::new(scope.file, name.span) == *declared)
+            })?;
+            let written = crate::constant_terms::written_type(at.body, binder.annotation)?;
+            Some(Place::new(at.to(written), scope.file))
+        }
         Binding::Local { .. } => None,
         Binding::Declarations { .. } => {
             let key = names_constant_of(at, scope)?;
@@ -802,7 +912,7 @@ fn body_of_declaration(
 }
 
 /// GEN-8, GEN-6g: keep the type arguments of a named constant before
-/// signatures are available. Packs, defaults and value arguments still
+/// signatures are available. Packs and omitted defaults still
 /// need the full type reader.
 pub(super) fn named_type(
     at: At,
@@ -847,10 +957,13 @@ pub(super) fn named_type(
                 DeclarationKind::Struct => {
                     let body = super::body_of(program, declared.owner?)?;
                     let parameters = &body.declaration.generics;
-                    if inputs.len() != parameters.len()
-                        || parameters.iter().any(|p| p.policy != Policy::GenericType)
-                    {
+                    if inputs.len() != parameters.len() {
                         return None;
+                    }
+                    // GEN-8: use the constructor's bindings for value arguments,
+                    // including those that still name an enclosing parameter.
+                    if parameters.iter().any(|p| p.policy != Policy::GenericType) {
+                        return applied_struct(at, &plain_scope(program, file, constants));
                     }
                     let arguments = inputs
                         .iter()
@@ -1347,6 +1460,152 @@ fn keyed_fields<'s>(at: At<'s>) -> Option<Vec<(&'s str, Use)>> {
     };
     (at.form() == WrittenForm::Keyed)
         .then(|| written_inputs(at).into_iter().filter_map(fields).collect())
+}
+
+/// GEN-2, GEN-8: an explicitly applied struct keeps its arguments, in a
+/// type annotation as well as in a constructor. Defaults need the full reader.
+pub(super) fn applied_struct<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<Type> {
+    let program = scope.program;
+    let of = struct_of(at, program).or_else(|| match at.term() {
+        Term::Apply {
+            head: Head::Callable(callee),
+            ..
+        } => struct_of(at.to(*callee), program),
+        _ => None,
+    })?;
+    let declared = &program.modules[of.0].declarations[of.1];
+    let body = super::body_of(program, declared.owner?)?;
+    let supplied = Place::new(at, scope.file).supplied(of, program);
+    if supplied.len() != body.declaration.generics.len() {
+        return None;
+    }
+    let arguments = supplied
+        .iter()
+        .map(|one| one.argument(scope))
+        .collect::<Option<_>>()?;
+    Some(Type::Named {
+        name: declared.name.clone(),
+        module: of.0,
+        declaration: of.1,
+        kind: NamedKind::Struct,
+        arguments,
+        widths: None,
+    })
+}
+
+/// TYPE-5, EXPR-5: read the fields in declaration order so two spellings
+/// of the same complete constructor give one generic argument (UNIT-13).
+pub(super) fn inline_struct<'s>(
+    at: At<'s>,
+    expected: Option<&Type>,
+    scope: &Scope<'s>,
+) -> Option<Result<Typed, Fault>> {
+    let (ty, mut inputs) = match at.term() {
+        Term::Apply {
+            head: Head::Callable(_),
+            inputs,
+        } => {
+            let ty = applied_struct(at, scope)?;
+            let mut fields = Vec::new();
+            for input in inputs {
+                match &input.role {
+                    Role::Generic => {}
+                    Role::Labelled(label) => fields.push((&*label.text, input.value)),
+                    _ => return None,
+                }
+            }
+            (ty, fields)
+        }
+        _ if at.form() == WrittenForm::Keyed => {
+            let fields = keyed_fields(at)?;
+            if fields.len() != written_inputs(at).len() {
+                return None;
+            }
+            (expected?.clone(), fields)
+        }
+        _ => return None,
+    };
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        arguments,
+        ..
+    } = &ty
+    else {
+        return None;
+    };
+    let unit = &scope.program.modules[*module];
+    let declared = &unit.declarations[*declaration];
+    let body = super::body_of(scope.program, declared.owner?)?;
+    if body.declaration.abstract_struct
+        || body
+            .roots
+            .iter()
+            .any(|(slot, _)| matches!(slot, Slot::Base(_)))
+    {
+        return None;
+    }
+    let file = unit.files[declared.file].file;
+    let bindings: Vec<_> = generic_forms(body)
+        .into_iter()
+        .zip(arguments)
+        .map(|((_, name, _), arg)| (Location::new(file, name.span), arg))
+        .collect();
+    let mut fields = Vec::new();
+    let mut failed = false;
+    let mut needs_offset = false;
+    for member in body
+        .declaration
+        .members
+        .iter()
+        .filter(|member| member.policy == Policy::Field)
+    {
+        let name = &*member.name.as_ref()?.text;
+        let index = inputs.iter().position(|(key, _)| *key == name)?;
+        let (_, used) = inputs.swap_remove(index);
+        let annotation = crate::constant_terms::written_type(body, member.annotation)?;
+        let written = written_type(
+            (declared.owner?, body, annotation),
+            scope.program,
+            file,
+            scope.constants,
+        )?;
+        let place = substitute_within(&written, &bindings);
+        let place = substitute_within(&place, scope.arguments);
+        let read = super::placed_value(at.to(used), Some(&place), scope).and_then(|read| {
+            // ERR-9: fitting the field consumes its evaluation status.
+            failed |= read.failed;
+            // LEX-12: preserve the offset requirement of evaluated fields.
+            needs_offset |= read.needs_offset;
+            fit(read, Some(&place), scope.program)
+        });
+        match read {
+            Ok(value) => fields.push((name.to_string(), value)),
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    if !inputs.is_empty() {
+        return None;
+    }
+    if at.form() == WrittenForm::Keyed && scope.constants.defer_type_queries {
+        // UNIT-13: match the site used by cycles::keyed_literal even
+        // where the enclosing expression groups the braces.
+        let span = at.body.origin(at.body.term_site(at.used.term)).span;
+        scope
+            .constants
+            .folded_structs
+            .borrow_mut()
+            .insert(Location::new(scope.file, span));
+    }
+    Some(Ok(Typed {
+        failed,
+        needs_offset,
+        ..Typed::of(
+            ConstantValue::Struct(Box::new(ty.clone()), fields),
+            Some(ty),
+        )
+    }))
 }
 
 /// What is written inside a value, with the type of its place where that is
@@ -1933,6 +2192,11 @@ impl ConstantValue {
         name: &str,
         projection: ProjectionType,
     ) -> ConstantValue {
+        if let ConstantValue::Struct(_, fields) = of
+            && let Some((_, field)) = fields.iter().find(|(key, _)| key == name)
+        {
+            return field.clone();
+        }
         if let Some(value) = property_of(of, name) {
             return value;
         }

@@ -105,3 +105,21 @@ node! {
         out.write(i64::from(x.modified()) - i64::from(x.lost()));
     }
 }
+
+node! {
+    /// TIME-7, END-11. The bid always ticks. The ask can hold or disappear.
+    PartialQuote, 9, {}, (x: i64) -> InPlace<Quote>,
+    |_own, out, cx| {
+        use composite::Moved::{Given, Kept, Lost};
+        let x = read(x);
+        let mut edit = out.edit_parts::<2>(cx);
+        let change = |first, ask| Both { first, rest: Both { first: ask, rest: () } };
+        edit.publish(change(Given(x), Kept), Self::DESC.at)?;
+        if x < 0 {
+            edit.clear(change(Kept, Lost));
+        } else if x % 2 == 0 {
+            let bid = read(edit.parts().first);
+            edit.publish(change(Kept, Given(bid + 1)), Self::DESC.at)?;
+        }
+    }
+}

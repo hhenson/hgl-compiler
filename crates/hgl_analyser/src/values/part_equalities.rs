@@ -20,6 +20,7 @@
 //! depth. A type met again, as a struct that holds a list of itself, is
 //! recorded once.
 
+use crate::constant::Comparison;
 use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
@@ -33,7 +34,7 @@ use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
-use super::{Env, Typer};
+use super::{ConstantExpressions, Env, Typer};
 
 /// Equality lookup for values whose boxing did not select a candidate.
 /// Reuses recorded answers and runs missing selections on a private copy
@@ -111,7 +112,7 @@ impl<'p> EqualityLookup<'p> {
 /// GEN-7l, OPS-2, OPS-12: folding may use ordinary equality only when
 /// the caller selects core at every comparison reached from the root.
 /// Follow structural parts once, excluding set members and dictionary keys.
-pub(crate) fn core_equality(
+fn core_equality(
     program: &Program,
     ty: &Type,
     scope: Option<TestCandidateScope>,
@@ -139,6 +140,136 @@ pub(crate) fn core_equality(
         seen.push(part);
     }
     true
+}
+
+/// OPS-12, GEN-7l: use the same scoped answers as ordinary comparisons.
+pub(crate) fn compare_constants(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+    operands: [&crate::ConstantValue; 2],
+) -> Comparison {
+    evaluate_comparison(program, ty, scope, operator, operands).unwrap_or(Comparison::Deferred)
+}
+
+/// Read the selected comparison of two constants of the same type.
+fn evaluate_comparison(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+    operands: [&crate::ConstantValue; 2],
+) -> Option<Comparison> {
+    use crate::known_constants::{Evaluated, Reader, comparison_call};
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    if equality && core_equality(program, ty, scope, operator) {
+        return Some(Comparison::Structural);
+    }
+    let lookup = EqualityLookup::new(program);
+    let program = lookup.private_program();
+    let name = if operator == BinaryOperator::Compare {
+        "lt_"
+    } else {
+        operator.identity()
+    };
+    let asking = if equality {
+        complement(program)?
+    } else {
+        core_candidate(program, name, |kind| {
+            matches!(kind, DeclarationKind::Implementation(Role::Value, _))
+        })?
+    };
+    let unit = &program.modules[asking.0];
+    let declared = &unit.declarations[asking.1];
+    let readers = super::tables::BareReaders::new(program, unit);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let mut typer = readers.scoped_reader(declared, scope, &mut diagnostics);
+    if !equality
+        && operator != BinaryOperator::Compare
+        && !typer.selects_comparison(ty, asking, name)
+    {
+        return None;
+    }
+    let answer = typer.equality_answer(asking, ty);
+    let compare = if equality {
+        let Answer::Candidate { requirements, .. } = &answer else {
+            return None;
+        };
+        let [compare] = requirements.as_slice() else {
+            return None;
+        };
+        compare
+    } else {
+        &answer
+    };
+    let at = declared.at;
+    let [left, right] = operands.map(|value| {
+        Some(Expr::unsettled(
+            program.constant(value, ty, at)?,
+            ty.clone(),
+            at,
+        ))
+    });
+    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
+    let calls = super::pack_entries::GuardCalls(program);
+    let outcome = Reader::new(program).constant_outcome(&calls, &call);
+    let outcome = match outcome {
+        Evaluated::Value(member) => member.to_string(),
+        Evaluated::None => return Some(Comparison::Failed),
+        Evaluated::ReaderLimit => return None,
+        Evaluated::Unsupported => {
+            let Answer::Candidate {
+                operator,
+                module,
+                declaration,
+                generics,
+                ..
+            } = compare
+            else {
+                return None;
+            };
+            if !generics.is_empty() || Some(*module) == program.core() {
+                return None;
+            }
+            match crate::constant::selected_comparison(
+                program,
+                scope,
+                (*module, *declaration),
+                *operator,
+                ty,
+                operands,
+            ) {
+                Ok(crate::ConstantValue::Member(member)) => member.name,
+                Err(crate::constant::Fault::Failed) => return Some(Comparison::Failed),
+                _ => return None,
+            }
+        }
+    };
+    let value = match operator {
+        BinaryOperator::Equal => outcome == "equivalent",
+        BinaryOperator::NotEqual => outcome != "equivalent",
+        BinaryOperator::Less => outcome == "less",
+        BinaryOperator::LessEqual => matches!(outcome.as_str(), "less" | "equivalent"),
+        BinaryOperator::Greater => outcome == "greater",
+        BinaryOperator::GreaterEqual => matches!(outcome.as_str(), "greater" | "equivalent"),
+        BinaryOperator::Compare => {
+            let Type::Named {
+                module,
+                declaration,
+                ..
+            } = call.ty
+            else {
+                return None;
+            };
+            let member = crate::constant::enum_values(program, (module, declaration))?
+                .into_iter()
+                .find(|value| matches!(value, crate::ConstantValue::Member(member) if member.name == outcome))?;
+            return Some(Comparison::Value(member));
+        }
+        _ => return None,
+    };
+    Some(Comparison::Value(crate::ConstantValue::Bool(value)))
 }
 
 /// The equality of each part of a value.
@@ -302,11 +433,21 @@ impl Typer<'_> {
                 ty: ty.clone(),
                 test_candidates: scope,
                 answer: Answer::Unread,
+                comparison_call: false,
                 past_size: false,
             });
         }
         let failures = crate::declared::size_failures();
         let answer = self.equality_answer(complement, &ty);
+        // OPS-14. Dictionary comparison uses == for each value. Record it
+        // after reserving the dictionary above so recursive fields stop.
+        if let Type::Dict { value, .. } = &ty
+            && core_dictionary(program, &answer)
+        {
+            self.note_equality((**value).clone());
+        }
+        let comparison_call = matches!(ty, Type::List { .. } | Type::Tuple(_))
+            && self.independent_selection(|typer| typer.needs_collection_call(&answer));
         if let Some(equality) = program
             .equalities
             .borrow_mut()
@@ -314,8 +455,43 @@ impl Typer<'_> {
             .find(|equality| equality.ty == ty && equality.test_candidates == scope)
         {
             equality.answer = answer;
+            equality.comparison_call = comparison_call;
             equality.past_size = crate::declared::size_failures() > failures;
         }
+    }
+
+    /// OPS-14, GEN-16. Follow the orders of list and tuple members. A
+    /// tuple's member answers are separate from the scalar requirements
+    /// used to identify the call's instance. Keep the call for a program's
+    /// candidate, a held struct or a nested structural value comparison.
+    fn needs_collection_call(&mut self, answer: &Answer) -> bool {
+        let program = self.env.program;
+        let structural = structural_equality(program);
+        let mut pending = vec![answer.clone()];
+        while let Some(next) = pending.pop() {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                type_packs,
+                requirements,
+                ..
+            } = next
+            else {
+                continue;
+            };
+            let callee = (module, declaration);
+            if Some(module) != program.core()
+                || Some(callee) == structural
+                || matches!(generics.as_slice(), [Argument::Type(ty)]
+                    if super::requirements::abstract_struct(program, ty) == Some(true))
+            {
+                return true;
+            }
+            pending.extend(requirements);
+            pending.extend(self.member_answers(callee, &generics, &type_packs));
+        }
+        false
     }
 
     /// Answer core's equality requirement for two values of one type.
@@ -828,7 +1004,11 @@ pub(crate) fn part_equality(
     ty: &Type,
     scope: Option<TestCandidateScope>,
 ) -> PartEquality {
-    let Some(answer) = program.equality(ty, scope) else {
+    let recorded = program.equalities.borrow();
+    let Some(equality) = recorded
+        .iter()
+        .find(|e| e.ty == *ty && e.test_candidates == scope)
+    else {
         return PartEquality::Unselected;
     };
     let Answer::Candidate {
@@ -836,17 +1016,28 @@ pub(crate) fn part_equality(
         declaration,
         requirements,
         ..
-    } = &answer
+    } = &equality.answer
     else {
         return PartEquality::Unselected;
     };
-    if structural_equality(program) == Some((*module, *declaration)) {
+    if structural_equality(program) == Some((*module, *declaration))
+        || (matches!(ty, Type::Dict { .. }) && core_dictionary(program, &equality.answer))
+    {
         PartEquality::Structural
-    } else if of_core(program, *module, requirements) {
+    } else if of_core(program, *module, requirements) && !equality.comparison_call {
         PartEquality::Plain
     } else {
-        PartEquality::Declared(answer)
+        PartEquality::Declared(equality.answer.clone())
     }
+}
+
+/// OPS-12, OPS-14. Walk a dictionary's values only when core supplies
+/// both the default equality and its comparison. Either can be overridden.
+fn core_dictionary(program: &Program, answer: &Answer) -> bool {
+    matches!(answer, Answer::Candidate { module, requirements, .. }
+        if Some(*module) == program.core()
+            && matches!(requirements.as_slice(), [Answer::Candidate { module: order, .. }]
+                if order == module))
 }
 
 /// True where the candidate is core's, and so is each that answers its

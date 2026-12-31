@@ -9,23 +9,21 @@
 //! application sees it, so that what is reported does not depend on which
 //! application comes first.
 //!
-//! What an application's run calls is made as an instance of its view and
-//! needs nothing more. A module's constant or default has one typed value for
-//! the whole program, so one that would select otherwise in another
-//! application is reported: it is a limit of this compiler.
+//! A constant or default can also decide a type (UNIT-13, GEN-8).
+//! Tell the pipeline when the applications need independent signatures.
 
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::part_equalities::PartEqualities;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Diagnostics, Location, Severity};
 
 use crate::body::OwnerId;
 use crate::hir::{Answer, Body, Callee, DefaultExpr};
 use crate::program::{Module, Phase, Program};
 use crate::types::{Argument, Detail, Signature};
-use crate::{InstanceInputs, TestCandidateScope, codes};
+use crate::{InstanceInputs, TestCandidateScope};
 
 use super::expectations::has_lines;
 use super::fit::whole;
@@ -33,16 +31,17 @@ use super::{Env, Tables, Typer, lifting, tables};
 use crate::instance_set::{called_or_referenced, walk_body_calls};
 
 /// Reads each module's declarations in the view of every application but
-/// the first, whose candidates the driver pass had.
-pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+/// the first, whose candidates the driver pass had. Returns true if a
+/// constant or default needs a separate reading.
+pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) -> bool {
     let views: Vec<_> = TestCandidateScope::applications(program).collect();
     if views.is_empty() {
-        return;
+        return false;
     }
     // The declarations that call an operator an application, or a test,
     // has a candidate of: only these can select otherwise in another view.
     let selecting = program.private_operator_uses.borrow().clone();
-    let mut limited = HashSet::new();
+
     for view in views {
         for (index, module) in program.modules.iter().enumerate() {
             if module.application {
@@ -70,16 +69,16 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
                     let (Some(kept), Some(read)) = (kept, read) else {
                         continue;
                     };
-                    let at = kept.value.at;
                     let read = read.into_body();
                     let kept = (*kept).clone().into_body();
-                    if !same_selections(program, view, (kept, read)) && limited.insert(at) {
-                        diagnostics.emit(limit(program, view, at));
+                    if !same_selections(program, view, (kept, read)) {
+                        return true;
                     }
                 }
             }
         }
     }
+    false
 }
 
 /// The value a constant is written with, or the defaults a declaration
@@ -406,20 +405,4 @@ fn same_equalities(
             .collect()
     };
     parts(None) == parts(Some(view))
-}
-
-/// The report of a constant or a default that `view` gives another value.
-fn limit(program: &Program, view: TestCandidateScope, at: Location) -> Diagnostic {
-    Diagnostic::error(
-        Category::Module,
-        Code::Local(codes::local::APPLICATION_VALUE),
-        at,
-        format!(
-            "this value selects another candidate in application `{}` than in the program's \
-             first application, and this compiler keeps one value of it",
-            program.modules[view.module()].path
-        ),
-    )
-    .with_rule("UNIT-14")
-    .with_note("check and build the applications one at a time")
 }

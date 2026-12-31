@@ -250,7 +250,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::typed(used, expected, scope)
+            crate::constant::typed(used, expected, scope).map(|read| {
+                crate::constant::compared_read(
+                    read,
+                    scope.program,
+                    scope.constants,
+                    super::part_equalities::compare_constants,
+                )
+            })
         })
     }
 
@@ -281,7 +288,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::computed(used, expected, scope)
+            crate::constant::computed(used, expected, scope).map(|read| {
+                crate::constant::compared_read(
+                    read,
+                    scope.program,
+                    scope.constants,
+                    super::part_equalities::compare_constants,
+                )
+            })
         })
     }
 
@@ -736,7 +750,8 @@ impl<'a> Typer<'a> {
         node: &SourceUse,
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
-        let read = self.source_constant(node, expected)?;
+        // GEN-8c: use the same call-aware reading as option admission.
+        let read = self.computed_constant(node, expected)?;
         Ok(self.substitute_given(read))
     }
 
@@ -804,7 +819,7 @@ impl<'a> Typer<'a> {
     /// expected type of the default expression (EXPR-5).
     pub(super) fn instance_default_value(
         &self,
-        select: crate::constant::CoreEquality,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
@@ -817,7 +832,7 @@ impl<'a> Typer<'a> {
     /// OPS-2: the caller supplies equality selection for comparisons that settle here.
     pub(super) fn instance_value_with_keys(
         &self,
-        select: crate::constant::CoreEquality,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
@@ -1669,7 +1684,7 @@ impl<'a> Typer<'a> {
             // GEN-3e: only a concrete right operand closes the domain.
             if is
                 && !dependent_types
-                && super::requirements::abstract_struct(self.env.program, ty) != Some(false)
+                && super::fit::abstract_struct(self.env.program, ty) != Some(false)
             {
                 return None;
             }
@@ -1960,6 +1975,45 @@ impl Program {
                     module: *module,
                     declaration: *declaration,
                     member,
+                })
+            }
+            // GEN-13, TYPE-5: a concrete instance reads a construction
+            // with each field at its applied type.
+            ConstantValue::Struct(actual, fields) if **actual == *ty => {
+                let Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = ty
+                else {
+                    return None;
+                };
+                let Detail::Struct(read) = self.modules.get(*module)?.details.get(*declaration)?
+                else {
+                    return None;
+                };
+                let bindings: Vec<_> = read.generics.iter().map(|g| g.at).zip(arguments).collect();
+                let mut given = Vec::with_capacity(fields.len());
+                for (name, value) in fields {
+                    let index = read
+                        .members
+                        .iter()
+                        .position(|member| member.name == *name)?;
+                    let field = substitute_within(&read.members[index].ty, &bindings);
+                    given.push(crate::hir::Argument {
+                        parameter: Some(index),
+                        pack: None,
+                        value: element(value, &field)?,
+                    });
+                }
+                Some(ExprKind::Construct {
+                    module: *module,
+                    declaration: *declaration,
+                    arguments: given,
+                    infer_types: false,
+                    defaulted: Vec::new(),
+                    pending: Default::default(),
                 })
             }
             ConstantValue::List(values) => {

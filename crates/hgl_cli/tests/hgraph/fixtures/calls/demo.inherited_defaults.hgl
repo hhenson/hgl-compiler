@@ -74,7 +74,9 @@ operator grown<T>(value: T, by: T = 1) -> T
 impl const fn grown(value: i64, by: i64) -> i64 => value + by
 impl const fn grown(value: f64, by: f64) -> f64 => value + by
 operator alone<T>(value: T, others: list<T> = []) -> bool
-impl const fn alone<T>(value: T, others: list<T>) -> bool => others == []
+# GEN-7b, GEN-16: the requirement covers the list comparison itself.
+impl const fn alone<T>(value: T, others: list<T>) -> bool
+    requires eq_(list<T>, list<T>) -> bool => others == []
 operator called<T>(value: T, by: i64 = same<i64>(4)) -> i64
 impl const fn called<T>(value: T, by: i64) -> i64 => by
 

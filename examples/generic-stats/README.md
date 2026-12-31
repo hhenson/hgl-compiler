@@ -21,6 +21,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<=>` (`compare_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
+- A source identity comparison supplies a Boolean generic argument from
+  a named constant and an inline constructor ([GEN-8][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
@@ -84,6 +86,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 
 `generic_stats.hgl` is the module `examples.generic_stats`. It declares
 `Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
+
+`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`.
 
 ### The running summary
 
@@ -214,6 +218,12 @@ test totals_start_at_zero {
 }
 ```
 
+A default can also select an operator by its input. In
+`const on: bool = true || probe(nothing<T>())`, suppose `nothing<T>()`
+returns `T?` and `probe` accepts only `i64?`. Omitting `on` works for
+`i64` and rejects for `str`, even though `true` skips the call
+([UNIT-8][units], [GEN-8d][generics], [EXPR-6][expressions]).
+
 Value tests check `Money`'s operator candidates and `larger` directly
 ([TST-3][tests]):
 
@@ -314,6 +324,14 @@ export const fn add_amounts<const Currency: str>(
     a: Amount<Currency>,
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
+```
+
+A fixed booking fee can supply the entire amount as a constant argument.
+The currency must match the one in the signature ([GEN-8][generics]).
+
+```hgl
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
 ```
 
 The sterling report reads minor units from either a `Money` value or an

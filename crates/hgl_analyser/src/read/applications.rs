@@ -31,7 +31,7 @@ fn needs_signature(read: &Typed, expected: Option<&Type>) -> bool {
         return false;
     };
     match &read.value {
-        ConstantValue::Named { .. } => awaits_parents(actual, expected),
+        ConstantValue::Named { .. } | ConstantValue::Struct(..) => awaits_parents(actual, expected),
         ConstantValue::Parameter { .. } => {
             awaits_parents(actual, expected) || unresolved_set(actual, expected)
         }
@@ -2243,7 +2243,8 @@ impl Reader<'_> {
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let read = read.map(|read| {
             if place.is_some() {
-                read.keeping_alias()
+                self.constant_scope(|scope| crate::constant::struct_argument(read, expected, scope))
+                    .keeping_alias()
             } else {
                 read
             }

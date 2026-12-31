@@ -23,7 +23,7 @@ pub(crate) fn check_requests(
 
 /// Collects const demands, checks instances and applications, and returns
 /// the store key uses found in instances for the whole-program key check.
-pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> KeyUses {
+pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> (KeyUses, bool) {
     let (
         const_demands,
         runtime_store_keys,
@@ -58,9 +58,9 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> Key
         diagnostics,
     );
     instance_walk::check_constant_calls(program, &source, diagnostics);
-    application_views::check(program, diagnostics);
+    let separate = application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);
-    store_keys
+    (store_keys, separate)
 }
