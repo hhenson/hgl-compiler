@@ -101,6 +101,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `requires tuple<...Us> == tuple<i64, str> => row_width<...Us>(1, "east")` | The equality supplies two types for the two written values | none | [GEN-29a][gen] |
 | `requires any k in arg_keys(Ts) { k == M + 1 }` | `data_column((1, "east"))` returns 1 because `M` defaults to 0 and the forwarded pair has a second column | `requires=` | [GEN-3][gen], [GEN-7c][gen], [GEN-10a][gen] |
 | `text_after_id<...Us{2}>` with `each k in arg_keys(Us)` | Only key 0 is exempt, so the second entry must be a string. This proves `has_text(...cells)` | none | [GEN-7c][gen], [GEN-10a][gen] |
+| `let copied = {for k in arg_keys(Us): cells[k]}`, `has_text(...copied)` | `requires any U in types(Us) { U == str }` guarantees a text entry in the copy. `copy_text(1, "east")` returns true | `requires=` | [GEN-7c][gen], [FN-19b][fn] |
 | `price_weight<k>(price)` in `for k in arg_keys(Ps)` | The caller proves the numeric type bound. Each pass checks its own key | none | [GEN-7c][gen], [GEN-7j][gen] |
 | `checked_sum(add_counts, ...args)` | An unrestricted pack cannot prove that each entry matches the corresponding input of `add_counts`. The call rejects where declared | none | [GEN-7c][gen], [FN-19b][fn] |
 | `increment_entry` with two `each` alternatives | A generic body can pass a reflected member to an integer-only function when both alternatives restrict every member to `i64` | none | [GEN-7c][gen], [GEN-10][gen], [GEN-17][gen] |

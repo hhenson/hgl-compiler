@@ -495,7 +495,7 @@ impl<'a> Typer<'a> {
                 self.source_local(&spread).is_some_and(|local| {
                     matches!(
                         self.flow.bound_packs().get(&self.pack_origin(local)),
-                        Some(BoundPack::Deferred)
+                        Some(BoundPack::Deferred(_))
                     )
                 })
             }

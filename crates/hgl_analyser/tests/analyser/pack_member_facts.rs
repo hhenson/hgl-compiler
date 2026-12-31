@@ -1645,3 +1645,76 @@ test rows {
         "!any T in types(Ts) { T == T } || any k in arg_keys(Ts) { k == k }",
     ));
 }
+
+/// GEN-7c, FN-19a/b: state the requirement over the source pack. The
+/// comprehension preserves every key, including through let bindings.
+#[test]
+fn computed_entries_are_judged_at_the_call_in_the_body() {
+    for body in [
+        "=> need(...{for k in arg_keys(Us): xs[k]})",
+        "{\n    let copy = {for k in arg_keys(Us): xs[k]}\n    let given = copy\n    return need(...given)\n}",
+    ] {
+        for pack in ["...Us", "...{Us}"] {
+            let source = format!(
+                "module m\nconst fn need<...Ts>(args: {}) -> bool requires each T in types(Ts) {{ T == i64 }} => true\n\
+                 const fn relay<...Us>(xs: {pack}) -> bool requires each U in types(Us) {{ U == i64 }} {body}\n",
+                pack.replace("Us", "Ts")
+            );
+            accepts(&source);
+            rejects(
+                &source.replace(" requires each U in types(Us) { U == i64 }", ""),
+                "constraint/requires.unmet",
+            );
+        }
+    }
+}
+
+/// GEN-7c, FN-19b: a fixed input receives the pass result, which can
+/// differ from the input type. The loop may also drop the first key.
+#[test]
+fn a_computed_entry_can_give_a_fixed_parameter_its_type() {
+    let source = "module m
+const fn need<T>(value: T) -> bool requires T == str => true
+const fn relay<...Us{1}>(xs: ...Us) -> bool => need(...{for k in arg_keys(Us): 1})
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("T == str", "T == i64"));
+    accepts(
+        &source
+            .replace("Us{1}", "Us{2}")
+            .replace(": 1}", ": if k == 1 { \"ok\" }}"),
+    );
+}
+
+/// GEN-7c, GEN-17, FN-19b: the same key relates the computed arguments
+/// to the inputs of the callback. The caller can state that relation.
+#[test]
+fn a_dependent_comprehension_keeps_its_key_relation() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each j in arg_keys(As) { As[j] == Ps[j] } => need(f, ...{for k in arg_keys(As): args[k]})
+";
+    accepts(source);
+    rejects(
+        &source.replace("requires each j in arg_keys(As) { As[j] == Ps[j] } ", ""),
+        "constraint/requires.unmet",
+    );
+}
+
+/// GEN-7c, GEN-17: the fixed str precedes the reflected suffix even
+/// when the call also forwards a pack of arguments (FN-19b).
+#[test]
+fn a_forwarded_call_keeps_the_callbacks_fixed_prefix() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(Ps) { T == i64 } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, ...xs)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace(
+        "each T in types(Ps) { T == i64 }",
+        "any T in types(Ps) { T == str }",
+    ));
+}
