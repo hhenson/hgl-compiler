@@ -946,6 +946,7 @@ fn yielded() -> Rows { yield 1us: Rows(n: 7, rows: []) }
 
 /// TYPE-12, TST-3, GEN-7 (#4773): a test and a nested initializer need
 /// whole values. A graph can still alias the same connection.
+/// UNIT-12: keep the local b distinct from the module functions.
 #[test]
 fn test_and_initializer_locals_require_ordinary_values() {
     common::marked(&[(
@@ -982,7 +983,7 @@ fn cached<T>(x: T) -> i64 {
     when { return s }
 }
 fn a(r: Recent) -> i64 => stated(r) #! type/type.not_ordinary TYPE-12
-fn b(r: Recent) -> i64 => cached(r) #! type/type.not_ordinary TYPE-12
+fn read_cached(r: Recent) -> i64 => cached(r) #! type/type.not_ordinary TYPE-12
 fn c(x: i64) -> i64 => stated(x)
 fn d(x: i64) -> i64 => cached(x)
 "#,
