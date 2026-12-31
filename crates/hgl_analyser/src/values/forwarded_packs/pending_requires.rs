@@ -141,7 +141,9 @@ fn given_pack(
         .collect();
     let mut pack = TypePackArgument::keyed(slot, entries);
     pack.forwarded_from = tuple_sources.first().copied();
-    pack.keys_forwarded = named && tuple_sources.len() == 1;
+    pack.key_source = pack
+        .forwarded_from
+        .filter(|_| named && tuple_sources.len() == 1);
     pack.tuple_sources = tuple_sources;
     pack
 }

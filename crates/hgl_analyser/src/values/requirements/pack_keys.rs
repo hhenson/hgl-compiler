@@ -9,7 +9,7 @@ use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::body::walk;
 use crate::declared::{mentions, same_type};
-use crate::hir::{PackKey, TypePackArgument};
+use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
 use crate::program::{Binding, Module, Program};
 use crate::types::{ConstantValue, Detail, Pack, Signature, Type};
 use crate::values::dependent_packs::{names_pack, reads_names};
@@ -57,16 +57,6 @@ impl StatedPack {
     /// GEN-10a: every admitted width is zero.
     pub(super) fn is_empty(&self) -> bool {
         self.most == Some(0)
-    }
-}
-
-/// The key that a constant is: a `str`, or an `i64` that is no less than 0
-/// (GEN-17a).
-fn pack_key(value: &ConstantValue) -> Option<PackKey> {
-    match value {
-        ConstantValue::Str(name) => Some(PackKey::Name(name.clone())),
-        ConstantValue::Int(position) => usize::try_from(*position).ok().map(PackKey::Position),
-        _ => None,
     }
 }
 
@@ -157,7 +147,7 @@ impl NameKey {
     pub(super) fn of(program: &Program, at: Location, pack: &TypePackArgument) -> Self {
         Self {
             pack: at,
-            source: pack.forwarded_from.filter(|_| pack.keys_forwarded),
+            source: pack.key_source,
             text: only_names(program, at),
         }
     }
@@ -175,7 +165,7 @@ impl NameKey {
         (at, pack): (Location, &TypePackArgument),
         names: bool,
     ) -> Option<bool> {
-        let same = pack.forwarded_from.filter(|_| pack.keys_forwarded);
+        let same = pack.key_source;
         if at == self.pack
             || (self.source.zip(same)).is_some_and(|(own, other)| keys_within(program, own, other))
         {
@@ -261,11 +251,13 @@ fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool 
     })
 }
 
-/// Whether no entry of `pack` stands for a pack of the caller's.
+/// GEN-17a: whether the keys are settled, even if all types are known.
 pub(super) fn exact(pack: &TypePackArgument) -> bool {
-    pack.types
-        .iter()
-        .all(|ty| pack.element_source(ty).0.is_none())
+    !pack.keys_pending()
+        && pack
+            .types
+            .iter()
+            .all(|ty| pack.element_source(ty).0.is_none())
 }
 
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack
@@ -282,7 +274,7 @@ fn has_key(
     if exact(pack) {
         return Some(pack.member(key).is_some());
     }
-    let Some(key) = pack_key(key) else {
+    let Some(key) = PackKey::from_constant(key) else {
         return Some(false);
     };
     let (mut fewest, mut most) = (0u64, Some(0u64));
@@ -301,8 +293,12 @@ fn has_key(
     if pack.keys_from_arguments {
         return Some(pack.keys.contains(&key));
     }
-    // The call writes this entry, beside a pack that it gives on.
-    if matches!(key, PackKey::Name(_)) && pack.keys.contains(&key) {
+    if let Some(has) = pack.pending_membership(&key) {
+        return Some(has);
+    }
+    // GEN-17a: the callback's fixed inputs have known keys even
+    // where the positions standing for a forwarded tail do not.
+    if matches!(key, PackKey::Name(_)) && pack.known_keys().contains(&key) {
         return Some(true);
     }
     // A pack with no entry has no key, by name or by position.
@@ -321,7 +317,7 @@ fn has_key(
         };
     }
     // The caller's pack whole, given on with its names: `need(rest, f)`.
-    let source = pack.forwarded_from.filter(|_| pack.keys_forwarded)?;
+    let source = pack.key_source?;
     let source = caller(source);
     let stated = source.keys.iter().find(|(stated, _)| *stated == key);
     // Where the keys stated are as many as its entries, it has no other.
@@ -350,6 +346,25 @@ impl Typer<'_> {
     /// GEN-10, GEN-17c. Distinct required keys each occupy one entry.
     pub(in crate::values) fn stated_widths(&self, source: Location) -> (u64, Option<u64>) {
         self.stated_pack(source).lengths()
+    }
+
+    /// GEN-17a/b: retain both positive and negative key evidence for
+    /// member projections after a tuple equality settles the input types.
+    pub(in crate::values) fn pending_pack_keys(
+        &self,
+        start: usize,
+        source: Option<Location>,
+    ) -> PendingPackKeys {
+        let stated = source.map(|at| self.stated_pack(at)).unwrap_or_default();
+        PendingPackKeys {
+            start,
+            present: present(&stated.keys).cloned().collect(),
+            absent: stated
+                .keys
+                .into_iter()
+                .filter_map(|(key, has)| (!has).then_some(key))
+                .collect(),
+        }
     }
 
     /// What the body states of `pack`, a type pack of its own.
@@ -422,7 +437,8 @@ impl Typer<'_> {
     /// GEN-17c: only positive key evidence identifies the key at a
     /// position when the pack also accepts named entries.
     pub(super) fn states_pack_key(&self, pack: Location, value: &ConstantValue) -> bool {
-        pack_key(value).is_some_and(|key| self.stated_pack(pack).keys.contains(&(key, true)))
+        PackKey::from_constant(value)
+            .is_some_and(|key| self.stated_pack(pack).keys.contains(&(key, true)))
     }
 
     /// GEN-17: whether an admission read already has evidence for a key.
@@ -591,13 +607,13 @@ impl Typer<'_> {
             return None;
         }
         let (operand, present) = quantified_operand(node)?;
-        let key = pack_key(&self.source_constant(&operand, None).ok()?)?;
+        let key = PackKey::from_constant(&self.source_constant(&operand, None).ok()?)?;
         Some((key, present))
     }
 
     /// The key that `node` says is in `arg_keys` of the pack at `pack`.
     fn stated_key(&self, node: &SourceUse, pack: Location) -> Option<PackKey> {
-        pack_key(&self.tested_key(node, pack)?)
+        PackKey::from_constant(&self.tested_key(node, pack)?)
     }
 
     /// The constant a membership test uses, including a symbolic key.
