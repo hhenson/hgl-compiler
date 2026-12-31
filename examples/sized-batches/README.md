@@ -34,6 +34,9 @@ missing or of any length, and are totalled too.
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
+- `start_shared_batch` puts readings of two feeds in one list. Its two
+  equalities, `Batch == list<Backup> && Batch == list<Primary>`, make the
+  feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
@@ -89,12 +92,12 @@ condition that failed:
 
 ```text
 error[constraint/requires.unmet]: the `requires` of `mean` does not hold for this call
-    ┌─ ./sized_batches.hgl:295:12
+    ┌─ ./sized_batches.hgl:300:12
     │
   5 │ export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
     │                                                                          ------ the condition that does not hold
     ·
-295 │     return mean(empty)
+300 │     return mean(empty)
     │            ^^^^^^^^^^^
     │
     = rule GEN-3
@@ -407,7 +410,7 @@ $ hgl test . --target hgraph
 ...
 passed   executable  examples.sized_batches::mean_of_fixed_size_lists
 ...
-passed   executable  examples.sized_batches::a_pair_of_readings_has_its_own_candidate
+passed   executable  examples.sized_batches::a_batch_size_is_computed_from_the_venues
 ...
 ```
 
