@@ -247,13 +247,11 @@ paths = [
 env = { CARGO_PROFILE_DEV_STRIP = "none" }
 # The first build in a new Cargo home has nothing to read offline. On macOS the builder has
 # fetched already, and Cargo needs no network to see that.
-# The analyser checks core three times here, five times as fast at level 1. An option and not a
-# variable says so: the tests' own Cargo would read the variable too.
 run = '''
 set -eu
 jobs=${CARGO_BUILD_JOBS:-1}
 cargo fetch --locked
-set -- --config profile.dev.opt-level=1 --locked --offline -p hgl_rust_driver --lib --message-format=json
+set -- --locked --offline -p hgl_rust_driver --lib --message-format=json
 cargo test "$@" --no-run
 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
 '''
@@ -298,7 +296,6 @@ needs = ["tool:git"]
 # What the steps pack or start stands in scripts/pack and not here as a here-document: the
 # shell of a Mac writes each of those to a shared temporary directory, which the builder's
 # sandbox does not allow.
-# On macOS the dependencies are at opt-level=3, as in v2 (release.yml `cpp-macos`).
 #
 # hgl-tests passes the unpacked tree as HGL_TEST_ROOT to the programs.
 # hgl_test_paths resolves Cargo paths there without modifying executables.
@@ -316,11 +313,8 @@ on = ["main", "nightly", "release", "workflow-dispatch"]
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
 set -eu
-export CARGO_PROFILE_DEV_OPT_LEVEL=1
 export CARGO_PROFILE_DEV_STRIP=symbols
-set --
-if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
-cargo "$@" run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -- "$@"
+cargo run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-programs.tar.gz"
 '''
 artifacts = ["$HGL_AI_BUILD_DIR/test-programs.tar.gz"]
 cargo_group = "test-programs"
@@ -339,11 +333,8 @@ compile = "suites"
 on = ["nightly", "release"]
 run = '''
 set -eu
-export CARGO_PROFILE_DEV_OPT_LEVEL=1
 export CARGO_PROFILE_DEV_STRIP=symbols
-set --
-if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
-cargo "$@" run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-full-programs.tar.gz" -- --features nightly "$@"
+cargo run --locked -p hgl_build_tool -- pack-tests "$HGL_AI_BUILD_DIR/test-full-programs.tar.gz" -- --features nightly
 '''
 artifacts = ["$HGL_AI_BUILD_DIR/test-full-programs.tar.gz"]
 cargo_group = "test-programs"
