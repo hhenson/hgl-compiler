@@ -84,6 +84,14 @@ fn replaced(on: bool, x: i64, y: i64) -> i64 {
     if on { last = doubled(y) } else { last = y }
     return last
 }
+fn again_replaced(on: bool, up: bool, x: i64, y: i64) -> i64 {
+    var last = 7 // x
+    if on {
+        if up { last = y } else { last = doubled(y) }
+        last = doubled(last)
+    } else { last = y }
+    return last
+}
 test results {
     assert eval early([true, false, _], [5, _, 7]) == [5, 11, 15]
     assert eval assigned([1, 9, 10, 3], [10, _, _, _], [20, _, _, _]) == [20, 40, -20, 10]
@@ -104,6 +112,7 @@ test dependencies {
     assert eval unread([true, false], [7, _], [1, _]) == [1, 1]
     assert raises(\"numeric.division_by_zero\") { eval unread([false], [0], [1]) }
     assert eval replaced([true, false], [0, _], [1, _]) == [2, 1]
+    assert eval again_replaced([true, _, false], [true, false, _], [0, _, _], [1, _, _]) == [2, 4, 1]
 }
 test failures {
     assert eval strict([\"buy\"], [1]) == [2]

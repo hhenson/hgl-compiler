@@ -232,7 +232,8 @@ fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
 /// rejected (`endpoint.argument`)". So an operation in an anonymous
 /// function is
 /// given what it would be given where the function is written: not the
-/// function's own parameter, nor a `let` of its body, and not an
+/// function's own parameter, nor a `let` of its body that holds a value
+/// (ERR-14: one that writes no type holds the endpoint), and not an
 /// endpoint at all in a value function; core's `is_active` alike, and a
 /// child of the function's parameter is no child of an input. Each is
 /// held to the number of arguments it takes too, `delta_value` one, and
@@ -248,7 +249,7 @@ fn an_endpoint_operation_in_an_anonymous_function_takes_what_it_would_where_writ
         "fn bound(value: i64) -> bool {\n",
         "    when {\n",
         "        return (fn() {\n",
-        "            let held = value\n",
+        "            let held: i64 = value\n",
         "            return modified(held)\n",
         "        })()\n",
         "    }\n",

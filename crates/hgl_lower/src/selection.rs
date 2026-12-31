@@ -25,6 +25,7 @@ use std::rc::Rc;
 
 use crate::{
     choice::{Block, Choice},
+    incoming::Incoming,
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
@@ -43,9 +44,9 @@ use hgl_diagnostics::Location;
 use crate::wired_calls::{acts, matters};
 
 use crate::graphs::{
-    ArgumentReturn, alternative_statements, always_returns, anonymous_captures, argument_arms,
-    assigned_outside, block_arm, configured, continued, expression_always_returns, may_return,
-    named_in, nested_return, parts, returning_temporal_if, taken, temporal_return,
+    ArgumentReturn, alternative_statements, always_returns, argument_arms, assigned_outside,
+    block_arm, configured, continued, expression_always_returns, may_return, named_in,
+    nested_return, parts, returning_temporal_if, taken, temporal_return,
 };
 
 /// Where a selection is written: what lowering needs of the graph
@@ -147,8 +148,9 @@ impl Output {
 pub struct Captures {
     /// Connections bound whole at the graph boundary (CTRL-7).
     pub inputs: Vec<usize>,
-    /// Those of `inputs` that every branch of a selection assigns before all else and
-    /// none reads. No branch depends on what one held before (TIME-2, FN-3).
+    /// Those of `inputs` that no branch of a selection takes for what they held: each
+    /// replaces them before it reads or gives them (`incoming`). The selection does
+    /// not depend on them (TIME-2, FN-3).
     pub overwritten: Vec<usize>,
     /// Ordinary configuration in local order, excluding the live store.
     pub configured: Vec<usize>,
@@ -1537,10 +1539,19 @@ fn selection(
         .collect();
     configured.retain(|local| !stores.contains(local));
     // Rc shares one immutable boundary across all the child graphs.
-    let overwritten = inputs.iter().copied();
-    let overwritten = overwritten.filter(|&var| overwrites(var, &branches));
+    let mut tracked: Vec<_> = branch_writes.iter().flatten().copied().collect();
+    tracked.sort_unstable();
+    tracked.dedup();
+    tracked.retain(|var| inputs.binary_search(var).is_ok());
+    let mut incoming = Incoming::new(&tracked);
+    for branch in &branches {
+        if !matches!(branch.key, Key::Unmatched) {
+            let arm = (branch.statements.as_slice(), branch.value.as_ref());
+            incoming.branch(arm, |var| gives.contains(&Output::Var(var)));
+        }
+    }
     let captures = Rc::new(Captures {
-        overwritten: overwritten.collect(),
+        overwritten: incoming.overwritten(),
         inputs,
         configured,
         stores,
@@ -1603,37 +1614,6 @@ fn selection(
         branches,
     }));
     Ok(name)
-}
-
-/// CTRL-14: true where each of `branches` assigns `var` whole in a statement of its
-/// own, assigns it nowhere deeper, and never reads it. An assignment inside another
-/// `if` can leave the old connection, so it does not count.
-fn overwrites(var: LocalId, branches: &[Pending]) -> bool {
-    let matched = |branch: &&Pending| !matches!(branch.key, Key::Unmatched);
-    branches.iter().filter(matched).all(|branch| {
-        let whole = |statement: &&Stmt| {
-            matches!(statement, Stmt::Assign { local, operator: None, .. } if *local == var)
-        };
-        let own = branch.statements.iter().filter(whole).count();
-        let (mut assigned, mut read) = (0, false);
-        let mut visit = |node: Node| match node {
-            Node::Statement(Stmt::Assign { local, .. }) if *local == var => assigned += 1,
-            // EXPR-3: a write of a part keeps the others.
-            Node::Statement(Stmt::AssignPlace { place, .. }) => {
-                read |= place.place_root().local_read() == Some(var);
-            }
-            Node::Expression(expr) => {
-                read |= matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if local == var)
-                    || anonymous_captures(expr).contains(&var);
-            }
-            _ => {}
-        };
-        walk_statement_nodes(&branch.statements, &mut visit);
-        if let Some(value) = &branch.value {
-            value.walk_nodes(&mut visit);
-        }
-        own > 0 && own == assigned && !read
-    })
 }
 
 /// The statements of `branch`, a graph of its own in which only what it

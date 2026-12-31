@@ -632,6 +632,9 @@ pub enum Read {
     Selection,
     /// GEN-8: a call written with explicit generic arguments.
     Generics,
+    /// ERR-3, ERR-12, ERR-14: a temporal input read by the name of a `let`
+    /// that holds it. A null or tag test proves its fact of that name alone.
+    Held,
 }
 
 impl Read {

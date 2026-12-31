@@ -2,6 +2,7 @@
 //! but all ports are inputs of one host in the enclosing plan (CTRL-2).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
@@ -230,13 +231,9 @@ impl Wiring {
             place: HostPlace::new(uses.stops),
         });
         // TIME-2, FN-3. The host depends on all that a branch takes, read or not:
-        // that has its rank, and stays in the graph.
-        // These come last, as the record reads only what is before them.
-        for input in taken {
-            if edges.iter().all(|edge| edge.node() != input.node()) {
-                edges.push(input);
-            }
-        }
+        // that has its rank, and stays in the graph. These come last, as the record reads only what is before them.
+        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
+        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
         self.host(kind, index, edges, uses)
     }
 }
