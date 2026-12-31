@@ -43,6 +43,40 @@ fn linear(work: Work, met: bool, source: impl Fn(usize) -> String) {
     assert!(twice <= 2 * once, "{work:?}: {once} and then {twice}");
 }
 
+/// SVC-3, SVC-3b, SVC-11 item 10: distinct paths of a plain feed need
+/// no argument comparisons and one display name each, even on repeated use.
+#[test]
+fn many_paths_of_one_feed_are_named_once() {
+    let paths = 200;
+    let binds = each(paths, "\n", |i| format!("    bind source at \"p{i}\""));
+    let source = format!(
+        "module m\nfeed price() -> i64\nadaptor source serves price {{ price = 1 }}\n{}",
+        quiet(&binds)
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = Diagnostics::new();
+    let (comparisons, names) = counted(Work::InstanceName, || {
+        let (lowered, comparisons) = counted(Work::InstanceComparison, || {
+            crate::lower(&program, LIMITS, PASSES, &mut diagnostics)
+        });
+        let services = &lowered.services;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(services.instances().len(), paths);
+        for (number, instance) in services.instances().iter().enumerate().rev() {
+            let path = instance.path.as_ref().unwrap();
+            for _ in 0..2 {
+                assert_eq!(
+                    services.name(&program, number),
+                    format!("m::price at {path:?}")
+                );
+            }
+        }
+        comparisons
+    });
+    assert_eq!(comparisons, 0);
+    assert_eq!(names, paths);
+}
+
 /// CEVAL-1: each trace of an eval is matched with the input it is replayed to
 /// in one pass over both.
 #[test]

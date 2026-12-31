@@ -13,6 +13,7 @@
 #include <doctest/doctest.h>
 
 #include <array>
+#include <barrier>
 #include <chrono>
 #include <functional>
 #include <latch>
@@ -532,6 +533,49 @@ TEST_CASE("CSVC-11, items 1 to 4: an offer in a cycle is held beside the cycle's
             CHECK(run.take() == "b");
         });
         run.cycle([&] { CHECK_FALSE(run.take().has_value()); });
+    }
+}
+
+TEST_CASE("SVC-19, CSVC-1, CSVC-3: a cycle cannot admit the second offer alone") {
+    using Provider = Scripted<i64, i64>;
+    // Uncalled instances widen the interval between the two queue snapshots.
+    std::vector<Provider::Script> scripts(64);
+    Adaptors adaptors;
+    datetime now{1h};
+    auto& a = adaptors.bind<Provider>({&scripts.front()}, {});
+    for (std::size_t i = 1; i + 1 < scripts.size(); ++i) {
+        adaptors.bind<Provider>({&scripts[i]}, {.form = Form::uncalled});
+    }
+    auto& b = adaptors.bind<Provider>({&scripts.back()}, {});
+    a.live(true, now);
+    b.live(true, now);
+    adaptors.start(now);
+
+    // Race each pair against a fresh cycle, then drain it before the next race.
+    constexpr i64 rounds = 128;
+    std::barrier<> rendezvous(2);
+    std::jthread provider([&] {
+        for (i64 i = 0; i < rounds; ++i) {
+            rendezvous.arrive_and_wait();
+            (void)scripts.front().out->try_send(1);
+            (void)scripts.back().out->try_send(2);
+            rendezvous.arrive_and_wait();
+        }
+    });
+    for (i64 i = 0; i < rounds; ++i) {
+        rendezvous.arrive_and_wait();
+        adaptors.begin_cycle(now);
+        rendezvous.arrive_and_wait();
+        const auto first = a.take();
+        const auto second = b.take();
+        CHECK_FALSE((second && !first));
+        adaptors.end_cycle();
+        now += 1us;
+        adaptors.begin_cycle(now);
+        CHECK(a.take() == (first ? std::nullopt : std::optional<i64>{1}));
+        CHECK(b.take() == (second ? std::nullopt : std::optional<i64>{2}));
+        adaptors.end_cycle();
+        now += 1us;
     }
 }
 
@@ -1206,7 +1250,7 @@ TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, w
     for (std::size_t index = 0; index < scripts.size(); ++index) {
         scripts[index].name = std::string(1, static_cast<char>('a' + index));
         scripts[index].log = &log;
-        adaptors.bind<Provider>({&scripts[index]}, {.names = {scripts[index].name, "wire", "", bind}});
+        adaptors.bind<Provider>({&scripts[index]}, {.names = {scripts[index].name, "wire", {}, bind}});
     }
     const datetime now{1h};
     const auto fails = [](const char* what) {
@@ -1242,6 +1286,17 @@ TEST_CASE("CSVC-18: adaptors start in the order bound and stop in its reverse, w
         CHECK(failure.message == "no stop of c");
         CHECK(failure.context->phase == "stop");
     }
+}
+
+TEST_CASE("SVC-3, SVC-11, CSVC-30: an uncalled native instance names its explicit empty path") {
+    using Provider = Scripted<i64, i64>;
+    Provider::Script ordinary, empty;
+    empty.start = [](auto&) { throw std::runtime_error("start failed"); };
+    Adaptors adaptors;
+    adaptors.bind<Provider>({&ordinary}, {.names = {"socket", "wire"}, .form = Form::uncalled});
+    adaptors.bind<Provider>({&empty}, {.names = {"socket", "wire", ""}, .form = Form::uncalled});
+    const auto failure = failure_of([&] { adaptors.start(datetime{1h}); });
+    CHECK(failure.context->node == "socket serving wire at \"\"");
 }
 
 TEST_CASE("CSVC-30: a failure of the input entry keeps its code and names the adaptor") {
