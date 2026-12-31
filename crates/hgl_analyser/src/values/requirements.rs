@@ -1137,8 +1137,13 @@ impl<'a> Typer<'a> {
                 None
             };
         }
-        let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
-            self.source_constant(node, ty).ok()
+        let map: Vec<_> = generics
+            .iter()
+            .map(|parameter| parameter.at)
+            .zip(arguments.iter())
+            .collect();
+        let constant = |node: &SourceUse, ty: Option<&Type>| {
+            self.requirement_constant(node, ty, generics, &map)
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             equal_operands((left, right), generics, given, (program, &self.constants))
@@ -1429,7 +1434,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .map(|argument| match argument {
                         Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in(program, argument, &given, &own),
+                        _ => given_in((program, &self.constants), argument, &given, &own),
                     })
                     .collect::<Vec<_>>();
                 let placed_packs = type_packs

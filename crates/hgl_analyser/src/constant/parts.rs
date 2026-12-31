@@ -482,8 +482,9 @@ pub(super) fn read_out(
     value: &ConstantValue,
     program: &Program,
     constants: &Constants,
+    select: Option<super::CoreEquality>,
 ) -> ConstantValue {
-    let part = |value: &ConstantValue| read_out(value, program, constants);
+    let part = |value: &ConstantValue| read_out(value, program, constants, select);
     let boxed = |value: &ConstantValue| Box::new(part(value));
     // EXPR-9: two that are the same once they are read fail too, and are told
     // before a set of strings would hold them as one.
@@ -513,7 +514,14 @@ pub(super) fn read_out(
         }
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
-            let read = ConstantValue::Binary(*operator, boxed(left), boxed(right));
+            let (left, right) = (boxed(left), boxed(right));
+            if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
+                && let Some(equal) =
+                    named_equality(*operator, &left, &right, program, constants, select)
+            {
+                return ConstantValue::Bool(equal == (*operator == BinaryOperator::Equal));
+            }
+            let read = ConstantValue::Binary(*operator, left, right);
             // TYPE-8, OPS-2: reading an operand drops its mark.
             return match value.required_boxes() {
                 Some(_) => read.with_required_boxes(),
@@ -557,6 +565,84 @@ pub(super) fn read_out(
         Some(read) => read.value,
         None => value,
     }
+}
+
+/// OPS-2, OPS-12, GEN-7l: after substitution a guard may compare two
+/// named structs. Compare known fields, since even a field compared
+/// with itself can be unequal (NUM-5). Leave user comparisons alone.
+fn named_equality(
+    operator: BinaryOperator,
+    left: &ConstantValue,
+    right: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CoreEquality>,
+) -> Option<bool> {
+    if constants.defer_comparisons
+        || !matches!(
+            (left, right),
+            (ConstantValue::Named { .. }, ConstantValue::Named { .. })
+        )
+    {
+        return None;
+    }
+    let ty = super::given_type(program, left)?;
+    if ty != super::given_type(program, right)? {
+        return None;
+    }
+    program.core()?;
+    let view = constants.left_out.borrow();
+    let candidates = view.candidates();
+    // OPS-12: a separate implementation of != need not complement ==.
+    let check_ne =
+        operator == BinaryOperator::NotEqual && candidates.has_user_comparison(program, operator);
+    if (check_ne || candidates.has_user_comparison(program, BinaryOperator::Equal))
+        && !select?(program, &ty, view.view(), operator)
+    {
+        return None;
+    }
+    drop(view);
+    let mut steps = super::computed::STEPS;
+    equal_fields((program, constants), &ty, (left, right), DEPTH, &mut steps)
+}
+
+/// GEN-7l, NUM-5: project through nested structs before reading the
+/// leaves. Bound both nesting and total work for repeated substructures.
+fn equal_fields(
+    known: (&Program, &Constants),
+    ty: &Type,
+    pair: (&ConstantValue, &ConstantValue),
+    depth: usize,
+    steps: &mut usize,
+) -> Option<bool> {
+    let (program, constants) = known;
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        let read = |field| {
+            let part = read_from_its_name(field, program, constants)?;
+            (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
+        };
+        return read(pair.0)?.equals(&read(pair.1)?);
+    };
+    let depth = depth.checked_sub(1)?;
+    let of = (*module, *declaration);
+    let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    let mut equal = true;
+    for member in &structure.members {
+        *steps = steps.checked_sub(1)?;
+        let field = |value| ConstantValue::field_of(value, &member.name, ProjectionType::default());
+        let ty = member_type(program, of, arguments, &member.name)?;
+        equal &= equal_fields(known, &ty, (&field(pair.0), &field(pair.1)), depth, steps)?;
+    }
+    Some(equal)
 }
 
 /// What the read `value` of a part of a constant held by its name comes to.

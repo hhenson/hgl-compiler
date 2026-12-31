@@ -229,6 +229,23 @@ struct Shape {
 }
 
 impl Shape {
+    /// GEN-17, GEN-7a.1: check earlier callbacks for this pack before blaming a later
+    /// tuple. An earlier callback with no open tail has already bound the pack.
+    fn bound_by_earlier(
+        &self,
+        index: usize,
+        seen: &[(usize, Shape)],
+    ) -> Result<bool, PackConflict> {
+        let mut bound = false;
+        for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
+            if !earlier.same_tail(self) || !earlier.meets(self, crate::declared::agree) {
+                return Err(PackConflict::Candidate);
+            }
+            bound |= !earlier.open;
+        }
+        Ok(bound)
+    }
+
     /// A list of types written out, with no forwarded pack.
     fn written(types: &[Type]) -> Shape {
         let count = types.len() as u64;
@@ -240,19 +257,6 @@ impl Shape {
             fixed_width: true,
             open: false,
         }
-    }
-
-    /// GEN-17, GEN-7a.1: reject incompatible callbacks and tell whether an earlier
-    /// callback already fixed the pack.
-    fn bound_by_prior(&self, seen: &[(usize, Shape)], index: usize) -> Result<bool, PackConflict> {
-        let mut bound = false;
-        for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
-            if !earlier.same_tail(self) || !earlier.meets(self, crate::declared::agree) {
-                return Err(PackConflict::Candidate);
-            }
-            bound |= !earlier.open;
-        }
-        Ok(bound)
     }
 
     /// GEN-7a.1: a shared unknown tail must start at the same input.
@@ -1714,9 +1718,7 @@ impl Typer<'_> {
                 return Err(PackConflict::Candidate);
             }
 
-            // GEN-17: a later tuple is not responsible for a conflict
-            // between two callbacks that precede it.
-            let bound = shape.bound_by_prior(&seen, index)?;
+            let bound = shape.bound_by_earlier(index, &seen)?;
             let mut pack = self.without_nested_splices(pack);
             // FN-8: count positional and named slots separately, even
             // when one of them has no entries.

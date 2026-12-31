@@ -632,3 +632,36 @@ fn chosen(a: dict<str, i64>, b: dict<str, i64>, const by: Join) -> dict<str, i64
         assert_eq!(map.evaluation_order(), order, "{name}");
     }
 }
+
+/// ERR-8.3, MAP-2, TIME-10: a whole ref argument watches its designation.
+/// A lexical capture watches its value even when forwarded by ref.
+#[test]
+fn captured_map_watches_the_outer_connection() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn check_ref(x: i64, ref a: i64) -> i64 {
+    when { return (12 // x) + (if valid(a) { 1 } else { 0 }) }
+}
+fn whole(xs: dict<str, i64>, a: i64) -> dict<str, i64> =>
+    capture(map, check_ref, xs, a).value
+fn free(xs: dict<str, i64>, a: i64) -> dict<str, i64> =>
+    capture(map, fn(x: i64) -> i64 => check_ref(x, a), xs).value
+"#,
+    )]);
+    for (name, on_value) in [("whole", false), ("free", true)] {
+        let run = steps(&program, name);
+        let [Step::Wire(boundary), Step::Wire(_)] = run.as_slice() else {
+            panic!("{run:?}")
+        };
+        let Wired::Capture { capture } = &boundary.what else {
+            panic!("{boundary:?}")
+        };
+        let watches: Vec<_> = capture
+            .inputs
+            .iter()
+            .map(|input| input.restart_on_value)
+            .collect();
+        assert_eq!(watches, [true, on_value], "{name}");
+    }
+}
