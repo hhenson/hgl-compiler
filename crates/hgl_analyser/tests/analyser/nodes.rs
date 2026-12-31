@@ -134,7 +134,7 @@ fn a_hook_rejects_what_its_phase_has_not() {
         // SOURCE-1 rejects the anonymous function's `yield`. It cannot
         // classify the enclosing node as a source (FN-2, FN-14).
         "    when {\n",
-        "        let helper = fn() { yield 0s: 1 }\n",
+        "        (fn() { yield 0s: 1 })()\n",
         "        return doubled(value)\n",
         "    }\n",
         "    stop {\n",
@@ -155,7 +155,7 @@ fn a_hook_rejects_what_its_phase_has_not() {
             "m.hgl:12:32 phase/endpoint.argument TIME-9",
             "m.hgl:13:34 phase/endpoint.argument TIME-9",
             "m.hgl:14:16 type/type.mismatch EXPR-5",
-            "m.hgl:17:29 phase/yield.outside_source SOURCE-1",
+            "m.hgl:17:17 phase/yield.outside_source SOURCE-1",
             "m.hgl:18:16 function-kind/call.role FN-3",
             "m.hgl:21:9 phase/out.lifecycle TIME-7",
             "m.hgl:22:9 phase/out.lifecycle TIME-7",
@@ -658,7 +658,8 @@ fn a_nested_function_cannot_capture_an_enclosing_capability_alias() {
     assert_eq!(
         checked.summary(),
         [
-            // FN-17: a function is no result.
+            // FN-17: a function is no local and no result.
+            "m.hgl:6:22 type/function.value FN-17",
             "m.hgl:6:30 type/function.value FN-17",
             // EXPR-10: core's `and_` declares no option.
             "m.hgl:6:46 name/argument.unknown EXPR-10",
@@ -705,7 +706,7 @@ fn a_capability_is_used_and_not_retained() {
         "        let moved = (moving, 1)\n",
         // FN-14 lets an anonymous function use a `let` around it: one
         // a capability is bound to is a capture of the capability.
-        "        let reader = fn() => again\n",
+        "        let reader = (fn() => again)()\n",
         "        return clock\n",
         "    }\n",
         "}\n",
@@ -731,7 +732,7 @@ fn a_capability_is_used_and_not_retained() {
             "m.hgl:19:15 injectable/capability.as_value TIME-8",
             "m.hgl:21:23 injectable/capability.as_value TIME-8",
             "m.hgl:23:22 injectable/capability.as_value TIME-8",
-            "m.hgl:24:30 injectable/capability.as_value TIME-8",
+            "m.hgl:24:31 injectable/capability.as_value TIME-8",
             "m.hgl:25:16 injectable/capability.as_value TIME-8",
             "m.hgl:29:23 injectable/inject.alarm_and_scheduler TIME-8",
         ]
