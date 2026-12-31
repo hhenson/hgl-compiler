@@ -706,6 +706,14 @@ impl SourceUse {
             .any(|b| b.parts().any(|part| !part.literal()))
     }
 
+    /// CTRL-10: a block that does something before its value. Reading it
+    /// again would declare or assign again; a block of a value alone would not.
+    pub(crate) fn stateful_block(&self) -> bool {
+        self.operations()
+            .filter(Self::block)
+            .any(|block| matches!(block.term(), Term::Region { steps, .. } if !steps.is_empty()))
+    }
+
     /// CTRL-10: an expression conditional, excluding static alternatives.
     pub(crate) fn conditional(&self) -> bool {
         matches!(self.term(), Term::Select {arms,..} if arms.first().is_some_and(|arm|matches!(arm.test, Match::Boolean(_))))

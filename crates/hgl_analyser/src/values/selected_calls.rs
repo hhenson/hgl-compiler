@@ -938,7 +938,10 @@ impl<'a> Typer<'a> {
         if own.is_empty() {
             return Settled::Elsewhere;
         }
+        // GEN-8: `g<T>()` names T in what it writes alone. The operator's
+        // `requires` is of that T, which only the instance knows (GEN-3).
         if !self.generic_operands(given, &own)
+            && !writes_generic(wanted.said, &own)
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !result_sets.iter().flatten().any(|ty| mentions(ty, &own))
             && !(wanted.lifted.as_ref()).is_some_and(|lifted| mentions(&lifted.place, &own))
@@ -1064,6 +1067,7 @@ impl<'a> Typer<'a> {
     ) -> Settled {
         let own = self.stated_for();
         let generic_operands = self.generic_operands(given, &own)
+            || writes_generic(wanted.said, &own)
             || result_sets.iter().flatten().any(|ty| mentions(ty, &own));
         let evidence_types: Vec<_> = given
             .iter()
@@ -1744,4 +1748,17 @@ impl<'a> Typer<'a> {
             lifted: false,
         }
     }
+}
+
+/// GEN-7, GEN-8: whether a generic argument written at the call names one of
+/// `own`, the generic parameters of the declaration the call is written in.
+fn writes_generic(said: Option<&[Option<Argument>]>, own: &[Location]) -> bool {
+    said.into_iter()
+        .flatten()
+        .flatten()
+        .any(|argument| match argument {
+            Argument::Type(ty) => mentions(ty, own),
+            Argument::Constant(constant) => constant.value.names_one_of(own),
+            Argument::NoResult => false,
+        })
 }

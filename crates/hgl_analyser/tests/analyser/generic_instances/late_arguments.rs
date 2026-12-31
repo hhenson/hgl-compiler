@@ -1673,3 +1673,72 @@ fn late_graph_nested_sibling_context() {
     );
     settled_graph(&checked);
 }
+
+/// GEN-2e, GEN-5l.6, GEN-7 (#4200): a constructor with a field that the graph
+/// settles and a part that only the candidate gives a type is selected for
+/// once the first has settled, and so is one that settles whole and takes
+/// another type from the candidate.
+#[test]
+fn late_graph_constructor_waits_for_the_candidate() {
+    let picks = |first: &str, second: &str| {
+        format!(
+            "enum Side {{ buy, sell }}\n\
+             struct Box<V> {{ value: V }}\n\
+             operator pick<V>(a: V) -> i64\n\
+             impl const fn pick(a: {first}) -> i64 => 1\n\
+             impl const fn pick(a: {second}) -> i64 => 2"
+        )
+    };
+    for (first, second, given) in [
+        (
+            "Box<tuple<i64, Side?>>",
+            "Box<tuple<i64, Side>>",
+            "Box(value: (chosen, .buy))",
+        ),
+        (
+            "Box<tuple<Side?, i64>>",
+            "Box<tuple<Side, i64>>",
+            "{ Box(value: (.buy, chosen)) }",
+        ),
+        (
+            "Box<Box<tuple<i64, Side?>>>",
+            "Box<Box<tuple<i64, Side>>>",
+            "Box(value: Box(value: (chosen, .buy)))",
+        ),
+        (
+            "tuple<Box<Side?>, i64>",
+            "tuple<Box<Side>, i64>",
+            "(Box(value: .buy), chosen)",
+        ),
+        ("Box<i64?>", "Box<i64>", "Box(value: chosen)"),
+        ("Box<str>", "Box<i64?>", "Box(value: chosen)"),
+    ] {
+        let checked = late_graph(
+            &picks(first, second),
+            "i64",
+            &format!("return pick({given})"),
+        );
+        let called = super::called(&checked, &settled_graph(&checked));
+        assert!(
+            called.contains(&format!("pick({second})")),
+            "{given}: {called:?}"
+        );
+        assert!(
+            !called.iter().any(|callee| callee == "none"),
+            "{given}: {called:?}"
+        );
+    }
+    // The candidate is asked, so a member that no enum has is no longer let by.
+    let checked = late_graph(
+        &picks("Box<tuple<i64, Side?>>", "Box<tuple<i64, Side>>"),
+        "i64",
+        "return pick(Box(value: (chosen, .hold)))",
+    );
+    let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}

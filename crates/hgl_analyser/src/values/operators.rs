@@ -1180,7 +1180,7 @@ impl<'a> Typer<'a> {
             generics: call.generics.cloned(),
             contextual: given
                 .iter()
-                .map(|given| given.by_place || given.by_function)
+                .map(|given| given.by_place || given.by_function || undecided(given))
                 .collect(),
             captured: self.names_captured_call(list.view()),
             lifted: self.modes.lifts_call(list.at()),
@@ -2161,14 +2161,24 @@ impl<'a> Typer<'a> {
                 };
                 let explicit = explicit.as_ref();
                 if let Some(replayed) = replay {
-                    let by_place = replayed.contextual[position] && !by_function;
+                    let settled = &replayed.arguments[position].value;
+                    // GEN-2e, GEN-5d: a constructor keeps the type it has
+                    // alone, so a candidate can still give it another one, as
+                    // in the direct call.
+                    let alone = if by_function || explicit.is_some() {
+                        None
+                    } else {
+                        self.settled_alone(&node, settled)
+                    };
+                    let by_place =
+                        replayed.contextual[position] && !by_function && alone.is_none();
                     Given {
                         constant: None,
                         key,
                         node: Some(node),
-                        value: replayed.arguments[position].value.clone(),
+                        value: settled.clone(),
                         by_place,
-                        alone: None,
+                        alone,
                         by_function,
                         type_evidence: true,
                         gives_on: None,
