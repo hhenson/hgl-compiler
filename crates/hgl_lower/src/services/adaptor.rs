@@ -482,6 +482,7 @@ impl AdaptorBody {
                 ChosenMember { local, of }
             })
             .collect();
+        bind_channel_captures(&mut body, &members);
         read_parameters(&mut body.statements, &members);
         let mut named = HashMap::new();
         let mut sending = Vec::new();
@@ -630,6 +631,30 @@ fn bind_status(
     };
     let named = &program.modules[interface.0].declarations[interface.1].name;
     bind(body, format!("{named}_set_status"), ty, statement)
+}
+
+/// SVC-13, FN-17: capture the member port directly. Evaluating the
+/// synthetic declaration would read it even on a path without the callback.
+fn bind_channel_captures(body: &mut Body, members: &[Member]) {
+    let mut slots = None;
+    body.statements.retain(|statement| {
+        if let Some((local, value)) = statement.channel_capture(&body.locals)
+            && let ExprKind::ServiceMember {
+                interface, member, ..
+            } = value.kind
+            && let Some((_, port)) = members
+                .iter()
+                .find(|(read, _)| *read == (interface, member))
+        {
+            let map = slots.get_or_insert_with(|| (0..body.locals.len()).collect::<Vec<_>>());
+            map[local] = *port;
+            return false;
+        }
+        true
+    });
+    if let Some(slots) = slots {
+        remap_locals(&mut body.statements, &slots);
+    }
 }
 
 /// Has each read of one of `members` in `statements` read its parameter. An

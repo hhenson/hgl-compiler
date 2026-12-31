@@ -517,6 +517,9 @@ impl Emitter<'_> {
             branch_scope.demands.clone_from(&scope.demands);
             branch_scope.conditional = scope.conditional;
             branch_scope.casts.clone_from(&scope.casts);
+            branch_scope
+                .channel_members
+                .clone_from(&scope.channel_members);
             let mut body = String::new();
             self.body(&mut branch_scope, statements, 2, &mut body);
             if arm.silent() {
@@ -790,8 +793,25 @@ impl Emitter<'_> {
 
         // FN-3, SVC-23, SVC-39: wiring settles the ordinary choices of every
         // branch, so what they read is known once all are composed.
+        // SVC-40: a temporal branch may make an ordinary choice before
+        // reading a member. Propagate only the reads its wiring reaches.
+        let members: Vec<_> = inputs
+            .iter()
+            .filter_map(|local| {
+                scope
+                    .channel_members
+                    .get(local)
+                    .map(|sites| (*local, sites.clone()))
+            })
+            .collect();
         let mut traced = Vec::new();
-        if self.trace_captures {
+        if self.trace_captures
+            || !members.is_empty()
+            || self
+                .temporal
+                .as_ref()
+                .is_some_and(|context| !context.traced_inputs.is_empty())
+        {
             traced.clone_from(inputs);
             // ERR-7: so are the connections that the branches take of a capture.
             traced.extend(fields.iter().map(|field| field_read(locals, field.key)));
@@ -976,6 +996,11 @@ impl Emitter<'_> {
             ));
         }
         parameters.extend(field_ports);
+        for (local, _) in &members {
+            parameters.push(format!(
+                "const ::hglrt::channels::CallSites& member_{local}_"
+            ));
+        }
         for (local, scalar, written) in &scalars {
             let taken = super::values::parameter_type(program, &locals[*local].ty, false, written);
             parameters.push(format!("[[maybe_unused]] {taken} {scalar}"));
@@ -1072,9 +1097,15 @@ impl Emitter<'_> {
             }
         }
         if !traced.is_empty() {
+            let force = if members.is_empty() { "" } else { "{true}" };
             wiring.push_str(&format!(
-                "{deeper}::hglrt::services::SelectionReads reads_;\n"
+                "{deeper}::hglrt::services::SelectionReads reads_{force};\n"
             ));
+            for (local, _) in &members {
+                filter.push_str(&format!(
+                    "{deeper}if (reads_.input({local})) member_{local}_.note_read();\n"
+                ));
+            }
         }
         if given {
             let nothing = format!("{}::Nothing", super::services::LIBRARY);
@@ -1260,6 +1291,7 @@ impl Emitter<'_> {
                 }
             }));
         }
+        given.extend(members.into_iter().map(|(_, sites)| sites));
         for &local in configured {
             let read = Expr {
                 kind: ExprKind::Local(local),

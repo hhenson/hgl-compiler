@@ -516,7 +516,6 @@ impl Step<'_, '_, '_> {
             applied,
             serves,
             burst_checks: Vec::new(),
-            member_inputs: BTreeMap::new(),
         });
     }
 
@@ -726,7 +725,7 @@ impl Step<'_, '_, '_> {
             self.fail(self.unmade(unmade));
         }
         for (instance, at) in reached {
-            self.require_instance(instance, at, graph, true);
+            self.require_instance(instance, at, graph);
         }
     }
 
@@ -854,16 +853,10 @@ impl Step<'_, '_, '_> {
         true
     }
 
-    /// Joins a call or member input to what serves it (SVC-11 item
+    /// Joins a call to what serves it (SVC-11 item
     /// 7), a generic binding instantiated for it where none is written for
     /// its arguments (SVC-3b items 5 and 6).
-    fn require_instance(
-        &mut self,
-        instance: usize,
-        at: Location,
-        graph: Option<usize>,
-        called: bool,
-    ) {
+    fn require_instance(&mut self, instance: usize, at: Location, graph: Option<usize>) {
         if self.state.unread_bind || self.may_be_another(instance, at) {
             return;
         }
@@ -871,7 +864,7 @@ impl Step<'_, '_, '_> {
             return;
         }
         if let Some(serving) = self.state.plan.serving.get_mut(&instance) {
-            serving.called |= called;
+            serving.called = true;
             return;
         }
         let mut report = failure(
@@ -989,6 +982,10 @@ impl Step<'_, '_, '_> {
     fn channels(&mut self, sites: &Sites, graph: usize) {
         let program = self.shared.bodies.program;
         for (call, channel) in sites.channels.iter().enumerate() {
+            // SVC-13: a port slot for a skipped call needs no bound instance.
+            if channel.composed == Composed::MemberOnly {
+                continue;
+            }
             let path = channel
                 .path
                 .clone()
@@ -999,14 +996,7 @@ impl Step<'_, '_, '_> {
                 .table
                 .number(program, channel.channel, arguments, path);
             let Some(instance) = number else { continue };
-            let member_only = channel.composed == Composed::MemberOnly;
-            self.require_instance(instance, channel.at, Some(graph), !member_only);
-            if member_only {
-                self.state.plan.graphs[graph]
-                    .member_inputs
-                    .insert(call, instance);
-                continue;
-            }
+            self.require_instance(instance, channel.at, Some(graph));
             let first = *self
                 .state
                 .callers

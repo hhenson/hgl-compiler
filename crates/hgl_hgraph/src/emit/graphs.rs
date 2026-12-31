@@ -479,10 +479,11 @@ impl Emitter<'_> {
             self.guards(expectations, &guards, &names, None, 2, &mut statements);
         }
         let mut served = Vec::new();
+        let mut scope = Scope::with_names(program, body, local_names.clone());
         let mut channels = Vec::new();
         if let Some(adaptor) = adaptor {
             served = self.serve_outputs(adaptor, body, &local_names, at)?;
-            for line in self.received(adaptor, &local_names) {
+            for line in self.received(adaptor, &local_names, &mut scope, &mut served) {
                 let line = super::tests::indented(&line, &INDENT.repeat(2));
                 statements.push_str(&self.debug_stamp(at, line));
             }
@@ -493,7 +494,6 @@ impl Emitter<'_> {
                 .collect();
         }
         let outer = std::mem::replace(&mut self.called, channels);
-        let mut scope = Scope::with_names(program, body, local_names);
         if let Some(routes) = split {
             scope.ref_ports = ref_ports;
             scope.demands.clone_from(&routes.uses);
@@ -1113,7 +1113,10 @@ impl<'a> Printer<'a> {
                     let cast = scope.local(*local);
                     return Some(Ports::single(emitter.cast_port(&cast, ty, declared.at)));
                 }
-                let value = emitter.read_capture(*local, scope.local(*local));
+                let mut value = emitter.read_capture(*local, scope.local(*local));
+                if let Some(sites) = scope.channel_members.get(local) {
+                    value = format!("{sites}.read({value})");
+                }
                 let reference = scope
                     .ref_ports
                     .get(local)

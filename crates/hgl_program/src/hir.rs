@@ -744,6 +744,30 @@ pub enum Stmt {
     },
 }
 
+impl Stmt {
+    /// SVC-13, FN-17: a synthetic binding for an anonymous function's
+    /// channel member. Unlike a written `let`, `bind_captured` gives the
+    /// local the location of the member expression itself.
+    pub fn channel_capture(&self, locals: &[Local]) -> Option<(LocalId, &Expr)> {
+        if let Self::Declare {
+            local,
+            value: Some(value),
+        } = self
+            && locals[*local].at == value.at
+            && matches!(
+                value.kind,
+                ExprKind::ServiceMember {
+                    member: ServiceMember::Status | ServiceMember::Error,
+                    ..
+                }
+            )
+        {
+            return Some((*local, value));
+        }
+        None
+    }
+}
+
 /// What a `when` header asks of its node (TIME-3, TIME-4), read by the
 /// analyser from the typed condition and given to the stages after it,
 /// which work none of it out again. TIME-3: "A selector sets subscription or
