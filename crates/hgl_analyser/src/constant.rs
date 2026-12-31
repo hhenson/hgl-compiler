@@ -1140,14 +1140,14 @@ fn named_list_sizes(
 ) -> Result<bool, Fault> {
     // Stop at the deepest fixed dimension. A list below it may be opaque.
     let mut levels = Vec::new();
-    let mut level = non_null(expected);
+    let mut level = expected;
     let mut depth = 0;
-    while let Type::List { element, size } = level {
+    while let Type::List { element, size } = non_null(level) {
         levels.push(level);
         if matches!(size, Some(size) if matches!(size.value, ConstantValue::Int(_))) {
             depth = levels.len();
         }
-        level = non_null(element);
+        level = element;
     }
     if depth == 0 {
         return Ok(false);
@@ -1169,9 +1169,15 @@ fn named_list_sizes(
         while let Some((used, index)) = entries.pop() {
             let used = walk::ungrouped(body, used);
             let at = At { owner, body, used };
+            // TYPE-14: null occupies a slot in the parent but has no length
+            // of its own. Present siblings still need their size checked.
+            let level = levels[index];
+            if matches!(level, Type::Nullable(_)) && matches!(at.form(), WrittenForm::Null) {
+                continue;
+            }
             if matches!(at.form(), WrittenForm::Sequence) {
                 let inputs = written_inputs(at);
-                check_length(inputs.len(), levels[index])?;
+                check_length(inputs.len(), non_null(level))?;
                 if index + 1 < depth {
                     entries.extend(inputs.into_iter().map(|input| (input.value, index + 1)));
                 }
