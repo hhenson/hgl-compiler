@@ -113,8 +113,8 @@ fn quoted(x: i64, rate: i64) -> i64 { when { return x // (rate - 1) } }
 dispatch rated(what: atomic<Instrument>, x: i64) -> i64 => quoted(x, level())
 
 impl fn rated(what: atomic<Lent>, x: i64) -> i64 {
-    let part = not_null(what.on)
-    return capture(fn(n: i64) => rated(part, n), x).value
+    let inner = not_null(what.on)
+    return capture(rated, inner, x).value
 }
 
 fn rates(what: atomic<Instrument>, x: i64) -> i64 => rated(what, x)
