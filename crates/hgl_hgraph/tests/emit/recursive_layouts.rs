@@ -320,3 +320,25 @@ fn shared_applied_delta_dependencies_are_visited_once() {
     source.push_str("struct Root { d: D40<i64> }\n");
     assert!(types(&source).contains("// delta<Root> (TYPE-16)"));
 }
+
+/// TYPE-5, TYPE-6, TYPE-9: the atomic link ends the schema and carries a
+/// whole chain. Its outer mark still allows omission.
+#[test]
+fn an_optional_atomic_link_stops_at_its_own_struct() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Chain {
+    value: i64
+    next: atomic<Chain>? = null
+}
+fn echo(c: Chain) -> Chain => c
+fn linked(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"next\", ::hglrt::omitted_value<::hglrt::configured<::hgl::m_hgl::m_::Chain_hgl>>>",
+        "::hgraph::Field<\"next\", ::hgraph::TS<::hglrt::configured<::hgl::m_hgl::m_::Chain_hgl>>>",
+    ]);
+}

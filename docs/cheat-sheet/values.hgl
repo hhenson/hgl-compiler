@@ -297,17 +297,36 @@ test a_kept_entry_of_an_atomic {
 }
 
 # TYPE-5, TYPE-14: null leaves `sizes` out, and a connected null is a value of it.
-struct Depth {
-    bid: i64
+struct Depth<T> {
+    bid: T
     sizes: atomic<list<i64>?>?
 }
-fn has_sizes(depth: Depth) -> bool { when modified(depth) { return valid(depth.sizes) } }
-fn no_sizes(bid: i64) -> bool => has_sizes(Depth(bid: bid, sizes: null))
-fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth(bid: bid, sizes: sizes))
+fn has_sizes(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: sizes))
 
 test a_field_left_out {
     assert eval no_sizes(bid: [1]) == [false]
     assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a supplied link carries the whole remaining chain.
+struct Chain {
+    lots: i64
+    next: atomic<Chain>? = null
+}
+fn echo(c: Chain) -> Chain => c
+fn copy_chains(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+fn has_next(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+
+test a_chain_connection {
+    let last = Chain(lots: 2)
+    let first = Chain(lots: 1, next: last)
+    assert eval echo([last, first]) == [last, first]
+    assert eval has_next([last, first]) == [false, true]
+    assert eval copy_chains([{"a": first}]) == [{"a": first}]
 }
 
 # TYPE-9: a tuple field holds a whole order in a generic struct.
