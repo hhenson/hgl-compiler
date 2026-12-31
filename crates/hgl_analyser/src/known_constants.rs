@@ -179,14 +179,19 @@ pub(crate) struct Reader<'a> {
 pub(crate) trait ValueCalls {
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
-    fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
+    /// During typing only the declared body is available.
+    fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
+        None
+    }
     /// FN-17, FN-18: the arguments of a parameter call in the slots of
     /// the function supplied, whose configuration the template omits.
     fn callback_arguments<'a>(
         &self,
-        target: &Callee,
+        _target: &Callee,
         arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]>;
+    ) -> Cow<'a, [Argument]> {
+        Cow::Borrowed(arguments)
+    }
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -202,23 +207,6 @@ pub(crate) enum Evaluated<T> {
     None,
     /// This reader does not say: a form it does not run, or its bounds.
     Unsupported,
-}
-
-/// FN-19a.3, CTRL-16: evaluate the typed guard with its pass key and
-/// const inputs already substituted. A block can introduce its own locals.
-pub(crate) fn pack_condition(
-    program: &Program,
-    condition: &Expr,
-    generics: &[(Location, GenericArgument)],
-) -> Option<bool> {
-    let generics: Vec<_> = generics.iter().map(|(at, value)| (*at, value)).collect();
-    let mut reader = Reader::new(program);
-    reader.read_string_helpers = false;
-    reader.frame = Some(Vec::new());
-    match reader.scalar(condition, INPUT_DEPTH, &generics).ok()? {
-        ConstantValue::Bool(value) => Some(value),
-        _ => None,
-    }
 }
 
 /// FN-20: what the condition of an `expect` line comes to with `values`

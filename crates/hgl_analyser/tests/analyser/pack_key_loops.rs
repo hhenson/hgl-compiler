@@ -642,6 +642,47 @@ test example { assert first((10,), 20) == "i64" }
     .assert_operator_admission(true);
 }
 
+/// FN-19a: the instance must contain exactly one call to `one`,
+/// with the expected number of arguments after filtering.
+fn assert_one_arguments(
+    checked: &Checked,
+    instance: &hgl_analyser::hir::Body,
+    count: usize,
+    guard: &str,
+) {
+    let one = declared(checked, "one");
+    let mut given = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &value.kind
+            && callee.declaration() == Some(one)
+        {
+            given.push(arguments.len());
+        }
+    });
+    assert_eq!(given, [count], "{guard}");
+}
+
+/// FN-1, FN-19a.3, UNIT-8: the typed guard reads d from the instance
+/// and floor from the omitted parameter's default.
+#[test]
+fn a_guard_call_uses_its_omitted_default() {
+    for (d, count) in [(1, 1), (0, 0)] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64, floor: i64 = 0) -> bool => n > floor
+const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if pos(d) {{ xs[k] }}}})
+const fn use_g() -> i64 => g({d}, a: 1)
+"#
+        ));
+        assert!(checked.findings.is_empty(), "d = {d}\n{}", checked.report);
+        let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
+        assert_one_arguments(&checked, &instance, count, &format!("pos({d})"));
+    }
+}
+
 /// CTRL-16, FN-19: a guard written as an `if` reads the arm its key selects,
 /// and the instance expands the spread, whatever the other arm reads.
 #[test]
@@ -650,6 +691,8 @@ fn a_guard_that_is_an_if_expands_its_spread() {
         r#"if k == "a" { c > 0 } else { true }"#,
         r#"if k == "a" { c > 0 } else { 1 > 0 }"#,
         r#"if k == "b" { true }"#,
+        // TYPE-18: the integer entry skips the runtime arm.
+        r#"if type(xs[k]) == type("") { c > 0 } else { true }"#,
         r#"if !(if k == "a" { true } else { true }) { c > 0 } else { true }"#,
     ] {
         let checked = module(&format!(
@@ -660,18 +703,29 @@ fn a_guard_that_is_an_if_expands_its_spread() {
         ));
         assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
         let instance = instance_with_keys(&checked, "g", &[("b", Type::Scalar(Scalar::I64))]);
-        let mut given = Vec::new();
-        walk_statements(&instance.statements, &mut |value| {
-            if let ExprKind::Call {
-                callee, arguments, ..
-            } = &value.kind
-                && callee.declaration() == Some(declared(&checked, "one"))
-            {
-                given.push(arguments.len());
-            }
-        });
-        assert_eq!(given, [1], "{guard}");
+        assert_one_arguments(&checked, &instance, 1, guard);
     }
+}
+
+/// FN-19a.3, CTRL-16, TYPE-18: the string entry selects the runtime arm.
+/// The probe must still know the query's answer when it checks that read.
+#[test]
+fn a_type_query_selects_a_runtime_pack_guard() {
+    let checked = module(
+        r#"const fn one(b: i64 = 7) -> i64 => b
+const fn g<...Ts>(runtime: bool, xs: ...{Ts}) -> i64 =>
+    one(...{for k in arg_keys(Ts): if (if type(xs[k]) == type("") { runtime } else { true }) { 1 }})
+const fn use_g(runtime: bool) -> i64 => g(runtime, b: "text")
+"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(
+        finding.message,
+        "a pack loop condition must be a constant bool"
+    );
 }
 
 /// FN-19a.3, FN-1: a guard that reads a runtime binding in any part is no
@@ -828,16 +882,6 @@ const fn use_g() -> i64 => g(a: 1, b: 2)
         let i64_type = Type::Scalar(Scalar::I64);
         let instance =
             instance_with_keys(&checked, "g", &[("a", i64_type.clone()), ("b", i64_type)]);
-        let mut given = Vec::new();
-        walk_statements(&instance.statements, &mut |value| {
-            if let ExprKind::Call {
-                callee, arguments, ..
-            } = &value.kind
-                && callee.declaration() == Some(declared(&checked, "one"))
-            {
-                given.push(arguments.len());
-            }
-        });
-        assert_eq!(given, [count], "{guard}");
+        assert_one_arguments(&checked, &instance, count, guard);
     }
 }

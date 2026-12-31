@@ -5,8 +5,9 @@
 use super::constants::bound_constant_type;
 use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
+use super::type_queries::holds_type_query;
 use super::unification::type_pack;
-use super::{DeclarationOperands, Typer};
+use super::{DeclarationOperands, OperatorDefaultReads, Typer};
 use crate::body::{
     Term,
     terms::{Binder, CoreName, Head, NameKey, Operand, Predicate, Primitive, Role},
@@ -15,7 +16,8 @@ use crate::constant::{Fault, Scope};
 use crate::hir::{
     Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
 };
-use crate::program::{Binding, LocalKind};
+use crate::known_constants::{Evaluated, ValueCalls, condition_value, null_value};
+use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -23,6 +25,34 @@ use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 use std::cell::RefCell;
+
+/// UNIT-8, FN-19a.3: guards run during typing, before the walk of
+/// completed instances. Use the defaults already checked at declaration.
+struct GuardCalls<'a>(&'a Program);
+
+impl ValueCalls for GuardCalls<'_> {
+    fn omitted(
+        &self,
+        callee: &crate::hir::Callee,
+        slot: usize,
+        parameter: &crate::Parameter,
+    ) -> Option<Expr> {
+        let (module, declaration) = callee.declaration()?;
+        let default = self.0.modules[module]
+            .defaults
+            .get(declaration)
+            .and_then(|defaults| defaults.get(slot))
+            .and_then(Option::as_ref)
+            .or_else(|| self.0.operators_default(callee, slot));
+        match default {
+            Some(default) => Some(default.value.clone()),
+            None if matches!(parameter.ty, Type::Nullable(_)) => {
+                Some(null_value(parameter.ty.clone(), parameter.at))
+            }
+            None => None,
+        }
+    }
+}
 
 /// FN-1, FN-19a.3: a deferred comprehension has no typed guard yet.
 /// Find the parameters it needs from their lexical bindings instead.
@@ -485,17 +515,45 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            match self.selected_pack_entry(
-                entry.ungrouped(),
-                (binding, &argument),
-                (&name.text, key),
-            ) {
+            let mut runtime_read = None;
+            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+                let queries_type = holds_type_query(condition);
+                if !queries_type {
+                    match self.read_pack_condition(condition, Some((binding, &argument))) {
+                        Err(Fault::NotConstant) => {}
+                        result => return result,
+                    }
+                }
+                // TYPE-18: probe in the same lexical pass as the eventual read.
+                // A readiness check must leave no queries or diagnostics behind.
+                self.report_probe(|reader| {
+                    reader.flow.enter_pack_pass(
+                        (binding, argument.clone()),
+                        name.text.as_ref().to_string(),
+                        key.clone(),
+                    );
+                    if !queries_type {
+                        return reader.typed_pack_guard(condition);
+                    }
+                    let result = reader.queried_pack_guard(condition);
+                    if matches!(result, Err(Fault::NotConstant)) {
+                        // FN-19: an inner query can select the only runtime read.
+                        // Its answer is available only inside this probe.
+                        runtime_read = Some(reader.reads_runtime_binding(condition, &[]));
+                    }
+                    result
+                })
+            });
+            match selected {
                 Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
-                Err((condition, Fault::NotConstant)) => {
+                // TYPE-18: replay a query to publish its diagnostics. Other
+                // reported guards go through the declaration checks instead.
+                Err((condition, Fault::Reported)) => holds_type_query(&condition),
+                Err((condition, Fault::NotConstant)) => runtime_read.unwrap_or_else(|| {
                     self.reads_runtime_binding(&condition, &[(binding, &argument)])
                         || (!self.env.inputs.partial_pack_entries
                             && !self.guard_waits_for_input(&condition))
-                }
+                }),
                 Err(_) => false,
             }
         })
@@ -526,21 +584,23 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// CTRL-16, TYPE-18: ordinary expression dispatch selects nested branches
+    /// before typing their cold operands. Only the chosen arm supplies queries.
+    fn queried_pack_guard(&mut self, condition: &SourceUse) -> Result<bool, Fault> {
+        self.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
+        self.read_pack_condition(condition, None)
+    }
+
     /// Find the selected expression of an `if` chain, or omit this key.
     fn selected_pack_entry(
-        &self,
         mut entry: SourceUse,
-        key: (Location, &Argument),
-        pass: (&str, &PackKey),
+        mut select: impl FnMut(&SourceUse) -> Result<bool, Fault>,
     ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
         while entry.conditional() {
             let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
                 return Ok(None);
             };
-            if self
-                .pack_condition(&condition, key, pass)
-                .map_err(|fault| (condition, fault))?
-            {
+            if select(&condition).map_err(|fault| (condition, fault))? {
                 return Ok(Some(then));
             }
             let Some(otherwise) = entry.branch(false) else {
@@ -551,48 +611,38 @@ impl<'a> Typer<'a> {
         Ok(Some(entry))
     }
 
-    fn pack_condition(
-        &self,
-        condition: &SourceUse,
-        key: (Location, &Argument),
-        pass: (&str, &PackKey),
-    ) -> Result<bool, Fault> {
-        match self.read_pack_condition(condition, Some(key)) {
-            Err(Fault::NotConstant) => {}
-            result => return result,
-        }
-        // FN-19a.3, CTRL-16: a literal projection, block or core call
-        // can need the typed expression. Read only the guard, in isolation
-        // so the readiness check cannot publish calls or branch reports.
-        if self.reads_runtime_binding(condition, &[key]) {
+    /// FN-19a.3, CTRL-16: the pass key and const inputs are already
+    /// substituted in the typed guard. Evaluate blocks, projections and
+    /// calls with the same reader as an expect condition (FN-20).
+    fn typed_pack_guard(&mut self, condition: &SourceUse) -> Result<bool, Fault> {
+        if self.reads_runtime_binding(condition, &[]) {
             return Err(Fault::NotConstant);
         }
-        self.report_probe(|reader| {
-            reader
-                .flow
-                .enter_pack_pass((key.0, key.1.clone()), pass.0.to_owned(), pass.1.clone());
-            let guard = reader.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
-            if reader.results.diagnostics.has_errors() {
-                // CTRL-16: check_pack_entry reports an invalid membership
-                // at its key. Do not replace it with a whole-guard error.
-                if matches!(
-                    condition.ungrouped().term(),
-                    Term::Apply {
-                        head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
-                        ..
-                    }
-                ) {
-                    return Err(Fault::Reported);
+        let guard = self.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
+        if self.results.diagnostics.has_errors() {
+            // CTRL-16: check_pack_entry reports invalid membership at its key.
+            if matches!(
+                condition.ungrouped().term(),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
+                    ..
                 }
-                return Err(Fault::NotConstant);
+            ) {
+                return Err(Fault::Reported);
             }
-            crate::known_constants::pack_condition(
-                reader.env.program,
-                &guard,
-                reader.env.instance(),
-            )
-            .ok_or(Fault::NotConstant)
-        })
+            return Err(Fault::NotConstant);
+        }
+        let generics: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .map(|(at, value)| (*at, value))
+            .collect();
+        let program = self.env.program;
+        match condition_value(program, &GuardCalls(program), &guard, &generics, Vec::new()) {
+            Evaluated::Value(value) => Ok(value),
+            Evaluated::None | Evaluated::Unsupported => Err(Fault::NotConstant),
+        }
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
@@ -659,7 +709,9 @@ impl<'a> Typer<'a> {
         // has had a chance to select a conditional with an unread arm.
         let used = (node.owner, node.used);
         let read = match crate::constant::typed(used, Some(expected), &scope) {
-            Err(Fault::NotConstant) if arguments.len() > outer => {
+            Err(Fault::NotConstant)
+                if arguments.len() > outer || !self.flow.pack_passes().is_empty() =>
+            {
                 crate::constant::computed(used, Some(expected), &scope)?
             }
             other => other?,
@@ -800,17 +852,25 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
             };
-            match self.selected_pack_entry(
-                entry.ungrouped(),
-                (key_binding, &argument),
-                (&name.text, &key),
-            ) {
+            let outer = self.flow.enter_pack_pass(
+                (key_binding, argument),
+                name.text.as_ref().to_string(),
+                key.clone(),
+            );
+            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+                if holds_type_query(condition) {
+                    self.queried_pack_guard(condition)
+                } else {
+                    match self.read_pack_condition(condition, None) {
+                        Err(Fault::NotConstant) => {
+                            self.report_probe(|reader| reader.typed_pack_guard(condition))
+                        }
+                        result => result,
+                    }
+                }
+            });
+            match selected {
                 Ok(Some(source)) => {
-                    let outer = self.flow.enter_pack_pass(
-                        (key_binding, argument),
-                        name.text.as_ref().to_string(),
-                        key.clone(),
-                    );
                     self.report_pack_branch(&source);
                     let value = given_whole(self.read_source(&source, None));
                     forwarded.push(ForwardedArgument {
@@ -819,11 +879,8 @@ impl<'a> Typer<'a> {
                         source,
                         value,
                     });
-                    self.flow.leave_pack_pass(outer);
-                    // TYPE-18: the next entry may give the same query a different type.
-                    self.restore_type_queries(type_queries);
                 }
-                Ok(None) => {}
+                Ok(None) | Err((_, Fault::Reported)) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
@@ -832,6 +889,9 @@ impl<'a> Typer<'a> {
                     "FN-19",
                 )),
             }
+            // TYPE-18: even an omitted entry can have queried this key.
+            self.flow.leave_pack_pass(outer);
+            self.restore_type_queries(type_queries);
         }
     }
 

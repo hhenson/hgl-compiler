@@ -42,6 +42,8 @@ missing or of any length, and are totalled too.
   feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `reading_changes` compares two growing batches up to the length of the
+  shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
@@ -201,6 +203,17 @@ test batch_totals_accept_missing_readings {
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
     assert observations(true) + observations(false) == 2
+}
+```
+
+A batch update written as `[9]` supplies its own list. The candidate
+that declares `list<E>` wins over the one that takes the previous
+batch's fixed size from the pair ([GEN-5g][generics]).
+
+```hgl
+test written_batch {
+    let previous: list<i64, 1> = [8]
+    assert update_kind((0, previous), [9]) == "batch"
 }
 ```
 

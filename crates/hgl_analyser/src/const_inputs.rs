@@ -789,6 +789,7 @@ pub(crate) fn demands(
         }
     }
     for (module_index, module) in program.modules.iter().enumerate() {
+        let direct_at = crate::values::direct_index(module);
         for (declaration, body) in module.bodies.iter().enumerate() {
             let (Some(body), Some(Detail::Callable(signature))) =
                 (body, module.details.get(declaration))
@@ -1026,6 +1027,29 @@ pub(crate) fn demands(
             crate::instance_set::walk_body_calls(body, &mut visit_call);
             if let Some(lines) = &lines {
                 crate::instance_set::walk_body_calls(lines, &mut visit_call);
+            }
+            // TIME-12, FN-7: a fixed key in a separately kept body can
+            // be the only reason to visit each instance of its caller.
+            // Its locals belong to the anonymous function, so do not
+            // treat them as const inputs of the enclosing declaration.
+            if !signature.generics.is_empty() {
+                crate::values::walk_direct_calls(
+                    module,
+                    &direct_at,
+                    body,
+                    module.expectations.get(declaration),
+                    &mut |call| {
+                        if let ExprKind::Call {
+                            callee, arguments, ..
+                        } = &call.kind
+                            && let Some(key) = program.store_key_argument(callee, arguments)
+                            && binds_generic_type(callee, signature)
+                            && known_store_key_in(program, None, key).is_some()
+                        {
+                            generic_payloads.insert(caller);
+                        }
+                    },
+                );
             }
             // FN-19 and GEN-7: pack calls and named requirements are read
             // in each instance, where the selected callee
