@@ -78,10 +78,23 @@ fn a_held_result_has_one_key_for_its_nullable() {
     };
     let unit = keyed_unit(&source("i64?"), "nullable");
     assert_eq!(
-        unit.matches("::hglrt::shared_node<read_").count(),
+        unit.matches("::hglrt::result_nullable<read_").count(),
         2,
         "{unit}"
     );
+    // The bundles of a node and of a lifted call: either publishes the nullable.
+    let success = "::hgraph::Field<\"success\", ::hgraph::TS<::hgraph::Int>>, ";
+    let bundle = |success: &str| {
+        format!(
+            "::hgraph::UnNamedTSB<::hgraph::Field<\"whole\", ::hgraph::TS<::hglrt::result<::hgraph::Int>>>, {success}::hgraph::Field<\"nullable\", ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>>"
+        )
+    };
+    let forms = format!(
+        "::std::tuple<{}, {}>>(wiring_, ",
+        bundle(success),
+        bundle("")
+    );
+    assert_eq!(unit.matches(&forms).count(), 2, "{forms} in\n{unit}");
     let marked: Vec<_> = unit
         .split("struct read_")
         .skip(1)
@@ -92,4 +105,29 @@ fn a_held_result_has_one_key_for_its_nullable() {
 
     let unit = keyed_unit(&source("i64"), "value");
     assert_eq!(unit.matches("::hgraph::wire<read_").count(), 2, "{unit}");
+}
+
+/// #4585: a saved result given straight to a node that takes the nullable is
+/// read as one bound to a `T?` first is. The consumer has no variant that
+/// takes the result whole, which would be another node than the one given
+/// the nullable by the call.
+#[test]
+fn a_saved_result_given_to_a_node_has_the_call_s_consumer() {
+    let unit = keyed_unit(
+        "module m\nfn quote(x: i64) -> result<i64, error> { when { return ok(x) } }\n\
+         fn tell(p: i64?) -> i64 { when { return 1 } }\n\
+         export fn told(x: i64) -> i64 {\n    let r = quote(x)\n    return tell(quote(x)) + tell(r)\n}\n",
+        "argument",
+    );
+    assert_eq!(
+        unit.matches("::hglrt::result_nullable<read_").count(),
+        1,
+        "{unit}"
+    );
+    assert_eq!(
+        unit.matches("::m_::w_::tell_hgl(wiring_, ").count(),
+        2,
+        "{unit}"
+    );
+    assert!(!unit.contains("tell_hgl_read_"), "{unit}");
 }

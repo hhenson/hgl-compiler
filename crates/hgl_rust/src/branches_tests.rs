@@ -70,7 +70,7 @@ fn by_number(n: i64, x: i64) -> i64 {
 }
 ",
     );
-    assert_eq!(said, ["4: the constant `next`"]);
+    assert_eq!(said, [""; 0]);
     let parts = [
         "    wiring.switch(const { &::hgl_engine::NodeDesc { name: \"switch\", at: crate::at(6) } }, side, |cases| {\n",
         "        cases.case(::hgl_engine::types::Str::from(\"buy\"), |wiring| {\n",

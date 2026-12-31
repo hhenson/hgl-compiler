@@ -215,6 +215,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the run paths of CMake's link flags, and a checked document's `$ hgl ...` line, split into arguments as a POSIX shell splits them |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |

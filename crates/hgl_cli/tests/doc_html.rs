@@ -1802,6 +1802,70 @@ fn an_entry_without_a_table_row_keeps_its_example() {
     }
 }
 
+/// SDOC-7: the first link reference definition of a section in source order
+/// holds in all of it, also over a later one beside the link, and keeps the
+/// destination and title it has inside a quote.
+#[test]
+fn the_first_reference_definition_of_a_section_holds() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+/** Prose first.
+
+Args:
+    [ref]: https://example.com/first
+
+    path: See [guide][ref].
+
+        [ref]: https://example.com/second
+*/
+export feed prose_first() -> i64
+
+/** Entry first.
+
+Args:
+    path: See [guide][ref].
+
+        [ref]: https://example.com/first
+
+    Also [guide][REF].
+
+    [ref]: https://example.com/second
+*/
+export feed entry_first() -> i64
+
+/** Quoted.
+
+Args:
+    > [ref]:
+    > https://example.com/first
+    > "Two
+    > lines"
+
+    path: See [guide][ref].
+*/
+export feed quoted() -> i64
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    assert_eq!(
+        page.matches("<a href=\"https://example.com/first\">guide</a>")
+            .count(),
+        3,
+        "{page}"
+    );
+    assert!(
+        page.contains("<a href=\"https://example.com/first\" title=\"Two\nlines\">guide</a>"),
+        "{page}"
+    );
+    assert!(!page.contains("https://example.com/second"), "{page}");
+}
+
 /// SDOC-3, SDOC-7: a continuation, list item or quote stays Markdown prose.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]

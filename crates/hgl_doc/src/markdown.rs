@@ -7,7 +7,9 @@ use std::ops::Range;
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::TokenKind;
 use hgl_source::SourceMap;
-use pulldown_cmark::{BrokenLink, CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{
+    BrokenLink, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd, html,
+};
 
 use crate::view::Markdown;
 
@@ -62,17 +64,6 @@ impl Renderers {
     }
 }
 
-/// Appends CommonMark under the containing heading (SDOC-7). The link
-/// callback only returns destinations present in the generated site.
-pub(crate) fn render(
-    output: &mut Markup,
-    markdown: &Markdown,
-    parent_level: usize,
-    link: impl Fn(&str) -> Vec<String>,
-) {
-    render_fragment(output, markdown, parent_level, link);
-}
-
 /// Renders a generated heading through the same inline rules as its section.
 pub(crate) fn render_heading(
     output: &mut Markup,
@@ -84,10 +75,12 @@ pub(crate) fn render_heading(
         text: format!("# {title} #"),
         ..Markdown::default()
     };
-    render_fragment(output, &heading, parent_level, link);
+    render(output, &heading, parent_level, link);
 }
 
-fn render_fragment(
+/// Appends CommonMark under the containing heading (SDOC-7). The link
+/// callback only returns destinations present in the generated site.
+pub(crate) fn render(
     output: &mut Markup,
     markdown: &Markdown,
     parent_level: usize,
@@ -99,11 +92,12 @@ fn render_fragment(
         references,
     } = markdown;
     // The parser asks for each reference the text does not define itself.
-    let definitions = Parser::new_ext(references, Options::ENABLE_TABLES);
     let defined = |broken: BrokenLink<'_>| {
-        let definition = definitions.reference_definitions().get(&broken.reference)?;
-        let title = definition.title.clone().unwrap_or("".into());
-        Some((definition.dest.clone().into_static(), title.into_static()))
+        let target = references.get(&broken.reference)?;
+        Some((
+            target.destination.as_str().into(),
+            target.title.as_str().into(),
+        ))
     };
     let mut source =
         Parser::new_with_broken_link_callback(text, Options::ENABLE_TABLES, Some(defined))
@@ -111,7 +105,28 @@ fn render_fragment(
     let mut events = Vec::new();
     let mut labels = Vec::new();
     let mut label_destinations = Vec::new();
-    while let Some((event, range)) = source.next() {
+    while let Some((mut event, range)) = source.next() {
+        // A definition of the text itself holds only when it is the first
+        // one of the section. For these links `id` is the label.
+        if let Event::Start(
+            Tag::Link {
+                link_type: LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
+                dest_url,
+                title,
+                id,
+            }
+            | Tag::Image {
+                link_type: LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
+                dest_url,
+                title,
+                id,
+            },
+        ) = &mut event
+            && let Some(target) = references.get(id)
+        {
+            *dest_url = target.destination.as_str().into();
+            *title = target.title.as_str().into();
+        }
         let event = match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 Event::Html(heading_start(parent_level + level as usize).into())

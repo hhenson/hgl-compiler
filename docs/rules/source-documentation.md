@@ -43,7 +43,7 @@ docs: partial
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
-- An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples. A link reference definition holds for the whole section, its table rows included (SDOC-7, #4484)
+- An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples. A link reference definition holds for the whole section, its table rows included, and the first of two in source order wins (SDOC-7, #4484)
 - Fenced Markdown preserves literal text in headings and entries
 - Left: key spelling of Requires, Properties and a struct’s Args
 

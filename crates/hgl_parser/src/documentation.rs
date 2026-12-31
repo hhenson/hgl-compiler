@@ -423,12 +423,13 @@ impl<'a> Section<'a> {
 
     /// The Markdown outside parameter entries. The HTML renderer shows
     /// entries in a table while retaining the section's surrounding prose.
-    pub fn prose(&self) -> String {
+    pub fn prose(&self) -> Prose {
         let entries = self
             .entry_lines()
             .map(|(line, entry)| line..line + 1 + entry.continuation_length());
         let mut entries = entries.peekable();
-        self.lines
+        let lines: Vec<_> = self
+            .lines
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
@@ -436,12 +437,22 @@ impl<'a> Section<'a> {
                     entries.next();
                 }
                 (!entries.peek().is_some_and(|entry| entry.contains(&index)))
-                    .then_some(without_margin(line.text))
+                    .then_some(line.without_margin())
             })
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim_matches('\n')
-            .to_owned()
+            .collect();
+        let lines = trim_blank(&lines);
+        let mut offset = 0;
+        Prose {
+            text: joined(lines, |line| line.text),
+            starts: lines
+                .iter()
+                .map(|line| {
+                    let start = (offset, line.start);
+                    offset += line.text.len() + 1;
+                    start
+                })
+                .collect(),
+        }
     }
 
     fn entry_lines(&self) -> impl Iterator<Item = (usize, Entry<'_>)> {
@@ -479,6 +490,24 @@ impl<'a> Section<'a> {
                     },
                 ))
             })
+    }
+}
+
+/// The Markdown of a section outside its entries (SDOC-3). Lines of it can
+/// stand apart in the file, with entries between them.
+pub struct Prose {
+    /// The lines, joined.
+    pub text: String,
+    /// Where each line starts, in `text` and in the source file.
+    starts: Vec<(usize, u32)>,
+}
+
+impl Prose {
+    /// The byte in the source file where the line that holds a byte of
+    /// `text` starts.
+    pub fn line_start(&self, offset: usize) -> u32 {
+        let after = self.starts.partition_point(|&(start, _)| start <= offset);
+        after.checked_sub(1).map_or(0, |line| self.starts[line].1)
     }
 }
 
