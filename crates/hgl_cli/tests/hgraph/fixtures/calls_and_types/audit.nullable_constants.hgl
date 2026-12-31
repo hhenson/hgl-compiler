@@ -1,0 +1,44 @@
+module audit.nullable_constants
+
+# TYPE-8, TYPE-14, UNIT-13, GEN-7 (#4551): whether a nullable constant given
+# on to an `any?` parameter is null is known in each instance alone.
+
+operator pick<T, const A: any?>(x: T) -> i64
+impl const fn pick<T, const A: any?>(x: T) -> i64 => 1
+impl const fn pick<const A: any?>(x: i64) -> i64
+    requires A == null
+=> 2
+impl const fn pick<const A: any?>(x: str) -> i64
+    requires A != null
+=> 3
+const fn chosen<const N: i64?>() -> i64 => pick<i64, N>(0)
+const fn chosen_text<const N: i64?>() -> i64 => pick<str, N>("a")
+
+# Two boxes of different types are equal where both are absent.
+operator both<T, const A: any?, const B: any?>(x: T) -> i64
+impl const fn both<T, const A: any?, const B: any?>(x: T) -> i64 => 1
+impl const fn both<const A: any?, const B: any?>(x: i64) -> i64
+    requires A == B
+=> 2
+impl const fn both<const A: any?, const B: any?>(x: str) -> i64
+    requires A != B
+=> 3
+const fn pair<const N: i64?, const S: str?>() -> i64 => both<i64, N, S>(0)
+const fn pair_text<const N: i64?, const S: str?>() -> i64 => both<str, N, S>("a")
+
+test null_given_on { assert chosen<null>() == 2 }
+test null_direct { assert pick<i64, null>(0) == 2 }
+test value_given_on { assert chosen<7>() == 1 }
+test text_null { assert chosen_text<null>() == 1 }
+test text_value { assert chosen_text<7>() == 3 }
+
+test two_given_on {
+    assert pair<null, null>() == 2
+    assert pair<7, null>() == 1
+    assert pair<null, "a">() == 1
+    assert pair<7, "a">() == 1
+    assert pair_text<null, null>() == 1
+    assert pair_text<7, null>() == 3
+    assert pair_text<null, "a">() == 3
+    assert pair_text<7, "a">() == 3
+}

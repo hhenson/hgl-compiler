@@ -138,7 +138,8 @@ class Round {
         const std::size_t layout = layouts_->refer(
             arm, std::any{held}, &detail::same_values<A...>,
             [held](hgraph::Wiring& wiring) {
-                return std::apply([&](const A&... value) { return hgraph::compile_subgraph<G>(wiring, value...); },
+                // FN-3, GEN-39g.6: each layout has its own boundary slots and call table.
+                return std::apply([&](const A&... value) { return compile_child<G>(wiring, {}, value...); },
                                   held);
             },
             where);

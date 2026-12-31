@@ -202,11 +202,11 @@ test value_entry_steps {
     for (source_name, wiring) in [
         (
             "fn replay<",
-            "return ::hgraph::wire<::hgl::core_hgl::m_::n_::i_::replay_hgl::",
+            "return ::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::replay_hgl::",
         ),
         (
             "fn record<",
-            "::hgraph::wire<::hgl::core_hgl::m_::n_::i_::record_hgl::",
+            "::hglrt::shared_node<::hgl::core_hgl::m_::n_::i_::record_hgl::",
         ),
     ] {
         let line = core_source

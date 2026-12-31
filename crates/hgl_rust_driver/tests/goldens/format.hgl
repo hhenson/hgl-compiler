@@ -66,8 +66,8 @@ test a_name_and_not_its_order_fills_a_place {
 fn ones(span: duration) -> str {
     let truth = format("{} {}", span, true)
     let whole = format("{} {}", span, 1)
-    let time = format("{} {}", span, 1us)
-    return truth + " / " + whole + " / " + time
+    let micro = format("{} {}", span, 1us)
+    return truth + " / " + whole + " / " + micro
 }
 
 fn zeros(span: duration) -> str {

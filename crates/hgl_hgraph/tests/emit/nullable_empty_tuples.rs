@@ -54,8 +54,10 @@ fn nullable_empty_tuple_connection_and_trace_cells_are_written() {
     let payload = "::std::tuple<>";
     let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
     for written in [
-        format!("::hgraph::wire<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
-        format!("::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"),
+        format!("::hglrt::shared_node<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
+        format!(
+            "::hglrt::shared_node<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"
+        ),
         "::std::optional<::std::tuple<>>{::std::tuple<>{}}".to_string(),
         "::std::optional<::std::tuple<>>{::std::nullopt}".to_string(),
     ] {
@@ -106,9 +108,13 @@ fn nested_nullable_tuple_with_empty_tuple_position_is_written() {
     let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
     let projected = "::hgraph::UnNamedTSB<::hgraph::Field<\"0\", ::hgraph::UnNamedTSB<>>, ::hgraph::Field<\"1\", ::hgraph::TS<::hgraph::Int>>>";
     for written in [
-        format!("::hgraph::wire<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
-        format!("::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"),
-        format!("::hgraph::wire<::hglrt::ProjectNullablePayload<{schema}, {projected}>>(wiring_"),
+        format!("::hglrt::shared_node<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
+        format!(
+            "::hglrt::shared_node<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"
+        ),
+        format!(
+            "::hglrt::shared_node<::hglrt::ProjectNullablePayload<{schema}, {projected}>>(wiring_"
+        ),
         format!(
             "::hglrt::testing::Cell<::std::optional<{payload}>>{{::hglrt::testing::Whole<::std::optional<{payload}>>{{::std::optional<{payload}>{{{payload}{{::std::tuple<>{{}}, 1}}}}}}}}"
         ),

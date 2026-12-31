@@ -208,8 +208,11 @@ lowering: partial
 - A position of an atomic tuple and an ordinary index into an atomic list are a
   child of the one endpoint, including an input or field that may be omitted
   (TYPE-9, TYPE-14, #1404, #3120).
-- Left: another child of a connection is reported (`WIRE_CHILD`): an atomic list at
-  a connection-valued index, and an entry of an atomic dictionary, among them.
+- An entry of an atomic dictionary, at a constant or a connection-valued key, is one
+  read of the whole, together with the plain fields and positions read of the entry:
+  `legs[key].qty` needs no connection of the entry (TYPE-9, GEN-21b, #4514).
+- Left: another child of a connection is reported (`WIRE_CHILD`), an atomic list at
+  a connection-valued index among them.
 
 hgraph: partial
 
@@ -224,6 +227,14 @@ hgraph: partial
   that publishes it at each whole publication (`hglrt::atomic_field`,
   `hglrt::atomic_element`; #1404). An index outside the list fails with
   `value.index_out_of_range`.
+- Writes an entry of an atomic dictionary, or a part of one, as a node that reads it as
+  the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
+  fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
+  `let`, where its struct has no temporal form: one with no parent and a field of type
+  `atomic<S?>` (#4542); an entry with a plain abstract struct in it (TIME-9a); a key
+  with one inside it, as in a tuple, where a key that is one is read whole
+  (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
+  out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.
 - Ordinary list reads and fixed-list child selections count a negative index
   from the end. An ordinary list read or a live fixed-list index outside its
   bounds fails with `value.index_out_of_range`.

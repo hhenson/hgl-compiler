@@ -28,7 +28,7 @@ use super::fit::{no_context, open, whole};
 use super::operands::{Read, takes_its_type, ungrouped, written_null};
 use super::operators::{bare_result_parameter, has_generic_configuration_default};
 use super::read_state::ExpressionFit;
-use super::requests::from_place;
+use super::requests::{from_place, public_inputs};
 use super::{BOOL, Typer};
 use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
@@ -2457,7 +2457,8 @@ impl<'a> Typer<'a> {
         // generics without changing what the symbol asks of its candidates.
         let has_default = has_generic_configuration_default(public);
         let (requested, result_sets, operator_generics) = if said || has_default {
-            from_place(public, symbol.place.as_ref(), &mut found);
+            let supplied = public_inputs(public, &given);
+            from_place(public, symbol.place.as_ref(), &supplied, &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
                 self.results

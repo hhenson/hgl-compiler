@@ -98,6 +98,8 @@ pub struct GraphBody {
     pub expanded: Option<Rc<Body>>,
     /// The graph.
     pub graph: Graph,
+    /// FN-3, RED-2: fixed reduction steps belong to this composition.
+    pub reduction: bool,
 }
 
 impl GraphBody {
@@ -169,6 +171,7 @@ impl GraphBody {
                 }
             },
             graph,
+            reduction: false,
         })
     }
 
@@ -207,7 +210,7 @@ impl Graphs {
             let lower = |typed| GraphBody::of(program, instances, readers, typed, passes);
             let (module, declaration) = declared;
             let kind = &program.modules[module].declarations[declaration].kind;
-            let lowered = if matches!(kind, DeclarationKind::Adaptor) {
+            let mut lowered = if matches!(kind, DeclarationKind::Adaptor) {
                 let generics = services.adaptor_generics(id);
                 let typed = (signature, body);
                 let adaptor = services
@@ -220,6 +223,25 @@ impl Graphs {
             } else {
                 lower((signature, body))
             };
+            // MAP-7, MAP-10: the fixed candidates in core implement the
+            // callback with one top-level comprehension or statement loop.
+            // Mark that pass only, never the body of the supplied function.
+            if program.core() == Some(module)
+                && matches!(kind, DeclarationKind::Implementation(..))
+                && let Ok(body) = &mut lowered
+            {
+                let name = &program.modules[module].declarations[declaration].name;
+                body.reduction = name == "reduce";
+                if name == "map" {
+                    for statement in &mut body.graph.body {
+                        for step in &mut statement.steps {
+                            if let crate::selection::Step::Each(each) = step {
+                                each.map_position = true;
+                            }
+                        }
+                    }
+                }
+            }
             graphs.bodies.insert(id, lowered);
         }
         graphs.dispatch = crate::rounds::mark(program, instances, &mut graphs.bodies);

@@ -2241,6 +2241,7 @@ impl<'a> Typer<'a> {
             checked: placed.checked,
             found: learned.found,
             by_argument: learned.by_argument,
+            by_tuples: learned.by_tuples,
             unknown,
             omitted,
             contextual: placed.contextual,
@@ -3705,6 +3706,8 @@ pub(super) struct Inferred {
     pub(super) found: Vec<Option<Argument>>,
     /// Which bindings came from arguments and can still change in a graph instance (GEN-2b).
     pub(super) by_argument: Vec<bool>,
+    /// The parameters that the tuples among the arguments decided together (GEN-3, GEN-10).
+    pub(super) by_tuples: Vec<usize>,
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
@@ -3780,6 +3783,8 @@ struct Learned<'s> {
     evidence: Vec<(Type, Type)>,
     /// The parameter each tuple equation came from, in `evidence`'s order.
     evidence_slots: Vec<usize>,
+    /// The parameters that no argument decided alone and those equations did.
+    by_tuples: Vec<usize>,
     /// TYPE-5: the connections of `signal` that would decide a
     /// field's type parameter, reported once inference is done.
     signal_fields: Vec<(Location, &'s str)>,
@@ -3801,6 +3806,7 @@ impl Learned<'_> {
             pending: HashSet::new(),
             evidence: Vec::new(),
             evidence_slots: Vec::new(),
+            by_tuples: Vec::new(),
             signal_fields: Vec::new(),
         }
     }

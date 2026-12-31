@@ -109,7 +109,7 @@ fn the_types_of_constants_tell_two_lifted_calls_apart() {
 fn whole(span: duration) -> str => format(\"{} {}\", span, 0)
 fn real(span: duration) -> str => format(\"{} {}\", span, 0.0)
 fn truth(span: duration) -> str => format(\"{} {}\", span, false)
-fn time(span: duration) -> str => format(\"{} {}\", span, 0us)
+fn micro(span: duration) -> str => format(\"{} {}\", span, 0us)
 fn other(span: duration) -> str => format(\"{} {}\", span, 1)
 ",
     );
