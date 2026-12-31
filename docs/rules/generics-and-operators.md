@@ -714,7 +714,7 @@ parser: done
 
 - Reads law-predicate calls and bare Boolean generic terms, including their negations and Boolean combinations.
 
-analyser: done
+analyser: partial
 
 - An `instantiate` request leaves a callback law pending. Each call checks the supplied function (GEN-18, `omitted_arguments`).
 - GEN-18b checks public predicates and their omitted defaults with the lexical callback. GEN-2d resolves the predicate before dependent defaults. Opposite uses of one unstated law agree within each trial, including pack pruning and GEN-5i literal counting. Tested in `declaration_calls`.

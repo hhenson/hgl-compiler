@@ -564,8 +564,9 @@ test early_input {
     );
     assert_eq!(outcomes[2], CaseOutcome::Passed);
     assert!(
-        matches!(&outcomes[3], CaseOutcome::Unsupported { form, .. }
-            if form == "a time of a trace before the start"),
+        // TST-7, ERR-19: the input fails while constructing the eval.
+        matches!(&outcomes[3], CaseOutcome::Failed(detail)
+            if detail.contains("trace.before_start")),
         "{:?}",
         outcomes[3]
     );

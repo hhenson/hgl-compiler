@@ -26,12 +26,12 @@ use crate::windows::Window;
 /// (CEVAL-2, CRUN-2). The test host limits which cycles run.
 const LAST_TIME: i64 = 253_402_300_799_999_999;
 
-/// Which time constraints apply to a trace's cells.
+/// How to interpret empty updates in composite trace cells (TST-4, TST-5).
 #[derive(Clone, Copy)]
 pub(super) enum TraceUse {
-    /// CEVAL-2: a replay input cannot publish before the start.
+    /// Replay publishes the leaves named in the input.
     Replay,
-    /// TST-4, TST-7: an expectation compares keys even before the start.
+    /// An expectation must also distinguish omitted children.
     Expected,
 }
 
@@ -279,7 +279,7 @@ impl Writer<'_> {
                 Some((cells, negated, left)) => {
                     let cells = match recorded {
                         Some(ty) if let Some(keyed) = Keyed::of(ty) => {
-                            self.keyed_cells(cells, (ty, keyed), start, TraceUse::Expected)
+                            self.keyed_cells(cells, (ty, keyed), start)
                         }
                         Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
                             self.expected_entries(cells, ty, start)
@@ -287,12 +287,7 @@ impl Writer<'_> {
                         Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
                             self.expected_parts(cells, ty, start)
                         }
-                        _ => self.cells(
-                            cells,
-                            start,
-                            TraceUse::Expected,
-                            matches!(recorded, Some(Type::Nullable(_))),
-                        ),
+                        _ => self.cells(cells, start, matches!(recorded, Some(Type::Nullable(_)))),
                     };
                     format!(
                         "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
@@ -414,7 +409,7 @@ impl Writer<'_> {
                 self.decline(replayed.at, "a trace that is not written out");
                 return String::new();
             };
-            let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start, TraceUse::Replay);
+            let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
         }
         if let Some(entries) = Entries::of(program, &replayed.ty) {
@@ -440,7 +435,7 @@ impl Writer<'_> {
             self.decline(replayed.at, "a trace that is not written out");
             return String::new();
         };
-        let cells = self.cells(cells, start, TraceUse::Replay, nullable.is_some());
+        let cells = self.cells(cells, start, nullable.is_some());
         if let Some(window) = window {
             return window.replay(&cells);
         }
@@ -449,13 +444,13 @@ impl Writer<'_> {
 
     /// The time and the value of each publication of a trace. A `_` is none, and
     /// the place of a cell is its time (TST-6), unless it has one (TST-7).
-    fn cells(&mut self, cells: &[Cell], start: i64, usage: TraceUse, nullable: bool) -> String {
+    fn cells(&mut self, cells: &[Cell], start: i64, nullable: bool) -> String {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, place, start, usage) else {
+            let Some(time) = self.cell_time(cell, place, start) else {
                 continue;
             };
             if nullable {
@@ -509,7 +504,7 @@ impl Writer<'_> {
         &mut self,
         cells: &[Cell],
         ty: &Type,
-        (start, usage): (i64, TraceUse),
+        start: i64,
         edit: impl Fn(&mut Self, simple::Entries<'_>, bool) -> String,
     ) -> Vec<(i64, String)> {
         let mut written = Vec::new();
@@ -517,7 +512,7 @@ impl Writer<'_> {
             let Some(published) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, place, start, usage) else {
+            let Some(time) = self.cell_time(cell, place, start) else {
                 continue;
             };
             let Some(entries) = simple::entries(ty, published) else {
@@ -538,14 +533,8 @@ impl Writer<'_> {
 
     /// The cells of a trace of a set or a dictionary of scalars: each is a whole value or
     /// a change, to be published or to be compared with what was.
-    fn keyed_cells(
-        &mut self,
-        cells: &[Cell],
-        (ty, keyed): (&Type, Keyed),
-        start: i64,
-        usage: TraceUse,
-    ) -> String {
-        let written = self.edits(cells, ty, (start, usage), |writer, entries, whole| {
+    fn keyed_cells(&mut self, cells: &[Cell], (ty, keyed): (&Type, Keyed), start: i64) -> String {
+        let written = self.edits(cells, ty, start, |writer, entries, whole| {
             let given = entries.changed.into_iter().map(|(key, value)| {
                 let key = writer.held_literal(key);
                 match value {
@@ -590,21 +579,13 @@ impl Writer<'_> {
     }
 
     /// The time of `cell`, at `place` in its trace, in microseconds from the start.
-    pub(super) fn cell_time(
-        &mut self,
-        cell: &Cell,
-        place: i64,
-        start: i64,
-        usage: TraceUse,
-    ) -> Option<i64> {
+    pub(super) fn cell_time(&mut self, cell: &Cell, place: i64, start: i64) -> Option<i64> {
         let Some(time) = &cell.time else {
             return Some(place);
         };
         let what = match simple::micros(time, start) {
-            Some(micros) if micros < 0 && matches!(usage, TraceUse::Replay) => {
-                // The wiring closure reports this input in given().
-                return None;
-            }
+            // TST-7, ERR-19: given() emits the construction failure.
+            // Keep negative offsets here so every cell value is checked.
             Some(micros) if micros <= LAST_TIME - start => return Some(micros),
             Some(_) => "a time of a trace past the year 9999",
             None => "a nonliteral time of a trace",

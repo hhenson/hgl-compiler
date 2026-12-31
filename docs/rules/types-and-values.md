@@ -924,7 +924,7 @@ hgraph: partial
 
 ## TYPE-16
 
-analyser: done
+analyser: partial
 
 - A constant change of fixed size reports `delta.size_mismatch`, including a reduction. A position error in the same phase takes precedence (TYPE-16e, ERR-18).
 - `delta<T>` is what the table gives for T, where it is written and where a generic parameter is replaced: T itself, the V of a non-nullable atomic or a window (of a window of a nullable V, `delta<atomic<V>>`, which is `delta<V>` for a scalar V by TYPE-9), and a type of its own for a nullable, an `atomic<W?>`, a list, a set, a dictionary, a struct and a tuple with a position (`delta<tuple<>>` is `tuple<>`)

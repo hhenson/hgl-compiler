@@ -6,5 +6,5 @@ use demo.service_runs as runs
 inject run_config
 bind runs::desk{at: if run_config.start == null { 7 } else { 8 }}
 
-eval runs::asked(values: [1, 2])
+eval runs::topped(values: [1, 2])
 # eval-run: compiler, 0 tests: An emitted application of services in simulation (SVC-11, SVC-27, #1999)

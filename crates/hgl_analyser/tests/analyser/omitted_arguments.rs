@@ -1383,7 +1383,7 @@ const fn given() -> f64 => reciprocal<-0.0>()
         ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:4:24 type/generic.unresolved GEN-2"],
+            ["m.hgl:4:24 type/generic.unresolved GEN-8"],
             "{}",
             checked.report
         );

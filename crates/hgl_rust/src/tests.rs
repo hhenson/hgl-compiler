@@ -889,6 +889,11 @@ fn a_trace_of_another_form_is_named() {
             "a time of a trace past the year 9999",
         ),
         (
+            // TST-7, ERR-19: an early key cannot hide an unsupported value.
+            "eval passed(x: [@1970-01-01T00:00Z: 1 // 0])",
+            "a cell of a trace that is no literal",
+        ),
+        (
             "eval passed(x: [1, 1 + 1])",
             "a cell of a trace that is no literal",
         ),
