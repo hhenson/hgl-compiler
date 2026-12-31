@@ -2691,7 +2691,7 @@ fn a_member_call_on_a_pack_entry_is_guarded_as_its_dot_form() {
     ));
     assert_eq!(
         sibling.summary(),
-        ["m.hgl:5:41 phase/payload.unguarded TIME-1"],
+        ["m.hgl:5:50 phase/payload.unguarded TIME-1"],
         "{}",
         sibling.report
     );
@@ -2700,7 +2700,7 @@ fn a_member_call_on_a_pack_entry_is_guarded_as_its_dot_form() {
         let checked = common::module(&source(&format!("valid({guarded})"), "1", "i64"));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:7:26 name/member.unknown EXPR-7"],
+            ["m.hgl:7:28 name/member.unknown EXPR-7"],
             "{}",
             checked.report
         );

@@ -191,7 +191,10 @@ fn switch(
     };
     let mut arms: Vec<_> = cases
         .iter()
-        .map(|case| arm(Key::Label(Box::new(case.label.clone())), &case.body))
+        .map(|case| {
+            let label = Box::new(case.label.clone());
+            arm(Key::Label(label, case.value.clone()), &case.body)
+        })
         .collect();
     match default {
         Some(default) => arms.push(arm(Key::Default, default)),

@@ -993,9 +993,9 @@ fn an_atomic_that_settles_is_indexed_as_its_payload() {
         checked.summary(),
         [
             // GEN-7b: the listed atomic has no such element, whatever is given.
-            "m.hgl:8:74 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:8:75 operator/operator.no_candidate GEN-7, GEN-19",
             "m.hgl:9:54 type/type.mismatch EXPR-5",
-            "m.hgl:10:67 operator/operator.no_candidate GEN-7, GEN-19",
+            "m.hgl:10:68 operator/operator.no_candidate GEN-7, GEN-19",
         ],
         "{}",
         checked.report

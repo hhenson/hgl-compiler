@@ -193,6 +193,28 @@ struct OperatorOutput {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-7b, GEN-17: an operand of an operator that is an entry of a type
+    /// pack is, where value code is declared, of the pack's type at that key,
+    /// `As[0]`. The body knows of it what the `requires` states. What else is
+    /// made of the entry, its conversion among it, waits for the type that
+    /// each instance gives it (FN-19), so only the operand is typed here. A
+    /// hook reads an endpoint, which has rules of its own (GEN-19c, ERR-14).
+    pub(super) fn type_pack_operand(&self, given: &mut Given) {
+        if !matches!(given.value.kind, ExprKind::DeferredPackRead)
+            || given.value.ty != Type::Unknown
+            || self.modes.graph()
+            || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
+            || !self.env.instance().is_empty()
+        {
+            return;
+        }
+        if let Some(member) = self.type_pack_member(given.source())
+            && !self.untold_entry(&member)
+        {
+            given.value.ty = member;
+        }
+    }
+
     /// A GEN-6 declaration witness needs every public binding, including
     /// generic defaults, to decide whether the public condition holds.
     pub(super) fn public_witness_arguments(

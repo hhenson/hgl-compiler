@@ -1426,7 +1426,9 @@ fn forwarding_through_a_non_generic_body_reports_only_its_making_site() {
 }
 
 /// GEN-7, ERR-9: the type error in this instance precedes the recursive
-/// call's admission and confines the error to the making site.
+/// call's admission and confines the error to the making site. The recursive
+/// call's own `list<T>` is not a type that the `requires` admits, which the
+/// declaration reports once.
 #[test]
 fn an_ill_typed_indexed_instance_does_not_make_a_recursive_call() {
     let checked = module(concat!(
@@ -1438,7 +1440,10 @@ fn an_ill_typed_indexed_instance_does_not_make_a_recursive_call() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:22 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:4:12 constraint/requires.unmet GEN-7",
+            "m.hgl:6:22 type/type.mismatch EXPR-5",
+        ],
         "{}",
         checked.report
     );

@@ -3,7 +3,6 @@
 //! each entry read or borrowed. `arguments` and `operators` place them.
 
 use super::Typer;
-use super::candidates::{Given, GivenOperands};
 use super::constants::bound_constant_type;
 use super::read_state::BoundPack;
 use super::unification::type_pack;
@@ -83,32 +82,10 @@ pub(super) struct ForwardedArgument {
 }
 
 impl Typer<'_> {
-    /// GEN-7b, GEN-17: an operand of an operator that is an entry of a type
-    /// pack is, where value code is declared, of the pack's type at that key,
-    /// `As[0]`. The body knows of it what the `requires` states. What else is
-    /// made of the entry, its conversion among it, waits for the type that
-    /// each instance gives it (FN-19), so only the operand is typed here. A
-    /// hook reads an endpoint, which has rules of its own (GEN-19c, ERR-14).
-    pub(super) fn type_pack_operand(&self, given: &mut Given) {
-        if !matches!(given.value.kind, ExprKind::DeferredPackRead)
-            || given.value.ty != Type::Unknown
-            || self.modes.graph()
-            || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
-            || !self.env.instance().is_empty()
-        {
-            return;
-        }
-        if let Some(member) = self.type_pack_member(given.source())
-            && !self.untold_entry(&member)
-        {
-            given.value.ty = member;
-        }
-    }
-
     /// The type of the entry that `source` reads of a parameter pack at a
     /// constant key. `None` for one of a slice, or of a pack that the body
     /// makes, which the pass that gives it says.
-    fn type_pack_member(&self, source: &SourceUse) -> Option<Type> {
+    pub(super) fn type_pack_member(&self, source: &SourceUse) -> Option<Type> {
         let node = source.view().ungrouped();
         let root = node.operand(Operand::Base)?.ungrouped();
         let index = node.operand(Operand::Key)?;
