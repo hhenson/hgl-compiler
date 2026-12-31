@@ -296,6 +296,22 @@ test an_arrival_may_leave_a_field_unset {
     assert eval reads() == [_, "1 -", "1 2", "3 2"]
 }
 
+# CSVC-19.4, CSVC-3.7: the new child takes the pending b alone.
+fn reopen_pair() -> bool {
+    yield 0us: true
+    yield 2us: false
+    yield 1us: true
+}
+adaptor restarted serves told {
+    let open = reopen_pair()
+    told = if open { part_text(parts()) }
+}
+test fresh_pair {
+    bind half
+    bind restarted
+    assert eval reads() == [_, "1 -", _, "- 2", "3 2"]
+}
+
 # A part of an entry that is not whole keeps the dictionary from being sent.
 fn entries() -> dict<i64, tuple<i64, i64>> {
     yield 0us: delta<dict<i64, tuple<i64, i64>>>(updated: {1: (1, null)})
@@ -708,4 +724,4 @@ test a_call_in_one_pass_of_a_loop_that_an_ordinary_value_chooses {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-# eval-run: compiler, 57 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
+# eval-run: compiler, 58 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

@@ -437,3 +437,14 @@ fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
 }
 
 test a_relative_delay { assert eval later(t: 1us) == [_, 7] }
+
+# TIME-3, EXPR-6. On the first tick the output has no value yet.
+fn ordered(n: i64) -> i64 {
+    inject out
+    when 12 // n > 0 && valid(out) { return 1 }
+    when { return 7 }
+}
+
+test output_guard_order {
+    assert raises("numeric.division_by_zero") { eval ordered([0]) }
+}

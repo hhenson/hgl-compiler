@@ -68,17 +68,18 @@ analyser: partial
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and conditionals (CTRL-10) and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
 
 lowering: done
 
 - The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
 
-hgraph: done
+hgraph: partial
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
   deltas even when they hold different types (TYPE-16, TST-16).
+- Left: a side that an `if` gives, in a block or not, is `target.unsupported` (CTRL-10, #4763).
 
 runner: planned
 
@@ -100,7 +101,7 @@ analyser: partial
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
-- Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14).
+- Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14), one of an `atomic<T>` that is kept, as of a list, at neither. An `atomic<i64>` is `i64` (TYPE-9).
 - Cells and timed keys must be available before replay starts. A connection in either reports `connection.as_constant`.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
 - A cell is written as a `return` is: a T whole or a `delta<T>`, each by its type, for a list, a set, a dictionary, a struct and a tuple; a tuple that is a T is the whole tuple, a null position a published null, and one that is no T, `(null, 3)` of a `tuple<i64, i64>`, its delta, a tuple of its positions; a window's cell is the V that arrived, its delta (TYPE-16), a generic target's window once its arguments are known

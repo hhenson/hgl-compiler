@@ -2459,6 +2459,7 @@ impl<'a> RefUseAnalysis<'a> {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             } => {
                 self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
@@ -2491,8 +2492,16 @@ impl<'a> RefUseAnalysis<'a> {
                 }
                 demand.bindings = entry;
                 if let Some(default) = default {
-                    self.collect_hir_stmts(default, locals, result_type, track_return, demand);
-                    paths.push(std::mem::take(&mut demand.bindings));
+                    self.collect_hir_stmts(
+                        default,
+                        locals,
+                        result_type,
+                        track_return && !covered,
+                        demand,
+                    );
+                    if !covered {
+                        paths.push(std::mem::take(&mut demand.bindings));
+                    }
                 }
                 // CTRL-6: an unmatched selector fails, so it cannot
                 // contribute a binding to a later read.
@@ -2501,7 +2510,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let arms: Vec<&[Stmt]> = cases
                         .iter()
                         .map(|case| case.body.as_slice())
-                        .chain(default.as_deref())
+                        .chain(default.as_deref().filter(|_| !covered))
                         .collect();
                     demand.selected(
                         arms.iter().any(|arm| crate::graphs::may_return(arm)),
