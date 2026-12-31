@@ -529,6 +529,38 @@ analyser's own tests check a program with, so a test's program has
 core as every program does. A test holds the list to the pin: a pin
 that adds a file to core fails it until the list has the file.
 
+## Formatting
+
+`hgl format PATH...` rewrites source files in one layout. A path is a file, or
+a directory searched as [above](#finding-source-files). Each file is read on
+its own: no program, manifest or core is needed.
+
+- The name of each file that changes is printed.
+- `--check` writes nothing. It names each file that would change, and counts
+  them.
+- `--stdin` reads one file from standard input and writes the result to
+  standard output. `--name` is its name in diagnostics.
+- `--width` is the only setting: 40 to 400 columns, 120 by default. It has no
+  effect yet, as lines are kept as written.
+
+The exit status is 1 where a file has a syntax error, or with `--check` would
+change. It is 2 where a file cannot be read, formatted or written. A file with
+a syntax error is reported and not touched, and the others are formatted.
+
+A file is replaced as a whole by a new one with its permissions. Other hard
+links keep the old text, and access control lists and extended attributes are
+not carried over. Just before the replacement the file is read again, and left
+as it is if it has changed. A save after that is lost.
+
+[Formatter](../design/formatter.md) is the design. So far `hgl_format` sets the
+indentation, the spaces between tokens, blank lines, comments and the ends of
+lines; [SDOC-5](../rules/source-documentation.md#sdoc-5) lists what is left.
+Before a file is replaced, the result
+is parsed and compared with the source. A lost or changed token, comment or
+line break, another tree, or an `# expect-error` that names another line
+(TST-12) is a fault of the formatter: the file is left as
+it is.
+
 ## Fetching libraries
 
 Only `hgl add` and `hgl update` choose releases by compiler version

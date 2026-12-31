@@ -54,7 +54,7 @@ is advice: no check measures an entry.
 | --- | --- | --- |
 | lexer | `hgl_source`, `hgl_lexer` | Source text to tokens and literal values |
 | parser | `hgl_parser` | Tokens to a syntax tree |
-| formatter | planned | Syntax tree to source text |
+| formatter | `hgl_format` | Syntax tree to source text |
 | analyser | `hgl_program`, `hgl_analyser`, `hgl_value_rules` | Names, types, phases and constants: every source rejection the parser cannot make |
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
 | lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |

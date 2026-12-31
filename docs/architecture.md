@@ -14,7 +14,7 @@ source text
     |  hgl_lexer
 tokens
     |  hgl_parser
-syntax tree ---------> formatter (planned) ---------> source text
+syntax tree ---------> hgl_format ---------> source text (`format`)
     |  hgl_analyser
 analysed program ----> error reporting (`check`)
     |            ----> hgl_doc ----> HTML reference or JSON model (`doc`)
@@ -46,7 +46,7 @@ Rules for every stage:
 | `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of these, of `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. |
-| `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`. See [CLI](architecture/cli.md) |
+| `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl format`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`. See [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Reports ask `hgl_lower` for the warnings of a program that no target writes; driver tests use it to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
@@ -54,7 +54,7 @@ Rules for every stage:
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
 | `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
-| formatter | Syntax tree to source text | planned |
+| `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: indentation, spaces, blank lines and comments; lines are kept as written. See [Formatting](architecture/cli.md#formatting) |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
 | `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
 | `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API | in part: core's cases except those its list names; see [hgraph](architecture/hgraph.md) |
@@ -171,7 +171,7 @@ nothing the target reported.
 ## Planned order
 
 1. Lexer (done).
-2. Parser for every grammar in the specification (done); formatter.
+2. Parser for every grammar in the specification (done); formatter (in part).
 3. Analyser: modules, declarations, imports and `hgl check` (done);
    `# expect-error` matching and `hgl test` for rejection cases (done);
    name resolution (done); the checks the parser left (FN-8, NATIVE-3;

@@ -165,7 +165,9 @@ Sanitizer builds run the full suite automatically.
 `hgl tokens` prints one token per line with its position, kind, text and, for
 a literal, the value read from it. `hgl tree` prints the syntax tree, one
 node or token per line; `--fragment declarations` or `--fragment statements`
-parses source that has no `module` line. `hgl check` reads a program, every
+parses source that has no `module` line. `hgl format` rewrites files in
+[one layout](docs/architecture/cli.md#formatting), and `--check` only names
+those that would change. `hgl check` reads a program, every
 `.hgl` file under the source roots given, and reports what is wrong with
 its modules, declarations, imports, names and written types; `--modules`
 lists what it found. Editors can use `--json` for codes, severity, UTF-16

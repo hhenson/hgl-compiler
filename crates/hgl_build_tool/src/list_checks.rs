@@ -187,6 +187,11 @@ const STATIC: &[Check] = &[
         tests: &["a_declarations_expect_lines_are_in_the_model"],
     },
     Check {
+        krate: "hgl_format",
+        program: Program::Test("dependencies"),
+        tests: &["the_formatter_uses_only_the_crates_below_it"],
+    },
+    Check {
         krate: "hgl_hgraph",
         program: Program::Test("fixture_list"),
         tests: &["eval_run_fixtures_are_marked"],
