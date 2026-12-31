@@ -6,6 +6,7 @@
 //! ```text
 //! hgl tokens <file>     source text --[lex]--> tokens, printed one per line
 //! hgl tree <file>       tokens --[parse]--> syntax tree, printed as an outline
+//! hgl format <path>     syntax tree --[lay out]--> source text, in its one layout
 //! hgl check [roots]     syntax trees --[analyse]--> program; its errors reported, each
 //!                       rejection case left out and checked
 //! hgl doc [roots]       program --[document]--> JSON API model
@@ -19,7 +20,8 @@
 //! hgl fetch             hgl.toml --[fetch]--> the libraries' trees in the cache, hgl.lock
 //! ```
 //!
-//! `tokens` and `tree` read one file. Program commands read every `.hgl`
+//! `tokens` and `tree` read one file, and `format` reads each file on its
+//! own. Program commands read every `.hgl`
 //! file under the roots given or found through `hgl.toml` (LIB-12).
 //! `test --target` also runs the program's tests on that target.
 //!
@@ -46,10 +48,13 @@
 //!
 //! A file that is not UTF-8 is source the language rejects (LEX-16), so it
 //! exits with status 1 and a diagnostic like any other rejection.
+//!
+//! `hgl format --check` exits with status 1 where a file would change.
 
 mod check_json;
 mod doc;
 mod fetch;
+mod format;
 mod open_calls_json;
 mod progress;
 mod project;
@@ -134,6 +139,9 @@ enum Command {
     Tokens(TokensArgs),
     /// Print the syntax tree of a source file.
     Tree(TreeArgs),
+    /// Format source files in place: indentation, the spaces between
+    /// tokens, blank lines and comments.
+    Format(format::FormatArgs),
     /// Check a program: every `.hgl` file under the source roots, each
     /// rejection case (`# expect-error`) left out and checked as `test` does.
     Check(CheckArgs),
@@ -675,6 +683,10 @@ fn main() -> ExitCode {
             // `move` gives the closure the arguments to keep, since it
             // runs on another thread.
             on_stack_of(stack, move || tree(&arguments))
+        }
+        Command::Format(arguments) => {
+            let stack = Limits::DEFAULT.stack_size();
+            on_stack_of(stack, move || format::run(&arguments))
         }
         // A command that analyses needs the analyser's stack too, which
         // is the larger.

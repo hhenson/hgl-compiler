@@ -85,12 +85,27 @@ pub struct Parse {
     green: GreenNode,
     /// GEN-14 comparison subtrees for analysis, separate from the lossless file.
     pub comparisons: crate::Comparisons,
+    has_errors: bool,
 }
 
 impl Parse {
     /// Wraps a finished green tree.
-    pub(crate) fn new(green: GreenNode, comparisons: crate::Comparisons) -> Parse {
-        Parse { green, comparisons }
+    pub(crate) fn new(
+        green: GreenNode,
+        comparisons: crate::Comparisons,
+        has_errors: bool,
+    ) -> Parse {
+        Parse {
+            green,
+            comparisons,
+            has_errors,
+        }
+    }
+
+    /// True when the parser reported an error, so the grammar does not
+    /// allow the source. What the lexer reported is not counted.
+    pub fn has_errors(&self) -> bool {
+        self.has_errors
     }
 
     /// The root node. Its kind is [`SyntaxKind::SourceFile`] or

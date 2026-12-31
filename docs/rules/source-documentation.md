@@ -64,9 +64,10 @@ docs: done
 
 ## SDOC-5
 
-formatter: planned
+formatter: partial
 
-- Formatting keeps meaning, comments and line-break form, and is idempotent
+- Lines are kept as written, so a clause that shares a line with its declaration is not moved to one of its own
+- Constants, imports and `instantiate` lines that stand together are not separated by blank lines, and definitions within a test's body are left as they stand
 
 ## SDOC-6
 
