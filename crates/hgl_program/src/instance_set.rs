@@ -551,30 +551,17 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
         ConstantValue::Unary(hir::UnaryOperator::Not, operand) => {
             Some(format!("not({})", declared_text(program, operand)?))
         }
-        // EXPR-6, GEN-8, GEN-13: so does each connective, its operands in the
-        // order they are evaluated.
-        ConstantValue::Binary(
-            operator @ (hir::BinaryOperator::And | hir::BinaryOperator::Or),
-            left,
-            right,
-        ) => {
-            let operation = if *operator == hir::BinaryOperator::And {
-                "and"
-            } else {
-                "or"
-            };
-            Some(format!(
-                "{operation}({}, {})",
-                declared_text(program, left)?,
-                declared_text(program, right)?
-            ))
-        }
-        ConstantValue::Binary(..) => {
-            let (operator, left, right) = value.boxed_comparison(program)?;
-            let operation = if operator == hir::BinaryOperator::Equal {
-                "eq"
-            } else {
-                "ne"
+        // EXPR-6, GEN-8, GEN-13: and each connective and comparison of boxes,
+        // its operands in the order they are evaluated.
+        ConstantValue::Binary(operator, left, right) => {
+            use hir::BinaryOperator as Op;
+            let compares_boxes = || value.boxed_comparison(program).is_some();
+            let operation = match operator {
+                Op::And => "and",
+                Op::Or => "or",
+                Op::Equal if compares_boxes() => "eq",
+                Op::NotEqual if compares_boxes() => "ne",
+                _ => return None,
             };
             Some(format!(
                 "{operation}({}, {})",

@@ -150,13 +150,40 @@ fn a_tuple_index_that_fails_is_a_constant_failure() {
     );
 }
 
-/// EXPR-6, GEN-8, GEN-13: `&&` and `||` of deferred comparisons each have an
-/// instance of their own, which keeps the operator and its operands' order.
+/// EXPR-6, GEN-8, GEN-13, TYPE-14: each call must read the lifted
+/// comparison. Its negation, and each `&&` and `||` of two, has a separate
+/// instance that keeps the operator and the order of its operands.
 #[test]
-fn connected_boxed_comparisons_keep_their_key_and_order() {
+fn boxed_comparisons_keep_their_operations_key_and_read() {
     use super::{NONE, body, first_call, instance_called_by};
-    use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt};
+    use hgl_analyser::hir::{BinaryOperator, Expr, ExprKind, Stmt, UnaryOperator};
     use hgl_analyser::instance_set::GenericArg;
+
+    /// The operations of `value` as its key writes them, a box as `_`.
+    fn shape(value: &Expr) -> String {
+        match &value.kind {
+            ExprKind::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+            } => format!("not({})", shape(operand)),
+            ExprKind::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => {
+                let operation = match operator {
+                    BinaryOperator::And => "and",
+                    BinaryOperator::Or => "or",
+                    BinaryOperator::Equal => "eq",
+                    BinaryOperator::NotEqual => "ne",
+                    operator => panic!("unexpected {operator:?}"),
+                };
+                format!("{operation}({}, {})", shape(left), shape(right))
+            }
+            _ => "_".to_string(),
+        }
+    }
 
     let checked = module(
         r#"const fn missing<T>() -> T? => null
@@ -166,8 +193,9 @@ const A: any? = I
 const B: any? = S
 const C: any? = 1
 const fn get_flag<const X: bool>() -> bool => X
-const fn negated() -> bool => get_flag<(!(A == B))>()
+const fn same() -> bool => get_flag<(A == B)>()
 const fn other() -> bool => get_flag<(A != C)>()
+const fn different() -> bool => get_flag<(!(A == B))>()
 const fn both() -> bool => get_flag<(!(A == B) && (A != C))>()
 const fn either() -> bool => get_flag<(!(A == B) || (A != C))>()
 const fn turned() -> bool => get_flag<((A != C) && !(A == B))>()"#,
@@ -179,15 +207,28 @@ const fn turned() -> bool => get_flag<((A != C) && !(A == B))>()"#,
             .text()
             .unwrap_or_else(|| panic!("missing key for {name}"))
     };
-    let (negated, other) = (key("negated"), key("other"));
-    assert_eq!(key("both"), format!("and({negated}, {other})"));
-    assert_eq!(key("either"), format!("or({negated}, {other})"));
-    assert_eq!(key("turned"), format!("and({other}, {negated})"));
-
-    for (name, expected) in [
-        ("both", BinaryOperator::And),
-        ("either", BinaryOperator::Or),
+    let (same, other) = (key("same"), key("other"));
+    for (name, expected_key, expected_shape) in [
+        ("same", same.clone(), "eq(_, _)"),
+        ("other", other.clone(), "ne(_, _)"),
+        ("different", format!("not({same})"), "not(eq(_, _))"),
+        (
+            "both",
+            format!("and(not({same}), {other})"),
+            "and(not(eq(_, _)), ne(_, _))",
+        ),
+        (
+            "either",
+            format!("or(not({same}), {other})"),
+            "or(not(eq(_, _)), ne(_, _))",
+        ),
+        (
+            "turned",
+            format!("and({other}, not({same}))"),
+            "and(ne(_, _), not(eq(_, _)))",
+        ),
     ] {
+        assert_eq!(key(name), expected_key, "{name}");
         let instance = instance_called_by(&checked, body(&checked, name));
         let Some(Stmt::Return {
             value: Some(value), ..
@@ -195,77 +236,6 @@ const fn turned() -> bool => get_flag<((A != C) && !(A == B))>()"#,
         else {
             panic!("expected a return from {name}");
         };
-        let ExprKind::Binary {
-            operator,
-            left,
-            right,
-            ..
-        } = &value.kind
-        else {
-            panic!("expected a connective, got {:?}", value.kind);
-        };
-        assert_eq!(*operator, expected);
-        assert!(matches!(left.kind, ExprKind::Unary { .. }));
-        assert!(matches!(
-            right.kind,
-            ExprKind::Binary {
-                operator: BinaryOperator::NotEqual,
-                ..
-            }
-        ));
-    }
-}
-
-/// EXPR-6, GEN-8, GEN-13, TYPE-14: both calls must read the lifted
-/// comparison, with a separate instance for its negation.
-#[test]
-fn negated_boxed_comparison_keeps_its_key_and_read() {
-    use super::{NONE, body, first_call, instance_called_by};
-    use hgl_analyser::hir::{BinaryOperator, ExprKind, Stmt, UnaryOperator};
-    use hgl_analyser::instance_set::GenericArg;
-
-    let checked = module(
-        r#"const fn missing<T>() -> T? => null
-const I: i64? = missing<i64>()
-const S: str? = missing<str>()
-const A: any? = I
-const B: any? = S
-const fn get_flag<const X: bool>() -> bool => X
-const fn same() -> bool => get_flag<(A == B)>()
-const fn different() -> bool => get_flag<(!(A == B))>()"#,
-    );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let key = |name| {
-        let (_, _, arguments, _) = first_call(body(&checked, name));
-        GenericArg::of(&checked.program, &arguments[0])
-            .text()
-            .unwrap_or_else(|| panic!("missing key for {name}"))
-    };
-    let comparison = key("same");
-    assert_eq!(key("different"), format!("not({comparison})"));
-
-    for name in ["same", "different"] {
-        let instance = instance_called_by(&checked, body(&checked, name));
-        let Some(Stmt::Return {
-            value: Some(value), ..
-        }) = instance.statements.last()
-        else {
-            panic!("expected a return from {name}");
-        };
-        let comparison = match &value.kind {
-            ExprKind::Unary {
-                operator: UnaryOperator::Not,
-                operand,
-            } if name == "different" => operand,
-            ExprKind::Binary { .. } if name == "same" => value,
-            kind => panic!("expected negation, got {kind:?}"),
-        };
-        assert!(matches!(
-            comparison.kind,
-            ExprKind::Binary {
-                operator: BinaryOperator::Equal,
-                ..
-            }
-        ));
+        assert_eq!(shape(value), expected_shape, "{name}");
     }
 }

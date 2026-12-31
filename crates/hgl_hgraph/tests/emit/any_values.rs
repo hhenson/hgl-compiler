@@ -1371,23 +1371,19 @@ fn a_compile_time_argument_compares_two_nullable_boxes() {
 }
 
 /// EXPR-6, GEN-8, GEN-13 (#4571): `&&` and `||` of such comparisons are
-/// written, in a test and for a graph, and C++'s own short-circuit.
+/// written as C++ writes them. What they give, in a graph too, is in the
+/// fixture `audit.joined_box_comparisons`.
 #[test]
 fn a_compile_time_argument_connects_comparisons_of_boxes() {
-    let unit = module(&format!(
-        "module m\n{ARGUMENT_BOXES}\
-         const OTHER: any? = 1\n\
-         const fn both() -> bool => flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()\n\
-         const fn either() -> bool => flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()\n\
-         fn live() -> bool => flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()\n\
-         test connected {{\n    \
-         assert !both()\n    \
-         assert either()\n    \
-         assert !flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()\n    \
-         assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()\n}}\n"
-    ));
-    for symbol in [" && ", " || "] {
-        assert!(unit.contains(symbol), "`{symbol}`:\n{unit}");
+    for symbol in ["&&", "||"] {
+        let unit = module(&format!(
+            "module m\n{ARGUMENT_BOXES}\
+             const OTHER: any? = 1\n\
+             test joined {{\n    \
+             let read = flag<(!(LEFT == RIGHT) {symbol} (LEFT != OTHER))>()\n    \
+             assert read\n}}\n"
+        ));
+        assert!(unit.contains(&format!(" {symbol} ")), "{unit}");
     }
 }
 
@@ -1470,6 +1466,8 @@ const fn required<const A: any, const B: any>() -> bool => flag<(A == B)>()
 /// comparison. One for `any` does, and blocks the test. So does either for a
 /// comparison with an `any?`, however its value was given. TST-1: what one
 /// test declares is a candidate for every test of the module.
+/// What the accepted comparison gives is in the fixture
+/// `audit.required_box_equality`.
 #[test]
 fn a_compile_time_argument_compares_required_boxes_by_their_own_type() {
     for (compared, blocking) in [
