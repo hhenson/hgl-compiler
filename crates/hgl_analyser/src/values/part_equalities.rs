@@ -959,7 +959,7 @@ fn complement(program: &Program) -> Option<(usize, usize)> {
 
 /// Core's candidate named `name`, of a kind `kind` admits, with one
 /// generic parameter.
-fn core_candidate(
+pub(super) fn core_candidate(
     program: &Program,
     name: &str,
     kind: impl Fn(DeclarationKind) -> bool,

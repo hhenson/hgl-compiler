@@ -171,6 +171,7 @@ pub use values::dispatch::{
     dispatch_selector,
 };
 pub use values::part_equalities::{EqualityLookup, EqualityPath};
+pub use values::part_orders::{PartOrder, PartOrdering, compared_parent};
 pub use values::{
     ConfigurationDefaults, EndpointShapes, FieldDefaultInstances, InterfaceReads, PartEqualities,
 };

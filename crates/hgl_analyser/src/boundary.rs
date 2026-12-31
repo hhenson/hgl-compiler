@@ -133,6 +133,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/operators.rs",
     "values/nullable_ties.rs",
     "values/part_equalities.rs",
+    "values/part_orders.rs",
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
     "values/forwarded_packs/pending_requires.rs",
@@ -374,6 +375,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/operators.rs", 0),
     ("values/nullable_ties.rs", 0),
     ("values/part_equalities.rs", 0),
+    ("values/part_orders.rs", 0),
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 0),
     ("values/forwarded_packs/pending_requires.rs", 0),

@@ -525,7 +525,8 @@ hgl-rust: partial
 hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
-- Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
+- A type that such a comparison reaches at any depth, for which the program declares `compare_`, is compared by that candidate, and one with no order by the `==` the program declares for it or its parts (#1436). The analyser selects them (`values/part_orders.rs`) and the target gives them to `compare__S_S` by type. A test's candidate counts in its module's tests (TST-1). Tests: `emit` `parent_order`, SDK `audit.parent_candidates`, `audit.parent_test_candidates`.
+- Left: the list, tuple, concrete struct, set and dictionary candidates await their core implementations. `==` of a list, a tuple, a nullable or a concrete struct that holds a value of an abstract struct compares the struct held by C++'s `==`, not by a candidate the program declares for a field (#4630). A generic candidate is not given for a type that a test declares, unless a test of that module declares a candidate.
 
 hgl-rust: partial
 

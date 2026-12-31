@@ -27,13 +27,19 @@
 //!
 //! Where no part at any depth has one, C++'s `==` is OPS-2's, and the
 //! comparison is written as before.
+//!
+//! The order of two values of an abstract struct (OPS-14) is the library's
+//! `compare__S_S`, which sees the struct each holds as the program runs. The
+//! program's own `compare_` or `==` for a type it can reach is given to it,
+//! by that type ([`Emitter::parent_order`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::PartEqualities;
 use hgl_analyser::hir::{Answer, Callee, Expr, ExprKind};
 use hgl_analyser::{
-    DeclarationKind, Detail, NamedKind, PartEquality, Program, Role, TestCandidateScope, Type,
+    DeclarationKind, Detail, NamedKind, PartEquality, PartOrdering, Program, Role,
+    TestCandidateScope, Type,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::pieces::Used;
@@ -542,6 +548,51 @@ impl Emitter<'_> {
         }
     }
 
+    /// OPS-14: `name`, the library's comparison of two values typed as the
+    /// abstract struct `parent`, given what the program declares for the types
+    /// that it reaches, with `scope`'s test candidates in view (TST-1): a
+    /// lambda of the two. `name` itself where it declares nothing for them.
+    /// `None` where one is not written, reported at `at`.
+    pub(super) fn parent_order(
+        &mut self,
+        name: String,
+        parent: &Type,
+        scope: Option<TestCandidateScope>,
+        at: Location,
+    ) -> Option<String> {
+        let instances = self.instances;
+        let mut declared = Vec::new();
+        for part in instances.part_orders(parent, scope) {
+            let ty = &part.ty;
+            let Some(named) = self.named_type(ty) else {
+                self.refuse(at, reasons::with(&reasons::VALUE_TYPE, &[ty]));
+                return None;
+            };
+            let library = crate::runtime::NAMESPACE;
+            declared.push(match &part.by {
+                PartOrdering::Compared(call) => {
+                    let compared = self.unread_call(call, ty, ("lhs", "rhs"), true)?;
+                    format!(
+                        "::{library}::ordered_by<{named}>([](const auto& lhs, const auto& rhs) {{ return {compared}; }})"
+                    )
+                }
+                PartOrdering::Equal => {
+                    let mut comparison = Comparison::new(scope, at);
+                    let equal = self.part_equal(ty, ("lhs_0", "rhs_0"), &mut comparison)?;
+                    format!("::{library}::equal_by<{named}>({})", comparison.lambda(&equal))
+                }
+            });
+        }
+        if declared.is_empty() {
+            return Some(name);
+        }
+        let library = crate::runtime::NAMESPACE;
+        Some(format!(
+            "[](const auto& lhs, const auto& rhs) {{ static const ::{library}::declared_order declared[] = {{{}}}; return {name}(lhs, rhs, declared); }}",
+            declared.join(", ")
+        ))
+    }
+
     /// True where a part of `ty`, at any depth, has an equality the
     /// program declares, or none that is selected. One walk visits each
     /// type reachable from `ty` once, a type that holds itself included
@@ -704,13 +755,34 @@ impl Emitter<'_> {
         let Some(call) = program.part_call(answer, ty, comparison.scope, at) else {
             return self.declined_part(*module, *declaration, at);
         };
+        let called = self.unread_call(&call, ty, (left, right), false)?;
+        if Some(*module) == program.core() {
+            // OPS-12: core's default `==` "reads the outcome" of the
+            // `compare_` it requires, here one the program declares.
+            return Some(format!("({called} == ::hglrt::CmpResult::equivalent)"));
+        }
+        Some(called)
+    }
+
+    /// The call `call` of a candidate the program declares, with `left` and
+    /// `right`, values of `ty`, for its two unread arguments. `generic` says
+    /// whether one with generic parameters is written. `None` where the target
+    /// does not write it, reported at the call.
+    fn unread_call(
+        &mut self,
+        call: &Expr,
+        ty: &Type,
+        (left, right): (&str, &str),
+        generic: bool,
+    ) -> Option<String> {
+        let (program, at) = (self.program, call.at);
         let ExprKind::Call {
             callee, arguments, ..
         } = &call.kind
         else {
             return None;
         };
-        let called = self.part_candidate(callee, arguments, at)?;
+        let called = self.part_candidate(callee, arguments, generic, at)?;
         let (called_module, called_declaration) = callee.declaration()?;
         let Some(Detail::Callable(signature)) = program.modules[called_module]
             .details
@@ -729,25 +801,19 @@ impl Emitter<'_> {
                 }
             });
         }
-        let [left, right] = [&given[0], &given[1]];
-        if Some(*module) == program.core() {
-            // OPS-12: core's default `==` "reads the outcome" of the
-            // `compare_` it requires, here one the program declares.
-            return Some(format!(
-                "({called}({left}, {right}) == ::hglrt::CmpResult::equivalent)"
-            ));
-        }
-        Some(format!("{called}({left}, {right})"))
+        Some(format!("{called}({})", given.join(", ")))
     }
 
     /// The C++ name of the value candidate `callee` calls, which takes
-    /// two values and nothing more and has no generic parameters: its
-    /// instance where the call's test candidates make one (TST-1).
+    /// two values and nothing more and has no generic parameters, unless
+    /// `generic` admits them: its instance where it is written by instance
+    /// (GEN-2) or the call's test candidates make one (TST-1).
     /// `None` for any other, reported at `at`.
     fn part_candidate(
         &mut self,
         callee: &Callee,
         arguments: &[hgl_analyser::hir::Argument],
+        generic: bool,
         at: Location,
     ) -> Option<String> {
         let program = self.program;
@@ -757,7 +823,7 @@ impl Emitter<'_> {
             program.modules[module].details.get(declaration),
             Some(Detail::Callable(signature)) if signature.parameters.len() == 2
         );
-        if !callee.generics().is_empty()
+        if !(generic || callee.generics().is_empty())
             || !two
             || !matches!(
                 declared.kind,
