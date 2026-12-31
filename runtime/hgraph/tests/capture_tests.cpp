@@ -765,6 +765,47 @@ struct KeepWeights {
     static void eval(hgraph::In<"weight", hgraph::TS<i64>> weight) { weights.push_back(weight.value()); }
 };
 
+/// `a[i]` and `b[i]` in one child, each with a sink. `Shared` reads as the
+/// compiler writes it. The other is the control: the SDK alone wires the
+/// selecting node, and tells the two inputs apart by their slots.
+template <bool Shared>
+struct CapturedElements {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<Pair> a, hgraph::Port<Pair> b,
+                        hgraph::Port<hgraph::TS<i64>> i) {
+        const auto read = [&](const hgraph::Port<Pair>& list) {
+            if constexpr (Shared) {
+                return hglrt::element_port(list, i);
+            } else {
+                return hgraph::wire<hglrt::FixedElement<hgraph::TS<i64>, 2>>(wiring, list, i, hglrt::Caller{})
+                    .template as<hgraph::TS<i64>>();
+            }
+        };
+        hglrt::shared_node<CountSink>(wiring, read(a), i64{0});
+        hglrt::shared_node<CountSink>(wiring, read(b), i64{0});
+    }
+};
+
+template <bool Shared>
+int element_visits() {
+    CountSink::visits = {};
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(wiring, {replayed(wiring, Dense<i64>{7, std::nullopt, 8}).erased(),
+                                             replayed(wiring, Dense<i64>{7, std::nullopt, 9}).erased()});
+        const auto index = replayed(wiring, Dense<i64>{0});
+        const auto boundary = hglrt::capture<CapturedElements<Shared>>(wiring, pair, pair, index);
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    });
+    CHECK(errors.empty());
+    return CountSink::visits[0];
+}
+
+TEST_CASE("aliased fixed lists share the element at one live index (EXPR-7, FN-3, TIME-10)") {
+    // Two selecting nodes give two readers of the one element, each woken twice.
+    CHECK(element_visits<false>() == 4);
+    CHECK(element_visits<true>() == 2);
+}
+
 TEST_CASE("a capture reads each position of a list assembled in the graph (ERR-7, EXPR-9)") {
     weights.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
