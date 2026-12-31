@@ -4,7 +4,7 @@
 
 ## What it does to a program
 
-Two functions of `examples/trading-desk/desk.hgl` and a test of `examples/rolling-average/rolling_average.hgl`, as they are:
+Two functions of `examples/trading-desk/desk.hgl`, as they are:
 
 ```hgl
 /** The book after an order: worked in place of any order before it, or refused. */
@@ -22,12 +22,6 @@ export const fn ordered(book: Book, order: Order, mid: i64, limits: Limits) -> B
 const fn row_of(quote: Quote, average: f64, told: str, before: Book, book: Book) -> Row =>
     Row(quote: quote, average: average, position: book.position, pnl: book.cash + book.position * mid_of(quote),
         last: book.last, status: book.status, refusal: book.refusal, event: joined(told, news(before, book)))
-
-test each_sensor_warms_up_independently {
-    assert eval sensor_average(
-        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
-    ) == [_, _, 3.0, 12.0]
-}
 ```
 
 The same, formatted:
@@ -67,13 +61,6 @@ const fn row_of(quote: Quote, average: f64, told: str, before: Book, book: Book)
     refusal: book.refusal,
     event: joined(told, news(before, book)),
 )
-
-test each_sensor_warms_up_independently {
-    assert eval sensor_average(
-        name:    ["hall", "lab", "hall", "lab"],
-        reading: [   2.0,  10.0,    4.0,  14.0],
-    ) ==         [     _,     _,    3.0,  12.0]
-}
 ```
 
 ## Promises
@@ -244,6 +231,25 @@ assert eval total(
 
 The aligned form is chosen because such a test is read by column: what goes in at a tick, and what comes out.
 
+A test of `examples/rolling-average/rolling_average.hgl`, as it is and formatted:
+
+```hgl
+test each_sensor_warms_up_independently {
+    assert eval sensor_average(
+        name: ["hall", "lab", "hall", "lab"], reading: [2.0, 10.0, 4.0, 14.0],
+    ) == [_, _, 3.0, 12.0]
+}
+```
+
+```hgl
+test each_sensor_warms_up_independently {
+    assert eval sensor_average(
+        name:    ["hall", "lab", "hall", "lab"],
+        reading: [   2.0,  10.0,    4.0,  14.0],
+    ) ==         [     _,     _,    3.0,  12.0]
+}
+```
+
 **Every trace among the arguments must take part**, else nothing is aligned. A trace can take part when each of its cells is a name, a literal or `_`, and it has no comma after the last. There must be two rows of cells, one at least of three. An argument that is no trace, as `flag: true`, keeps its usual layout, and so does an expected value with larger cells. If the table is wider than the width, the usual layout is used.
 
 ```hgl
@@ -272,7 +278,7 @@ fn mean_quarter(value: f64) -> f64 => ewm_mean{alpha: 0.25}(value)
 fn mean_time(value: f64) -> f64 => ewm_mean{half_life: 2s}(value)
 ```
 
-In core, std and the examples 828 such neighbours stand together and 332 are spaced. Elsewhere a blank line of the author is kept, at most one. None after `{` or before `}`. About 4,600 of the 17,000 added lines are blank.
+In core, std and the examples 828 such neighbours stand together and 332 are spaced. Elsewhere a blank line of the author is kept, at most one. None after an opening bracket or before a closing one. About 4,600 of the 17,000 added lines are blank.
 
 ### Comments
 
@@ -362,7 +368,7 @@ pub fn format(sources: &SourceMap, file: FileId, options: Options, limits: Limit
 
 It reads no file and knows no path, manifest or command. It depends on `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser`, and on nothing else of the workspace. `tests/dependencies.rs` reads the `[dependencies]` of its `Cargo.toml` and of each workspace crate it reaches. It fails if the first is not exactly these four, or if the analyser or a crate that uses it is reached. `hgl_cli` is its only user.
 
-Modules: `tokens` (tokens with their comments, blank lines and line breaks), `document` (the document and its printer), `layout` (a rule for each kind of node), `tables`, `check` (the comparison).
+Modules: `source` (tokens with their comments, blank lines and line breaks), `tokens` (the spaces between them), `document` and its `printer`, `layout` (a rule for each kind of node, with `lists`, `declarations`, `blocks` and `operators`), `check` (the comparison). `layout/tables` comes with the tables.
 
 ## What the parser must give
 
@@ -372,10 +378,10 @@ The four crates are enough: the prototype uses no other. These are the gaps it h
 | --- | --- | --- | --- |
 | The byte order mark is not in the tree | `SourceFile` strips it; the head of `hgl_parser::tree` says the text is the source exactly | the formatter puts it back | correct the sentence |
 | A comment belongs to no item | only a documentation comment is attached (`event.rs`, `trivia_before_node`); others are children of whatever node is open | the formatter attaches comments to tokens itself | nothing; it is the formatter's job |
-| Whether a list allows a last comma is not in the tree | `parser.list(…, false, …)` for `ConstraintCall`, `angle_list(…, false, …)` for the type lists of `items.rs` | the formatter keeps its own list of kinds | a function `allows_last_comma(SyntaxKind) -> bool` beside the grammar, tested against it |
+| Whether a list allows a last comma is not in the tree | `parser.list(…, false, …)` for `ConstraintCall`, `angle_list(…, false, …)` for the type lists of `items.rs` | the formatter cannot see it | `allows_last_comma(SyntaxKind) -> bool` beside the grammar, tested against it: done |
 | `UndecidedConstructor` | the comparison reading of GEN-14 has no place for a comma | no comma is added there | nothing |
 | Words such as `case`, `default`, `const`, `native`, `feed` are `Ident` | `SyntaxKind` | rules select on the node, never on the word | nothing |
-| `Parse` does not say whether there was an error | errors are only in `Diagnostics` | the caller counts errors | `Parse::has_errors()` |
+| `Parse` does not say whether there was an error | errors are only in `Diagnostics` | the caller counts errors | `Parse::has_errors()`: done |
 
 ## Tests
 

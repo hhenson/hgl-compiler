@@ -79,7 +79,6 @@ fn a_comment_lost_added_changed_or_moved_is_found() {
             "# above\n/** Says what it is. */",
             "/** Says what it is. */\n# above",
         ),
-        ("\\\n", "\n"),
     ] {
         let damage = changed(from, to);
         assert!(
@@ -90,15 +89,20 @@ fn a_comment_lost_added_changed_or_moved_is_found() {
 }
 
 #[test]
-fn a_line_break_lost_added_or_rewritten_is_found() {
+fn a_line_that_is_joined_or_broken_is_no_damage() {
+    assert_eq!(changed("{\n    let", "{ let"), Ok(()));
+    assert_eq!(changed("let c = a", "let c =\n a"), Ok(()));
+    // LEX-26: a continuation is whitespace.
+    assert_eq!(changed("\\\n", ""), Ok(()));
+}
+
+#[test]
+fn a_line_break_that_is_rewritten_is_found() {
+    // One that is kept has its form, and an added one that of the first.
     for (from, to) in [
-        ("{\n    let", "{ let"),
-        ("let c = a", "let c =\n a"),
         ("# above\n/**", "# above\r\n/**"),
         ("i64 = 1\n", "i64 = 1\r\n"),
-        ("}\n\nconst A", "} const A"),
-        // After a continuation a blank line is a line break (LEX-26).
-        ("\\\n", "\\\n\n"),
+        ("let c = a", "let c =\r\n a"),
     ] {
         let damage = changed(from, to);
         assert!(
@@ -106,6 +110,42 @@ fn a_line_break_lost_added_or_rewritten_is_found() {
             "{to:?}: {damage:?}"
         );
     }
+}
+
+#[test]
+fn only_a_comma_after_the_last_item_may_be_added() {
+    assert_eq!(changed("b: i64)", "b: i64,)"), Ok(()));
+    let list = "module m\n\nconst A: list<i64> = [(1), 2]\n";
+    let compared = |from: &str, to: &str| compare(&tree(list), &tree(&list.replace(from, to)));
+    assert_eq!(compared("2]", "2,]"), Ok(()));
+    assert_eq!(compared("(1),", "(1)"), Err(Damage::Token { place: 15 }));
+    assert_eq!(compared("2]", "2,,]"), Err(Damage::Token { place: 17 }));
+    // `(1,)` is a tuple.
+    assert_eq!(compared("(1)", "(1,)"), Err(Damage::Tree));
+    // One that is there stays.
+    let with = list.replace("2]", "2,]");
+    assert_eq!(
+        compare(&tree(&with), &tree(list)),
+        Err(Damage::Token { place: 17 })
+    );
+}
+
+#[test]
+fn text_of_several_lines_may_only_move_as_a_whole() {
+    let source =
+        "module m\n\n/* a\n   b\n     c */\nconst A: str = \"\"\"\n    d\n      e\n    \"\"\"\n";
+    let compared = |from: &str, to: &str| {
+        assert!(source.contains(from), "{from:?}");
+        compare(&tree(source), &tree(&source.replace(from, to)))
+    };
+    assert_eq!(compared("\n   b\n     c", "\n b\n   c"), Ok(()));
+    assert_eq!(compared("\n   b\n     c", "\n     b\n       c"), Ok(()));
+    assert_eq!(
+        compared("\n   b", "\n  b"),
+        Err(Damage::Comment { place: 2 })
+    );
+    assert_eq!(compared("    d\n      e\n    ", "  d\n    e\n  "), Ok(()));
+    assert_eq!(compared("    d", "     d"), Err(Damage::Token { place: 8 }));
 }
 
 #[test]
@@ -132,21 +172,6 @@ fn a_change_below_a_last_annotation_is_found() {
             assert_eq!(compare(one, other).is_ok(), before == after);
         }
     }
-}
-
-#[test]
-fn a_blank_line_below_a_continuation_goes_only_above_a_clause() {
-    let clause =
-        "module m\n\nconst fn f<T>(a: T) -> T \\\n\n    requires T in {i64, f64}\n    => a\n";
-    let without = clause.replace("\\\n\n", "\\\n");
-    assert_eq!(compare(&tree(clause), &tree(&without)), Ok(()));
-    let value = "module m\n\nconst A: i64 = 1 + \\\n\n    2\n";
-    let without = value.replace("\\\n\n", "\\\n");
-    let damage = compare(&tree(value), &tree(&without));
-    assert!(
-        matches!(damage, Err(Damage::LineBreak { .. })),
-        "{damage:?}"
-    );
 }
 
 #[test]
