@@ -1433,11 +1433,13 @@ impl<'a> Typer<'a> {
         if self.flow.holds_child(local)
             && let Type::Endpoint(payload) = &self.flow.locals()[local].ty
         {
+            // GEN-7: a trial of a listed member reads the child as of it.
+            let ty = self.membership_type((**payload).clone());
             let mut value = self.child_read(
                 node.view(),
                 Expr {
                     kind: ExprKind::BoundChild(local),
-                    ty: (**payload).clone(),
+                    ty,
                     at,
                     category: ValueCategory::Unsettled,
                     widened: false,
