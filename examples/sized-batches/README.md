@@ -13,6 +13,9 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `batch_close` calls `is_closing` for each named reading. With no closing
+  reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
+  [CTRL-16][control]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
 - In `positive_fills`, the callback returns the fill count or null.

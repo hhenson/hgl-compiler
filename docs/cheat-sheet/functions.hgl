@@ -453,6 +453,17 @@ const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
     return checked_sum(add_counts, ...args)
 }
 
+# FN-19a, CTRL-16. Only the selected key supplies an argument.
+const fn is_price(key: str) -> bool => key == "price"
+const fn price_or_zero(price: i64 = 0) -> i64 => price
+const fn quoted_price<...Ts>(fields: ...{Ts}) -> i64 =>
+    price_or_zero(...{for k in arg_keys(Ts): if is_price(k) { fields[k] }})
+
+test selected_price {
+    assert quoted_price(size: 2, price: 5) == 5
+    assert quoted_price(size: 2) == 0
+}
+
 # GEN-10, FN-17c, CTRL-10. The result pack follows the list of messages.
 const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> tuple<list<str>, ...Ps> =>
     check(input)
