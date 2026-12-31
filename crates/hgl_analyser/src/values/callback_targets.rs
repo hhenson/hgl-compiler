@@ -100,11 +100,9 @@ impl<'a> Typer<'a> {
         let Some((Callee::Anonymous(function), _)) = read else {
             return ValueCategory::Value;
         };
-        let captured = function
-            .captures
-            .iter()
-            .map(|&local| self.flow.locals()[local].category)
-            .fold(ValueCategory::Value, super::lifting::join_categories);
+        let captured = super::lifting::captured_category(&function, |local| {
+            self.flow.locals()[local].category
+        });
         let mut temporal = captured == ValueCategory::Connection || saw_temporal;
         super::forwarded_packs::walk_nested_calls(&function.body.statements, &mut |value| {
             if let ExprKind::Call { callee, .. } = &value.kind {

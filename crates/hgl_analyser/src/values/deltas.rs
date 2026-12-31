@@ -12,6 +12,7 @@ use hgl_diagnostics::{Category, Location};
 use super::Typer;
 use super::collection_constants::KeyPool;
 use super::fit::{nullable, placed};
+use super::held::omission_removed;
 use super::list_extent::ListConstant;
 use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
@@ -129,7 +130,9 @@ impl Program {
                         let delta = if ty == Type::Unknown {
                             ty
                         } else {
-                            nullable(Type::delta(ty))
+                            // TYPE-14, TYPE-16a: the `?` of an optional
+                            // field of no ordinary type is not published.
+                            nullable(Type::delta(omission_removed(self, &ty).clone()))
                         };
                         (member.name.clone(), delta)
                     })

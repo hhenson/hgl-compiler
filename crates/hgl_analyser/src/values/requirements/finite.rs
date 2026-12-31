@@ -37,8 +37,18 @@ impl Typer<'_> {
     /// ERR-12, TYPE-14: read a local under the declaration's bounds,
     /// including when capturing a type query.
     pub(in crate::values) fn local_read_type(&self, local: LocalId) -> (Cow<'_, Type>, bool) {
+        self.read_type_by(local, local)
+    }
+
+    /// [`Typer::local_read_type`], where `name` is what `local` is read by: a
+    /// `let` that holds the input has facts of its own (ERR-12, ERR-14).
+    pub(in crate::values) fn read_type_by(
+        &self,
+        local: LocalId,
+        name: LocalId,
+    ) -> (Cow<'_, Type>, bool) {
         let ty = &self.flow.locals()[local].ty;
-        let present = self.flow.proves_presence(local);
+        let present = self.flow.proves_presence(name);
         if present && let Some(read) = nullable_payload(self.omission_removed(ty)) {
             return (read, true);
         }

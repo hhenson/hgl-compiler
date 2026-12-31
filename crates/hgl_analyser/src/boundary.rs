@@ -629,6 +629,8 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/members.rs", [1, 0, 0, 0]),
+    // ERR-12: a test proves its fact of the name its typed operand was read by.
+    ("values/operands.rs", [1, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),

@@ -29,7 +29,7 @@ fn checked(r: result<i64, error>, x: i64?) -> i64 {
 fn branches(x: i64, gate: bool) -> i64 {
     when {
         let a = if gate {
-            let y = x
+            let y: i64 = x
             y
         } else { 1 }
         let b = if gate { return a } else { x }
