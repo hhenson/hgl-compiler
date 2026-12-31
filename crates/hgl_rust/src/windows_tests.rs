@@ -112,6 +112,20 @@ fn checked_changes_reach_the_value_function() {
     }
 }
 
+/// FN-12. A fixed list inside a tuple uses a row in the window and a
+/// vector in ordinary code. Counting in place needs no conversion.
+#[test]
+fn a_lifted_list_needs_compatible_elements() {
+    let (_, said) = module(
+        "module m
+const fn count_rows(xs: list<tuple<i64, list<i64, 2>>>) -> i64 => len(xs)
+fn direct(w: rolling_window<tuple<i64, list<i64, 2>>, 2>) -> i64 => len(w)
+fn lifted(w: rolling_window<tuple<i64, list<i64, 2>>, 2>) -> i64 => count_rows(w)
+",
+    );
+    assert_eq!(said, ["4: the window element of `count_rows`"]);
+}
+
 /// TYPE-11. Each arrival is one whole snapshot, including a null.
 #[test]
 fn ordinary_arrivals() {

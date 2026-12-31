@@ -232,7 +232,15 @@ impl Writer<'_> {
                 ports
                     .guards
                     .push(format!("let Some({port}) = {port}.values()"));
-                if matches!(types[slot], Type::List { .. }) {
+                if let Type::List { element, .. } = types[slot] {
+                    // FN-12. Cloning cannot turn a fixed row in a window
+                    // element into the Vec a value function takes.
+                    if nodes::ordinary_type(self.lowered.program, element).as_ref()
+                        != Some(&window.element)
+                    {
+                        self.decline(at, format!("the window element of `{name}`"));
+                        return None;
+                    }
                     let _ = writeln!(
                         ports.bindings,
                         "let {port} = {port}.cloned().collect::<::std::vec::Vec<_>>();"

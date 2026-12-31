@@ -354,7 +354,8 @@ hgl-rust: partial
   its time. An entry removed and given again in part has lost the others (#4608).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507) and sees
-  the updated list when it reads `out` in the same evaluation (#4524).
+  the updated list when it reads `out` in the same evaluation. An index that
+  writes `out` still selects from the list read before that write (EXPR-2, #4524).
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

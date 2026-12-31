@@ -1081,6 +1081,7 @@ hgl-rust: partial
   values once it is ready. A node's publication is an arrival, one in each
   evaluation (END-5). A separate engine node handles duration exits (#4507)
   unless the producer needs the window itself for storage or reads of `out`.
+  An active input losing its value at an exit still wakes the producer (TIME-3, #4524).
 - Generated readers take `delta_value` and `removed_value` as checked scalar
   results, including simultaneous changes (#4524).
 - A new dictionary member samples the shared window without either change

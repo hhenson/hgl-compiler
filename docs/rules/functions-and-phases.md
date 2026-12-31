@@ -371,7 +371,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A lifted list parameter receives the held scalar values oldest first. Lifted `len` counts in place. Nested windows remain open. (#4524)
+- A lifted list parameter receives held values oldest first when the element has the same Rust type in the window and the function. Lifted `len` counts in place. Nested windows and converting fixed lists inside composite elements remain open (#4524).
 
 ## FN-13
 

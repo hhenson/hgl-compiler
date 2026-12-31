@@ -96,6 +96,26 @@ fn own_time(x: i64) -> rolling_window<i64, 2us, 0us> {
     when { out = x
         return out[0] + x }
 }
+# TIME-3, END-9. The first arrival expires just as the entry disappears.
+fn on_loss(x: i64) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when valid([]) {
+        if valid(x) { return x }
+        out = 9
+    }
+}
+fn watched(book: dict<i64, i64>) -> rolling_window<i64, 2us, 0us> => on_loss(book[1])
+# EXPR-2, TIME-7. The index rewrites out after the list has been read.
+fn indexed(x: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        out = x
+        return out[if x > 0 {
+            out = 7
+            0
+        } else { -1 }]
+    }
+}
 struct Quote { price: i64 }
 fn maybe(x: i64) -> rolling_window<i64?, 2, 1> { when { return if x > 0 { x } else { null } } }
 fn sets(x: i64) -> rolling_window<set<i64>, 2, 1> { when { return {x, x} } }
@@ -115,5 +135,7 @@ test arrivals {
     assert eval sums([2, 5, 6]) == [_, 7, 11]
     assert eval own([2, 5, 6]) == [4, 9, 15]
     assert eval own_time([2, 5, _, 6]) == [4, 9, _, 15]
+    assert eval watched([{1: 4}, _, _, {:}]) == [4, _, _, 9]
+    assert eval indexed([3, -2]) == [3, -2]
 }
 ";
