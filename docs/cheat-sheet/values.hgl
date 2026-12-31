@@ -46,11 +46,15 @@ test a_reserved_field {
     assert limits_by_rule().if == 1
 }
 
+# EXPR-19, GEN-5d: the comparison sees the Order held by the connection.
+fn three_lots(order: atomic<Order>) -> bool => order == ({lots: 3})
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
+    assert eval three_lots(order: [Order(lots: 3), Order(lots: 4)]) == [true, false]
 }
 
 const GREETING: bytes = convert<bytes>("hello")

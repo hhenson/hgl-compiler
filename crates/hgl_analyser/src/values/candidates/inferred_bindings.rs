@@ -295,6 +295,29 @@ fn counted_input(pattern: &Type, given: &Given, actual: &Type) -> Option<Type> {
     }
 }
 
+impl Typer<'_> {
+    /// GEN-5d, FN-12: schema probes and candidate inference see the same
+    /// held value for a lifted argument. Temporal candidates keep the wire.
+    pub(in crate::values) fn held_candidate_input(
+        &self,
+        arg: &Given,
+        value_candidate: bool,
+    ) -> Option<Type> {
+        if !value_candidate || arg.by_place || arg.explicit.is_some() {
+            return None;
+        }
+        let ty = arg.ty();
+        let special = |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
+        if !ty.any_part(&special, &|_| false)
+            || !(self.composes(&arg.value) || super::super::fit::is_callback_operand(&arg.value))
+        {
+            return None;
+        }
+        let ty = self.omission_removed(ty);
+        Some(super::super::held::held_type(self.env.program, ty))
+    }
+}
+
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -389,22 +412,7 @@ pub(super) fn candidate_bindings(
     // candidate always sees the original connection.
     let held: Vec<_> = given
         .iter()
-        .map(|arg| {
-            if !value_candidate || arg.by_place || arg.explicit.is_some() {
-                return None;
-            }
-            let ty = arg.ty();
-            let special =
-                |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
-            if !ty.any_part(&special, &|_| false)
-                || !(typer.composes(&arg.value)
-                    || super::super::fit::is_callback_operand(&arg.value))
-            {
-                return None;
-            }
-            let ty = typer.omission_removed(ty);
-            Some(super::super::held::held_type(typer.env.program, ty))
-        })
+        .map(|arg| typer.held_candidate_input(arg, value_candidate))
         .collect();
     for (index, parameter) in signature.parameters.iter().enumerate() {
         let arguments = given
