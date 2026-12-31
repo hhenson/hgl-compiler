@@ -47,6 +47,20 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+/// FN-17, MAP-2: select a reflected callback using the reference's
+/// fixed input types. The dependent call binds its own inputs separately.
+/// A public `any` leaves the forwarded argument's type in place (TYPE-8).
+fn apply_callback_inputs(public: &Signature, request: &FunctionType, given: &mut [Given]) {
+    for argument in given {
+        if let Some(index) = argument.key.public_parameter(public) {
+            let input = request.parameters[index].ty();
+            if !input.any_part(&no_context, &|_| false) {
+                argument.value.ty = input.clone();
+            }
+        }
+    }
+}
+
 impl<'a> Typer<'a> {
     pub(super) fn declared_target(
         &mut self,
@@ -845,23 +859,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// FN-17: place reflected arguments under the explicit operator reference.
-    fn place_reflected_inputs(public: &Signature, request: &FunctionType, given: &mut [Given]) {
-        // FN-17: use the reference's known fixed input types to
-        // select the callback. The dependent call binds its own
-        // argument types separately (MAP-2 gives a list to a
-        // scalar callback input). A public `any` supplies no payload
-        // context, so keep the forwarded argument's type (TYPE-8).
-        for argument in given.iter_mut() {
-            if let Some(index) = argument.key.public_parameter(public) {
-                let input = request.parameters[index].ty();
-                if !input.any_part(&no_context, &|_| false) {
-                    argument.value.ty = input.clone();
-                }
-            }
-        }
-    }
-
     /// Check a callback against the same operator contract in a trial and
     /// in its final selection. Written options and types still bind first.
     fn operator_callback_matches(
@@ -883,7 +880,7 @@ impl<'a> Typer<'a> {
         let reflected = template.named_pack.is_some();
         let request = explicit.map_or(template, |operator| &operator.signature);
         if reflected && explicit.is_some() {
-            Self::place_reflected_inputs(public, request, given);
+            apply_callback_inputs(public, request, given);
         }
         let mut requested_values = Vec::new();
         if let Some(explicit) = explicit {

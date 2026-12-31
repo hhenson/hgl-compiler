@@ -1397,18 +1397,6 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
-    /// CTRL-15, TYPE-14: the layout and whether its fields project
-    /// atomically. Input omission does not change the published fields.
-    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
-        if !self.modes.graph() {
-            return (&sequence.ty, false);
-        }
-        match self.omission_removed(&sequence.ty) {
-            Type::Atomic(payload) => (payload, true),
-            ty => (ty, false),
-        }
-    }
-
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
     /// bindings expands into a pass per field.
     fn iteration_fields(
