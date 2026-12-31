@@ -28,6 +28,8 @@
 #include <source_location>
 #include <span>
 #include <type_traits>
+#include <typeindex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -180,25 +182,43 @@ hgraph::Port<S> left_out(hgraph::Wiring& wiring, const T& value, F constant) {
     return constant(value);
 }
 
+namespace detail {
+
+/// Wires the struct at `held` as a constant, and gives its source.
+using StructConstant = GivenSource (*)(hgraph::Wiring& wiring, const void* held);
+
+/// How each struct that the program makes is wired, by its type.
+inline std::unordered_map<std::type_index, StructConstant>& struct_constants() {
+    static std::unordered_map<std::type_index, StructConstant> wired;
+    return wired;
+}
+
+} // namespace detail
+
+/// Has `given_constant` wire the struct of the schema `Leaf` (TIME-9a.1). The
+/// compiler calls it as the program starts, in each unit that makes one.
+template <class Leaf>
+bool register_constant() {
+    using T = detail::struct_of_schema_t<Leaf>;
+    detail::struct_constants().try_emplace(
+        std::type_index{typeid(T)}, +[](hgraph::Wiring& wiring, const void* held) {
+            detail::register_given<Leaf>();
+            return GivenSource{own_source(constant<T, Leaf>(wiring, *static_cast<const T*>(held)))};
+        });
+    return true;
+}
+
 /// `value`, of an abstract struct, wired as a connection of `S` (FN-3, TIME-9a.1:
 /// "The value's own"): the constant of the struct that it holds, given for an `S`.
-/// `Leaves` are the forms of the structs that it may hold.
-template <class S, class... Leaves>
+template <class S>
 hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_schema_t<S>& value,
                                std::source_location where = std::source_location::current()) {
-    std::optional<hgraph::Port<S>> made;
-    const auto take = [&]<class Leaf>(std::type_identity<Leaf>) {
-        using T = detail::struct_of_schema_t<Leaf>;
-        const T* held = detail::held_struct<T>(value);
-        if (held != nullptr) {
-            made = hgraph::Port<S>{constant<T, Leaf>(wiring, *held)};
-        }
-        return held != nullptr;
-    };
-    if (!(take(std::type_identity<Leaves>{}) || ...)) {
+    const auto& wired = detail::struct_constants();
+    const auto found = value.held_ ? wired.find(std::type_index{value.held_->struct_type_()}) : wired.end();
+    if (found == wired.end()) {
         fail_uncoded("a constant connection of this struct is not written yet", where);
     }
-    return *std::move(made);
+    return hgraph::Port<S>{wiring, found->second(wiring, value.held_->struct_())};
 }
 
 /// The node of `cast_port`: the struct `S` as its nullable, `Form`, which one

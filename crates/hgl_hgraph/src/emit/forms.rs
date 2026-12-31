@@ -168,6 +168,8 @@ static FAMILIES: &[&dyn Family] = &[
 /// TYPE-9: the spelling and all dependencies of a completed struct schema.
 /// Assembly can discard the declaration that first asked for it.
 pub(super) struct StructSchema {
+    // A held projection and the ordinary schema can name the same parent.
+    held_parent: bool,
     text: Option<String>,
     notes: SchemaNotes,
 }
@@ -175,7 +177,7 @@ pub(super) struct StructSchema {
 /// The records made by naming a schema's types, including those of
 /// substituted fields and held parents (TYPE-3, TYPE-9, TYPE-14).
 #[derive(Default)]
-struct SchemaNotes {
+pub(super) struct SchemaNotes {
     uses: BTreeSet<Used>,
     types: BTreeSet<(usize, usize)>,
     applied_parents: BTreeMap<String, Type>,
@@ -186,7 +188,7 @@ struct SchemaNotes {
 impl SchemaNotes {
     /// Start with empty records so a dependency already noted by the caller
     /// is still captured. Nested schemas contribute to the enclosing one.
-    fn replace(piece: &mut Piece, previous: Self) -> Self {
+    pub(super) fn replace(piece: &mut Piece, previous: Self) -> Self {
         Self {
             uses: std::mem::replace(&mut piece.reach.uses, previous.uses),
             types: std::mem::replace(&mut piece.types, previous.types),
@@ -199,7 +201,7 @@ impl SchemaNotes {
     }
 
     /// Record the same dependencies on each piece that uses the schema.
-    fn replay(&self, piece: &mut Piece) {
+    pub(super) fn replay(&self, piece: &mut Piece) {
         piece.reach.uses.extend(self.uses.iter().cloned());
         piece.types.extend(self.types.iter().copied());
         piece.applied_parents.extend(self.applied_parents.clone());
@@ -233,24 +235,40 @@ impl Emitter<'_> {
                 ..
             }
         );
-        if is_struct
-            && let Some((_, schema)) = self.struct_schemas.iter().find(|(known, _)| known == ty)
+        if is_struct {
+            return self.cached_schema(ty, false, |emitter| emitter.family_schema(ty));
+        }
+        self.family_schema(ty)
+    }
+
+    fn family_schema(&mut self, ty: &Type) -> Option<String> {
+        if self.program.holds_type_value(ty).ok()? {
+            return None;
+        }
+        FAMILIES.iter().find_map(|family| family.schema(self, ty))
+    }
+
+    /// TYPE-9: cache each applied parent before a sibling can visit it again.
+    pub(super) fn cached_schema(
+        &mut self,
+        ty: &Type,
+        held_parent: bool,
+        build: impl FnOnce(&mut Self) -> Option<String>,
+    ) -> Option<String> {
+        if let Some((_, schema)) = self
+            .struct_schemas
+            .iter()
+            .find(|(known, schema)| schema.held_parent == held_parent && known == ty)
         {
             schema.notes.replay(&mut self.piece);
             return schema.text.clone();
         }
-        if self.program.holds_type_value(ty).ok()? {
-            return None;
-        }
-        if !is_struct {
-            return FAMILIES.iter().find_map(|family| family.schema(self, ty));
-        }
         let outer = SchemaNotes::replace(&mut self.piece, SchemaNotes::default());
-        let mut text = FAMILIES.iter().find_map(|family| family.schema(self, ty));
+        let mut text = build(self);
         // TYPE-9: keep short names inline. Bound the size of a child that
         // a nominal parent may repeat, even through many shared levels.
         if let Some(schema) = &mut text
-            && schema.len() > 2048
+            && (held_parent || schema.len() > 2048)
             && schema.starts_with("::hgraph::NominalTSB<")
         {
             // Children finish first, so their aliases have smaller indices.
@@ -264,6 +282,7 @@ impl Emitter<'_> {
         self.struct_schemas.push((
             ty.clone(),
             StructSchema {
+                held_parent,
                 text: text.clone(),
                 notes,
             },

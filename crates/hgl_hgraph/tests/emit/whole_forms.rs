@@ -270,9 +270,9 @@ fn struct_tests_and_casts_ask_a_value_or_the_connection_given() {
     for expected in [
         format!("::hglrt::is_struct<{round}>(shape_hgl)"),
         format!("(::hglrt::proved_struct<{round}>(shape_hgl)).radius_hgl"),
-        format!("::hglrt::as_struct<::std::optional<{round}>>(shape_hgl)"),
-        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl)"),
-        format!("::hglrt::struct_cast<::std::optional<{round}>, "),
+        format!("::hglrt::as_struct<{round}, ::std::optional<{round}>>(shape_hgl)"),
+        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl, "),
+        format!("::hglrt::struct_cast<{round}, ::std::optional<{round}>, "),
         format!("::hglrt::graph_is<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
         format!("round_hgl = ::hglrt::graph_cast<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
         "(round_hgl.present())".to_string(),
@@ -487,61 +487,129 @@ fn a_map_gives_its_child_what_each_entry_was_given() {
     assert!(unit.contains("::hgraph::MapKeyArg::None"), "{unit}");
 }
 
+/// The unit of `emitted` whose path starts with `modules/STEM.`.
+fn unit_of<'a>(emitted: &'a super::Emitted, stem: &str) -> &'a str {
+    let prefix = format!("modules/{stem}.");
+    let file = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.starts_with(&prefix) && file.path.ends_with(".cpp"));
+    &file.unwrap_or_else(|| panic!("no unit `{stem}`")).text
+}
+
+/// How many times `unit` registers a struct whose C++ type ends in `leaf`.
+fn registers(unit: &str, leaf: &str) -> usize {
+    unit.lines()
+        .filter(|line| line.contains("::hglrt::register_constant<") && line.contains(leaf))
+        .count()
+}
+
 /// TIME-9a.1, FN-3: an ordinary value of an abstract struct is wired as the
-/// constant of the struct that it holds, one of those that inherit from it.
+/// constant of the struct that it holds, which the code that makes it registers.
 #[test]
-fn a_constant_of_an_abstract_struct_names_the_structs_it_may_hold() {
-    let unit = written(concat!(
+fn a_constant_of_an_abstract_struct_is_registered_where_its_struct_is_made() {
+    let types = concat!(
         "module m\n",
         "abstract struct Shape { name: str }\n",
         "abstract struct Flat : Shape { sides: i64 }\n",
         "struct Round : Shape { radius: f64 }\n",
         "struct Tile : Flat { edge: f64 }\n",
+        "struct Unmade : Shape { size: i64 }\n",
         "struct Apart { name: str }\n",
+        "const fn round() -> Shape => Round(name: \"r\", radius: 1.0)\n",
+        "const fn again() -> Shape => Round(name: \"s\", radius: 2.0)\n",
+        "const fn tile() -> Flat => Tile(name: \"t\", sides: 4, edge: 1.0)\n",
+        "const fn apart() -> Apart => Apart(name: \"a\")\n",
         "fn passed(shape: Shape) -> Shape => shape\n",
-        "fn wired(const shape: Shape) -> Shape => passed(shape)\n",
+    );
+    let unit = written(&format!(
+        "{types}fn wired(const shape: Shape) -> Shape => passed(shape)\n"
     ));
-    let start = unit.find("::hglrt::given_constant<").expect("a constant");
-    let constant = &unit[start..start + unit[start..].find(";").expect("its end")];
-    assert!(
-        constant.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::Round_hgl>"),
-        "{constant}"
-    );
-    assert!(
-        constant.contains("::hgraph::NativeTSB<::hgl::m_hgl::m_::Tile_hgl>"),
-        "{constant}"
-    );
-    for other in ["Flat_hgl", "Apart_hgl"] {
-        assert!(!constant.contains(other), "`{other}` in {constant}");
+    assert!(unit.contains("::hglrt::given_constant<"), "{unit}");
+    for (leaf, times) in [
+        ("Round_hgl>", 1),
+        ("Tile_hgl>", 1),
+        ("Unmade_hgl>", 0),
+        ("Apart_hgl>", 0),
+    ] {
+        assert_eq!(registers(&unit, leaf), times, "`{leaf}` in {unit}");
     }
+    // Nothing is registered where no value of a `Shape` is wired.
+    let unit = written(types);
+    assert!(!unit.contains("register_constant"), "{unit}");
 }
 
-/// TYPE-3, TYPE-4, TIME-9a.1: the arguments of `Tagged` are not in `Shape`, so
-/// the constant names each application that the program makes, once: one of the
-/// module's own, and one that only a test's value has.
+/// UNIT-8, TYPE-4, GEN-2, TIME-9a.1: a default left out is the only code that
+/// makes a `Tagged<i64>`. One that is given makes none.
 #[test]
-fn a_constant_of_an_abstract_struct_names_the_applications_it_may_hold() {
-    let unit = written(concat!(
+fn a_constant_from_an_omitted_generic_default_is_registered() {
+    let source = concat!(
         "module m\n",
         "abstract struct Shape { name: str }\n",
         "struct Round : Shape { radius: f64 }\n",
-        "struct Tagged<T> : Shape { tag: T }\n",
-        "const fn made(tag: i64) -> Shape => Tagged<i64>(name: \"made\", tag: tag)\n",
-        "const fn again(tag: i64) -> Shape => Tagged<i64>(name: \"again\", tag: tag)\n",
+        "struct Tagged<T> : Shape { tag: T? }\n",
+        "const fn chosen<T>(sample: T, value: Shape = Tagged<T>(name: \"x\")) -> Shape => value\n",
         "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
         "fn wired(const shape: Shape) -> str => name_of(shape)\n",
-        "test given {\n",
-        "    let shape = Tagged<bool>(name: \"g\", tag: true)\n",
-        "    assert eval wired(shape: shape) == [\"g\"]\n",
-        "}\n",
+    );
+    let omitted = written(&format!(
+        "{source}fn made(const n: i64) -> str => wired(chosen<i64>(n))\n"
     ));
-    let start = unit.find("::hglrt::given_constant<").expect("a constant");
-    let constant = &unit[start..start + unit[start..].find(";").expect("its end")];
-    assert!(constant.contains("Round_hgl"), "{constant}");
-    for argument in ["::hgraph::Int", "::hgraph::Bool"] {
-        let leaf = format!("Tagged_hgl<{argument}>");
-        assert_eq!(constant.matches(&leaf).count(), 1, "`{leaf}` in {constant}");
-    }
+    assert_eq!(
+        registers(&omitted, "Tagged_hgl<::hgraph::Int>"),
+        1,
+        "{omitted}"
+    );
+    let given = written(&format!(
+        "{source}fn made(const n: i64) -> str => wired(chosen<i64>(n, Round(name: \"r\", radius: 1.0)))\n"
+    ));
+    assert_eq!(registers(&given, "Tagged_hgl"), 0, "{given}");
+    assert_eq!(registers(&given, "Round_hgl>"), 1, "{given}");
+}
+
+/// UNIT-14, TST-1, TIME-9a.1: a library wires a value whose struct it cannot
+/// name. The application, or the test, that declares the struct registers it.
+#[test]
+fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
+    let emitted = emit(&[
+        (
+            "lib.hgl",
+            concat!(
+                "module lib\n",
+                "export abstract struct Shape { name: str }\n",
+                "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+                "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
+                "test own {\n",
+                "    struct Local : Shape { size: i64 }\n",
+                "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
+                "}\n",
+            ),
+        ),
+        (
+            "app.hgl",
+            concat!(
+                "application app\n",
+                "use lib::{Shape, wired}\n",
+                "struct Trade : Shape { size: i64 }\n",
+                "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
+                "eval sent()\n",
+            ),
+        ),
+    ]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let library = unit_of(&emitted, "mod-lib");
+    assert!(library.contains("::hglrt::given_constant<"), "{library}");
+    assert_eq!(registers(library, "Trade_hgl"), 0, "{library}");
+    let application = unit_of(&emitted, "mod-app");
+    assert_eq!(registers(application, "Trade_hgl"), 1, "{application}");
+    let tests: usize = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| registers(&file.text, "Local"))
+        .sum();
+    assert_eq!(tests, 1);
 }
 
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
@@ -943,6 +1011,22 @@ fn written(program: &str) -> String {
         .iter()
         .map(|file| file.text.as_str())
         .collect()
+}
+
+/// EXPR-34.3,9, TYPE-14: S and the result S? can both be i64?.
+#[test]
+fn a_nullable_cast_target_survives_result_flattening() {
+    let unit = written(
+        "module m
+const fn hit<S>(x: i64) -> bool => (x as S) != null
+test t { assert !hit<i64?>(7) }
+",
+    );
+    let nullable = "::std::optional<::hgraph::Int>";
+    assert!(
+        unit.contains(&format!("::hglrt::as_struct<{nullable}, {nullable}>")),
+        "{unit}"
+    );
 }
 
 /// MAP-2, TYPE-14, FN-11, hgl-compiler#1564: a fixed-size `map` gives a whole

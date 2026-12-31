@@ -431,19 +431,22 @@ fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let mut parents = Vec::new();
     for parent in nominal_parents(program, &read.parents)? {
         let parent = program.checked_struct_type_in(read, arguments, widths.as_deref(), &parent)?;
-        let origin = emitter.named_type(&parent)?;
-        let above = held_parents(emitter, &parent)?;
-        let mut fields = String::new();
-        for (member, field) in fields_of(program, &parent)? {
-            let schema = part_schema(emitter, &field)?;
-            fields.push_str(&format!(
-                ", ::hgraph::Field<{}, {schema}>",
-                names::string(&member.name)
-            ));
-        }
-        parents.push(format!(
-            "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {above}{fields}>{fields}>"
-        ));
+        let schema = emitter.cached_schema(&parent, true, |emitter| {
+            let origin = emitter.named_type(&parent)?;
+            let above = held_parents(emitter, &parent)?;
+            let mut fields = String::new();
+            for (member, field) in fields_of(program, &parent)? {
+                let schema = part_schema(emitter, &field)?;
+                fields.push_str(&format!(
+                    ", ::hgraph::Field<{}, {schema}>",
+                    names::string(&member.name)
+                ));
+            }
+            Some(format!(
+                "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {above}{fields}>{fields}>"
+            ))
+        })?;
+        parents.push(schema);
     }
     Some(format!("::hgraph::BundleParents<{}>", parents.join(", ")))
 }
@@ -1047,18 +1050,10 @@ impl Family for Structs {
         // type of a place that holds an abstract one does not say.
         if emitter.plain_abstract(ty) {
             let schema = emitter.temporal_schema_of(ty)?;
-            let mut forms = vec![schema];
-            for leaf in emitter.equality.constant_leaves(ty, emitter.module) {
-                // A leaf with an abstract field has the struct of that field's
-                // value too, which its own constant does not carry.
-                if !emitter.keeps_given(&leaf) {
-                    forms.extend(emitter.temporal_schema_of(&leaf));
-                }
-            }
+            emitter.note_constant_parent(ty);
             return Some(format!(
-                "::{}::given_constant<{}>({WIRING}, {value})",
-                runtime::NAMESPACE,
-                forms.join(", ")
+                "::{}::given_constant<{schema}>({WIRING}, {value})",
+                runtime::NAMESPACE
             ));
         }
         if emitter.keeps_given(ty) {

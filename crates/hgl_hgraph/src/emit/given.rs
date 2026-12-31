@@ -10,7 +10,7 @@
 //! | `let round = shape as Round` (EXPR-34.9) | `const auto round = ::hglrt::graph_cast<R>(shape, where);`, the connection itself or none |
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
 //! | `round` or `shape as Round` anywhere else, a connection of `Round?` | `::hglrt::cast_port<F>(wiring_, round, where)`, a node of the whole value or the constant null |
-//! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held)` and `::hglrt::struct_cast<Round?, F>(wiring_, held)`, which asks each value |
+//! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held, where)` and `::hglrt::struct_cast<Round, Round?, F>(wiring_, held, where)`, which asks each value |
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
 //! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
 //! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
@@ -187,7 +187,16 @@ impl Emitter<'_> {
         }
         let question = match &value.kind {
             ExprKind::StructTest { .. } => "is_struct",
-            ExprKind::StructCast { .. } => "as_struct",
+            ExprKind::StructCast { of, .. } => {
+                // EXPR-34.9, TYPE-14: S? loses whether S was already nullable.
+                let Some(target) = self.written_type(of, value.at) else {
+                    return "0".to_string();
+                };
+                return format!(
+                    "::{}::as_struct<{target}, {written}>({held})",
+                    runtime::NAMESPACE
+                );
+            }
             ExprKind::ProvedStruct(_) => "proved_struct",
             _ => return self.missing_reason(value.at, &reasons::STRUCT_TEST),
         };
@@ -326,7 +335,7 @@ impl Emitter<'_> {
     /// EXPR-34.9: `cast`, a cast to the struct `ty` that the graph has made, as a
     /// connection of `S?` for a reader that is no null test.
     pub(super) fn cast_port(&mut self, cast: &str, ty: &Type, at: Location) -> String {
-        let nullable = Type::Nullable(Box::new(ty.clone()));
+        let nullable = Type::nullable(ty.clone());
         let Some(form) = self.temporal_schema(&nullable, at) else {
             return "0".to_string();
         };
@@ -362,19 +371,24 @@ impl Emitter<'_> {
                 let Some(asked) = self.written_type(ty, at) else {
                     return "0".to_string();
                 };
-                format!("::{lib}::struct_test<{asked}>({WIRING}, {port})")
+                let site = self.source_location(at);
+                format!("::{lib}::struct_test<{asked}>({WIRING}, {port}, {site})")
             }
             StructOp::LiftedCast => {
-                let nullable = Type::Nullable(Box::new(ty.clone()));
+                let nullable = Type::nullable(ty.clone());
                 let port = printer.supply(self, scope, of);
                 let form = Type::atomic(nullable.clone());
-                let (Some(given), Some(schema)) = (
+                let (Some(target), Some(given), Some(schema)) = (
+                    self.written_type(ty, at),
                     self.written_type(&nullable, at),
                     self.temporal_schema(&form, at),
                 ) else {
                     return "0".to_string();
                 };
-                format!("::{lib}::struct_cast<{given}, {schema}>({WIRING}, {port})")
+                let site = self.source_location(at);
+                format!(
+                    "::{lib}::struct_cast<{target}, {given}, {schema}>({WIRING}, {port}, {site})"
+                )
             }
             StructOp::Cast => {
                 let cast = self.struct_question_of(scope, printer, "graph_cast", of, ty, at);

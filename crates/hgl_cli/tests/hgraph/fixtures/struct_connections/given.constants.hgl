@@ -5,10 +5,17 @@ module given.constants
 
 use given.shapes::{Shape, Flat, Round, Square, Tile, radius}
 
-# Its argument is not one of Shape's, so only its uses say which there are.
+# Its argument is not one of Shape's.
 struct Tagged<T> : Shape { tag: T }
 
 const fn tagged(tag: i64) -> Shape => Tagged<i64>(name: "made", tag: tag)
+
+# Only the default that a call leaves out makes one of these.
+struct Marked<T> : Shape { tag: T? }
+
+const fn marked<T>(sample: T, shape: Shape = Marked<T>(name: "default")) -> Shape => shape
+
+fn name_of_default(const sample: i64) -> str => name_of(marked<i64>(sample))
 
 fn name_of_made(const tag: i64) -> str => name_of(tagged(tag))
 
@@ -68,6 +75,13 @@ test the_value_of_a_call {
     assert eval of_call(big: true) == [9.0]
     assert eval of_call(big: false) == [0.0]
     assert eval name_of_made(tag: 7) == ["made"]
+    assert eval name_of_default(sample: 7) == ["default"]
+}
+
+# TST-1: `by_node` cannot name the test's own struct.
+test the_struct_of_a_test {
+    struct Local : Shape { size: i64 }
+    assert eval by_node(shape: Local(name: "l", size: 3)) == ["l"]
 }
 
 test one_beside_a_connection {
@@ -75,4 +89,4 @@ test one_beside_a_connection {
     assert eval as_entry(shape: round, other: [Round(name: "o", radius: 5.0)]) == [{"x": 2.0, "y": 5.0}]
 }
 
-# eval-run: compiler, 3 tests: hgraph's constant node of the concrete struct that an abstract value holds, chosen as the graph is built #4055
+# eval-run: compiler, 4 tests: hgraph's constant node of the concrete struct that an abstract value holds, chosen as the graph is built #4055

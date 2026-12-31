@@ -1354,6 +1354,22 @@ fn unit_text(
         restore_after(&mut unit, &piece.text);
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
     }
+    // TIME-9a.1: beside the code that makes each struct, so an executable that
+    // can make one has it, whichever module wires it.
+    let constants: BTreeSet<&str> = content
+        .pieces()
+        .flat_map(|piece| piece.constants.schemas())
+        .collect();
+    if !constants.is_empty() {
+        unit.push_str("\nnamespace\n{\n");
+        for (slot, schema) in constants.iter().enumerate() {
+            unit.push_str(&format!(
+                "[[maybe_unused]] const bool struct_constant_{slot}_ = ::{}::register_constant<{schema}>();\n",
+                runtime::NAMESPACE
+            ));
+        }
+        unit.push_str("}  // namespace\n");
+    }
     unit
 }
 
