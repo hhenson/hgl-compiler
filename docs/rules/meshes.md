@@ -25,9 +25,10 @@ lowering: partial
 - `hgl_lower::meshes` has each implementation that a key can take as one graph, with the parameter that is the key, for each set of generic arguments in use in an application or a test (conditions 2 and 4). A block and a candidate with generic parameters are made for the arguments that take them.
 - Left: one member per instance and key, which the host makes (#3903, #3905).
 
-hgl-rust: planned
+hgl-rust: partial
 
-- Build each member as a graph with its own lifecycle (#3903, #3905).
+- A hand-wired member keeps its initial payload when a later reader supplies the same key with different non-key fields (condition 2, TYPE-25.4).
+- Left: generate member graphs from HGL (#3905).
 
 ## MESH-3
 

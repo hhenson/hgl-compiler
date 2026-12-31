@@ -31,6 +31,8 @@ impl Takes {
 
 /// An argument tied to a place before its value is read.
 pub(super) struct Assigned {
+    /// UNIT-8: the callback identified a null omission after pack binding.
+    pub(super) omitted: bool,
     /// The index of its parameter or field.
     pub(super) slot: Option<usize>,
     /// The position and key within the capture when the slot is a pack.

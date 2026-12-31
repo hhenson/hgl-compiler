@@ -138,6 +138,19 @@ fn compute(
     scope: &Scope,
     default_owner: Option<OwnerId>,
 ) -> Result<Typed, Fault> {
+    Ok(follow_calls(used, expected, scope, default_owner)?
+        .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+}
+
+/// CTRL-10, LEX-12: distinguish a reading that reached the selected
+/// expression but could not fold it from one we could not follow at all.
+/// Only the latter needs a conservative search for zone dependencies.
+fn follow_calls(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    default_owner: Option<OwnerId>,
+) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
         return Err(Fault::NotConstant);
@@ -158,7 +171,7 @@ fn compute(
         ..*scope
     };
     match super::typed(used, expected, &calling) {
-        Err(Fault::NotConstant) => Ok(Typed::unevaluated(expected.cloned())),
+        Err(Fault::NotConstant) => Ok(None),
         // A constant that fails is reported where it is declared, and says
         // nothing more here (ERR-9).
         Err(Fault::Failed)
@@ -166,31 +179,39 @@ fn compute(
                 names_constant_of(at, scope).is_some_and(|key| fails_to_evaluate(scope, key))
             }) =>
         {
-            Ok(failure(expected))
+            Ok(Some(failure(expected)))
         }
-        read => read,
+        read => read.map(Some),
     }
 }
 
 /// The value of the constant `key` of a module, where value functions compute
 /// the expression `at` it is declared with, as a value of its type `ty`
-/// (UNIT-13). `None` where that is not worked out, and the constant is held
-/// by its name.
+/// (UNIT-13). If evaluation finishes without a concrete value, `hold`
+/// retains its offset dependency. Pass `None` if we could not follow it.
 pub(super) fn of_constant(
     key: (usize, usize),
     at: At,
     ty: Option<&Type>,
     scope: &Scope,
-) -> Option<Result<Typed, Fault>> {
-    let ty = ty.filter(|_| scope.constants.followed.is_none())?;
-    let read = computed((at.owner, at.used), Some(ty), scope).ok()?;
+    hold: impl FnOnce(Option<bool>) -> Typed,
+) -> Result<Typed, Fault> {
+    let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
+        return Ok(hold(None));
+    };
+    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None) else {
+        return Ok(hold(None));
+    };
     if read.failed {
-        return Some(Err(Fault::Failed));
+        return Err(Fault::Failed);
     }
-    let read = settled(read, ty, scope)?;
+    let needs_offset = read.needs_offset;
+    let Some(read) = settled(read, ty, scope) else {
+        return Ok(hold(Some(needs_offset)));
+    };
     let mut kept = scope.constants.settled.borrow_mut();
     kept.insert(key, read.clone());
-    Some(Ok(read))
+    Ok(read)
 }
 
 /// `read` as a value of `ty` that nothing is left to say of, a constant held
@@ -208,8 +229,12 @@ pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<Typed> {
 
 /// `read` as a value of `ty`, with the type its box holds (TYPE-8).
 pub(super) fn placed(read: Typed, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
+    let needs_offset = read.needs_offset;
     let value = fit(read, Some(ty), scope.program)?;
-    Ok(Typed::of(value, Some(ty.clone())))
+    Ok(Typed {
+        needs_offset,
+        ..Typed::of(value, Some(ty.clone()))
+    })
 }
 
 /// Whether evaluating `used`, given to a place of the type `expected`, fails
@@ -466,11 +491,21 @@ fn after(
     scope: &Scope,
 ) -> Result<End, Fault> {
     let held = |read: Typed, ty: Option<&Type>| {
-        if read.failed || !may_fail(owed) {
+        let uncomputed = matches!(owed, ConstantValue::Unevaluated);
+        if read.failed || (!uncomputed && !may_fail(owed)) {
             return Ok(read);
         }
-        let read = fitted(read, ty, scope)?;
-        Ok(Typed::of(owing(owed, read.value, scope)?, read.ty))
+        // CTRL-10, ERR-12: check the selected return place before losing
+        // the value so a required read of a null box still fails.
+        let mut read = fitted(read, ty, scope)?;
+        if uncomputed || read.failed {
+            read.value = ConstantValue::Unevaluated;
+            return Ok(read);
+        }
+        Ok(Typed {
+            needs_offset: read.needs_offset,
+            ..Typed::of(owing(owed, read.value, scope)?, read.ty)
+        })
     };
     Ok(match end {
         End::Return(read) => End::Return(held(read, result)?),
@@ -752,6 +787,8 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         used: body.root(Slot::Body).ok_or(Fault::NotConstant)?,
     };
 
+    // EXPR-2, LEX-12: even unused arguments and lets evaluate every
+    // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
     for (parameter, given) in (body.declaration.parameters.iter()).zip(function.given(inputs)?) {
@@ -766,7 +803,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         match given {
             Some(used) => {
                 let read = held(at.to(used), Some(&ty), scope)?;
-                if read.failed || matches!(read.value, ConstantValue::Unevaluated) {
+                if read.failed || read.needs_offset {
                     return Ok(passed_on(&read, &result));
                 }
                 locals.push((declared, read));
@@ -798,9 +835,12 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     read
 }
 
-/// What a call gives where an argument of it, `read`, fails or has no value.
+/// EXPR-2, LEX-12: a call can propagate a failure or an offset lookup
+/// immediately. An uncomputed argument alone tells us neither, so read
+/// the remaining arguments, defaults and selected body before using this.
 fn passed_on(read: &Typed, result: &Type) -> Typed {
     Typed {
+        needs_offset: read.needs_offset,
         failed: read.failed,
         ..Typed::unevaluated(Some(result.clone()))
     }
@@ -825,7 +865,7 @@ fn evaluated(
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
         let read = defaulted(root.to(default), &ty, &inside)?;
-        if read.failed || matches!(read.value, ConstantValue::Unevaluated) {
+        if read.failed || read.needs_offset {
             return Ok(passed_on(&read, result));
         }
         locals.push((declared, read));
@@ -992,6 +1032,7 @@ fn joined(
         (None, Some(ty)) if then.is_none() => ty,
         _ => return Err(Fault::NotConstant),
     };
+    let needs_offset = then.iter().chain(&otherwise).any(|read| read.needs_offset);
     let kept = |read: Option<Typed>| match read {
         Some(read) if !read.failed => match read.value {
             ConstantValue::Unevaluated => Err(Fault::NotConstant),
@@ -1000,7 +1041,10 @@ fn joined(
         _ => Ok(failing()),
     };
     let choice = ConstantValue::Choice(Box::new([guard, kept(then)?, kept(otherwise)?]));
-    let read = Typed::of(choice, Some(ty));
+    let read = Typed {
+        needs_offset,
+        ..Typed::of(choice, Some(ty))
+    };
     Ok(if returned {
         End::Return(read)
     } else {
@@ -1054,7 +1098,7 @@ fn statements(
                 if read.failed {
                     return Ok(End::Fails);
                 }
-                if matches!(read.value, ConstantValue::Unevaluated) {
+                if read.needs_offset {
                     return Err(Fault::NotConstant);
                 }
                 let declared = Location::new(scope.file, name.span);
