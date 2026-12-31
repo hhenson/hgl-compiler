@@ -34,7 +34,7 @@ parser: done
 analyser: partial
 
 - A mesh accepts its key and written options in `Args:`.
-- A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation (SDOC-1)
+- A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation and an application's (SDOC-1)
 - Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
 
 docs: partial
@@ -66,16 +66,18 @@ docs: done
 
 formatter: partial
 
-- [The design](../design/formatter.md) is followed for indentation, spaces, blank lines, comments and the ends of lines
-- Lines are kept as written: a clause that shares a line with its declaration is not moved to one of its own, no list, chain or block is broken or joined, and no comma is added. The width has no effect
+- [The design](../design/formatter.md) is followed: lines are broken to the width and joined, lists, signatures, blocks and chains of operators have their forms, each clause has a line of its own, and a comma is added after the last item of a list that is broken
+- No comma is added to a list of names and literals that fills its lines, to bare items that share one line below the bracket, to an only item that shares the brackets, where the grammar has none (the arguments of a constraint call), or where it would decide the reading (GEN-14)
+- A blank line between two statements of an application goes only where both are statements that an application may have. Elsewhere it may be what ends the first (LEX-5)
 - Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none, as the design says; hgl_spec#704 brings that case into SDOC-5
 - A comment that ends a block or a list is indented with what the block or list holds, and not with the closing bracket after it
-- A blank line below an `# expect-error` stays, as the annotation names it, and a file that ends in one gets no line break added (TST-12)
+- A statement with an `# expect-error` above or in it keeps its lines, so that the annotation names the same tokens. A blank line below one stays, and a file that ends in one gets no line break added (TST-12)
+- The item below `# format: off` stays as written
+- A `\` at the end of a line goes (LEX-26). The lines of a text block move together (LEX-25)
 - The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own
-- Tables of `eval` are not aligned, and columns aligned by hand are not kept
-- `# format: off` has no effect, and the statement after `# expect-error` has its spaces set as any other
-- The lines of a text block and the `\` at the end of a line stay as written
-- `[format]` in `hgl.toml` is not read, and `hgl format` needs a path
+- Left: tables of `eval` are not aligned, and columns aligned by hand are not kept (#4658)
+- Left: `[format]` in `hgl.toml` is not read, and `hgl format` needs a path (#4659)
+- Left: the generic arguments of a type are not broken
 
 ## SDOC-6
 

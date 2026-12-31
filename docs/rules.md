@@ -79,7 +79,8 @@ where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
 it checks the two crates and the Rust sources and tests in `runtime/rust`.
 The control-flow chapter records the separate selection outputs for CTRL-4,
 CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
-composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
+composition loops and continuation copies (CTRL-5, CTRL-14), graph wiring
+and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
 The catalogues record the rule and tracking issue where they apply.
 `catalogues_match_their_refusal_sites` checks the catalogues against the

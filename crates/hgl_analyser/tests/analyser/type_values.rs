@@ -1268,8 +1268,8 @@ fn contextual_type_slots_keep_value_only_lookup_diagnostics_separate() {
         r#"module m
 struct Box<T> { value: T }
 const fn outer(var Type: i64) -> Type {
-    let query = fn() -> Type => type(Box<Type>(value: type(1)))
-    return query()
+    let query = (fn() -> Type => type(Box<Type>(value: type(1))))()
+    return query
 }
 "#,
     )]);
@@ -1553,8 +1553,11 @@ const fn original<T>(x: T, tag: Type = type(sample(make<T>()))) -> Type => tag
                     .unwrap(),
                 declaration,
             ),
-            &[hgl_analyser::Argument::Type(Type::Scalar(argument))],
-            &[],
+            hgl_analyser::DefaultInputs {
+                generics: &[hgl_analyser::Argument::Type(Type::Scalar(argument))],
+                type_packs: &[],
+                ..Default::default()
+            },
             &signature.parameters[1],
             &mut diagnostics,
         );
@@ -1677,8 +1680,11 @@ const fn single() -> str => inspect(("one",))
                 .as_ref()
                 .unwrap(),
             (module, declaration),
-            callee.generics(),
-            callee.type_packs(),
+            hgl_analyser::DefaultInputs {
+                generics: callee.generics(),
+                type_packs: callee.type_packs(),
+                ..Default::default()
+            },
             &signature.parameters[1],
             &mut diagnostics,
         );
