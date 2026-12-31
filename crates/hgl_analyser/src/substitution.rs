@@ -666,7 +666,7 @@ pub(crate) const WEIGHT: usize = 10_000;
 /// How much a type weighs: one for itself and for each type inside it.
 /// A query's captured types are copies, and each is charged.
 pub(crate) fn weight(ty: &Type) -> usize {
-    weight_with(ty, false)
+    weight_with(ty, false, &[])
 }
 
 /// The bytes of a text that take as much space as one constant.
@@ -725,13 +725,19 @@ fn constant_text(value: &ConstantValue) -> usize {
 /// [`weight`], and where `sizes` also what it leaves out: a list's size, a
 /// window's bounds, a pack member's key and the length of each text and name.
 /// That is how much of a type has to be stored.
-fn weight_with(ty: &Type, sizes: bool) -> usize {
+fn weight_with(ty: &Type, sizes: bool, replacements: &[(Location, usize)]) -> usize {
+    if let Type::Parameter { at, .. } = ty
+        && let Some((_, cost)) = replacements.iter().find(|(slot, _)| slot == at)
+    {
+        return *cost;
+    }
     let own = if sizes { 1 + type_text(ty) } else { 1 };
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(own, usize::saturating_add);
-    let weight = |ty: &Type| weight_with(ty, sizes);
+    let weight = |ty: &Type| weight_with(ty, sizes, replacements);
     let size = |constant: &Constant| {
         if sizes {
-            constant_weight_with(&constant.value, sizes) + text_weight(&constant.text)
+            projected_constant_weight(&constant.value, sizes, replacements)
+                + text_weight(&constant.text)
         } else {
             0
         }
@@ -739,7 +745,7 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
     match ty {
         Type::Named { arguments, .. } => sum(&mut arguments
             .iter()
-            .map(|argument| argument_weight_with(argument, sizes))),
+            .map(|argument| argument_weight_with(argument, sizes, replacements))),
         Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
         Type::PackMember { key, sequence, .. } => {
             let elements = sequence.iter().flatten().map(weight);
@@ -792,21 +798,37 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
 /// How much a generic argument weighs: a type as [`weight`] has it, and
 /// a constant as [`constant_weight`] has it.
 pub(crate) fn argument_weight(argument: &Argument) -> usize {
-    argument_weight_with(argument, false)
+    argument_weight_with(argument, false, &[])
 }
 
-/// GEN-10: storage for a reading of an equality, including the texts,
-/// sizes and keys that the ordinary type weight leaves out.
-pub(crate) fn stored_weight(argument: &Argument) -> usize {
-    argument_weight_with(argument, true)
+/// GEN-10: count each parameter occurrence before copying. A replacement
+/// is already resolved, so do not apply the same map inside it again.
+fn replacement_weights(map: &[(Location, &Argument)]) -> Vec<(Location, usize)> {
+    map.iter()
+        .map(|(at, value)| (*at, argument_weight_with(value, true, &[])))
+        .collect()
+}
+
+/// Storage for one equality reading, including texts, sizes and keys.
+pub(crate) fn stored_weight(argument: &Argument, map: &[(Location, &Argument)]) -> usize {
+    argument_weight_with(argument, true, &replacement_weights(map))
+}
+
+/// Storage for a finite choice before placing its arguments (GEN-7d).
+pub(crate) fn stored_type_weight(ty: &Type, map: &[(Location, &Argument)]) -> usize {
+    weight_with(ty, true, &replacement_weights(map))
 }
 
 /// [`argument_weight`], with `sizes` as [`weight_with`] has it.
-fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
+fn argument_weight_with(
+    argument: &Argument,
+    sizes: bool,
+    replacements: &[(Location, usize)],
+) -> usize {
     match argument {
-        Argument::Type(ty) => weight_with(ty, sizes),
+        Argument::Type(ty) => weight_with(ty, sizes, replacements),
         Argument::Constant(constant) => {
-            let own = constant_weight_with(&constant.value, sizes);
+            let own = projected_constant_weight(&constant.value, sizes, replacements);
             if sizes {
                 own + text_weight(&constant.text)
             } else {
@@ -825,17 +847,31 @@ fn constant_weight(value: &ConstantValue) -> usize {
 
 /// [`constant_weight`], with `sizes` as [`weight_with`] has it.
 fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
+    projected_constant_weight(value, sizes, &[])
+}
+
+fn projected_constant_weight(
+    value: &ConstantValue,
+    sizes: bool,
+    replacements: &[(Location, usize)],
+) -> usize {
+    if let ConstantValue::Parameter { at, .. } = value
+        && let Some((_, cost)) = replacements.iter().find(|(slot, _)| slot == at)
+    {
+        return *cost;
+    }
     let own = if sizes { 1 + constant_text(value) } else { 1 };
-    let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
+    let constant_weight =
+        |value: &ConstantValue| projected_constant_weight(value, sizes, replacements);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
         ConstantValue::Boxed(ty, value, _) => {
-            sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
+            sum(&mut [weight_with(ty, sizes, replacements), constant_weight(value)].into_iter())
         }
-        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes, replacements))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
-            .map(|(_, argument)| argument_weight_with(argument, sizes))),
+            .map(|(_, argument)| argument_weight_with(argument, sizes, replacements))),
         ConstantValue::List(parts)
         | ConstantValue::Tuple(parts)
         | ConstantValue::Set(parts, _)
@@ -1565,7 +1601,7 @@ fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
 
 /// What the sizes, keys and texts in `ty` weigh, which [`weight`] leaves out.
 fn size_weight(ty: &Type) -> usize {
-    weight_with(ty, true).saturating_sub(weight(ty))
+    weight_with(ty, true, &[]).saturating_sub(weight(ty))
 }
 
 /// A side of an equality as its [`simplest`], and whether that is another

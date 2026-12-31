@@ -12,6 +12,7 @@ use crate::constant::{ConstantSubstitution, QueryType};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
+use crate::substitution::{WEIGHT, stored_type_weight};
 use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
@@ -914,8 +915,11 @@ fn membership_parameters(
 
 /// `ty` with what `given` binds in place, read as a call of the declaration
 /// reads it (GEN-3).
-fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Argument {
-    Argument::Type(strip_null_where_resolved(substitute_within(ty, given)))
+fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Option<Argument> {
+    // GEN-7d, GEN-10: a tuple may double a long constant at every
+    // propagation step. An oversized choice supplies no finite bound.
+    (stored_type_weight(ty, given) <= WEIGHT)
+        .then(|| Argument::Type(strip_null_where_resolved(substitute_within(ty, given))))
 }
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
@@ -1122,7 +1126,7 @@ impl FiniteDomains {
     fn written_choices(&self, ty: &Type, named: &[Location]) -> Option<Vec<Argument>> {
         let choices = named
             .iter()
-            .map(|at| Some((*at, self.parameter_choices(*at)?.to_vec())))
+            .map(|at| Some((*at, self.parameter_choices(*at)?.iter().collect::<Vec<_>>())))
             .collect::<Option<Vec<_>>>()?;
         let count = (choices.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
         if count > crate::INSTANCES {
@@ -1132,13 +1136,9 @@ impl FiniteDomains {
         let trials = self.trials(
             &choices,
             |at| self.group(&FiniteSlot::Parameter(*at)),
-            equal_members,
+            |one, other| equal_members(one, other),
         );
-        let written = |trial: &Vec<(Location, Argument)>| {
-            let given: Vec<_> = trial.iter().map(|(at, choice)| (*at, choice)).collect();
-            with_bound(ty, &given)
-        };
-        Some(trials.iter().map(written).collect())
+        trials.iter().map(|trial| with_bound(ty, trial)).collect()
     }
 
     fn expand_alternatives(&self, alternatives: &[TypeAlternative]) -> Option<Vec<Argument>> {
@@ -1415,7 +1415,8 @@ impl FiniteDomains {
                         .iter()
                         .map(|at| Some((*at, value(*at)?)))
                         .collect::<Option<Vec<_>>>()
-                        .map(|given| Cow::Owned(with_bound(ty, &given))),
+                        .and_then(|given| with_bound(ty, &given))
+                        .map(Cow::Owned),
                     TypeAlternative::Fixed(other) => Some(Cow::Borrowed(other)),
                 };
                 other.is_none_or(|other| equal_members(subject, &other) != Some(false))
@@ -1491,4 +1492,24 @@ impl FiniteDomains {
             .map(|(_, keys, values)| (keys, values))
             .collect()
     }
+}
+
+/// GEN-7d, GEN-10: propagation must stop before a tuple doubles the
+/// text in a finite choice, even when its ordinary type weight is small.
+#[test]
+fn finite_choices_count_repeated_text_before_copying() {
+    use hgl_source::{SourceMap, Span};
+
+    let file = SourceMap::new().add("m.hgl", "P").unwrap();
+    let at = Location::new(file, Span::new(0, 1));
+    let parameter = Type::Parameter {
+        name: "P".into(),
+        at,
+    };
+    let tag = crate::values::equal_types::text_tag(500_000);
+    let mut domains = FiniteDomains::default();
+    domains.restrict(FiniteSlot::Parameter(at), vec![Argument::Type(tag)]);
+    let choices = |n| domains.written_choices(&Type::Tuple(vec![parameter.clone(); n]), &[at]);
+    assert!(choices(1).is_some());
+    assert!(choices(2).is_none());
 }

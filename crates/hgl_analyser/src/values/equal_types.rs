@@ -249,7 +249,7 @@ impl EqualTypes {
             };
             // Each reading resolves the parameters inside a type as well.
             let mut equal = Vec::new();
-            for (at, given) in self.readings(&[*first]).flatten() {
+            for (at, given) in self.readings(vec![*first]).flatten() {
                 if at != *first || equal.contains(&given) {
                     continue;
                 }
@@ -272,15 +272,31 @@ impl EqualTypes {
     }
 
     /// The parameters that some equality names.
-    pub(super) fn names(&self) -> impl Iterator<Item = Location> + '_ {
+    fn names(&self) -> impl Iterator<Item = Location> + '_ {
         (self.classes.iter()).flat_map(|class| class.names.iter().map(|(at, _)| *at))
+    }
+
+    /// GEN-7d.1: project both sides together. A type can contain a long
+    /// constant common to thousands of readings, so yield one at a time.
+    pub(super) fn projections<const N: usize>(
+        &self,
+        types: [&Type; N],
+    ) -> impl Iterator<Item = [Type; N]> {
+        let named = self
+            .names()
+            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        self.readings(named).map(move |reading| {
+            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+            types.map(|ty| crate::substitution::substitute_within(ty, &map))
+        })
     }
 
     /// Each way to put an equal type for the parameters in `named`, and for
     /// those that such a type names in turn. No other equality counts towards
     /// the limit on what is tried; past it there is no reading, which proves
     /// nothing.
-    pub(super) fn readings(&self, named: &[Location]) -> impl Iterator<Item = Reading> {
+    pub(super) fn readings(&self, named: Vec<Location>) -> impl Iterator<Item = Reading> {
         // The classes reached, those that a type of a reached one names too.
         let mut reached: Vec<usize> = Vec::new();
         let mut waiting: Vec<usize> = (self.classes.iter().enumerate())
@@ -516,12 +532,7 @@ pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option
                 // or text at every step. Bound the copies before making
                 // them, including constants inside sizes and keys. Keep
                 // the written equality when expansion would be too large.
-                let heaviest = map
-                    .iter()
-                    .map(|(_, given)| stored_weight(given))
-                    .max()
-                    .unwrap_or(1);
-                if stored_weight(shape).saturating_mul(heaviest) <= WEIGHT {
+                if stored_weight(shape, &map) <= WEIGHT {
                     let placed = put_in_place(shape, &map);
                     if !matches!(&placed, Argument::Constant(c) if crate::substitution::long_text(&c.value))
                     {
@@ -534,6 +545,23 @@ pub(super) fn resolve_nested_shapes(locations: &[Location], shapes: &mut [Option
     }
 }
 
+/// A type with a short written argument that names a long text (#4989).
+#[cfg(test)]
+pub(super) fn text_tag(length: usize) -> Type {
+    use crate::types::ConstantValue;
+    Type::Named {
+        name: "Tag".into(),
+        module: 0,
+        declaration: 0,
+        widths: None,
+        kind: crate::types::NamedKind::Struct,
+        arguments: vec![Argument::Constant(Constant {
+            text: "big".into(),
+            value: ConstantValue::Str("x".repeat(length)),
+        })],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Bounds on the readings used by finite admission and conversion.
@@ -541,6 +569,38 @@ mod tests {
     use crate::hir::BinaryOperator;
     use crate::types::ConstantValue;
     use hgl_source::{SourceMap, Span};
+
+    /// GEN-7d: asking for one projection must not also copy the common
+    /// text into every remaining projection (#4989).
+    #[test]
+    fn projections_only_place_the_requested_reading() {
+        use crate::substitution::MENTION_SCANS;
+
+        let file = SourceMap::new().add("m.hgl", "P").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let parameter = Type::Parameter {
+            name: "P".into(),
+            at,
+        };
+        let class = EqualClass {
+            names: vec![(at, Argument::Type(parameter.clone()))],
+            others: [0, 1, 2, 3]
+                .map(|n| Argument::Type(Type::Tuple(vec![Type::Signal; n])))
+                .into(),
+        };
+        let equal = EqualTypes {
+            classes: vec![class],
+        };
+        let ty = Type::Tuple(vec![parameter, text_tag(40_000)]);
+        MENTION_SCANS.set(0);
+        let mut projections = equal.projections([&ty]);
+        assert_eq!(MENTION_SCANS.get(), 0);
+        assert!(projections.next().is_some());
+        let first = MENTION_SCANS.get();
+        assert!(first > 0);
+        assert_eq!(projections.count(), 3);
+        assert!(MENTION_SCANS.get() > first);
+    }
 
     /// GEN-7d, GEN-10: check storage directly with chains short enough
     /// to fail the assertion safely even without the bound (#4989).
@@ -577,7 +637,7 @@ mod tests {
             assert!(shapes.iter().all(|shape| {
                 shape
                     .as_ref()
-                    .is_some_and(|given| stored_weight(given) <= WEIGHT)
+                    .is_some_and(|given| stored_weight(given, &[]) <= WEIGHT)
             }));
             if count == 21 {
                 assert_eq!(shapes[2], Some(argument(ConstantValue::Str("xxxx".into()))));

@@ -37,7 +37,7 @@ mod tests;
 
 pub use edit::{Edit, edit_project};
 pub use error::{Error, Warning};
-pub use lock::{Library, Lock, LockGraph, OutOfStep, Source, check_in_step};
+pub use lock::{Frontier, Library, Lock, LockGraph, OutOfStep, Source, check_in_step};
 pub use manifest::{
     Entries, LOCK_FILE, LibraryTable, MANIFEST_FILE, Manifest, Parsed, Requirement, STD_ADDRESS,
     find_manifest, is_remote,

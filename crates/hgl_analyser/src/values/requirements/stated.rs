@@ -1145,7 +1145,7 @@ impl Typer<'_> {
             // chain of equalities just to have one_type reject the subject.
             written(&node.predicate_pair()?.0)?;
             let named: Vec<_> = node.generic_reads(self.env.program).collect();
-            let denied = equal.readings(&named).any(|reading| {
+            let denied = equal.readings(named).any(|reading| {
                 let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
                 // One too large to make is unknown, and proves nothing.
                 let project = |node: &SourceUse| {

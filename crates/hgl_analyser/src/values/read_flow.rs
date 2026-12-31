@@ -409,8 +409,17 @@ impl Flow {
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn equal_types(&self) -> Option<&EqualTypes> {
-        (!self.nothing_left).then_some(&self.equal_types)
+    pub(super) fn equal_types(&self) -> Option<Rc<EqualTypes>> {
+        (!self.nothing_left).then(|| Rc::clone(&self.equal_types))
+    }
+
+    /// GEN-7d: only parameters with finite choices need a trial.
+    pub(super) fn trial_parameters(&self) -> impl Iterator<Item = Location> + '_ {
+        self.stated_trials
+            .iter()
+            .filter_map(|group| group.first())
+            .flatten()
+            .map(|(at, _)| *at)
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).

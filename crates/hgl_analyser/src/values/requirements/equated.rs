@@ -594,6 +594,17 @@ impl Typer<'_> {
             return Vec::new();
         };
         let mut equalities = Equalities::new();
+        // GEN-3b.5: seed the same direct bindings as equated(). A value
+        // already held for the body costs no extra budget, and a second
+        // parameter bound to it shares the first one's identity.
+        for (at, argument) in self.flow.bound() {
+            if let Argument::Constant(constant) = argument
+                && let Some(generic) = self.env.signature.generics.iter().find(|g| g.at == *at)
+                && matches!(&generic.kind, GenericKind::Value(ty) if equal_as_one_constant(ty))
+            {
+                equalities.add(itself(generic), constant.value.clone(), usize::MAX);
+            }
+        }
         self.add_equalities(&condition, &mut equalities, true);
         equalities
             .into_pairs()

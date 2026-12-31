@@ -426,12 +426,25 @@ fn a_type_too_large_to_make_denies_nothing() {
 /// storage and still connect both parameters for denial (#4989).
 #[test]
 fn repeated_long_values_still_rule_out_a_conversion() {
-    let text = "x".repeat(400_000);
+    let text = "x".repeat(700_000);
     let terms = vec!["S == big && big == T"; 24].join(" && ");
     cases(&format!(
         "const big: str = \"{text}\"
 const fn accept<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} => x
 const fn deny<R, V, const S: str, const T: str>(x: V) -> R requires R == V? && {terms} && S != T => x #! type/type.mismatch EXPR-5
+"
+    ));
+}
+
+/// GEN-3b.5, GEN-7d: Tag holds S once. Projecting that one copy fits,
+/// and the denied equality leaves no conversion evidence (#4989).
+#[test]
+fn a_single_long_argument_still_denies_a_conversion() {
+    let text = "x".repeat(400_000);
+    cases(&format!(
+        "const big: str = \"{text}\"
+struct Tag<const S: str> {{ v: i64 }}
+const fn deny<R, V, P, const S: str>(x: V) -> R requires S == big && P == Tag<S> && P != Tag<big> && R == V? => x #! type/type.mismatch EXPR-5
 "
     ));
 }
