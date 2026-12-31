@@ -772,6 +772,61 @@ TEST_CASE("a capture takes a failure raised as hgraph's own exception (ERR-4, ER
     CHECK(errors[1].context->phase == "start");
 }
 
+/// Codes that a program may choose (ERR-16), some like the runtime's own mark.
+const std::array<std::string, 6> odd_codes{"", "a\x1f" "b", "\x1fhgl.raise=", "\x1fhgl.raise=x",
+                                           "\x1fhgl.raise 0 7+c", "\x1fhgl.raise=99999999999999999999999"};
+
+/// Fails with the code at `value`, as HGL does or as hgraph's own exception.
+template <bool raw>
+struct FailWithCode {
+    static constexpr auto name = "test::fail_with_code";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
+        const auto& code = odd_codes.at(static_cast<std::size_t>(value.value()));
+        if (raw) {
+            hglrt::count_failure();
+            throw hgraph::ExecutionFailure{{.code = code, .message = "odd", .context = std::nullopt}};
+        }
+        hglrt::fail(code, "odd");
+    }
+};
+
+template <bool raw>
+struct CapturedCode {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<FailWithCode<raw>>(wiring, value);
+    }
+};
+
+template <bool raw>
+void check_odd_codes() {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5});
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(hglrt::capture<CapturedCode<raw>>(wiring, input)));
+    });
+    REQUIRE(errors.size() == odd_codes.size());
+    for (std::size_t i = 0; i < odd_codes.size(); ++i) {
+        CHECK(errors[i].code == odd_codes[i]);
+        // The report of an uncaptured failure keeps the code too.
+        try {
+            (void)hglrt::testing::run([i](hgraph::Wiring& wiring, datetime) {
+                const auto input = replayed(wiring, Dense<i64>{static_cast<i64>(i)});
+                hglrt::keep(wiring, hgraph::wire<FailWithCode<raw>>(wiring, input));
+            });
+            FAIL("the failure did not escape");
+        } catch (const std::exception& failure) {
+            const auto carried = hglrt::carried_error(failure);
+            REQUIRE(carried.has_value());
+            CHECK(carried->code == odd_codes[i]);
+        }
+    }
+}
+
+TEST_CASE("an error keeps any code that a program gives it (ERR-4, ERR-16)") {
+    SUBCASE("raised by HGL") { check_odd_codes<false>(); }
+    SUBCASE("raised as hgraph's own exception") { check_odd_codes<true>(); }
+}
+
 /// Throws the host's exception from the `start` of a second part, or from the
 /// `stop` of the first.
 template <bool stopping>

@@ -6,7 +6,9 @@
 #include <hglrt/control.h>
 #include <hglrt/failure.h>
 
+#include <charconv>
 #include <format>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -56,30 +58,57 @@ void count_failure(bool propagated) noexcept {
     }
 }
 
-// The number follows the last mark, which no program writes in a code of its
-// own. A mark alone before it stands for no code, which differs from an empty one.
-static constexpr std::string_view mark{"\x1fhgl.raise="};
+namespace {
+/// What the code of a numbered error begins with. ERR-16 lets a program choose
+/// any text for a code, so a fixed mark could be one. This one is drawn anew by
+/// each process and is in no error that a program reads.
+const std::string& raise_mark() {
+    static const std::string mark = [] {
+        std::random_device draw;
+        return std::format("\x1fhgl.raise {:08x}{:08x}{:08x}{:08x} ", draw(), draw(), draw(), draw());
+    }();
+    return mark;
+}
 
-static hgraph::CanonicalError numbered(hgraph::CanonicalError stated, std::uint64_t number) {
-    stated.code = std::format("{}{}{}", stated.code.value_or(std::string{mark}), mark, number);
+/// The number of a raise, and the code that HGL gave its error.
+struct Numbered {
+    std::uint64_t number = 0;
+    std::optional<std::string> code;
+};
+
+/// The mark, the number, and then `-` for no code or `+` and the code itself,
+/// which so can hold any text.
+hgraph::CanonicalError numbered(hgraph::CanonicalError stated, std::uint64_t number) {
+    stated.code = std::format("{}{}{}{}", raise_mark(), number, stated.code ? '+' : '-', stated.code.value_or(""));
     return stated;
 }
 
-std::optional<std::string> detail::stated_code(const std::optional<std::string>& code) {
-    const auto end = code ? code->rfind(mark) : std::string::npos;
-    if (end == std::string::npos) {
-        return code;
+/// Reads what `numbered` wrote. None for any other code.
+std::optional<Numbered> read_number(const std::optional<std::string>& code) {
+    if (!code || !code->starts_with(raise_mark())) {
+        return std::nullopt;
     }
-    auto stated = code->substr(0, end);
-    return stated == mark ? std::nullopt : std::optional{std::move(stated)};
+    Numbered found;
+    const char* const end = code->data() + code->size();
+    const auto [rest, failed] = std::from_chars(code->data() + raise_mark().size(), end, found.number);
+    if (failed != std::errc{} || rest == end) {
+        return std::nullopt;
+    }
+    if (*rest == '+') {
+        found.code.emplace(rest + 1, end);
+    }
+    return found;
+}
+} // namespace
+
+std::optional<std::string> detail::stated_code(const std::optional<std::string>& code) {
+    auto found = read_number(code);
+    return found ? std::move(found->code) : code;
 }
 
 std::optional<std::uint64_t> detail::raise_number(const hgraph::CanonicalError& returned) {
-    const auto end = returned.code ? returned.code->rfind(mark) : std::string::npos;
-    if (end == std::string::npos) {
-        return std::nullopt;
-    }
-    return std::stoull(returned.code->substr(end + mark.size()));
+    const auto found = read_number(returned.code);
+    return found ? std::optional{found->number} : std::nullopt;
 }
 
 bool propagated_failure() noexcept {
