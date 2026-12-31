@@ -88,6 +88,7 @@ impl Builder<'_, '_> {
         while let Some(ExprKind::Block {
             statements,
             value: Some(next),
+            ..
         }) = tail.map(|expr| &expr.kind)
         {
             leading.push(statements);
