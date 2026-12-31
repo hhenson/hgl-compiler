@@ -1114,6 +1114,9 @@ pub enum ConstantValue {
     /// however it is written (TYPE-7): `.nan`, `Zero.nan`, `(Zero.nan)`,
     /// `Zero("nan")` and `Zero(2)` may all come to `nan` of `Zero`.
     Member(MemberOf),
+    /// TYPE-5, GEN-8: an inline struct, with its applied type and
+    /// each field in declaration order, independent of argument order.
+    Struct(Box<Type>, Vec<(String, ConstantValue)>),
     /// A `list<T>`, its elements in order.
     List(Vec<ConstantValue>),
     /// A resolved `set<str>`, including a set of names for FN-8. The
@@ -1163,6 +1166,9 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-10: collection nesting and lengths retained when struct
+        /// payloads are held by name. Used only for checking list sizes.
+        shape: Option<std::sync::Arc<ConstantValue>>,
         /// TYPE-14: whether a lift can observe absence. Substitution
         /// may need this fact without access to the declaration.
         nullable: bool,

@@ -1,5 +1,5 @@
 //! Parts of a struct, a tuple, a list or a dictionary: in a node's hooks a read or
-//! a question of a part of an input (TIME-1, TIME-9) or of an entry of `out`
+//! a question of a part of an input (TIME-1, TIME-9) or of `out`
 //! (TIME-7), and in any value code a part of an ordinary value (EXPR-7), a value or
 //! the change of a struct or a tuple put together from its parts (TYPE-5, TYPE-16,
 //! EXPR-8, EXPR-9) and an `==` of nullable values (TYPE-14, OPS-2).
@@ -7,8 +7,7 @@
 //! Each stays a typed leaf ([`super::ValueKind::Typed`]) with its plan in
 //! [`Value::part`], [`Value::member`], [`Value::make`] and [`Value::compare`], for a
 //! target that reads no typed expression. A part of a local can have both of the first
-//! two. Of the writes of a part of `out`, that of a dictionary's entry and that of a part
-//! of one have a plan (`collection`).
+//! two. Writes of parts have a statement plan (`collection`).
 
 use super::{Value, Values};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
@@ -17,15 +16,14 @@ use crate::types::{fields_of, fixed_list_size};
 use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
 use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 
-/// A part of an input, of an entry of `out` or of the value of a local, that is read
-/// or asked.
+/// A part of an input, of `out` or of a local, read, queried or invalidated.
 #[derive(Debug, Clone)]
 pub struct Part {
     /// The input, `out`, or a local that holds an ordinary value, which is only read.
     pub root: LocalId,
     /// The way to the part, the outermost step first.
     pub path: Vec<Step>,
-    /// The question asked of it, `None` where its value is read.
+    /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
 }
 
@@ -104,7 +102,7 @@ impl Values<'_> {
             return None;
         };
         let read = self.reads.input(root)
-            || self.keyed_out(root)
+            || is_out(self.locals, root)
             || (asks.is_none() && self.holds_parts(root));
         if !read || path.steps.is_empty() {
             return None;

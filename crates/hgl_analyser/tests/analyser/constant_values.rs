@@ -612,6 +612,14 @@ fn every_spelling_of_one_value_is_one_constant() {
 #[test]
 fn a_composite_constant_is_its_elements_in_an_instance() {
     let checked = module(concat!(
+        "struct Amount<const C: str> { minor: i64 }\n",
+        "const FEE: Amount<\"GBP\"> = Amount<\"GBP\">(minor: 25)\n",
+        "const fn fee<const X: Amount<\"GBP\">>() -> Amount<\"GBP\"> => X\n",
+        "const fn inline_fee() -> Amount<\"GBP\"> => fee<Amount<\"GBP\">(minor: 25)>()\n",
+        "const fn named_fee() -> Amount<\"GBP\"> => fee<FEE>()\n",
+        "struct Bill { fee: Amount<\"GBP\"> }\n",
+        "const fn take<const B: Bill>() -> Bill => B\n",
+        "const fn billed() -> Bill => take<Bill(fee: FEE)>()\n",
         "const fn values<const X: list<i64>>() -> list<i64> => X\n",
         "const fn pair<const P: tuple<f64, str>>() -> tuple<f64, str> => P\n",
         "const fn listed() -> list<i64> => values<[1, 0x2]>()\n",
@@ -655,6 +663,11 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
             }
         });
         let (module, declaration, generics, requirements) = called.expect("a call");
+        // GEN-13, UNIT-13: a named field leaves the call key whole.
+        if name == "billed" {
+            let key = hgl_analyser::instance_set::GenericArg::of(&checked.program, &generics[0]);
+            assert_eq!(key.text().as_deref(), Some("m::Bill(fee: m::FEE)"));
+        }
         let (_, instance) = crate::common::instance(
             &checked.program,
             (module, declaration),
@@ -671,6 +684,18 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
         };
         value.kind.clone()
     };
+    // GEN-13, TYPE-5: both arguments materialize in the instance.
+    let ExprKind::Construct { arguments, .. } = returned("inline_fee") else {
+        panic!("the inline fee must construct an amount");
+    };
+    assert_eq!(arguments.len(), 1);
+    assert_eq!(arguments[0].parameter, Some(0));
+    assert_eq!(arguments[0].value.kind, ExprKind::Literal(Value::Int(25)));
+    assert!(matches!(returned("named_fee"), ExprKind::Constant { .. }));
+    let ExprKind::Construct { arguments, .. } = returned("billed") else {
+        panic!("the bill must construct its named fee");
+    };
+    assert!(matches!(arguments[0].value.kind, ExprKind::Constant { .. }));
     let literals = |kind: ExprKind| -> Vec<ExprKind> {
         match kind {
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
@@ -1907,6 +1932,24 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
             "15 type.mismatch",
             "16 type.mismatch",
         ],
+    );
+    // TYPE-10, UNIT-13: sharing a struct by name keeps list lengths,
+    // including a later row whose length differs from the first.
+    let rows = concat!(
+        "struct S { n: i64 }\n",
+        "const ROWS: list<S> = [S(n: 1)]\n",
+        "const GRID: list<list<S>> = [[S(n: 2), S(n: 3)], ROWS]\n",
+        "struct Sized<const X: list<S, 2>> { v: i64 }\n",
+        "struct Deep<const X: list<list<S, 2>>> { v: i64 }\n",
+        "struct Single<const X: list<S, 1>> { v: i64 }\n",
+    );
+    expect(
+        &format!(
+            "{rows}const fn good(s: Single<ROWS>) -> i64 => 1\n\
+             const fn short(s: Sized<ROWS>) -> i64 => 1\n\
+             const fn uneven(s: Deep<GRID>) -> i64 => 1\n"
+        ),
+        &["9 type.mismatch", "10 type.mismatch"],
     );
 }
 
@@ -3475,11 +3518,14 @@ const fn single(v: Book<D>) -> Book<{1: DATA}> => v
 
 /// EXPR-9, TYPE-1: the same pairs in opposite write orders produce
 /// different dictionaries. Neither member repeats the other.
+/// UNIT-13, GEN-7a: the same writes give one type on both sides of keep.
 #[test]
 fn a_set_distinguishes_the_last_writes_of_symbolic_dictionaries() {
     expect(
         "const fn f(x: i64) -> dict<i64, i64> => {x: 7, x: 9}
 const fn g(x: i64) -> dict<i64, i64> => {x: 9, x: 7}
+struct Book<const V: dict<i64, i64>> { n: i64 }
+const fn keep<const M: i64>(v: Book<f(M)>) -> Book<f(M)> => v
 const fn count_books<const S: set<dict<i64, i64>>>() -> i64 => len(S)
 const fn both<const M: i64>() -> i64 => count_books<{f(M), g(M)}>()
 const fn used() -> i64 => both<1>()
@@ -3522,6 +3568,17 @@ const fn good() -> i64 => keyed<1>()
 const fn bad() -> i64 => keyed<0>()
 ",
         &["6 constant.failure"],
+    );
+    // TYPE-5: the key is already known. Only the field still needs M.
+    expect(
+        "struct Item { n: i64 }
+const fn entries(x: i64, y: i64) -> dict<i64, Item> => {x: Item(n: 1 // y), x: Item(n: 9)}
+const fn book<const D: dict<i64, Item>>() -> i64 => len(D)
+const fn keyed<const M: i64>() -> i64 => book<entries(1, M)>()
+const fn good() -> i64 => keyed<1>()
+const fn bad() -> i64 => keyed<0>()
+",
+        &["7 constant.failure"],
     );
 }
 
@@ -3739,4 +3796,107 @@ fn failed_calls_in_required_positions() {
         ),
         &["3 constant.failure", "4 constant.failure"],
     );
+}
+
+/// GEN-8, TYPE-5, UNIT-13: the field key names no module constant.
+#[test]
+fn struct_values_in_generic_calls() {
+    let shared = concat!(
+        "struct Limits { lot: i64 }\n",
+        "const fn get_lot<const L: Limits>() -> i64 => L.lot\n",
+        "const lot: i64 = get_lot<{lot: 5}>()\n",
+        "struct Boxv<T> { v: T }\n",
+        "const TEXT: Boxv<str> = Boxv<str>(v: \"x\")\n",
+        "const TEXTS: list<Boxv<str>> = [TEXT]\n",
+        "const fn take_box<const V: Boxv<i64>>() -> i64 => V.v\n",
+        "const fn boxes<const V: list<Boxv<i64>>>() -> i64 => 0\n",
+        "const fn ints<const V: list<i64>>() -> i64 => 0\n",
+        "const fn good() -> i64 => take_box<Boxv<i64>(v: 1)>()\n",
+    );
+    expect(shared, &[]);
+    // GEN-8, EXPR-5: retain the applied type through a collection.
+    for call in [
+        "boxes<[3]>()",
+        "boxes<TEXTS>()",
+        "boxes<[TEXT]>()",
+        "ints<[TEXT]>()",
+        "ints<[Boxv<i64>(v: 1)]>()",
+        "take_box<Boxv<i64>(v: \"x\")>()",
+        "take_box<Limits(lot: 1)>()",
+        "take_box<Boxv<str>(v: \"x\")>()",
+    ] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {call}\n"),
+            &["12 type.mismatch"],
+        );
+    }
+}
+
+/// GEN-8, EXPR-5: the earlier currency supplies the list element's type.
+#[test]
+fn an_applied_element_keeps_a_value_parameter_until_substitution() {
+    let shared = concat!(
+        "struct Amount<const C: str> { minor: i64 }\n",
+        "const fn take<const C: str, const xs: list<Amount<C>>>() -> i64 => 1\n",
+        "const fn good() -> i64 => take<\"GBP\", [Amount<\"GBP\">(minor: 3)]>()\n",
+    );
+    expect(shared, &[]);
+    for item in ["3", "Amount<\"EUR\">(minor: 3)"] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => take<\"GBP\", [{item}]>()\n"),
+            &["5 type.mismatch"],
+        );
+    }
+}
+
+/// ERR-9: a failed field fails the entire required constant.
+#[test]
+fn a_failed_field_is_a_constant_failure() {
+    let shared = concat!(
+        "struct Boxv<T> { v: T }\n",
+        "const fn take<const X: Boxv<i64>>() -> i64 => X.v\n",
+        "const fn read_box(const x: Boxv<i64>) -> i64 => x.v\n",
+    );
+    for call in [
+        "take<Boxv<i64>(v: 4 // 0)>()",
+        "read_box(Boxv<i64>(v: 4 // 0))",
+    ] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {call}\n"),
+            &["5 constant.failure"],
+        );
+    }
+}
+
+/// UNIT-13: retaining the shared name keeps the constant graph linear.
+#[test]
+fn repeated_struct_fields_share_a_named_constant() {
+    let mut source = String::from("struct S0 { n: i64 }\nconst V0: S0 = S0(n: 1)\n");
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "struct S{i} {{ left: S{prior}\nright: S{prior} }}\n\
+             const V{i}: S{i} = S{i}(left: V{prior}, right: V{prior})\n"
+        ));
+    }
+    source.push_str(
+        "const fn take<const X: S24>() -> i64 => 1\nconst fn use_tree() -> i64 => take<V24>()\n",
+    );
+    expect(&source, &[]);
+}
+
+/// UNIT-13, TYPE-8: boxing a struct still shares each prior declaration.
+#[test]
+fn boxed_struct_fields_share_a_named_constant() {
+    let mut source = String::from("struct Pair { left: any\nright: any }\nconst V0: any = 1\n");
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "const V{i}: any = Pair(left: V{prior}, right: V{prior})\n"
+        ));
+    }
+    source.push_str(
+        "const fn take<const X: any>() -> any => X\nconst fn use_tree() -> any => take<V24>()\n",
+    );
+    expect(&source, &[]);
 }

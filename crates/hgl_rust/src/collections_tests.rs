@@ -225,7 +225,7 @@ fn cleared(id: str) -> dict<str, Quote> {
             "::hgl_engine::composite::Both { first: ::std::default::Default::default(), rest: ",
             "::hgl_engine::collections::DictDelta { updated: ::std::vec::Vec::new(), \
              removed: temp4 }",
-            "::moved(&quote);",
+            "::forwarded(&quote);",
             "if let Some(temp2) = book.changes() {",
             "temp0.change(temp2, crate::at(28))?;",
             "temp0.replace_wholes(temp2, crate::at(29))?;",

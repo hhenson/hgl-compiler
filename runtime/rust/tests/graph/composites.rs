@@ -156,3 +156,16 @@ fn a_position_counts_from_either_end() {
     ];
     assert_eq!(found, expected);
 }
+
+/// TIME-3, TIME-7, END-4, END-11. Watch publishes zero on a spurious
+/// visit, even where the ask still holds its previous value.
+#[test]
+fn a_bid_alone_never_visits_the_ask_reader() {
+    let made = values(|wiring| {
+        let x = wiring.replay(vec![(0, 1), (1, 2), (2, 3), (3, -1), (4, -2), (5, 4)]);
+        let quote = wiring.node::<crate::common::composites::PartialQuote>((), (x,));
+        let parts = wiring.parts(quote);
+        wiring.node::<Watch>((), (parts.rest.first,))
+    });
+    assert_eq!(made, [(1, 1), (3, -1), (5, 1)]);
+}
