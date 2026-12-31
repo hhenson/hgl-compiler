@@ -73,20 +73,37 @@ impl<'a> Typer<'a> {
         let Some(admitted) = options.admitted else {
             return;
         };
-        // GEN-5: the private reader still shares the program. Its
-        // exclusion count must not spend the caller's witness paths.
-        let _report = crate::program::WitnessAllowance::enter(self.env.program);
+        let skipped = candidates
+            .iter()
+            .filter(|of| !admitted.borrow().contains(&(of.0, of.1)));
+        self.judge_apart(operator, skipped, (given, wanted), options, |_, _| {});
+    }
+
+    /// Judges each of `candidates` as the only one of the call, and gives
+    /// `judged` what its admission selects. A private reader does it: it
+    /// spends no allowance of the call and emits no diagnostic. The
+    /// candidates of one call of this share the reader and its allowance.
+    pub(super) fn judge_apart<'c>(
+        &self,
+        operator: OperatorRef,
+        candidates: impl Iterator<Item = &'c Candidate<'a>>,
+        (given, wanted): (&[Given], &Wanted),
+        options: AdmissionOptions<'_>,
+        mut judged: impl FnMut(&Candidate<'a>, &Selection<'_>),
+    ) where
+        'a: 'c,
+    {
+        // GEN-5: the private reader still shares the program. It must not
+        // spend the caller's witness paths.
+        let _apart = crate::program::WitnessAllowance::enter(self.env.program);
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let mut probe = Typer::from_env((*self.env).clone(), &selecting, &mut diagnostics);
         probe.flow = self.flow.clone();
         probe.modes = self.modes.clone();
         for candidate in candidates {
-            if admitted.borrow().contains(&(candidate.0, candidate.1)) {
-                continue;
-            }
             let mark = probe.mark();
-            probe.with_call_requirements(
+            let (selection, _) = probe.with_call_requirements(
                 operator,
                 given,
                 wanted,
@@ -102,6 +119,7 @@ impl<'a> Typer<'a> {
                 },
             );
             probe.take_back(mark, false);
+            judged(candidate, &selection);
         }
     }
 
