@@ -14,6 +14,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `count_units<4>(1.0)`, `read_units(count_units<4>)` | The literal supplies a value for plain `N` and satisfies `type(N) in {i64}`. There is no default | none | [GEN-13a][gen], [GEN-6f][gen], [FN-17d][fn] |
 | `fn wired(count: i64) -> i64 => advance_count(count)` | A connection selects the plain candidate. A local mutable integer selects the changing one | none | [GEN-5b][gen], [FN-15][fn] |
+| `var n = 5`, `advance_count(n) + n` | Gives `12`. The call increments `n` before the second operand reads it | none | [FN-15][fn] |
 | `adjust_tick(next_tick, x)` or `adjust_tick(same_tick<i64>, x)` inside a `const fn` | A temporal callback leaves no value candidate and gives `operator.no_candidate` | none | [GEN-6j][gen] |
 | `convert<str>(value)` with `value: str?` | No candidate. A text conversion cannot create a nullable delta from the argument | none | [GEN-5d][gen], [GEN-16][gen] |
 | `range_kind(Bounds(low: 1, high: 2))` or `range_kind(make_bounds(1, 2))` | Selects `Bounds<f64, f64>` by widening the high field or the corresponding argument | The selected candidate | [GEN-5h][gen] |

@@ -222,7 +222,8 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | The delta of a nullable, an `atomic<W?>`, a list, a set, a dictionary and a struct, built by its properties and read through them; a tuple's as a tuple | TYPE-16 |
 | An enum's member made from its number or its name | TYPE-7 |
 | `timezone` and `zoned_time`, and their literals; a zone's literal checked against the run provider's catalogue, and a `zoned_datetime`'s offset against its zone, or taken from it where none is written; a `T?` compared with a `T` | TYPE-2, LEX-12, TYPE-14, OPS-2 |
-| A `var` place beside an argument that runs statements, taken where the call is made | FN-15, EXPR-2 |
+| A `var` place taken after argument evaluation, written back before the enclosing expression continues | FN-15, EXPR-2 |
+| A nullable fixed list passed to a nullable growing list parameter in value code | TYPE-10, GEN-5d |
 | A node of scalars: its inputs' activity and validity, handlers in source order, `state` and `cache`, `start` and `stop` | FN-2, TIME-3, TIME-4, TIME-5, TIME-6 |
 | A `const` parameter of any ordinary value, given to a node, a source, a lifted call or a branch; a nullable one tested against null and read narrowed in a hook | FN-1, ERR-12 |
 | `return value`, `out = value`, `invalidate(out)`, `invalidate(out.bid)` in a handler | TIME-7, FN-7, END-4, END-11 |

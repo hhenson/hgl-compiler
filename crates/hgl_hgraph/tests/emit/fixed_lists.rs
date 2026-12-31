@@ -17,6 +17,7 @@ const L: list<i64, 2> = [4, 5]
 const fn plain(xs: list<i64> = L) -> i64 => xs[1]
 const fn maybe(xs: list<i64>? = L) -> i64 => if xs == null { 0 } else { xs[1] }
 const fn given(v: list<i64, 2>) -> i64 => maybe(v)
+const fn optional(v: list<i64, 2>?) -> i64 => maybe(v)
 const fn left_out() -> i64 => plain()
 const fn left_out_nullable() -> i64 => maybe()
 fn lifted(a: i64, const v: list<i64, 2>) -> i64 => a + maybe(v)
@@ -42,6 +43,17 @@ fn lifted(a: i64, const v: list<i64, 2>) -> i64 => a + maybe(v)
         body("given").contains(&format!("return {list}(entries_.begin(), entries_.end());")),
         "{}",
         body("given")
+    );
+    let optional = body("optional");
+    assert!(
+        optional.contains("if (!entries_) return ::std::nullopt;"),
+        "{optional}"
+    );
+    assert!(
+        optional.contains(&format!(
+            "::std::optional<{list}>(::std::in_place, entries_->begin(), entries_->end());"
+        )),
+        "{optional}"
     );
     for function in ["left_out", "left_out_nullable"] {
         let body = body(function);

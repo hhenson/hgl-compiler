@@ -7,10 +7,9 @@
 //! `hgl_lower::code::Call` says what a call calls, what each parameter is
 //! given and how, in the order it is evaluated, and what one left out is
 //! given (UNIT-7, UNIT-8). This module writes that. A `var` parameter is
-//! given the place its argument names (FN-15), and a call that assigns
-//! places stands as a statement of its own. Two kinds of place are copied
-//! back for what C++ can refer to: an element of a `list<bool>`, and a
-//! field of an abstract struct that another argument reads.
+//! given the place its argument names (FN-15), including in an expression.
+//! Shared places, elements of a `list<bool>` and abstract fields read by
+//! another argument use copies written back in parameter order.
 //!
 //! An inline computed spread supplies the arguments selected by the
 //! analyser's passes (FN-19, CTRL-16). A skipped entry leaves the
@@ -151,12 +150,10 @@ impl Emitter<'_> {
         if !self.converts(call) {
             return "0".to_string();
         }
-        // True for the call that is the whole of a statement.
-        let statement = std::mem::take(&mut scope.statement_call);
         let Some(called) = self.called_value(scope, call, at) else {
             return "0".to_string();
         };
-        let written = self.value_call(scope, call, &called, statement, at);
+        let written = self.value_call(scope, call, &called, at);
         self.lent(call, written)
     }
 
@@ -327,20 +324,9 @@ impl Emitter<'_> {
     }
 
     /// The call of `called` with the arguments of `call`, in the order that
-    /// lowering gives (EXPR-2). `statement` is true where the call is the
-    /// whole of one: FN-15, a call that assigns places is written with what
-    /// it assigns where it stands, which only a statement has room for.
-    fn value_call(
-        &mut self,
-        scope: &mut Scope,
-        call: &Call,
-        called: &str,
-        statement: bool,
-        at: Location,
-    ) -> String {
-        if call.assigns && !statement {
-            return self.missing_reason(at, &reasons::ASSIGNING_CALL_EXPRESSION);
-        }
+    /// lowering gives (EXPR-2). FN-15: the lambda completes any
+    /// writebacks before the surrounding expression receives the result.
+    fn value_call(&mut self, scope: &mut Scope, call: &Call, called: &str, at: Location) -> String {
         let mut borrowed = self.borrowed_arguments(scope, call);
         let called = if let Some(view) = self.structural_book(scope, call) {
             borrowed.insert(0, view);
@@ -557,7 +543,7 @@ impl Emitter<'_> {
             None => self.held_type(&argument.held, at)?,
         };
         let text = match argument.pass {
-            Pass::Entries => from_entries(&ty, &text),
+            Pass::Entries => from_entries(&ty, &text, &value.ty),
             Pass::Copy => format!("{ty}({text})"),
             Pass::Constant => in_one_block(&ty, &text),
             _ => text,

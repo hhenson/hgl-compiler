@@ -436,6 +436,11 @@ impl<'a> Values<'a> {
 /// entries that the parameter takes. A generic native declaration can name
 /// its type parameter in `parameter`; the argument has its concrete element.
 pub fn entries_list(parameter: &Type, argument: &Type) -> Option<Type> {
+    // GEN-5d: keep the null when both sides are nullable. Only the
+    // payload of a present list supplies entries (TYPE-10).
+    if let (Type::Nullable(target), Type::Nullable(source)) = (parameter, argument) {
+        return entries_list(target, source).map(|list| Type::Nullable(Box::new(list)));
+    }
     match (unwidened(parameter), argument) {
         (
             Type::List { size: None, .. },

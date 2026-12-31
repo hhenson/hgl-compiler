@@ -196,8 +196,8 @@ The second call supplies an optional batch, so the nullable candidate
 handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
 `observations` counts as one reading.
 
-The checker also selects the nullable candidate for an optional pair.
-Running that conversion on HGraph is still [open](https://github.com/hhenson/hgl-compiler/issues/2467).
+For an optional pair, the nullable candidate receives both readings
+as a growing list when present and null otherwise ([TYPE-10][types]).
 
 ```hgl
 const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
@@ -206,6 +206,8 @@ test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert pair_total([2.0, 5.0]) == 7.0
+    assert pair_total(null) == 0.0
     assert observations(true) + observations(false) == 2
 }
 ```

@@ -65,9 +65,6 @@ pub(super) struct Scope<'b> {
     /// True once a local, a constant or a place has been read of the
     /// statement being written.
     pub(super) read: bool,
-    /// True while the call that is the whole of a statement is written,
-    /// until it starts: only it may assign places (FN-15).
-    pub(super) statement_call: bool,
     /// While a compound assignment's value is written, its place and the
     /// C++ place it is: the value reads the place as its left operand,
     /// and reads it where the statement's held indices name it.
@@ -181,7 +178,6 @@ impl<'b> Scope<'b> {
             conditional: 0,
             acted: false,
             read: false,
-            statement_call: false,
             read_as: None,
             assigning: None,
             hoisted: Vec::new(),
@@ -495,9 +491,7 @@ impl Emitter<'_> {
                     self.if_text(scope, choice.as_ref(), depth, text);
                     return;
                 }
-                scope.statement_call = matches!(value.kind, ExprKind::Call { .. });
                 let written = self.expression(scope, value);
-                scope.statement_call = false;
                 if self.gives_nothing(value) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {

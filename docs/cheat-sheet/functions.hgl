@@ -116,6 +116,12 @@ impl const fn advance_count(var value: i64) -> i64 {
 impl const fn advance_count<T>(value: T) -> i64 => 0
 fn wired(count: i64) -> i64 => advance_count(count)
 
+# EXPR-2, FN-15. The next operand reads the updated local.
+test a_call_in_an_expression {
+    var n = 5
+    assert advance_count(n) + n == 12
+}
+
 # GEN-6j: a temporal callback needs a temporal candidate.
 operator adjust_tick<V>(f: fn(V) -> V, x: V) -> V
 impl const fn adjust_tick(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
