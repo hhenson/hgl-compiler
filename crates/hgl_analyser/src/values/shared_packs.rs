@@ -3643,15 +3643,23 @@ impl Typer<'_> {
 /// GEN-7: graph traversal is preorder. Wait for a pending aggregate
 /// update as well as the graph leaves that supply that update.
 pub(super) fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
-    waiting(typer, value, true)
+    waiting(typer, value, (true, false))
+}
+
+/// GEN-5, GEN-7: the same for an operator's argument that its candidate will
+/// read again. An operator's call that nothing but its place can settle, the
+/// `make()` of `Box(value: (chosen, make()))`, waits for that candidate and not
+/// for the graph.
+pub(super) fn waiting_beside_place(typer: &Typer<'_>, value: &Expr) -> bool {
+    waiting(typer, value, (true, true))
 }
 
 /// GEN-7: the same for the graph leaves alone.
 pub(super) fn waiting_for_part(typer: &Typer<'_>, value: &Expr) -> bool {
-    waiting(typer, value, false)
+    waiting(typer, value, (false, false))
 }
 
-fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
+fn waiting(typer: &Typer<'_>, value: &Expr, (aggregates, read_again): (bool, bool)) -> bool {
     let mut waiting = false;
     value.walk(&mut |part| {
         if waiting || whole(&part.ty) {
@@ -3698,6 +3706,10 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
             } if contextual.is_empty() => {
                 arguments.iter().all(|argument| whole(&argument.value.ty))
             }
+            ExprKind::Call {
+                callee: Callee::Unread,
+                ..
+            } if read_again && part.ty == Type::Unknown => false,
             _ => true,
         };
     });

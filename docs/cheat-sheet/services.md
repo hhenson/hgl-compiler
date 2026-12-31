@@ -15,6 +15,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | --- | --- | --- |
 | `adaptor`<br>`desk{rate: i64} serves fee { fee = rate }` | An adaptor with options and a graph that assigns the feed. At file scope its name may follow one line break | [SVC-10][svc] |
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
+| `let number = applied(fn(base: i64) => base + members(price.keys), 10)`, `fee = number` | In an adaptor that serves `price`, a function given to a call can read `price.keys`. The call gives a connection, which a `let` can hold and an output can take | [SVC-9][svc], [FN-6][fn] |
 | `channel maybe<T>(send: atomic<T>?)`, `adaptor numbers serves maybe<i64> { }` | `maybe<i64>` sends an `i64?`. For a struct, `?` marks an omittable argument. The compiler rejects that instance | [SVC-41][svc], [TYPE-9][types], [TYPE-14][types] |
 | `channel venue(symbols: atomic<set<str>>) -> f64`, `native`<br>`adaptor`<br>`socket{host: str} serves venue` | At file scope one line break may follow each of `native` and `adaptor`. A channel served in C++ has no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../../examples/venue-link/README.md)) | [SVC-30][svc] |
 | `channel book(symbols: atomic<set<str>>) -> dict<str, f64>` | Of a dictionary, a set, a list, a struct or a nullable, the C++ offers what changed. Offers that wait and change different keys, members, positions or fields arrive as one | [SVC-16][svc], [SVC-30][svc] |
@@ -31,3 +32,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [csvc]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
 [svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
