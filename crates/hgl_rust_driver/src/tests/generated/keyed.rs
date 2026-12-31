@@ -188,7 +188,7 @@ fn relayed(book: dict<str, Quote>, tick: bool) -> dict<str, Quote> {
 }
 fn latest(id: str, quote: Quote) -> dict<str, Quote> {
     inject out
-    when valid(id) && valid(quote) { out[id] = quote }
+    when valid(id) && all_valid(quote) { out[id] = quote }
 }
 fn mains(book: dict<str, Line>, id: str) -> dict<str, Quote> {
     inject out

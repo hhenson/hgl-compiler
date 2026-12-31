@@ -201,7 +201,7 @@ fn changed(id: str, p: f64) -> dict<str, Quote> {
 }
 fn latest(id: str, quote: Quote) -> dict<str, Quote> {
     inject out
-    when valid(id) && valid(quote) { out[id] = quote }
+    when valid(id) && all_valid(quote) { out[id] = quote }
 }
 fn passed(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
 fn only(id: str, p: f64) -> dict<str, Quote> { when { return {id: Quote(bid: p, ask: p)} } }
