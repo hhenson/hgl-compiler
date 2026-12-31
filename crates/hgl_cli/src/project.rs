@@ -333,6 +333,10 @@ mod tests {
             );
             write(tree.join("lib/m.hgl"), &format!("module {name}\n"));
         }
+        let cache = Cache::new(dir.join("cache"));
+        for name in ["far", "probe"] {
+            cache.index_fixture(name, COMMIT);
+        }
         write(dir.join("src/m.hgl"), "module app\n");
         write(dir.join("cases/m.hgl"), "module cases\n");
         Manifest::read_project(&dir.join("hgl.toml"))
