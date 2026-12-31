@@ -1071,3 +1071,8 @@ test a_struct_compared_with_a_computed_constant {
     assert ladder_of(6) != FIRST_LADDER
     assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
 }
+
+# TYPE-10, GEN-13
+const ORDERS: list<Order> = [Order(lots: 1)]
+const fn one_order<const X: list<Order, 1>>() -> list<Order, 1> => X
+const fn opening_lots() -> i64 => one_order<ORDERS>()[0].lots

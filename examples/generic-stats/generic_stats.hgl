@@ -122,3 +122,11 @@ test amounts_carry_their_currency {
 
 # expect-error(type, "type.mismatch")
 const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
+
+# TYPE-10, GEN-13: the opening batch must contain exactly one amount.
+const OPENING: list<Money> = [Money(currency: "GBP", minor: 100)]
+const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
+
+test opening_batch_keeps_the_amount {
+    assert opening_batch<OPENING>()[0].minor == 100
+}

@@ -521,6 +521,7 @@ analyser: partial
 
 analyser: partial
 
+- A named list with a matching written length supplies the fixed-size value in the instance, preserving the original rows (TYPE-10, `generic_arguments`, #5058).
 - A constant written for a plain operator parameter binds the candidate's corresponding plain parameter as a value. Its type is available to `requires` in a call and in an operator reference (GEN-13a, GEN-6f, FN-17d, `candidate_admission`).
 - GEN-13a checks forwarded values in named options against the slot type after substituting explicit type arguments. Tested in `declaration_calls`.
 

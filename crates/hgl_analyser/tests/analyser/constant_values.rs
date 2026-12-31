@@ -1884,6 +1884,7 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         "struct Deep<const X: list<list<i64, 3>>> { v: i64 }\n",
         "struct Pairs<const X: list<tuple<i64, list<i64, 2>>>> { v: i64 }\n",
         "const PAIRS: list<tuple<i64, list<i64>>> = [(1, [1, 2])]\n",
+        "const SHORT: list<i64>? = [1, 2]\n",
     );
     expect(
         &format!(
@@ -1897,9 +1898,15 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         &format!(
             "{shared}const fn f<const N: i64>(b: Box<A(N)>) -> Box<B(N)> => b\n\
              const fn g(s: Sized<TWO>) -> i64 => 1\n\
-             const fn h(s: Deep<NESTED>) -> i64 => 1\n"
+             const fn h(s: Deep<NESTED>) -> i64 => 1\n\
+             const fn short(s: Sized<SHORT>) -> i64 => 1\n"
         ),
-        &["12 type.mismatch", "13 type.mismatch", "14 type.mismatch"],
+        &[
+            "13 type.mismatch",
+            "14 type.mismatch",
+            "15 type.mismatch",
+            "16 type.mismatch",
+        ],
     );
 }
 

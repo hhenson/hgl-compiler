@@ -62,3 +62,108 @@ const fn caller() -> i64 => added<HELD>()
     ));
     instance_called_by(&checked, &outer);
 }
+
+/// TYPE-10, GEN-13: the declaration and its use share one S across modules.
+fn named_rows(ty: &str, value: &str, uses: &str) -> common::Checked {
+    common::check(&[
+        (
+            "rows.hgl",
+            &format!(
+                "module rows\nexport struct S {{ n: i64 }}\nexport const ROWS: {ty} = {value}\n"
+            ),
+        ),
+        ("m.hgl", &format!("module m\nuse rows::{{S, ROWS}}\n{uses}")),
+    ])
+}
+
+/// TYPE-10, TYPE-14: check present values under the nullable at each depth.
+#[test]
+fn nullable_named_rows_must_have_the_requested_length() {
+    let sized = |ty, value, expected: &str| {
+        named_rows(
+            ty,
+            value,
+            &format!(
+                "struct Sized<const X: {expected}> {{ v: i64 }}\nconst fn read(s: Sized<ROWS>) -> i64 => 1\n"
+            ),
+        )
+    };
+    for (ty, value, expected) in [
+        ("list<S>?", "[S(n: 1)]", "list<S, 2>?"),
+        ("list<list<S>>?", "[[S(n: 1)]]", "list<list<S, 2>, 1>?"),
+    ] {
+        let checked = sized(ty, value, expected);
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "type/type.mismatch",
+            "{}",
+            checked.report
+        );
+        assert!(
+            checked.findings[0].at.starts_with("m.hgl:4:"),
+            "{}",
+            checked.report
+        );
+    }
+    for (ty, value, expected) in [
+        ("list<S>?", "null", "list<S, 2>?"),
+        ("list<S>?", "[S(n: 1)]", "list<S, 1>?"),
+        ("list<list<S>>?", "[[S(n: 1)]]", "list<list<S, 1>, 1>?"),
+    ] {
+        let checked = sized(ty, value, expected);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-13: resolve the instance's returned constant and inspect its sole row.
+#[test]
+fn a_named_list_returns_its_row_in_the_fixed_size_instance() {
+    use hgl_analyser::hir::{ExprKind, Stmt, Value};
+    use hgl_analyser::{Detail, GenericKind};
+
+    let checked = named_rows(
+        "list<S>",
+        "[S(n: 1)]",
+        "const fn take<const X: list<S, 1>>() -> list<S, 1> => X\n\
+         const fn read() -> list<S, 1> => take<ROWS>()\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let caller = body(&checked, "read");
+    let (module, declaration, _, _) = first_call(caller);
+    let Detail::Callable(signature) = &checked.program.modules[module].details[declaration] else {
+        panic!("expected take");
+    };
+    let GenericKind::Value(parameter) = &signature.generics[0].kind else {
+        panic!("expected a value parameter");
+    };
+    assert_eq!(parameter.to_string(), "list<S, 1>");
+    let instance = instance_called_by(&checked, caller);
+    let Stmt::Return {
+        value: Some(result),
+        ..
+    } = &instance.statements[0]
+    else {
+        panic!("expected a returned list");
+    };
+    assert_eq!(&result.ty, parameter);
+    let list = match &result.kind {
+        ExprKind::Constant {
+            module,
+            declaration,
+        } => {
+            let source = &checked.program.modules[*module];
+            assert_eq!(source.declarations[*declaration].name, "ROWS");
+            &source.constants[*declaration].as_ref().unwrap().value
+        }
+        _ => result,
+    };
+    let ExprKind::Sequence(rows) = &list.kind else {
+        panic!("expected ROWS")
+    };
+    assert_eq!(rows.len(), 1);
+    let ExprKind::Construct { arguments, .. } = &rows[0].kind else {
+        panic!("expected S")
+    };
+    assert_eq!(arguments.len(), 1);
+    assert_eq!(arguments[0].value.kind, ExprKind::Literal(Value::Int(1)));
+}
