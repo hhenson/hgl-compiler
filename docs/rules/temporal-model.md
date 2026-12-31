@@ -16,7 +16,6 @@ analyser: partial
 - A checked child or cycle read given to `result<T, error>?` keeps the result whole (ERR-14, ERR-15). A null comparison in an immediately called function keeps the checked read in the body (FN-14).
 - An inferred `let` holds the endpoint of a child or of a whole input. A hook's `var` reads its value at initialization (ERR-14).
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
-- Left: a function value kept in a `state` or a `cache`, which carries a read into a later evaluation, and which the rules give no type
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `return quote`, `rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole
 - A whole read in a generic hook needs `all_valid` at the declaration when the requirement already proves a struct or another shape that needs whole-value admission (GEN-7 D1, #2430).
 - A generic hook checks a whole read of an input, or of a child of one such as `d["a"]` of a `dict<str, T>`, against the shape the instance gives it, including the `all_valid` guard for a fixed composite and the nullable form of a failing dictionary or unsized-list read (GEN-7q, ERR-14).
@@ -42,6 +41,9 @@ hgraph: partial
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
   parent does not admit, a position past a growing list's end and a dictionary's own entry,
   also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
+- A field `rolling_window<T, N>?` or `atomic<V>?` that was left out is null too where `all_valid`
+  of its struct admits it (TYPE-14, #2871). A window that has a value is read once it holds its
+  minimum. At `rows[i].field` the read is of a nullable, and fails where the field has no value.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
@@ -89,8 +91,9 @@ hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
   readers (TIME-10, ERR-17, #3796).
-- A dictionary map counts even unread arguments for rank before dropping
-  unused ports (item 3, FN-3, #3796). Feedback is left.
+- A dictionary map depends on every argument, also one that no node of a
+  member reads: it counts for rank and keeps its producer (item 3, FN-3,
+  #3796, #4736). Feedback is left.
 
 ## TIME-3
 
@@ -268,11 +271,11 @@ hgraph: partial
 
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
-- Left: compute one net change for every output shape (END-5, #2026), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: compute one net change for every output shape but a set and a dictionary of single endpoints (END-5, #2026: A2 a scalar, a nullable and an atomic struct; A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
-- A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
+- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where the nested leaves are one endpoint (#4702): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, and of an entry that is or holds a struct, a tuple, a list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
@@ -289,21 +292,21 @@ hgraph: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including in a cycle after an invalidation. A repeat while valid is quiet.
-- Top-level scalar dictionaries write directly. On hgraph 0.9.39 a handler
-  reads its own writes, adding then removing a new key by delta on a
-  valid dictionary is silent (hgraph#2009), and subscribers wake only
-  once an evaluation's writes settle (hgraph#2198).
-- Written directly too: a dictionary of other values (nullable, list or tuple values among
-  them), a `ref` result, a result with fewer than two potential writes counted across the
-  selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
-  through `valid`, `all_valid`, `last_modified` and
-  `invalidate`, such as a whole dictionary read. The count is the static maximum
-  along one evaluation path. Runtime condition conjuncts count in short-circuit
-  order before the body. Actions already taken still count along paths that
-  continue into later handlers after a conjunct fails. `invalidate(out)` counts
-  as one action, and a `return` ends its path, so two handlers that each only
-  return count one. A read in `stop` affects neither the count nor eligibility.
-- A key removed and set again in one evaluation starts a new entry on either path: a
+- A set, or a dictionary whose nested leaves are one endpoint (a scalar, a set, an atomic, an enum, a
+  result, an error or a nullable), that one evaluation can write more than once holds its writes, and gives
+  hgraph their net change once, when the handlers have ended, before a failure is passed on (END-5, ERR-8, #4702).
+  What it holds follows the keys written, not the number of writes.
+- The count is the static maximum along one evaluation path through the selected `when` handlers: `return`,
+  `out = value` and `out[key] = value` each count one, and so does `invalidate(out)`. Runtime condition
+  conjuncts count in short-circuit order before the body. Actions already taken still count along paths that
+  continue into later handlers after a conjunct fails. A `return` ends its path, so two handlers that each only
+  return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
+  parameter is `var` (FN-15).
+- A node with fewer than two publishes at the write.
+- Left for #2026, and written directly: a dictionary with tuples, structs, lists or windows in its entries (A3,
+  A4), and a `ref` result (A4). A dictionary of nullable structs or tuples publishes each write in order
+  through its entries (A3).
+- A key removed and set again in one evaluation starts a new entry, held or written directly: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
 - A list position dropped and given again in one evaluation starts anew in the
@@ -318,17 +321,9 @@ hgraph: partial
   value on entry, even after a temporary write (#2757, #2816, #2907).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
-- Otherwise a set or dictionary of sets, atomics or dictionaries (nested
-  leaves of one endpoint: a scalar, a set, an atomic, an enum, a result, an error
-  or a nullable) with at least two potential writes stages whole
-  and delta assignments and the final return. `invalidate(out)` drops what is
-  staged and clears the output at once; no value follows it in the evaluation,
-  and a later cycle's write is a fresh publication. Direct writes
-  can tick on restoring an empty child (#1070, #1812). Up to hgraph 0.9.36 they
-  also ticked on set cancellation (hgraph#2188), and an atomic struct
-  dictionary on a cancelled whole write (hgraph#2199) or publish and
-  invalidate (hgraph#2198); 0.9.39 agrees with staging there. An atomic entry
-  publishes the whole struct (TYPE-16).
+- `invalidate(out)` drops the writes held. The handlers read `out` as not valid from there, and hgraph is told
+  once, when they have ended or failed (END-5, #4702). No value follows it in the evaluation, and a later
+  cycle's write is a fresh publication. An atomic entry publishes the whole struct (TYPE-16).
   Staged cancellation leaves an already valid result silent, including
   when the change cancels inside a nested keyed entry. Deltas visit only the keys they name.
   A whole assignment replaces earlier writes and commits its net change against the previously
@@ -599,7 +594,7 @@ hgraph: done
 
 ## TIME-12
 
-analyser: done
+analyser: partial
 
 - A known global store key, including one resolved from a `const` parameter or
   generic value, is used with one exact ordinary type in a program. A
@@ -610,6 +605,11 @@ analyser: done
   conditions of `expect` lines are read as the body is (FN-20). The check
   includes anonymous functions, including those in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
+- A key read from a `str?` is as known as its value (ERR-12), and a constant
+  that `map` hands to a named callback fixes that callback's `const` parameter
+  (MAP-2). Left: a callback with a pack of its own, and a `const` of the
+  enclosing function that a `let`-bound anonymous function hands on (#2305
+  is to reject that `let`).
 - The run's own key `"run.output"` rejects with `store.reserved_key` where the
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the

@@ -521,6 +521,16 @@ impl Typer<'_> {
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
     pub(in crate::values) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+        self.admits_trial_in(trial, &[])
+    }
+
+    /// [`Self::admits_trial`] where the relations of `arm` hold too, one of
+    /// [`condition_arms`].
+    pub(in crate::values) fn admits_trial_in(
+        &self,
+        trial: &[(Location, Argument)],
+        arm: &[ArmTerm],
+    ) -> bool {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let own = program.modules.iter().enumerate().find_map(|(at, module)| {
@@ -577,6 +587,13 @@ impl Typer<'_> {
             constants: &self.constants,
         };
         if declared_requirement(&scope, own, (&arguments, &[]), &value_types) == Some(false) {
+            return false;
+        }
+        let given = (&arguments[..], &[][..]);
+        if arm.iter().any(|(term, holds)| {
+            declared_condition_with_field(&scope, own, given, (term, None), &value_types)
+                == Some(!holds)
+        }) {
             return false;
         }
         // GEN-10h: S itself may still be open. Its selected field has a
@@ -1809,6 +1826,53 @@ pub(in crate::values) fn declared_condition(
     condition: &SourceUse,
 ) -> Option<bool> {
     declared_condition_with_field(scope, owner, given, (condition, None), &[])
+}
+
+/// A relation of a condition, and whether it holds or is denied.
+pub(in crate::values) type ArmTerm = (SourceUse, bool);
+
+/// GEN-7 D1: the ways in which `condition` can hold (or, where not
+/// `positive`, fail), each with all the relations that then hold. A
+/// disjunction has those of each side, and what is conjoined with it is in
+/// each. Past the limit on combinations facts are left out, never added.
+pub(in crate::values) fn condition_arms(
+    condition: &SourceUse,
+    positive: bool,
+) -> Vec<Vec<ArmTerm>> {
+    let condition = &condition.condition_term();
+    let sides = || {
+        let (left, right) = condition.predicate_pair()?;
+        Some((
+            condition_arms(&left, positive),
+            condition_arms(&right, positive),
+        ))
+    };
+    match condition.predicate() {
+        Some(Predicate::Not) => match condition.operand(Operand::Sole) {
+            Some(inner) => condition_arms(&inner, !positive),
+            None => vec![Vec::new()],
+        },
+        Some(joined @ (Predicate::And | Predicate::Or)) => {
+            let Some((mut left, right)) = sides() else {
+                return vec![Vec::new()];
+            };
+            if (joined == Predicate::And) != positive {
+                left.extend(right);
+                return if left.len() > crate::INSTANCES {
+                    vec![Vec::new()]
+                } else {
+                    left
+                };
+            }
+            if left.len().saturating_mul(right.len()) > crate::INSTANCES {
+                return left;
+            }
+            left.iter()
+                .flat_map(|one| right.iter().map(move |other| [&one[..], other].concat()))
+                .collect()
+        }
+        _ => vec![vec![(condition.clone(), positive)]],
+    }
 }
 
 /// GEN-10h: a field trial binds the quantified type in the same

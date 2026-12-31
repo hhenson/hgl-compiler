@@ -658,9 +658,12 @@ fn a_guard_that_is_an_if_expands_its_spread() {
 
 /// FN-19a.3, FN-1: a guard that reads a runtime binding in any part is no
 /// constant: an entry of a literal, a statement of a block, a `switch` or
-/// the body of an anonymous function it calls.
+/// the body of an anonymous function it calls. Where the arguments of that
+/// call select the arm that is read, the instance refuses it (GEN-7), as "a
+/// constant bool".
 #[test]
 fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
+    let mut wrong = Vec::new();
     for guard in [
         "[c > 0][0]",
         "(c > 0, true)[0]",
@@ -686,15 +689,16 @@ fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
         let refused: Vec<_> = (checked.findings.iter())
             .filter(|finding| finding.code == "type/type.mismatch")
             .collect();
-        assert_eq!(refused.len(), 1, "{guard}\n{}", checked.report);
-        assert!(
-            checked
-                .report
-                .contains("a pack loop condition must be constant"),
-            "{guard}\n{}",
-            checked.report
-        );
+        let once = matches!(refused.as_slice(), [finding]
+            if ["constant", "a constant bool"]
+                .iter()
+                .any(|what| finding.message == format!("a pack loop condition must be {what}")));
+        if !once {
+            wrong.push(format!("{guard}\n{}", checked.report));
+        }
     }
+    // Every guard is tried, so that one run names each that is wrong.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// CTRL-16, FN-19a.3: a runtime key of a membership test is refused once, at
