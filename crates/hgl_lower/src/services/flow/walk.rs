@@ -391,7 +391,9 @@ impl<'a> Flows<'a> {
                 // an arrival.
                 ServiceMember::Status | ServiceMember::Error => Shape::default(),
             },
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.statements(statements, path);
                 match value {
                     Some(value) => self.expression(value, path),
