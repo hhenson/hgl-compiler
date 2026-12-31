@@ -182,12 +182,20 @@ std::string describe(const std::exception& failure) {
     if (const std::optional<std::source_location> where = raised_at(failure);
         where.has_value() && std::string_view{where->file_name()}.ends_with(".hgl")) {
         text += std::format(", raised at {}:{}", where->file_name(), where->line());
+    } else if (where.has_value() && std::string_view{where->file_name()} == unknown_site().file_name()) {
+        text += ", raised at a place that is not known";
     }
     const auto guard = carried->place.expectation;
     if (guard.line() && std::string_view{guard.file_name()}.ends_with(".hgl")) {
         text += std::format(", expect at {}:{}", guard.file_name(), guard.line());
     }
     return text;
+}
+
+// Last in the file, as `#line` holds for all that follows it.
+std::source_location unknown_site() noexcept {
+#line 1 "(a place that is not known)"
+    return std::source_location::current();
 }
 
 } // namespace hglrt

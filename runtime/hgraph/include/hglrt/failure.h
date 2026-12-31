@@ -346,6 +346,10 @@ T propagate_non_null(recursive<T> held) {
 /// restores the first event's place when the SDK replaced its exception.
 [[nodiscard]] std::optional<std::source_location> raised_at(const std::exception& failure);
 
+/// ERR-17: the place of a failure that more than one raise can account for. It
+/// goes with the error as a place does, so that no later one replaces it.
+[[nodiscard]] std::source_location unknown_site() noexcept;
+
 /// `failure` as a person reads it: an HGL failure's code and message, the
 /// node, phase and evaluation time hgraph gave it, and the HGL file and line
 /// it was raised at, where the generated code set them (`#line`): a place

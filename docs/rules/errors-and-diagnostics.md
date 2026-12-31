@@ -288,8 +288,8 @@ hgraph: partial
   the host is no HGL failure (ERR-1): it ends the run from evaluation and hooks
   alike, and ticks no error (#2079). One from evaluation passes as it was
   thrown, and hgraph's root graph nests it in one that names the node.
-- Left: the place of a failure that native code held and threw again can be
-  missing or wrong, as listed under ERR-17 (#5032).
+- Left: the place of a failure that native code held and threw again, as listed
+  under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits
@@ -562,10 +562,10 @@ hgraph: partial
   nodes, including errors in tuples, fixed lists and nested structs. Tested
   by `demo.constant_connections` and `sources_tests`.
 - Left (#5032): hgraph replaces a failure inside the node that threw it, and
-  drops its place. Where native code holds two equal ones with no context from
-  different places and throws one again, `.error` has no place. Where it throws
-  an `ExecutionFailure` without `count_failure` while it holds an equal failure,
-  `.error` can have the place of the held one.
+  drops its place. Where hand-written C++ holds a failure and equal ones from
+  other places can account for the one thrown, the error says that its place is
+  not known. An `ExecutionFailure` thrown without `count_failure`, against its
+  contract, can still have the place of an equal failure that is held.
 - Left: user native temporal functions are unsupported by this target.
   Cross-target coverage still depends on the other targets.
 

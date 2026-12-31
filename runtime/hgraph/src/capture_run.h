@@ -126,42 +126,44 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     /// native code still holds, else a counted one, or none. It gives the place
     /// (ERR-17), and does not tell whether to capture (`evaluate_part`).
     ///
-    /// The SDK replaces an exception inside the node that threw it, so nothing
-    /// tells which of two held matches it was, or whether it was the counted
-    /// one. No place is given then, as a wrong one would mislead (#5032).
+    /// The SDK replaces an exception inside the node that threw it. Where
+    /// matches from different places are left, nothing tells which it was, and
+    /// the place is `unknown_site`: never one that may be wrong (#5032).
     [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
+        // One that had this very context is a match for certain.
+        const auto certain = [&](const Raised& event) { return event.propagated && matches(event, returned); };
+        const bool exact = std::ranges::any_of(raised, certain) || (counted && certain(*counted));
+        const auto fits = [&](const Raised& event) {
+            return event.propagated == exact && matches(event, returned);
+        };
         const Raised* ended = nullptr;
         const Raised* held = nullptr;
         bool unclear = false;
         for (const auto& event : raised) {
-            if (!matches(event, returned)) {
+            if (!fits(event)) {
                 continue;
             }
             if (event.alive == 0) {
                 if (!ended || event.left > ended->left) {
                     ended = &event;
                 }
-            } else if (!held || event.propagated > held->propagated) {
-                // One that had this very context is a match for certain.
+                continue;
+            }
+            unclear = unclear || (held && !same_place(held->failure.place, event.failure.place));
+            // Contain one of them at most (`contain`): the others may never
+            // have been thrown again.
+            if (!held || event.contained) {
                 held = &event;
-                unclear = false;
-            } else if (event.propagated == held->propagated) {
-                unclear = unclear || !same_place(held->failure.place, event.failure.place);
-                // Contain one of them at most (`contain`): the others may
-                // never have been thrown again.
-                if (event.contained) {
-                    held = &event;
-                }
             }
         }
-        const bool of_sdk = counted && matches(*counted, returned);
-        const Raised* found = ended ? ended : held;
-        if (!found) {
+        const bool of_sdk = counted && fits(*counted);
+        if (!ended && !held) {
             return of_sdk ? counted : std::nullopt;
         }
-        auto given = *found;
-        if (of_sdk || (!ended && unclear)) {
-            given.failure.place = {};
+        unclear = unclear || of_sdk || (ended && held && !same_place(ended->failure.place, held->failure.place));
+        auto given = ended && !(held && held->contained) ? *ended : *held;
+        if (unclear) {
+            given.failure.place = {.where = unknown_site()};
         }
         return given;
     }

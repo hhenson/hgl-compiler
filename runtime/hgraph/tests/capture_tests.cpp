@@ -959,6 +959,14 @@ TEST_CASE("a failure held past its evaluation is captured with its own origin (E
     CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
 }
 
+/// The error says that its place is not known, also where it is raised again.
+void check_unknown_place(const hglrt::error& captured) {
+    const std::string_view said = ", raised at a place that is not known";
+    require_escape([&] { hglrt::raise(captured); }, [&](const std::exception& failure) {
+        CHECK(hglrt::describe(failure).ends_with(said));
+    });
+}
+
 TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)") {
     SUBCASE("equal ones are told apart by the context they had") {
         while_held({fail_first, fail_retained}, [] { run_captured<CapturedHeld>({0, 1}); });
@@ -971,19 +979,25 @@ TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)
         REQUIRE(errors.size() == 1);
         CHECK(errors[0].place.where.line() == 41);
     }
-    SUBCASE("without one, neither place is given") {
+    SUBCASE("without one, the place is said not to be known") {
         // Only the first is thrown again, so the second stays counted.
         const auto interrupting = hglrt::failures_interrupting_evaluation();
         while_held({fail_first, fail_second}, [] { run_captured<CapturedHeld>({0, 0}); });
         CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
         REQUIRE(errors.size() == 2);
-        CHECK(errors[0].place.where.line() == 0);
-        CHECK(errors[1].place.where.line() == 0);
+        for (const auto& failure : errors) {
+            check_unknown_place(failure);
+        }
     }
-    SUBCASE("a counted one of hgraph's has none") {
+    SUBCASE("nor where a new one is thrown while an equal one is held") {
+        while_held({fail_first}, [] { run_captured<CapturedHeld>({-1}); });
+        REQUIRE(errors.size() == 1);
+        check_unknown_place(errors[0]);
+    }
+    SUBCASE("nor where the one thrown is hgraph's") {
         while_held({fail_first}, [] { run_captured<CapturedHeld>({-2}); });
         REQUIRE(errors.size() == 1);
-        CHECK(errors[0].place.where.line() == 0);
+        check_unknown_place(errors[0]);
     }
 }
 
@@ -999,6 +1013,20 @@ TEST_CASE("a failure held past its evaluation is reported at its own place with 
                 const auto site = hglrt::raised_at(failure);
                 REQUIRE(site.has_value());
                 CHECK(site->line() == 47);
+            });
+    });
+}
+
+TEST_CASE("a failure that two held ones account for is reported with no line (ERR-17)") {
+    while_held({fail_first, fail_second}, [] {
+        require_escape(
+            [] {
+                (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+                    hglrt::keep(wiring, CapturedHeld::compose(wiring, replayed(wiring, Dense<i64>{0})));
+                });
+            },
+            [](const std::exception& failure) {
+                CHECK(hglrt::describe(failure).ends_with(", raised at a place that is not known"));
             });
     });
 }

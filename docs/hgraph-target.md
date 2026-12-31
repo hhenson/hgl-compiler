@@ -637,6 +637,12 @@ for (CAP-5: "asking again keeps the earliest"): hgraph's
 node's scheduler keeps the alarm's through an evaluation at an input's tick
 before it.
 
+## Known limits
+
+- Where hand-written C++ keeps two HGL failures of the same text and throws the
+  first again, the captured error says that its place is not known
+  (ERR-17, #5032).
+
 ## Progress and acceptance
 
 The measure is cases passing on this target: core's runtime cases (182 today)
