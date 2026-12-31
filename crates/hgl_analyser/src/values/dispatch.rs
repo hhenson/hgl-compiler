@@ -263,6 +263,9 @@ fn tables_of<'a>(
     })
 }
 
+/// A selector type, the implementation slot it takes and that slot's target.
+type NumberedChoice<'a> = (&'a Type, usize, &'a DispatchTarget);
+
 /// GEN-39c.7, GEN-39e: the part of `table` that a call can take whose selector
 /// is known to be the struct `given`: the entries of the structs that are or
 /// inherit from it, and the block unless it is a concrete one. All of it where
@@ -272,14 +275,27 @@ fn within<'a>(
     table: &'a DispatchTable,
     given: Option<&'a Type>,
 ) -> (
-    impl Iterator<Item = &'a (Type, DispatchTarget)>,
-    Option<&'a DispatchTarget>,
+    impl Iterator<Item = NumberedChoice<'a>>,
+    Option<(usize, &'a DispatchTarget)>,
 ) {
-    let choices = table.choices.iter().filter(move |(ty, _)| {
-        given.is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
-    });
+    let choices =
+        table
+            .choices
+            .iter()
+            .zip(&table.slots)
+            .filter_map(move |((ty, target), &slot)| {
+                given
+                    .is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
+                    .then_some((ty, slot, target))
+            });
     let open = given.is_none_or(|known| abstract_struct(program, known) != Some(false));
-    (choices, table.default.as_ref().filter(|_| open))
+    (
+        choices,
+        table
+            .default_slot()
+            .zip(table.default.as_ref())
+            .filter(|_| open),
+    )
 }
 
 /// GEN-39c.7, GEN-39e: what the call of `callee` with `arguments` can choose.
@@ -297,18 +313,22 @@ pub fn dispatch_choices(
     let chooses = given.is_none_or(|ty| abstract_struct(program, ty) != Some(false));
     for (_, table) in tables_of(program, callee) {
         let mut arms: Vec<DispatchArm> = Vec::new();
-        let mut number = |target: &DispatchTarget| {
+        // GEN-39e.7: first use among the choices this call can actually take.
+        let mut numbers = vec![None; table.slots.len()];
+        let mut number = |(slot, target): (usize, &DispatchTarget)| {
+            if let Some(known) = numbers[slot] {
+                return Some(known);
+            }
             let arm = DispatchArm::of(program, callee, target)?;
-            let known = arms.iter().position(|known| *known == arm);
-            Some(known.unwrap_or_else(|| {
-                arms.push(arm);
-                arms.len() - 1
-            }))
+            let next = arms.len();
+            arms.push(arm);
+            numbers[slot] = Some(next);
+            Some(next)
         };
         let mut structs = Vec::new();
         let (choices, block) = within(program, table, given);
-        for (ty, target) in choices {
-            if let Some(arm) = number(target) {
+        for (ty, slot, target) in choices {
+            if let Some(arm) = number((slot, target)) {
                 structs.push((ty.clone(), arm));
             }
         }
@@ -664,6 +684,7 @@ impl<'a> Cover<'a> {
                 dispatch,
                 choices,
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -701,6 +722,7 @@ impl<'a> Cover<'a> {
                 dispatch: mesh,
                 choices: Vec::new(),
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -1107,6 +1129,7 @@ impl<'a> Cover<'a> {
                     target.requirements =
                         candidate_answers(self.program, target.declaration, given, self.scope);
                 }
+                table.index_implementations(self.program);
                 let index = self.tables.len();
                 self.tables.push(judged);
                 self.by_instance.insert(key, index);
@@ -1116,7 +1139,7 @@ impl<'a> Cover<'a> {
         let table = &self.tables[index].table;
         let given = call.selector.as_ref();
         let (choices, block) = within(self.program, table, given);
-        for target in choices.map(|(_, target)| target).chain(block) {
+        for (_, target) in choices.map(|(_, slot, target)| (slot, target)).chain(block) {
             pending.push(call.implementation(self.program, target));
         }
         Some(index)
@@ -1381,13 +1404,20 @@ pub(crate) fn implementations(
     let mut found = Vec::new();
     for (place, table) in tables_of(program, callee) {
         let (choices, block) = within(program, table, known.as_ref());
-        let taken: Vec<_> = choices.map(|(_, target)| target).chain(block).collect();
+        let mut taken = vec![false; table.slots.len()];
+        for slot in choices
+            .map(|(_, slot, _)| slot)
+            .chain(block.map(|(slot, _)| slot))
+        {
+            taken[slot] = true;
+        }
         let calls = table
             .implementations()
             .into_iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(slot, target)| {
                 let call = || implementation_call(program, (&called, public), &given, target);
-                taken.contains(&target).then(call)
+                taken[slot].then(call)
             })
             .collect();
         found.push((place, calls));

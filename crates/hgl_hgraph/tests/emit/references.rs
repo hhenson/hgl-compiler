@@ -272,3 +272,41 @@ fn struct_field_reference_designations_are_written() {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
 }
+
+/// FN-16: the follower slot of every field follows first use, even on a wide node.
+#[test]
+fn wide_reference_selector_keeps_field_slots() {
+    let mut source = String::from("module m\nstruct Row {\n");
+    for i in 0..200 {
+        source.push_str(&format!("f{i}: i64\n"));
+    }
+    source.push_str("}\nfn pick(i: i64, input: Row) -> ref i64 {\nwhen valid(i) {\n");
+    for i in (1..200).rev() {
+        source.push_str(&format!("if i == {i} {{ return input.f{i} }}\n"));
+    }
+    source.push_str("return input.f0\n}\n}\n");
+    let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let mut lines = unit.lines().map(str::trim).peekable();
+    let mut slots = 0;
+    while let Some(line) = lines.next() {
+        if line == format!("designates_ = {slots};") {
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "out_.set(::hglrt::designation(designated_01_f{}_));",
+                    199 - slots
+                )
+            );
+            slots += 1;
+        }
+    }
+    assert_eq!(slots, 200);
+}

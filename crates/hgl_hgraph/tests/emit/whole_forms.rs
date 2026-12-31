@@ -270,9 +270,9 @@ fn struct_tests_and_casts_ask_a_value_or_the_connection_given() {
     for expected in [
         format!("::hglrt::is_struct<{round}>(shape_hgl)"),
         format!("(::hglrt::proved_struct<{round}>(shape_hgl)).radius_hgl"),
-        format!("::hglrt::as_struct<::std::optional<{round}>>(shape_hgl)"),
-        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl)"),
-        format!("::hglrt::struct_cast<::std::optional<{round}>, "),
+        format!("::hglrt::as_struct<{round}, ::std::optional<{round}>>(shape_hgl)"),
+        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl, "),
+        format!("::hglrt::struct_cast<{round}, ::std::optional<{round}>, "),
         format!("::hglrt::graph_is<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
         format!("round_hgl = ::hglrt::graph_cast<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
         "(round_hgl.present())".to_string(),
@@ -852,4 +852,20 @@ fn written(program: &str) -> String {
         .iter()
         .map(|file| file.text.as_str())
         .collect()
+}
+
+/// EXPR-34.3,9, TYPE-14: S and the result S? can both be i64?.
+#[test]
+fn a_nullable_cast_target_survives_result_flattening() {
+    let unit = written(
+        "module m
+const fn hit<S>(x: i64) -> bool => (x as S) != null
+test t { assert !hit<i64?>(7) }
+",
+    );
+    let nullable = "::std::optional<::hgraph::Int>";
+    assert!(
+        unit.contains(&format!("::hglrt::as_struct<{nullable}, {nullable}>")),
+        "{unit}"
+    );
 }

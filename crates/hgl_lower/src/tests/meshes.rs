@@ -1200,3 +1200,26 @@ test t { assert eval entry(what: [Share(id: "a")]) == ["a"] }
         },
     );
 }
+
+/// GEN-40, MESH-2: distinct declarations take distinct slots in choice order.
+#[test]
+fn many_mesh_implementations_keep_choice_order() {
+    let mut text = String::from(
+        "module m\nabstract struct Instrument {}\nmesh price(what: atomic<Instrument>) -> result<i64, error>\n",
+    );
+    for i in 0..200 {
+        text.push_str(&format!("struct Asset{i} : Instrument {{}}\nimpl fn price(what: atomic<Asset{i}>) -> result<i64, error> => ok({i})\n"));
+    }
+    text.push_str(
+        "fn entry(what: atomic<Instrument>) -> result<i64, error> => price(what)
+test t { assert eval entry(what: [Asset0()]) == [_, ok(0)] }
+",
+    );
+    lowered(&text, |lowered| {
+        let [mesh] = lowered.meshes.all() else {
+            panic!("one mesh");
+        };
+        assert_eq!(mesh.implementations.len(), 200);
+        assert!(mesh.choices.iter().map(|(_, slot)| *slot).eq(0..200));
+    });
+}

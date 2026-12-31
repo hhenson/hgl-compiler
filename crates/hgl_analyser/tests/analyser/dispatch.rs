@@ -1087,3 +1087,43 @@ test sum {{ assert eval both(x: [Leaf()]) == [2] }}
         assert_eq!(checked.findings[0].primary, "both");
     }
 }
+
+/// GEN-39c,e: one candidate with a distinct binding for each child.
+#[test]
+fn many_generic_dispatch_bindings_keep_first_use_order() {
+    let mut source = String::from("abstract struct Item {}\nabstract struct Group : Item {}\n");
+    for i in 0..200 {
+        source.push_str(&format!("struct Child{i} : Group {{}}\n"));
+    }
+    source.push_str(
+        "dispatch tag(x: atomic<Item>) -> i64
+impl fn tag<T>(x: atomic<T>) -> i64 requires T is Group => 1
+fn apply(x: atomic<Item>) -> i64 => tag(x)
+test one { assert eval apply(x: [Child0()]) == [1] }
+",
+    );
+    let checked = module(&source);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let table = &checked.program.dispatch_tables[0];
+    let implementations = table.implementations();
+    assert_eq!(implementations.len(), 200);
+    for (target, (_, choice)) in implementations.iter().zip(&table.choices) {
+        assert_eq!(*target, choice);
+    }
+    let mut plans = Vec::new();
+    walk_statements(&body(&checked, "apply").statements, &mut |expr| {
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &expr.kind
+        {
+            plans.extend(hgl_analyser::dispatch_choices(
+                &checked.program,
+                callee,
+                arguments,
+            ));
+        }
+    });
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0].arms.len(), 200);
+    assert!(plans[0].structs.iter().map(|(_, slot)| *slot).eq(0..200));
+}

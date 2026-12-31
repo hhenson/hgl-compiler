@@ -274,6 +274,9 @@ pub struct DispatchTable {
     pub dispatch: DispatchTarget,
     /// Concrete descendants and their unique implementations.
     pub choices: Vec<(Type, DispatchTarget)>,
+    /// GEN-39c,e, GEN-40: implementation slots for choices in order,
+    /// followed by the default slot when present. Filled after GEN-16.
+    pub slots: Vec<usize>,
     /// The block for an unknown struct, if one is declared. Where a mesh's
     /// key chooses nothing by its type, `choices` is empty and this is the
     /// one implementation of every key: a candidate or the block (GEN-40).
@@ -290,17 +293,44 @@ pub struct DispatchTable {
 }
 
 impl DispatchTable {
-    /// Each implementation that the table can choose, once: those of
-    /// `choices` in their order, then `default`.
-    pub fn implementations(&self) -> Vec<&DispatchTarget> {
-        let mut found: Vec<&DispatchTarget> = Vec::new();
+    /// GEN-39c,e, GEN-40: number canonical instances once per table.
+    /// Bindings, type packs and requirement answers all contribute.
+    pub fn index_implementations(&mut self, program: &Program) {
+        let mut numbers = HashMap::new();
         let chosen = self.choices.iter().map(|(_, target)| target);
-        for target in chosen.chain(&self.default) {
-            if !found.contains(&target) {
+        self.slots = chosen
+            .chain(&self.default)
+            .map(|target| {
+                let key = program.instance_key(
+                    target.declaration,
+                    &target.generics,
+                    &target.requirements,
+                    crate::instance_set::InstanceInputs {
+                        type_packs: &target.type_packs,
+                        ..Default::default()
+                    },
+                );
+                let next = numbers.len();
+                *numbers.entry(key).or_insert(next)
+            })
+            .collect();
+    }
+
+    /// Each implementation once in first-use order, including the block.
+    pub fn implementations(&self) -> Vec<&DispatchTarget> {
+        let mut found = Vec::new();
+        let chosen = self.choices.iter().map(|(_, target)| target);
+        for (target, &slot) in chosen.chain(&self.default).zip(&self.slots) {
+            if slot == found.len() {
                 found.push(target);
             }
         }
         found
+    }
+
+    /// GEN-39f: the block may already serve a known struct.
+    pub fn default_slot(&self) -> Option<usize> {
+        self.slots.get(self.choices.len()).copied()
     }
 }
 

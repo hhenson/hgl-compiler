@@ -23,7 +23,7 @@ pub struct Designation<S = ()> {
 
 /// FN-16: only a whole reference parameter is sampled. Every other
 /// path follows rebinding, even a child of a reference parameter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Path<S = ()> {
     /// Sample the current designation of a reference parameter.
     Sample,
@@ -51,13 +51,11 @@ pub fn candidates(signature: &Signature, body: &Body) -> Vec<Designation> {
     if !signature.reference {
         return Vec::new();
     }
-    let mut unique: Vec<Designation> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut unique = Vec::new();
     for (local, how, at) in designations(&body.locals, Some(signature), &body.statements) {
         let path = path(signature, body, local, how, || ());
-        if !unique
-            .iter()
-            .any(|item| item.local == local && item.path == path)
-        {
+        if seen.insert((local, path.clone())) {
             unique.push(Designation { local, path, at });
         }
     }
