@@ -268,8 +268,10 @@ impl Typer<'_> {
 
     /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
     pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
-        let input = self.flow.locals()[local].holds?;
-        self.flow.declared().get(&input).copied()
+        match self.flow.locals()[local].holds? {
+            crate::hir::Held::Input(input) => self.flow.declared().get(&input).copied(),
+            crate::hir::Held::Child => None,
+        }
     }
 
     /// The local whose name is written, a `let` that holds a whole input
