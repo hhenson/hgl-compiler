@@ -1323,6 +1323,56 @@ fn graph_instances_propagate_indexed_types_and_reads() {
     }
 }
 
+/// GEN-7, CTRL-13, ERR-12, TYPE-9: a connection may become known
+/// after its guard, or only its atomic payload may need completion.
+#[test]
+fn graph_instances_keep_proved_connection_reads() {
+    let checked = module(
+        r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+const fn maybe() -> i64? => 1
+fn items<U>(value: U) -> atomic<list<U>?> { when { return [value] } }
+
+fn late<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { maybe() }
+    if chosen != null {
+        let copied = chosen
+        return copied
+    }
+    return 0
+}
+fn guarded<T>(const input: T) -> atomic<list<i64?>> {
+    let chosen = if predicate(input) { 1 }
+    let values = items(chosen)
+    if values != null {
+        let copied = values
+        return copied
+    }
+    return []
+}
+fn connection() -> i64 => late(1)
+fn composite() -> atomic<list<i64?>> => guarded("s")"#,
+    );
+    for (name, expected) in [("connection", "i64"), ("composite", "atomic<list<i64?>>")] {
+        let instance = instance_called_by(&checked, body(&checked, name));
+        let copied = instance
+            .locals
+            .iter()
+            .find(|local| local.name == "copied")
+            .unwrap();
+        assert_eq!(copied.ty.to_string(), expected, "{name}");
+        let mut proofs = Vec::new();
+        walk_statements(&instance.statements, &mut |expr| {
+            if expr.is_narrowed() {
+                proofs.push(expr.ty.to_string());
+            }
+        });
+        assert_eq!(proofs, [expected], "{name}");
+    }
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-7 and ERR-12: incomplete payloads settle through both a proved
 /// non-null binding and a nullable read that can still fail.
 #[test]

@@ -192,7 +192,7 @@ impl Value {
         {
             Tested::Null
         } else if let Some(id) = self.local()
-            && matches!(declared(id).omission_removed(), Type::Nullable(_))
+            && matches!(super::declared_read(declared(id)), Type::Nullable(_))
         {
             Tested::Binding(id)
         } else if matches!(self.ty, Type::Nullable(_)) {
