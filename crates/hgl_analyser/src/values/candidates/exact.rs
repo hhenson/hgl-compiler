@@ -2,7 +2,7 @@
 //! and which of two candidates that prefers (GEN-5l, R5). Part of
 //! [`super`], whose ranking asks it after the reads (R1, R4).
 
-use super::adapting::{adapted_widening, adapts, alone_match, answers_alone};
+use super::adapting::{adapted_widening, adapts, alone_match};
 use super::*;
 use crate::body::terms::Operand;
 use crate::hir::dictionary_entries;
@@ -56,12 +56,6 @@ impl<'a> Typer<'a> {
                                 match widening_order(widens(left_payload), widens(right_payload)) {
                                     Specific::Same if lifted(left, right) => Specific::More,
                                     Specific::Same if lifted(right, left) => Specific::Less,
-                                    Specific::Same => answers_alone(
-                                        self.env.program,
-                                        argument,
-                                        left_payload,
-                                        right_payload,
-                                    ),
                                     outer => outer,
                                 };
                             // GEN-7: an instance reads what the body's candidate

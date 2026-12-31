@@ -2489,6 +2489,9 @@ impl<'a> Typer<'a> {
                 !outranked[position - 1]
             });
         }
+        if selected.len() > 1 {
+            self.prefer_alone(&mut selected, given);
+        }
         if let Some(unjudged) = unjudged {
             self.solver.note_unjudged(unjudged);
         }

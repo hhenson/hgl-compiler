@@ -5034,25 +5034,36 @@ pub(crate) mod tests {
         }
     }
 
-    /// GEN-5h, GEN-5l: `Box(value: pick(n, "a"))` is a `Box<i64>` alone. The
-    /// candidate that takes that is selected before one where `pick` gives an
-    /// `f64`, in either order, and that one before an `any` (#4579).
+    /// GEN-5h, GEN-5l: `Box(value: pick(n, "a", 0))` is a `Box<i64>` alone, and
+    /// a `Box<f64>` where that is expected, with the `0` an `i64` in both. So
+    /// R3 counts no literal, and no place widens it at R5: an `any` does, and
+    /// what another argument prefers stands. Candidates that tie leave it the
+    /// type it has alone. A literal beside the call still counts (#4579).
     #[test]
-    fn an_operator_call_in_a_constructor_keeps_its_type_where_a_candidate_takes_it() {
+    fn an_operator_call_in_a_constructor_is_no_widened_literal() {
         let header = concat!(
             "struct Box<A> {\n    value: A\n}\n",
-            "operator pick<X, P, R>(x: X, tag: P) -> R\n",
-            "impl const fn pick<X>(x: X, tag: str) -> i64 => 0\n",
-            "impl const fn pick<X>(x: X, tag: str?) -> X => x\n",
-            "operator side<B, R>(b: B) -> R\n",
+            "struct Pair<A, B> {\n    first: A\n    second: B\n}\n",
+            "operator pick<X, P, R>(x: X, tag: P, step: i64) -> R\n",
+            "impl const fn pick<X>(x: X, tag: str, step: i64) -> i64 => step\n",
+            "impl const fn pick<X>(x: X, tag: str?, step: i64) -> X => x\n",
+            "operator side<B, C, R>(b: B, c: C) -> R\n",
         );
-        for (first, second) in [("Box<i64>", "Box<f64>"), ("Box<f64>", "any")] {
-            let taken = format!("impl const fn side(b: {first}) -> str => \"taken\"\n");
-            let other = format!("impl const fn side(b: {second}) -> bool => false\n");
+        let boxed = "Box(value: pick(n, \"a\", 0))";
+        let paired = "Pair(first: pick(n, \"a\", 0), second: 1)";
+        for (argument, first, second) in [
+            (boxed, "b: Box<f64>, c: f64", "b: any, c: f64"),
+            (boxed, "b: Box<i64>, c: f64", "b: Box<f64>, c: f64"),
+            (boxed, "b: Box<f64>, c: f64", "b: Box<i64>, c: any"),
+            (paired, "b: Pair<f64, i64>, c: f64", "b: any, c: f64"),
+            (paired, "b: any, c: f64", "b: Pair<f64, f64>, c: f64"),
+        ] {
+            let taken = format!("impl const fn side({first}) -> str => \"taken\"\n");
+            let other = format!("impl const fn side({second}) -> bool => false\n");
             for candidates in [format!("{taken}{other}"), format!("{other}{taken}")] {
                 let body = format!(
                     "{header}{candidates}const fn g(n: f64) -> str {{\n    \
-                     let held = side(Box(value: pick(n, \"a\")))\n    return held\n}}\n"
+                     let held = side({argument}, n)\n    return held\n}}\n"
                 );
                 let (diagnostics, ..) = check_with_read_counts(&body);
                 assert!(!diagnostics.has_errors(), "{candidates}: {diagnostics:?}");
