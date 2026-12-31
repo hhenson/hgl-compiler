@@ -988,3 +988,38 @@ fn d(x: i64) -> i64 => cached(x)
 "#,
     )]);
 }
+
+/// TYPE-12, TYPE-14, TST-3, TST-17, RUN-6: configuration locals take
+/// values. Only the target call is composition. Report each local once.
+#[test]
+fn run_configuration_locals_are_checked_once() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+fn pass(value: i64) -> i64 => value
+test configured {
+    assert eval{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }} pass(value: [7]) == [7]
+}
+test target {
+    assert eval pass(value: [{
+        let v: Recent? = null #! type/type.not_ordinary TYPE-14
+        7
+    }]) == [7]
+}
+integration_test injected {
+    inject run_config{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }}
+    assert run{length: {
+        let v: Recent? = null #! type/type.not_ordinary TYPE-12
+        1us
+    }} pass(value: [7]) == [7]
+}
+"#,
+    )]);
+}
