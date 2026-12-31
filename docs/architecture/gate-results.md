@@ -14,14 +14,15 @@ The twenty-landing comparison ending at the issue's main revision
 per-landing emission manifests, runtime and SDK artifact identities or
 gate reports. Neither gate has a measured match rate or CPU saving yet.
 
-On 31 December 2026, **gate-core selected 1,458 executable cases on
-macOS and 1,724 on Linux**. The difference is 266 documentation
-examples. **The 17 gate-sdk fixture folders selected 1,874 executable
+For the source tree at `3d018e870`, the **gate-core plan covers 1,458
+executable cases on macOS and 1,724 on Linux**. The difference is 266
+documentation examples. **The 17 gate-sdk fixture folders selected 1,883 executable
 cases** on each platform's common plan. The other SDK harness entries
 need separate capture. These figures describe the current roster only.
 
-I ran `hgl test ROOT --results-json FILE` without a target once per
-root and counted rows by `kind` (TST-15). All 22 listings returned
+I ran `hgl test ROOT --results-json FILE` on macOS without a target for
+each root and counted rows by `kind` (TST-15). The Linux count applies
+its plan to those same listings. All 22 listings returned
 status 2 with cases left unrun. This counts selections before checking
 target support. No C++ was compiled. The rejected root itself contains
 seven executable cases, so filtering by directory would lose them.
@@ -33,7 +34,7 @@ seven executable cases, so filtering by directory would lose them.
 | `tests/conformance/runtime` | 645 | 0 |
 | `tests/core_conformance` | 470 | 0 |
 | `hgl` (Linux only) | 266 | 0 |
-| SDK folders from `fixtures::` entries in `gate.txt` | 1,874 | 55 |
+| SDK folders from `fixtures::` entries in `gate.txt` | 1,883 | 55 |
 
 For comparison the source scan counts files and lines starting with
 `test `. It misses documentation examples and declaration errors and
@@ -42,10 +43,10 @@ includes tests that expect rejection.
 | Source selected | HGL files | Ordinary test declarations |
 | --- | ---: | ---: |
 | Core language rejected | 156 | 89 |
-| Core language accepted | 96 | 333 |
+| Core language accepted | 96 | 331 |
 | Core runtime including its real-time files | 104 | 647 |
 | Core's own tests | 61 | 473 |
-| SDK gate fixture folders | 173 | 1,903 |
+| SDK gate fixture folders | 173 | 1,912 |
 | SDK full-only fixture folders | 213 | 1,519 |
 | SDK integration folder | 2 | 0 |
 | SDK fixture at directory root | 1 | 7 |
@@ -60,7 +61,17 @@ checks deliberate failures and an unsupported expectation in
 `demo.nullable_delta_expectations.hgl`. The 389 fixture files alone
 cannot reproduce either gate.
 
-To repeat the folder count from the repository root, run
+To repeat the case count, set `suite` to one of the roots above and
+`report` to a fresh output path. With `hgl` and `jq` on the path, run
+
+```sh
+result=0
+hgl test "$suite" --results-json "$report" || result=$?
+test "$result" -eq 2 &&
+    jq 'group_by(.kind) | map({kind: .[0].kind, cases: length})' "$report"
+```
+
+To repeat the SDK gate source count from the repository root, run
 
 ```sh
 root=crates/hgl_cli/tests/hgraph
@@ -103,8 +114,11 @@ done | xargs awk 'FNR == 1 { files++ } /^test / { tests++ } END { print files, t
    once per wholly matching job. Label this gross job CPU, including
    checks and emission that still run. For a mixed job report only its
    total as an upper bound and leave matching CPU unknown unless the
-   report times the matching work separately. The two SDK groups
-   `sdk:gate-runtime` and `sdk:gate-rest` span harness entries.
+   report times the matching work separately. With reporting enabled,
+   each Core root has a separate job and Linux adds `core:docs`.
+   The two SDK groups `sdk:gate-runtime` and `sdk:gate-rest` each
+   span harness entries. Without reporting the jobs collapse to
+   `core:all` (plus Linux docs) and `sdk:gate`.
    Never prorate CPU by case count or add Ninja edge seconds to it.
 
 ## Conditions for a skip
