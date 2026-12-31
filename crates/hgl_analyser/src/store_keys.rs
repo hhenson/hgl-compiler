@@ -22,7 +22,9 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
 use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind};
-use crate::instance_set::{CheckedInstance, visit_anonymous_bodies, walk_body_calls};
+use crate::instance_set::{
+    CheckedInstance, visit_anonymous_bodies, walk_body_calls, walk_nested_calls,
+};
 use crate::program::Program;
 use crate::type_facts::{mentions_any, type_has_instance_query};
 use crate::types::{Argument, Detail, Type};
@@ -134,6 +136,13 @@ pub(crate) fn key_types(
             if !lines.lines.is_empty() {
                 read(declaration.owner, &lines.as_body());
             }
+        }
+        // FN-7: a call of an anonymous function on the spot has no callee to
+        // hold the body, which is kept beside the module's own.
+        for direct in &module.direct_anonymous {
+            walk_nested_calls(&direct.statements, &mut |expression| {
+                uses.extend(key_use(program, None, expression, &[]));
+            });
         }
         if let Some(run) = &module.run_body {
             run.call.walk(&mut |value| {

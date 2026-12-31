@@ -136,7 +136,7 @@ fn a_struct_is_made_and_written_by_its_fields() {
     assert!(text.contains(made), "{text}");
     let name = "title.clone().field_or_silent::<::hgl_engine::types::Str>(\"name\", wiring);";
     assert!(text.contains(name), "{text}");
-    let write = "round = round.clone().with(&[\"radius\"], size);";
+    let write = "round = round.clone().with_or_silent(&[\"radius\"], size, || ";
     assert!(text.contains(write), "{text}");
 }
 

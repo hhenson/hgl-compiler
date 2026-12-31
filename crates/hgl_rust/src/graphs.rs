@@ -486,7 +486,7 @@ impl<'a> Writer<'a> {
         let declared = &program.modules[module].declarations[declaration];
         if declared.kind != DeclarationKind::Function(Role::Temporal) {
             self.piece
-                .uses((module, declaration, None), at, program.core());
+                .uses((module, declaration, None), at, self.names.core);
             return String::new();
         }
         // GEN-2: the call and emitted body share the same lowered instance.
@@ -523,7 +523,7 @@ impl<'a> Writer<'a> {
                 instance.map(|instance| instance.suffix.clone()),
             ),
             at,
-            program.core(),
+            self.names.core,
         );
         let function = self.names.function((module, declaration), instance);
         let path = if module == self.module {
@@ -557,8 +557,11 @@ impl<'a> Writer<'a> {
             let selected = self.lowered.operations.get(module, declaration);
             if selected.is_some_and(|id| {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
-            }) || natives::boolean_equality(program, module, declaration, call.callee.generics())
-            {
+            }) || natives::boolean_equality(
+                self.names.core == Some(module),
+                declared,
+                call.callee.generics(),
+            ) {
                 return self.native(name, signature, selected, lifted, at);
             }
         }

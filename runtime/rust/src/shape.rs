@@ -163,6 +163,40 @@ impl StructWire {
         }
     }
 
+    /// GEN-21c, TIME-9. Replace a field even when a bare return left
+    /// its parent absent. Only materialize the missing subtree, keeping
+    /// the types and other fields of every present ancestor.
+    #[must_use]
+    pub fn with_or_silent(
+        self,
+        path: &[&str],
+        part: impl Into<StructPart>,
+        silent: impl FnOnce() -> Self,
+    ) -> Self {
+        let mut parent = &self;
+        for (depth, name) in path.iter().enumerate() {
+            if !parent.present() {
+                let (prefix, rest) = path.split_at(depth);
+                let mut missing = silent();
+                for field in prefix {
+                    missing = missing.struct_field(field);
+                }
+                let changed = missing.with(rest, part);
+                return if prefix.is_empty() {
+                    changed
+                } else {
+                    self.with(prefix, changed)
+                };
+            }
+            if let Some(StructPart::Struct(child)) = parent.part(name) {
+                parent = child;
+            } else {
+                break;
+            }
+        }
+        self.with(path, part)
+    }
+
     /// GEN-21c, GEN-21e.2: this struct with the field that `path` leads to
     /// replaced. The other fields and every leaf on the way stay as they
     /// were. Panics as [`field`](Self::field).

@@ -139,7 +139,10 @@ impl Writer<'_> {
         let fields: Vec<_> = fields
             .into_iter()
             .map(|(field, ty)| match scalar_type(&ty) {
-                Some(leaf) => format!("{whole}.field::<{leaf}>({:?})", field.name),
+                Some(leaf) => format!(
+                    "{whole}.field_or_silent::<{leaf}>({:?}, wiring)",
+                    field.name
+                ),
                 None => self.apart(&format!("{whole}.struct_field({:?})", field.name), &ty),
             })
             .collect();
@@ -483,7 +486,10 @@ impl Writer<'_> {
                 }
                 let root = self.operand(&place.root, at);
                 let part = self.taken(part, at);
-                Ok(format!("{root}.with(&{path:?}, {part})"))
+                let silent = self.silent_struct(ty, at);
+                Ok(format!(
+                    "{root}.with_or_silent(&{path:?}, {part}, || {silent})"
+                ))
             }
             _ => Err("a compound write of a part of a connection"),
         }

@@ -142,3 +142,28 @@ const fn listed(n: i64) -> str {
     assert!(text.contains("text.push_str(&temp0)"), "{text}");
     assert!(!text.contains(".concat()"));
 }
+
+/// EXPR-3, EXPR-18. A text variable without appends keeps shared reads
+/// even when another variable in the same loop grows.
+#[test]
+fn only_append_targets_need_text_buffers() {
+    let (text, said) = module(
+        r#"module m
+const fn repeated(source: str, n: i64) -> str {
+    var held = source
+    var text = ""
+    for i in 0..<n {
+        if held != "" { text += "x" }
+    }
+    return text
+}
+"#,
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(
+        text.contains("let mut held: ::hgl_engine::types::Str"),
+        "{text}"
+    );
+    assert!(text.contains("held.clone()"), "{text}");
+    assert!(text.contains("text.push_str(&temp0)"), "{text}");
+}

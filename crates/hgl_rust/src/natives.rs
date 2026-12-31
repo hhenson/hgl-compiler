@@ -1,7 +1,9 @@
 //! The Rust transpiler's table of core's native functions (NATIVE-1) and the
 //! Rust for a node of a lifted call (FN-6).
 
-use hgl_analyser::{Argument, ConstantValue, DeclarationKind, Program, Scalar, Signature, Type};
+use hgl_analyser::{
+    Argument, ConstantValue, Declaration, DeclarationKind, Scalar, Signature, Type,
+};
 use hgl_lower::operations::OperationId;
 use hgl_lower::simple::Simple;
 
@@ -241,13 +243,11 @@ pub(crate) fn boolean_equality_row() -> usize {
 
 /// The core HGL candidate covered by the Boolean specialization.
 pub(crate) fn boolean_equality(
-    program: &Program,
-    module: usize,
-    declaration: usize,
+    in_core: bool,
+    declared: &Declaration,
     generics: &[Argument],
 ) -> bool {
-    let declared = &program.modules[module].declarations[declaration];
-    program.core() == Some(module)
+    in_core
         && declared.name == "eq_"
         && matches!(declared.kind, DeclarationKind::Implementation(..))
         && matches!(generics, [Argument::Type(Type::Scalar(Scalar::Bool))])

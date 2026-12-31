@@ -105,8 +105,8 @@ pub(crate) struct TestPiece {
 /// core's that is not written.
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     let program = lowered.program;
-    let core = program.core();
     let names = ProgramNames::of(lowered);
+    let core = names.core;
     let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();

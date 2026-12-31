@@ -90,7 +90,7 @@ fn ask(p: f64) -> f64 {
             "::hgl_engine::composite::all_valid(&q)",
             "(q.rest.first.value().cloned()).ok_or_else(|| \
              ::hgl_engine::Fault::new(\"value.unset_read\", crate::at(6)))?",
-            "first: whole.field::<f64>(\"bid\"), rest: ",
+            "first: whole.field_or_silent::<f64>(\"bid\", wiring), rest: ",
             "[q.first.node(), q.rest.first.node()]",
             "fn quote(wiring: &mut Wiring, p: Wire<f64>) -> ::hgl_engine::StructWire {",
             &format!("type Out = ::hgl_engine::composite::InPlace<{both}>;"),

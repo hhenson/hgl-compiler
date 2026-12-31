@@ -280,7 +280,7 @@ impl Writer<'_> {
         self.piece.uses(
             (id.0, id.1, function.of.instance.clone()),
             at,
-            self.lowered.program.core(),
+            self.names.core,
         );
         let path = self.names.path(self.module, id, instance);
         let called = format!("{path}({left}.clone(), {right}.clone())?");

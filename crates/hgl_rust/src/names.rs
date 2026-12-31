@@ -145,6 +145,8 @@ pub(crate) fn type_name(name: &str) -> String {
 /// The names that one crate has and another may use.
 #[derive(Debug)]
 pub(crate) struct ProgramNames {
+    /// UNIT-11. Resolve core once for every dependency of this program.
+    pub(crate) core: Option<usize>,
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
     /// The function of each function and of each constant, by its module and its
@@ -192,6 +194,7 @@ impl ProgramNames {
             })
             .collect();
         Self {
+            core: program.core(),
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,
