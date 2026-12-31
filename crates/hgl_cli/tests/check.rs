@@ -767,8 +767,8 @@ const fn grouped() { (debug_print)("a") }
     let wanted = [(3, 25), (5, 37), (7, 55), (8, 21)];
     assert_eq!(denied_at(&report), wanted, "{report}");
 
-    // No function type has the `const` parameter of `debug_print`, so the
-    // language refuses it as an argument, and nothing calls it.
+    // No function type has the `const` parameter of `debug_print`, so none of
+    // its candidates fits one (FN-17), and nothing calls it.
     let given = write(
         &root,
         "given.hgl",
@@ -779,7 +779,7 @@ const fn grouped() { (debug_print)("a") }
         assert_eq!(status, Some(1), "{report}");
         let entries = report["diagnostics"].as_array().unwrap();
         assert_eq!(entries.len(), 1, "{report}");
-        assert_eq!(entries[0]["code"], "type.mismatch", "{report}");
+        assert_eq!(entries[0]["code"], "operator.no_candidate", "{report}");
     }
 }
 

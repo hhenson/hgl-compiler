@@ -2682,7 +2682,7 @@ impl<'a> Typer<'a> {
             // call's own report, at the argument's span (EXPR-5): the
             // call that argument holds, rejected, keeps its result, and
             // that result may not fit (`same(item, pass_i(item))`).
-            let fit = report.code == hgl_diagnostics::Code::Catalogued(crate::codes::TYPE_MISMATCH);
+            let fit = super::fit::misfit(report);
             arguments.iter().any(|argument| {
                 let given = argument.value.at;
                 if site.file != given.file

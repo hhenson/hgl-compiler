@@ -1310,7 +1310,7 @@ fn late_graph_tuple_pack_callback() {
     let bad = check("i64", "(true,)");
     assert_eq!(
         bad.summary(),
-        ["m.hgl:13:23 type/type.mismatch FN-17"],
+        ["m.hgl:13:23 operator/operator.no_candidate FN-17"],
         "{}",
         bad.report
     );
@@ -1608,7 +1608,7 @@ fn late_graph_failed_selection() {
         );
         assert_eq!(
             checked.summary(),
-            ["m.hgl:12:23 type/type.mismatch FN-17"],
+            ["m.hgl:12:23 operator/operator.no_candidate FN-17"],
             "{generics} {}",
             checked.report
         );

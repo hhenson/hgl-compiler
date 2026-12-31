@@ -513,6 +513,7 @@ analyser: partial
 - An open pack preserves the shape of its enclosing collection. Repeated tuple captures must agree and fit the pack bounds. Each captured type constrains its position in a value pack. The analyser checks member lookups in inputs and results once the pack and key are known (FN-8, GEN-10c, GEN-10d, GEN-17b, #3115).
 - A callback that names a pack an earlier tuple settled still decides another pack it names, in an input or in its result, before a later argument does. The types the function type fixes beside that pack still give a generic function its arguments (GEN-2, FN-17d, #2100). A bare generic function or candidate that is lifted infers from the list it reads a window as (GEN-5d, FN-17a, #2480).
 - A graph instance expands settled tuple packs before selecting a callback, including a partially specialised operator, and holds a function whose type was already known to the settled pack (#2103). Callback results can supply an empty list’s element type or an earlier callback’s input. The instance retries in parameter order. Captures keep their evaluation order without shifting written arguments (FN-17a, FN-17b, FN-17d, FN-18, EXPR-9, GEN-2, GEN-7, GEN-8, GEN-10, GEN-17b, #3115).
+- An operator given where no candidate fits the function type reports `operator.no_candidate`, and one of which several fit equally `operator.ambiguous`, both where it is given. In a generic body so does one that the `requires` makes no candidate known for. A function that does not fit, and a written reference whose own type does not, stay `type.mismatch` (GEN-5, GEN-7b, #1292).
 - An ordinary function supplied with options reports `function.argument`. A mismatch in a fixed unnamed input identifies the argument by position (#2325).
 - Check the fixed template's phase, input names and input and result types. A value target may lift in a temporal template. An anonymous body's phase comes from the accepting template (FN-7).
 - A function type may reflect a named pack `...{Ps}` (GEN-17). A positional pack `...T` in a function type reports `pack.function_type` at the ellipsis. Callable declarations may still declare positional packs (FN-8).
@@ -658,7 +659,7 @@ hgraph: partial
 
 analyser: done
 
-- Proposed: a parameter written by a function type is plain and rejects functions or candidates marking `var`, `const` or `ref` at that position with `type/type.mismatch` (`values/function_arguments.rs`, tested in `reflected_callbacks.rs`). Named packs retain `FN-17` reflection.
+- Proposed: a parameter written by a function type is plain and rejects a function marking `var`, `const` or `ref` at that position with `type/type.mismatch`. A candidate marking one there is none for an operator given bare (`values/function_arguments.rs`, tested in `reflected_callbacks.rs`). Named packs retain `FN-17` reflection.
 
 ## FN-22
 
