@@ -49,12 +49,13 @@ impl Writer<'_> {
                 FormatPart::Field {
                     argument,
                     specifier,
+                    ..
                 } => {
                     let value = &plan.arguments[*argument].value;
                     let name = temporary(*argument);
                     text.push_str(&self.field(&name, &value.ty, specifier, value.at));
                 }
-                FormatPart::Clock(name) => {
+                FormatPart::Clock { name, .. } => {
                     return self.missing(at, format_args!("the place `{{{name}}}` in `format`"));
                 }
             }
