@@ -1918,3 +1918,47 @@ export const fn compute(x: i64) -> i64 => x
     }
     assert!(page.contains("<h4>Notes for display</h4>"), "{page}");
 }
+
+/// SDOC-3, SDOC-7: the first definition wins even inside a quote.
+/// Repeated definitions stay in the prose and the displayed example survives.
+#[test]
+fn requirement_entries_keep_links_and_fenced_prose() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+/** Read.
+Requires:
+    N == 3: See [rule].
+
+    > [rule]: /details
+
+    [rule]: /other
+
+    [rule]: /other-again
+
+    - [rule]: /other-listed
+
+    ~~~hgl no-run
+    let value: i64 = 3
+    ~~~
+*/
+export const fn read<const N: i64 = 3>() -> i64 requires N == 3 => N
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    assert_eq!(page.matches("<dt><code>N == 3</code></dt>").count(), 1);
+    // The site displays relative destinations as text (SDOC-7).
+    assert!(page.contains("rule (<code>/details</code>)"), "{page}");
+    assert!(!page.contains("/other"), "{page}");
+    assert_eq!(page.matches("<figure data-example=\"shown\">").count(), 1);
+    assert!(
+        page.contains("<span class=\"keyword\">let</span>"),
+        "{page}"
+    );
+    assert!(!page.contains("[rule]"), "{page}");
+}
