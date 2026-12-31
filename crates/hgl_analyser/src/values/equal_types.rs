@@ -104,13 +104,13 @@ struct EqualClass {
     names: Vec<(Location, Argument)>,
     /// The rest, in the order written, each with a class's first parameter in
     /// place of its others.
-    written: Vec<Argument>,
+    others: Vec<Argument>,
 }
 
 impl EqualClass {
     fn has(&self, argument: &Argument) -> bool {
         lone_parameter(argument).is_some_and(|at| self.names.iter().any(|(own, _)| *own == at))
-            || self.written.iter().any(|own| same(own, argument))
+            || self.others.iter().any(|own| same(own, argument))
     }
 }
 
@@ -139,8 +139,8 @@ impl EqualTypes {
             classes.settle(slots);
             let mut parts = Vec::new();
             for class in &classes.classes {
-                for (index, right) in class.written.iter().enumerate() {
-                    for left in &class.written[..index] {
+                for (index, right) in class.others.iter().enumerate() {
+                    for left in &class.others[..index] {
                         if !slots.meet(left, right) {
                             return None;
                         }
@@ -169,7 +169,7 @@ impl EqualTypes {
         for argument in [left, right] {
             match slots.own(&argument) {
                 Some(at) => class.names.push((at, argument)),
-                None => class.written.push(argument),
+                None => class.others.push(argument),
             }
         }
         self.classes.push(class);
@@ -183,11 +183,11 @@ impl EqualTypes {
             for class in std::mem::take(&mut self.classes) {
                 let shares = |other: &EqualClass| {
                     (class.names.iter()).any(|(at, _)| other.names.iter().any(|(own, _)| own == at))
-                        || class.written.iter().any(|argument| other.has(argument))
+                        || class.others.iter().any(|argument| other.has(argument))
                 };
                 if let Some(other) = joined.iter_mut().find(|other| shares(other)) {
                     other.names.extend(class.names);
-                    other.written.extend(class.written);
+                    other.others.extend(class.others);
                 } else {
                     joined.push(class);
                 }
@@ -201,14 +201,14 @@ impl EqualTypes {
             let mut changed = false;
             for index in 0..self.classes.len() {
                 let mut written: Vec<Argument> = Vec::new();
-                for argument in &self.classes[index].written {
+                for argument in &self.classes[index].others {
                     let read = self.canonical(argument);
                     changed |= read != *argument && !same(&read, argument);
                     if !written.iter().any(|own| same(own, &read)) {
                         written.push(read);
                     }
                 }
-                self.classes[index].written = written;
+                self.classes[index].others = written;
             }
             if !changed && self.classes.len() == before {
                 return;
@@ -288,7 +288,7 @@ impl EqualTypes {
                 continue;
             }
             reached.push(index);
-            let written = &self.classes[index].written;
+            let written = &self.classes[index].others;
             waiting.extend(
                 (self.classes.iter().enumerate()).filter_map(|(other, class)| {
                     let (first, _) = class.names.first()?;
@@ -303,7 +303,7 @@ impl EqualTypes {
         }
         reached.sort_unstable();
         let choices: Vec<(usize, Vec<Argument>)> = (reached.iter().enumerate())
-            .map(|(slot, index)| (slot, self.classes[*index].written.clone()))
+            .map(|(slot, index)| (slot, self.classes[*index].others.clone()))
             .filter(|(_, written)| !written.is_empty())
             .collect();
         let chosen = if choices.is_empty() {
