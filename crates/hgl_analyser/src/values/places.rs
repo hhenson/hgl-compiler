@@ -11,6 +11,22 @@ use crate::{codes, error};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 impl Typer<'_> {
+    /// ERR-15, GEN-19: once no candidate takes the whole result, check
+    /// propagation at its operand before diagnosing the missing member.
+    pub(super) fn missing_read(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        at: Location,
+    ) -> Option<Diagnostic> {
+        let report = missing_member(&base.ty, name, at)?;
+        if matches!(base.ty, Type::Result { .. }) {
+            let read = self.received(base.clone(), |_| false);
+            return missing_member(&read.ty, name, at);
+        }
+        Some(report)
+    }
+
     /// GEN-20e: a candidate returns a value. Core has no `setattr_`
     /// candidate that could write it back to a place.
     pub(super) fn candidate_member_place(&self, place: &Expr) -> Option<Diagnostic> {
@@ -242,7 +258,9 @@ pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diag
             "GEN-19",
         ),
         Type::Scalar(scalar) if scalar.properties().is_empty() => language_missing(ty, name, at),
-        Type::Tuple(_)
+        Type::TypeValue
+        | Type::Trace { .. }
+        | Type::Tuple(_)
         | Type::List { .. }
         | Type::Dict { .. }
         | Type::Set(_)
