@@ -1615,26 +1615,40 @@ fn ordinary() -> i64 {
 /// selection makes it ordinary work and too late for a connection.
 #[test]
 fn placement_decides_when_a_compound_assignment_reads_its_var() {
-    let source = r#"operator initial<T>(x: T) -> i64
+    let declarations = r#"operator initial<T>(x: T) -> i64
 impl const fn initial<T>(x: T) -> i64 => 1
 impl fn initial(x: i64) -> i64 { when { return x } }
-fn total<T>(const input: T) -> i64 {
-    var count: i64
-    count += {
-        count = initial(input)
-        2
-    }
-    return count
-}
-fn ordinary() -> i64 => total("a")
+fn apply_count(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
 "#;
-    let ordinary = module(source);
-    assert_eq!(ordinary.summary(), NONE, "{}", ordinary.report);
-    let live = module(&format!("{source}fn live() -> i64 => total(1)\n"));
-    assert_eq!(live.findings.len(), 1, "{}", live.report);
-    assert_eq!(
-        live.findings[0].code, "name/binding.unassigned",
-        "{}",
-        live.report
-    );
+    // FN-7, FN-14: both a direct graph and a callback capture the
+    // selected result. The count slot belongs to the anonymous body.
+    let update = r#"var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count"#;
+    let callback = format!("fn(y: i64) -> i64 {{\n        {update}\n    }}");
+    for body in [
+        update.replace("seed", "initial(input)"),
+        format!("let seed = initial(input)\n    return ({callback})(x)"),
+        format!("let seed = initial(input)\n    return apply_count({callback}, x)"),
+    ] {
+        let source = format!(
+            r#"{declarations}fn total<T>(const input: T, x: i64) -> i64 {{
+    {body}
+}}
+fn ordinary(x: i64) -> i64 => total("a", x)
+"#
+        );
+        let ordinary = module(&source);
+        assert_eq!(ordinary.summary(), NONE, "{body}\n{}", ordinary.report);
+        let live = module(&format!("{source}fn live(x: i64) -> i64 => total(1, x)\n"));
+        assert_eq!(live.findings.len(), 1, "{body}\n{}", live.report);
+        assert_eq!(
+            live.findings[0].code, "name/binding.unassigned",
+            "{body}\n{}",
+            live.report
+        );
+    }
 }

@@ -1017,3 +1017,22 @@ fn late_count(input: i64) -> i64 {
     }
     return count
 }
+
+# EXPR-18, FN-14. Selection determines whether the captured seed is live.
+operator count_seed<T>(input: T) -> i64
+impl const fn count_seed<T>(input: T) -> i64 => 1
+impl fn count_seed(input: i64) -> i64 { when { return input } }
+fn nested_count<T>(const input: T, x: i64) -> i64 {
+    let seed = count_seed(input)
+    return (fn(y: i64) -> i64 {
+        var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count
+    })(x)
+}
+fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
+# expect-error(name, "binding.unassigned")
+fn live_count(x: i64) -> i64 => nested_count(1, x)
