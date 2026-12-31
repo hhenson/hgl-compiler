@@ -1868,6 +1868,20 @@ impl Program {
             ConstantValue::Boxed(payload, value, true) => self.lifted_box(payload, value, at),
             _ => None,
         };
+        // GEN-13: retain the reference to the original initializer at the
+        // proven list size, including a payload about to be lifted.
+        let read = read.map(|mut read| {
+            let target = match ty {
+                Type::Nullable(payload) if !matches!(read.ty, Type::Nullable(_)) => {
+                    payload.as_ref()
+                }
+                _ => ty,
+            };
+            if read.ty != *target && crate::constant::sized_name(self, value, &read.ty, target) {
+                read.ty = target.clone();
+            }
+            read
+        });
         if let Type::Nullable(payload) = ty {
             let inner = match read {
                 Some(read) if read.ty == *ty => return Some(read.kind),
