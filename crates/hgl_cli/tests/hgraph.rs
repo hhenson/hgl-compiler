@@ -1386,6 +1386,8 @@ fn dropped_wake_counts_reach_the_run_log_on_the_sdk() {
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
     assert!(stdout.contains(": 1 publication"), "{stdout}");
+    // OUT-1: standard output is the program's, and has none of the log.
+    assert!(!stdout.contains("ropped wake"), "{stdout}");
     assert_eq!(
         stderr.matches("Dropped wake requested").count(),
         1,
