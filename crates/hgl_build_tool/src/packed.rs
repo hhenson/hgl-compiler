@@ -18,6 +18,7 @@ use crate::Result;
 
 #[cfg(unix)]
 pub(super) mod objects;
+mod pool;
 pub(crate) mod programs;
 pub(crate) mod timing;
 
@@ -81,7 +82,7 @@ impl Job {
     }
 }
 
-fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
+fn sdk_plan(suite: Suite, standalone: bool, split: bool) -> Vec<Job> {
     let mut plan = Vec::new();
     if !standalone
         && matches!(
@@ -89,7 +90,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
             Suite::Gate | Suite::GateCore | Suite::Full | Suite::FullParallel
         )
     {
-        if report_enabled {
+        if split {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
             plan.push(Job::Core(None));
@@ -99,7 +100,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         }
     }
     match suite {
-        Suite::Gate | Suite::GateSdk if report_enabled => {
+        Suite::Gate | Suite::GateSdk if split => {
             plan.extend([Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]);
         }
         Suite::Gate | Suite::GateSdk => plan.push(Job::Harness("--gate")),
@@ -128,7 +129,8 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         .parse::<std::num::NonZeroUsize>()?
         .get();
     let report = programs::Report::from_env()?;
-    let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
+    let parallel = jobs > 1 && !report.is_retry() && !matches!(suite, Suite::Integration);
+    let plan = sdk_plan(suite, standalone.is_some(), report.enabled || parallel);
     children::watch()?;
     // Full suites bypass sharing. Selective retries still share
     // objects, but cannot supply a complete inventory for comparison.
@@ -141,12 +143,34 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     };
     let clock = Instant::now();
     let start = timing::now();
-    let run = |job| run_job(job, jobs, root, standalone, &report, &files);
+    let step = Step {
+        root,
+        standalone,
+        report: &report,
+        files: &files,
+    };
+    let run = |job: Job| {
+        let code = step.run(job, jobs, Selection::Batch)?;
+        report.result(io::stdout().lock(), &job.id(), code == 0)?;
+        Ok(code)
+    };
     let result = report.run(
         io::stdout(),
         &plan,
         Job::id,
         || {
+            if parallel {
+                let before = timing::child_cpu();
+                let result = pool::run(&step, &plan, jobs);
+                // RUSAGE_CHILDREN counts all waits, including overlapping groups.
+                timing::job(
+                    "pool",
+                    clock.elapsed(),
+                    before.zip(timing::child_cpu()),
+                    io::stdout().lock(),
+                )?;
+                return result;
+            }
             let mut code = 0;
             for &job in &plan {
                 code = first_failure(code, run(job)?);
@@ -177,122 +201,144 @@ fn first_failure(first: u8, next: u8) -> u8 {
     if first == 0 { next } else { first }
 }
 
-fn run_job(
-    job: Job,
-    jobs: usize,
-    root: &Path,
-    standalone: Option<&Path>,
-    report: &programs::Report,
-    files: &GateFiles,
-) -> Result<u8> {
-    let hgl = root.join("target/debug/hgl");
-    let core = root.join("spec/hgl_core");
-    let work = tempfile::tempdir()?;
-    let cases = work.path().join("cases.json");
-    let mut command = match job {
-        Job::Harness(mode) => {
-            let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if mode == "--integration" {
-                1
-            } else if cfg!(target_os = "macos") {
-                jobs
-            } else {
-                jobs.min(8)
-            };
-            let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
-            command
-                .current_dir(root)
-                .arg(jobs.to_string())
-                .arg(threads.to_string())
-                .args([mode, "--packed"])
-                .arg(harness);
-            command
-        }
-        Job::Core(module) => {
-            let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
-            command
-                .current_dir(work.path())
-                .arg("check-core")
-                .arg(&hgl)
-                .arg(&core);
-            if let Some(module) = module {
-                command.args(["--only-suite", module]);
+struct Step<'a> {
+    root: &'a Path,
+    standalone: Option<&'a Path>,
+    report: &'a programs::Report,
+    files: &'a GateFiles,
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Batch,
+    Root,
+    Inventory(&'a Path),
+    Case(&'a str),
+}
+
+impl Step<'_> {
+    fn run(&self, job: Job, jobs: usize, selection: Selection<'_>) -> Result<u8> {
+        let Self {
+            root,
+            standalone,
+            report,
+            files,
+        } = *self;
+        let hgl = root.join("target/debug/hgl");
+        let core = root.join("spec/hgl_core");
+        let work = tempfile::tempdir()?;
+        let cases = work.path().join("cases.json");
+        let mut command = match job {
+            Job::Harness(mode) => {
+                let harness =
+                    standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
+                let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
+                command
+                    .current_dir(root)
+                    .arg(jobs.to_string())
+                    .args(["1", mode]);
+                match selection {
+                    Selection::Inventory(path) => {
+                        command.arg("--inventory").arg(path);
+                    }
+                    Selection::Case(name) => {
+                        command.args(["--case", name]);
+                    }
+                    Selection::Batch | Selection::Root => {}
+                }
+                command.arg("--packed").arg(harness);
+                command
             }
-            command
-        }
-        Job::Docs => {
-            let mut command = Command::new(&hgl);
-            command
-                .current_dir(work.path())
-                .arg("test")
-                .arg(core.join("hgl"))
-                .args(["--target", "hgraph", "--results-json"])
-                .arg(&cases);
-            command
-        }
-    };
-    command
-        .env_remove("BASH_ENV")
-        .env_remove("HGL_PACKED_CXX")
-        .env_remove("HGL_PACKED_OBJECTS")
-        .env_remove("HGL_PACKED_OBJECT_SURVEY");
-    if let Some(survey) = &files.survey {
-        command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
-    }
-    if let Some(store) = &files.store {
+            Job::Core(module) => {
+                let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
+                command
+                    .current_dir(work.path())
+                    .arg("check-core")
+                    .arg(&hgl)
+                    .arg(&core);
+                if let Some(module) = module {
+                    command.args(["--only-suite", module]);
+                }
+                command
+            }
+            Job::Docs => {
+                let mut command = Command::new(&hgl);
+                command
+                    .current_dir(work.path())
+                    .arg("test")
+                    .arg(core.join("hgl"))
+                    .args(["--target", "hgraph", "--results-json"])
+                    .arg(&cases);
+                command
+            }
+        };
         command
-            .env("HGL_PACKED_CXX", env::current_exe()?)
-            .env("HGL_PACKED_OBJECTS", store.path());
-    }
-    command
-        .env("HGL_TEST_ROOT", root)
-        .env("HGL_PACKED_SDK_TIMING", files.timings.path())
-        .env("TMPDIR", work.path())
-        .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
-    let mut log = programs::Report::capture(&mut command)?;
-    let clock = Instant::now();
-    let child = if matches!(job, Job::Harness(_)) {
-        children::spawn_sdk(&mut command)?
-    } else {
-        children::spawn(&mut command)?
-    };
-    // The packed SDK runs jobs in sequence. Only this wait adds to the
-    // process's cumulative usage of reaped children between the two reads.
-    let before = timing::child_cpu();
-    let status = children::wait(child);
-    let after = timing::child_cpu();
-    let wall = clock.elapsed();
-    // Keep each Cargo group together and replay partial output on cancellation.
-    log.rewind()?;
-    let mut out = io::stdout().lock();
-    report.replay(io::BufReader::new(log), &mut out)?;
-    timing::job(&job.id(), wall, before.zip(after), &mut out)?;
-    let status = status?;
-    let mut passed = status.success();
-    if matches!(job, Job::Docs) {
-        // A failed command may leave no usable report. It still finished,
-        // so allow the tester to retry just the documentation.
-        let docs = || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
-        match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
-            Ok(ok) => passed &= ok,
-            Err(error) => {
-                writeln!(out, "error: Core documentation: {error}")?;
-                passed = false;
+            .env_remove("BASH_ENV")
+            .env_remove("MAKEFLAGS")
+            .env("CTEST_PARALLEL_LEVEL", jobs.to_string())
+            .env_remove("HGL_PACKED_CXX")
+            .env_remove("HGL_PACKED_OBJECTS")
+            .env_remove("HGL_PACKED_OBJECT_SURVEY");
+        if let Some(survey) = &files.survey {
+            command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
+        }
+        if let Some(store) = &files.store {
+            command
+                .env("HGL_PACKED_CXX", env::current_exe()?)
+                .env("HGL_PACKED_OBJECTS", store.path());
+        }
+        command
+            .env("HGL_TEST_ROOT", root)
+            .env("HGL_PACKED_SDK_TIMING", files.timings.path())
+            .env("TMPDIR", work.path())
+            .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
+        let mut log = programs::Report::capture(&mut command)?;
+        let clock = Instant::now();
+        let child = if matches!(job, Job::Harness(_)) {
+            children::spawn_sdk(&mut command)?
+        } else {
+            children::spawn(&mut command)?
+        };
+        let serial = matches!(selection, Selection::Batch);
+        let before = serial.then(timing::child_cpu).flatten();
+        let status = children::wait(child);
+        let cpu = before.zip(serial.then(timing::child_cpu).flatten());
+        let wall = clock.elapsed();
+        // Keep each Cargo group together and replay partial output on cancellation.
+        log.rewind()?;
+        let mut out = io::stdout().lock();
+        report.replay(io::BufReader::new(log), &mut out)?;
+        if serial {
+            timing::job(&job.id(), wall, cpu, &mut out)?;
+        }
+        let status = status?;
+        let mut passed = status.success();
+        if matches!(job, Job::Docs) {
+            // A failed command may leave no usable report. It still finished,
+            // so allow the tester to retry just the documentation.
+            let docs =
+                || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
+            match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
+                Ok(ok) => passed &= ok,
+                Err(error) => {
+                    writeln!(out, "error: Core documentation: {error}")?;
+                    passed = false;
+                }
             }
         }
+
+        // Standalone packed sdk previously exec'd the script directly. Keep
+        // its status even when the tester also requests a Boolean record.
+        #[cfg(unix)]
+        if standalone.is_some() {
+            return Ok(crate::test_pack::exit_code(status));
+        }
+        Ok(u8::from(!passed))
     }
-    report.result(out, &job.id(), passed)?;
-    // Standalone packed sdk previously exec'd the script directly. Keep
-    // its status even when the tester also requests a Boolean record.
-    #[cfg(unix)]
-    if standalone.is_some() {
-        return Ok(crate::test_pack::exit_code(status));
-    }
-    Ok(u8::from(!passed))
 }
 
 #[test]
-fn sdk_plan_runs_core_and_docs_before_the_harness() {
+fn sdk_plan_keeps_serial_retry_order() {
     let mut expected: Vec<_> = crate::core_gate::modules()
         .map(|module| format!("core:{module}"))
         .collect();
