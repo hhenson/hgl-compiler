@@ -400,6 +400,20 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
 ```
 
+The graph visits both fields of an atomic amount. Only the pass for
+`minor` wires a subtraction, so the currency text never enters the
+calculation ([CTRL-15][control], [CTRL-16][control]).
+
+```hgl
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
+```
+
 `first_venue` names one child of its input, `let first = venues[0]`. The
 name holds the endpoint and reads nothing ([ERR-14][errors]). The operator
 call reads it, and each instance selects the candidate for its own `T`
@@ -791,6 +805,10 @@ test amounts_carry_their_currency {
     assert pounds.minor == 400
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 ```
 

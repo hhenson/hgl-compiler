@@ -12,6 +12,7 @@
 
 use hgl_diagnostics::Location;
 
+use crate::Program;
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
     Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type, TypeAlias,
@@ -946,8 +947,12 @@ pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 // With `alias` the text is source for a file with those module aliases
 // (UNIT-2): an enum's name is qualified as a named type's is, and a type is
 // written as an expression of `Type`.
-fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<String> {
-    let one = |value: &'a ConstantValue| value_spelling(value, alias);
+fn value_spelling<'a>(
+    value: &'a ConstantValue,
+    alias: TypeAlias<'a>,
+    program: Option<&Program>,
+) -> Option<String> {
+    let one = |value: &'a ConstantValue| value_spelling(value, alias, program);
     Some(match value {
         ConstantValue::Boxed(_, value, _) => one(value)?,
         // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
@@ -957,7 +962,17 @@ fn value_spelling<'a>(value: &'a ConstantValue, alias: TypeAlias<'a>) -> Option<
             "type({{ var type_argument: {}\ntype_argument }})",
             ty.with_aliases(alias)
         ),
-        ConstantValue::Type(ty) => ty.canonical_spelling(),
+        ConstantValue::Type(ty) => ty.spelling(program),
+        // FMT-5, TEN-9: identity stores months and days. Source keeps its literal.
+        ConstantValue::Tenor(tenor) if alias.is_none() => tenor.to_string(),
+        ConstantValue::Temporal(parts)
+            if matches!(
+                temporal_type(parts),
+                Scalar::Date | Scalar::Time | Scalar::Datetime
+            ) =>
+        {
+            temporal_spelling(parts, alias.is_some())?
+        }
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
         ConstantValue::Member(member) => match &member.of {
             Some(EnumOf { written, declared }) => {
@@ -1003,45 +1018,70 @@ impl ConstantValue {
     /// `duration` in its largest units, a `str` as a literal. `None` for
     /// one not valued, as [`ConstantValue::key`].
     pub fn canonical_spelling(&self) -> Option<String> {
-        value_spelling(self, None)
+        value_spelling(self, None, None)
+    }
+
+    /// TYPE-18: resolve field order also in a nested descriptor.
+    pub fn reflected_spelling(&self, program: &Program) -> Option<String> {
+        value_spelling(self, None, Some(program))
     }
 }
 
-/// A duration as FMT-5 writes it with no specifier: its literal, in its
-/// largest units, a whole number of each unit that is not zero (`1h30m`,
-/// `1s500ms`), `0s` for none, and a `-` before one below zero.
-fn duration_spelling(microseconds: i64) -> String {
-    /// Microseconds in each unit, largest first (LEX-13).
-    const UNITS: [(u64, &str); 6] = [
-        (86_400_000_000, "d"),
-        (3_600_000_000, "h"),
-        (60_000_000, "m"),
-        (1_000_000, "s"),
-        (1_000, "ms"),
-        (1, "us"),
-    ];
-    if microseconds == 0 {
-        return "0s".to_string();
-    }
-    // `unsigned_abs` keeps the least `i64` in range.
-    let mut rest = microseconds.unsigned_abs();
-    let mut text = if microseconds < 0 { "-" } else { "" }.to_string();
-    for (size, unit) in UNITS {
-        let count = rest / size;
-        rest %= size;
-        if count > 0 {
-            text.push_str(&format!("{count}{unit}"));
+/// FMT-5 uses ISO text. Generated HGL needs the LEX-11 literal instead.
+fn temporal_spelling(parts: &Temporal, source: bool) -> Option<String> {
+    use hgl_value_rules::temporal::{Date, DateTime, Time};
+    use hgl_value_rules::text;
+
+    let date = |d: CalendarDate| Date::new(d.year.into(), d.month.into(), d.day.into());
+    let time = |t: ClockTime| {
+        let seconds = (i64::from(t.hour) * 60 + i64::from(t.minute)) * 60 + i64::from(t.second);
+        Time::from_micros(seconds * 1_000_000 + i64::from(t.microsecond))
+    };
+    let mut out = String::new();
+    match (parts.date, parts.time) {
+        (Some(d), None) => {
+            let write = if source {
+                text::date_literal
+            } else {
+                text::date_text
+            };
+            write(&mut out, date(d)?);
         }
+        (None, Some(t)) => {
+            let write = if source {
+                text::time_literal
+            } else {
+                text::time_text
+            };
+            write(&mut out, time(t)?);
+        }
+        (Some(d), Some(t)) => {
+            let local = date(d)?.at(time(t)?);
+            let utc =
+                DateTime::from_micros(local.micros() - i64::from(parts.offset?) * 60_000_000)?;
+            let write = if source {
+                text::datetime_literal
+            } else {
+                text::datetime_text
+            };
+            write(&mut out, utc);
+        }
+        _ => return None,
     }
-    text
+    Some(out)
 }
 
-/// A constant's canonical spelling inside a type's text (TYPE-18,
-/// FMT-5): the value it comes to, written by `ConstantValue::key`
-/// ([`value_spelling`]) with a duration as FMT-5 writes it, and the
-/// expression as written where no value is known. Type values and generic-type diagnostics share this one
-/// path, so a diagnostic writes the same constant text a `Type`'s
-/// conversion does.
+/// FMT-5 writes a duration in its largest units.
+fn duration_spelling(microseconds: i64) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::duration_text(
+        &mut out,
+        hgl_value_rules::temporal::Duration::from_micros(microseconds),
+    );
+    out
+}
+
+/// TYPE-18, FMT-5: fall back to the expression where no value is known.
 pub(crate) fn constant_spelling(constant: &Constant) -> String {
     constant_spelling_with(constant, None)
 }
@@ -1049,7 +1089,7 @@ pub(crate) fn constant_spelling(constant: &Constant) -> String {
 /// [`constant_spelling`], as source for a file with the module aliases
 /// `alias` where it is given (UNIT-2).
 pub(crate) fn constant_spelling_with<'a>(constant: &'a Constant, alias: TypeAlias<'a>) -> String {
-    value_spelling(&constant.value, alias).unwrap_or_else(|| constant.text.clone())
+    value_spelling(&constant.value, alias, None).unwrap_or_else(|| constant.text.clone())
 }
 
 impl Type {
@@ -1057,8 +1097,28 @@ impl Type {
     /// FMT-5). Resolved constants are written by value rather than by
     /// the expression that supplied them.
     pub fn canonical_spelling(&self) -> String {
-        let one = Type::canonical_spelling;
-        let constant = constant_spelling;
+        self.spelling(None)
+    }
+
+    /// TYPE-18, TYPE-25.6: use the program's specialized field order
+    /// when writing a reflected type, including its nested arguments.
+    pub fn reflected_spelling(&self, program: &Program) -> String {
+        self.spelling(Some(program))
+    }
+
+    fn spelling(&self, program: Option<&Program>) -> String {
+        let one = |ty: &Type| ty.spelling(program);
+        let constant = |c: &Constant| {
+            value_spelling(&c.value, None, program).unwrap_or_else(|| c.text.clone())
+        };
+        // TYPE-25.3: wrappers precede the key suffix.
+        let keyed = |base: &Type, parts: &[String], prefix: &str, end: &str| {
+            let Some(program) = program else {
+                return self.to_string();
+            };
+            let suffix = crate::canonical::key_suffix(program, base, parts);
+            format!("{prefix}{}{end}{suffix}", one(base))
+        };
         match self {
             Type::Named {
                 name, arguments, ..
@@ -1102,10 +1162,18 @@ impl Type {
                     _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
                 }
             }
-            Type::Atomic(payload) | Type::Nullable(payload)
-                if matches!(**payload, Type::Keyed(..)) =>
+            Type::Keyed(base, parts) => keyed(base, parts, "", ""),
+            Type::Nullable(payload) if let Type::Keyed(base, parts) = payload.as_ref() => {
+                keyed(base, parts, "", "?")
+            }
+            Type::Atomic(payload) if let Type::Keyed(base, parts) = payload.as_ref() => {
+                keyed(base, parts, "atomic<", ">")
+            }
+            Type::Atomic(payload)
+                if let Type::Nullable(inner) = payload.as_ref()
+                    && let Type::Keyed(base, parts) = inner.as_ref() =>
             {
-                self.to_string()
+                keyed(base, parts, "atomic<", "?>")
             }
             Type::Atomic(payload) => {
                 let normalized = Type::atomic((**payload).clone());

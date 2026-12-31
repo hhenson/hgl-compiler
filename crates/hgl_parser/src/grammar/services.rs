@@ -92,7 +92,8 @@ impl Parser<'_> {
         let subscription = self.at_word("subscribe");
         self.bump();
         self.expect_name("an interface's name");
-        self.callable_header(subscription);
+        // SVC-2, SVC-51: no trailing comma after an interface input.
+        self.callable_header(subscription, false);
         self.finish();
     }
 
