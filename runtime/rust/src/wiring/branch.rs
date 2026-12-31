@@ -83,7 +83,7 @@ pub struct Cases<'a, K, V> {
     branches: Vec<(Option<K>, Wiring)>,
     edges: Vec<Edge>,
     uses: Uses,
-    /// All that the branches take, read or not ([`Wiring::taken`]).
+    /// All that the branches take, whether a node reads it or not ([`Wiring::taken`]).
     taken: Vec<Edge>,
     /// The first failure in what follows the selection, and how many more
     /// selections around it that follows ([`Wiring::continues`]).
@@ -231,9 +231,14 @@ impl Wiring {
             place: HostPlace::new(uses.stops),
         });
         // TIME-2, FN-3. The host depends on all that a branch takes, read or not:
-        // that has its rank, and stays in the graph. These come last, as the record reads only what is before them.
+        // that has its rank, and stays in the graph.
+        // These come last, as the record reads only what is before them.
         let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
         edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
+        // In a branch itself, so does that one, whatever becomes of this result.
+        for edge in &edges {
+            self.take(edge.node());
+        }
         self.host(kind, index, edges, uses)
     }
 }

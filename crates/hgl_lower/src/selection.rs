@@ -25,7 +25,6 @@ use std::rc::Rc;
 
 use crate::{
     choice::{Block, Choice},
-    incoming::Incoming,
     instances::Instances,
     reasons::{self, Reason},
     statement::{self, Evaluate, Statement},
@@ -148,10 +147,6 @@ impl Output {
 pub struct Captures {
     /// Connections bound whole at the graph boundary (CTRL-7).
     pub inputs: Vec<usize>,
-    /// Those of `inputs` that no branch of a selection takes for what they held: each
-    /// replaces them before it reads or gives them (`incoming`). The selection does
-    /// not depend on them (TIME-2, FN-3).
-    pub overwritten: Vec<usize>,
     /// Ordinary configuration in local order, excluding the live store.
     pub configured: Vec<usize>,
     /// All outer names of the run's store, which each child binds as it is
@@ -1539,19 +1534,7 @@ fn selection(
         .collect();
     configured.retain(|local| !stores.contains(local));
     // Rc shares one immutable boundary across all the child graphs.
-    let mut tracked: Vec<_> = branch_writes.iter().flatten().copied().collect();
-    tracked.sort_unstable();
-    tracked.dedup();
-    tracked.retain(|var| inputs.binary_search(var).is_ok());
-    let mut incoming = Incoming::new(&tracked);
-    for branch in &branches {
-        if !matches!(branch.key, Key::Unmatched) {
-            let arm = (branch.statements.as_slice(), branch.value.as_ref());
-            incoming.branch(arm, |var| gives.contains(&Output::Var(var)));
-        }
-    }
     let captures = Rc::new(Captures {
-        overwritten: incoming.overwritten(),
         inputs,
         configured,
         stores,

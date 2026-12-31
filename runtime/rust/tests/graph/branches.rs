@@ -483,6 +483,55 @@ fn an_unread_argument_keeps_its_producer() {
     });
 }
 
+/// TIME-2, FN-3, CTRL-14. A `var` that no branch reads before it has another value
+/// keeps no producer. One that a branch reads or gives on does, also where only an
+/// inner selection does so.
+#[test]
+fn a_held_wire_counts_where_it_is_read() {
+    for (reads, runs) in [
+        ("none", false),
+        ("read", true),
+        ("given", true),
+        ("inner", true),
+    ] {
+        let mut w = Wiring::new();
+        let side = w.replay(vec![(0, true)]);
+        let x = row(&mut w, "7");
+        let source = row(&mut w, "1");
+        let old = w.node::<Pass>(1, (source,));
+        let result = w.if_else(
+            IF,
+            side,
+            |a| {
+                let (side, x, old) = (a.outer(side), a.outer(x), a.held(old));
+                match reads {
+                    "read" => a.reads(old),
+                    "given" => return old,
+                    "inner" => {
+                        a.if_then(IF, side, |b| {
+                            let old = b.held(old);
+                            b.reads(old);
+                            b.outer(x)
+                        });
+                    }
+                    _ => {}
+                }
+                x
+            },
+            |a| {
+                a.held(old);
+                a.outer(x)
+            },
+        );
+        w.result(result);
+        fail(&["run 1"]);
+        let ended = drive::<i64>(w, |_| {}, |_, _| {});
+        fail(&[]);
+        log();
+        assert_eq!(ended.is_err(), runs, "{reads}");
+    }
+}
+
 /// CTRL-5, ERR-17, FN-3. Each branch that goes on has a copy of what follows the
 /// selection. A failure there comes after one in the work of a later branch, and
 /// one in the branch itself before. A failure leaves with its graph.

@@ -77,30 +77,34 @@ fn by_number(n: i64, x: i64) -> i64 {
         "        cases.default(|wiring| {\n",
         "    last = wiring.switch(",
         "        cases.case(4, |wiring| {\n",
-        "            let mut last = wiring.outer(last);\n",
+        "            let mut last = wiring.held(last);\n",
+        "            wiring.reads(last);\n            last = crate::doubled(wiring, last);\n",
     ];
     holds(&text, &parts);
     assert_eq!(text.matches("cases.default(").count(), 1, "{text}");
 }
 
-/// TIME-2, FN-3, CTRL-14: a `var` that every branch replaces is not taken in.
+/// TIME-2, FN-3, CTRL-14: a branch says where it reads a `var` of the graph around
+/// it, and before the step that does.
 #[test]
-fn a_replaced_var_is_not_taken() {
+fn a_read_of_a_var_is_told() {
     let (text, said) = written(
         "fn replaced(on: bool, x: i64, y: i64) -> i64 {
     var last = x
-    if on { last = doubled(y) } else { last = y }
+    if on { last = doubled(y) } else { last = doubled(last) }
     return last
 }
 ",
     );
     assert_eq!(said, [""; 0]);
-    assert!(!text.contains("wiring.outer(last)"), "{text}");
-    assert_eq!(
-        text.matches("let mut last: Wire<i64>;").count(),
-        2,
-        "{text}"
-    );
+    let parts = [
+        "        let y = wiring.outer(y);\n        let mut last = wiring.held(last);\n        \
+         last = crate::doubled(wiring, y);\n",
+        "        wiring.reads(last);\n        last = crate::doubled(wiring, last);\n",
+    ];
+    holds(&text, &parts);
+    // Not of one in the graph itself.
+    assert!(!text.contains("\n    wiring.reads("), "{text}");
 }
 
 /// CTRL-5, ERR-17: what follows an early `return` is in the branch that goes on.

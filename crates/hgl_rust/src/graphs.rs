@@ -156,6 +156,10 @@ pub(crate) struct Writer<'a> {
     types: Vec<Type>,
     /// Where the selections are whose branch is being written, the outermost first.
     around: Vec<Location>,
+    /// The `var`s that the branch at hand has of the graph around it.
+    held: BTreeSet<usize>,
+    /// Those that the step at hand reads.
+    reads: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
     /// The types of the nodes of lifted calls so far, and how many there are.
@@ -178,6 +182,8 @@ impl<'a> Writer<'a> {
             text_locals: Vec::new(),
             types: Vec::new(),
             around: Vec::new(),
+            held: BTreeSet::new(),
+            reads: BTreeSet::new(),
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
@@ -364,13 +370,14 @@ impl<'a> Writer<'a> {
     /// A connection made or named, with what takes it (FN-3, CTRL-14).
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
         let made = self.wired(wire);
-        let mut text = self.placed(
+        let mut text = self.noted(depth);
+        text.push_str(&self.placed(
             wire.gives.as_ref(),
             wire.declares.is_some(),
             &made,
             depth,
             ends,
-        );
+        ));
         // ERR-17. A tail call already returns directly to its caller.
         if matches!(wire.what, Wired::Call { .. })
             && !matches!(wire.gives, Some(Output::Returned(_)))
@@ -705,7 +712,12 @@ impl<'a> Writer<'a> {
             Operand::Local { local, .. } if self.structs[*local] => {
                 format!("{}.clone()", self.locals[*local])
             }
-            Operand::Local { local, .. } => self.locals[*local].clone(),
+            Operand::Local { local, .. } => {
+                if self.held.contains(local) {
+                    self.reads.insert(*local);
+                }
+                self.locals[*local].clone()
+            }
             Operand::Temp { name, .. } => names::temporary(name.0),
             Operand::Value { value, .. }
                 if let Some(index) =

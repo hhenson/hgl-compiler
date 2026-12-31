@@ -178,7 +178,6 @@ impl Builder<'_, '_> {
         let mut given = Vec::new();
         let mut raw = Vec::new();
         let mut captures = Captures {
-            overwritten: Vec::new(),
             inputs: Vec::new(),
             configured: Vec::new(),
             stores: Vec::new(),

@@ -92,6 +92,16 @@ fn again_replaced(on: bool, up: bool, x: i64, y: i64) -> i64 {
     } else { last = y }
     return last
 }
+fn looped(on: bool, x: i64, y: i64) -> i64 {
+    var last = 7 // x
+    if on { for i in 0..<1 { last = y } } else { last = y }
+    return last
+}
+fn passes(on: bool, x: i64, y: i64, const n: i64) -> i64 {
+    var last = 7 // x
+    if on { for i in 0..<n { last = y } } else { last = y }
+    return last
+}
 test results {
     assert eval early([true, false, _], [5, _, 7]) == [5, 11, 15]
     assert eval assigned([1, 9, 10, 3], [10, _, _, _], [20, _, _, _]) == [20, 40, -20, 10]
@@ -113,6 +123,10 @@ test dependencies {
     assert raises(\"numeric.division_by_zero\") { eval unread([false], [0], [1]) }
     assert eval replaced([true, false], [0, _], [1, _]) == [2, 1]
     assert eval again_replaced([true, _, false], [true, false, _], [0, _, _], [1, _, _]) == [2, 4, 1]
+    assert eval looped([true, false], [0, _], [1, _]) == [1, 1]
+    assert eval passes([true, false], [0, _], [1, _], 2) == [1, 1]
+    assert raises(\"numeric.division_by_zero\") { eval passes([false], [0], [1], 0) }
+    assert eval passes([true, false], [7, _], [2, _], 0) == [1, 2]
 }
 test failures {
     assert eval strict([\"buy\"], [1]) == [2]

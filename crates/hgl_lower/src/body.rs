@@ -148,7 +148,6 @@ impl GraphBody {
         let (inputs, configured) = bound.iter().copied().partition(|&local| temporal(local));
         let graph = Graph {
             captures: Rc::new(Captures {
-                overwritten: Vec::new(),
                 inputs,
                 configured,
                 stores: Vec::new(),

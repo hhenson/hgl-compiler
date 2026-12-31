@@ -63,6 +63,9 @@ pub(crate) struct Port {
     how: Through,
     /// ERR-8, FN-16. A lead alone is not an input of the captured call.
     explicit: bool,
+    /// Whether the graph takes the value, read by a node or not (TIME-2). A `var`
+    /// that is only [`held`](Wiring::held) so far is not taken.
+    taken: bool,
     lead: Lead,
 }
 
@@ -548,6 +551,20 @@ impl Wiring {
         self.port(wire.node, Through::Whole, lead_whole::<T>)
     }
 
+    /// As [`outer`](Self::outer), for a `var` that a branch may give another value
+    /// before it looks at this one (CTRL-14). The branch takes the value where it
+    /// [`reads`](Self::reads) the wire. Without that, the selection does not depend on
+    /// it (TIME-2), and it keeps no producer in the graph (FN-3).
+    pub fn held<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
+        self.import(wire.node, Through::Whole, lead_whole::<T>, true)
+    }
+
+    /// The branch reads what `wire` gives, whatever comes of that. Only for a wire that
+    /// [`held`](Self::held) gave does it say anything new.
+    pub fn reads<T>(&mut self, wire: Wire<T>) {
+        self.take(wire.node.of(self.layout.id()));
+    }
+
     /// A dictionary of the graph around that the nodes of a member read by key:
     /// for [`select`](Self::select), and for a [`Keyed`](crate::Keyed). A member
     /// wakes for the keys that its references name, and not for the others.
@@ -560,6 +577,7 @@ impl Wiring {
     /// A dictionary reached through a reference is an implicit input.
     pub(super) fn reference_dict<K: Key, T: Stored>(&mut self, node: NodeId) -> u32 {
         let port = self.import::<Dict<K, T>>(node, Through::ByKey, lead_dict::<K, T>, false);
+        self.take(port.node.index);
         port.node.index
     }
 
@@ -587,6 +605,7 @@ impl Wiring {
                 (dict.port)(self, node)
             } else {
                 let port = self.import::<T>(node, Through::Whole, lead_whole::<T>, false);
+                self.take(port.node.index);
                 port.node.index
             };
         }
@@ -621,7 +640,18 @@ impl Wiring {
     /// The port that leads to a node around. A value that comes in twice has one,
     /// so that the host looks at it once.
     fn port<T: Stored>(&mut self, around: NodeId, how: Through, lead: Lead) -> Wire<T> {
-        self.import(around, how, lead, true)
+        let port = self.import(around, how, lead, true);
+        self.take(port.node.index);
+        port
+    }
+
+    /// Notes that the graph takes what `node` gives, where that is a port.
+    pub(super) fn take(&mut self, node: u32) {
+        if let Some(Outer { ports, .. }) = &mut self.outer
+            && let Ok(port) = ports.binary_search_by_key(&node, |port| port.node)
+        {
+            ports[port].taken = true;
+        }
     }
 
     fn import<T: Stored>(
@@ -655,6 +685,7 @@ impl Wiring {
                 kind,
                 how,
                 explicit,
+                taken: false,
                 lead,
             });
         }
@@ -666,9 +697,9 @@ impl Wiring {
         self.outer.as_ref().map_or(&[], |outer| &outer.ports)
     }
 
-    /// What its ports lead to, as passive inputs of the host, which wake nobody.
+    /// What it takes of the graph around, as passive inputs of the host, which wake nobody.
     pub(super) fn taken(&self) -> impl Iterator<Item = Edge> {
-        self.ports().iter().map(|port| {
+        self.ports().iter().filter(|port| port.taken).map(|port| {
             let names = if port.how == Through::Name {
                 Edge::NAMES
             } else {

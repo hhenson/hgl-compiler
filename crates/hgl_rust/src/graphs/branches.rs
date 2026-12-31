@@ -9,7 +9,7 @@
 //!
 //! Each branch is a Rust closure that wires a graph of its own, once, as the graph
 //! around it is built (FN-3). In it `wiring` is the branch's, and each connection
-//! that it takes has its name again, for the wire that `outer` brought in. An
+//! that it takes has its name again, for the wire that `outer` or `held` brought in. An
 //! ordinary value is captured as any value of a closure is. A selection has one
 //! result, a scalar, or none. What a branch takes is a scalar too.
 
@@ -40,6 +40,7 @@ impl Writer<'_> {
             return String::new();
         };
         let key = self.operand(&selection.key, selection.key_at);
+        let mut text = self.noted(depth);
         // A failure in a branch leaves that branch's closure.
         let left = format!("return {};", silent(result));
         let abort = std::mem::replace(&mut self.abort, left);
@@ -57,7 +58,7 @@ impl Writer<'_> {
             place(self.lowered, self.module, selection.at),
         );
         let gives = selection.gives.first();
-        let mut text = self.placed(gives, false, &made, depth, ends);
+        text.push_str(&self.placed(gives, false, &made, depth, ends));
         if !matches!(gives, Some(Output::Returned(_))) {
             text.push_str(&self.checked(depth));
         }
@@ -172,16 +173,20 @@ impl Writer<'_> {
     ) -> String {
         let tab = indent(depth + 1);
         let captures = &selection.captures;
+        let held = self.held.clone();
         let mut text = String::from("|wiring| {\n");
         // CTRL-7: bound whole, and all of them in each branch (TIME-2).
         for &local in &captures.inputs {
-            if captures.overwritten.contains(&local) {
-                text.push_str(&self.reserved(local, selection.at, depth + 1));
-                continue;
-            }
             let name = &self.locals[local];
-            let mutable = if self.vars[local] { "mut " } else { "" };
-            let _ = writeln!(text, "{tab}let {mutable}{name} = wiring.outer({name});");
+            // CTRL-14: a `var` can get another value first. Only wiring knows on
+            // which path, so the engine is told of each read.
+            let (mutable, take) = if self.vars[local] {
+                self.held.insert(local);
+                ("mut ", "held")
+            } else {
+                ("", "outer")
+            };
+            let _ = writeln!(text, "{tab}let {mutable}{name} = wiring.{take}({name});");
         }
         for &local in &branch.declares {
             if captures.configured.contains(&local) {
@@ -199,10 +204,23 @@ impl Writer<'_> {
                 [source] => self.operand(source, selection.at),
                 _ => silent(result),
             };
+            text.push_str(&self.noted(depth + 1));
             let _ = writeln!(text, "{tab}{given}");
         }
+        self.held = held;
         let _ = write!(text, "{}}}", indent(depth));
         text
+    }
+
+    /// TIME-2: the lines by which a branch says which `var`s of the graph around it
+    /// the step at hand reads. They stand before the step.
+    pub(super) fn noted(&mut self, depth: usize) -> String {
+        let reads = std::mem::take(&mut self.reads);
+        let lines = reads.into_iter().map(|local| {
+            let name = &self.locals[local];
+            format!("{}wiring.reads({name});\n", indent(depth))
+        });
+        lines.collect()
     }
 
     /// CTRL-10: a block's statements in a scope of their own, and what it gives.
@@ -219,6 +237,7 @@ impl Writer<'_> {
             return format!("{tab}{{\n{body}{tab}}}\n");
         };
         let from = self.operand(from, block.at);
+        body.push_str(&self.noted(depth + 1));
         let made = format!("{{\n{body}{tab}    {from}\n{tab}}}");
         self.placed(block.gives.as_ref(), false, &made, depth, ends)
     }

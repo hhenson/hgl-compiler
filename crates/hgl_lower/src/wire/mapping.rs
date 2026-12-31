@@ -493,7 +493,6 @@ impl Builder<'_, '_> {
         Ok((
             Graph {
                 captures: Rc::new(Captures {
-                    overwritten: Vec::new(),
                     inputs,
                     configured,
                     stores: vec![],
