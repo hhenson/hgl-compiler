@@ -683,7 +683,7 @@ operator tag<T>(a: T, b: list<T>) -> i64
 impl const fn tag<T>(a: T, b: list<T>) -> i64 => 1
 const fn key(x: Round) -> i64 => keyed(x, {{1: x}})
 const fn wider_value(x: Round, y: Shape) -> i64 => keyed(x, {{1: y}})
-const fn wider_pair(x: Round, y: Shape) -> i64 => keyed(x, [(1, y)])
+const fn wider_pair(x: Round, y: Shape) -> i64 => keyed(x, [1: y])
 const fn repeated(x: Round, xs: list<Shape>) -> i64 => pair(x, (x, xs))
 const fn by_operator(x: Round, xs: list<Shape>) -> i64 => tag(x, xs)
 "
