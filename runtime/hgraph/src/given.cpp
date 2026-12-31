@@ -680,7 +680,7 @@ SelectionShape SelectionShape::join(const SchemaMeta* declared, const std::vecto
             if (facts && facts->none) {
                 continue;
             }
-            if (!facts || !facts->parts || facts->open_parts || facts->moving_parts) {
+            if (!facts || !facts->parts || facts->open_parts || facts->has_moving_parts()) {
                 return {declared, own, own, {}, {}};
             }
             shape.present = facts->present;

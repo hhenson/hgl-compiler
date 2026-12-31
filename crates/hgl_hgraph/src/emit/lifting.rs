@@ -930,6 +930,16 @@ impl Emitter<'_> {
             [Output::Returned(ty)] => Some((ty, self.temporal_schema(ty, capture.at)?)),
             _ => None,
         };
+        // ERR-7, FN-16: the sample slot cannot carry a designation made
+        // inside the child. Forwarded arguments are checked at wiring time.
+        if routes.returned
+            && routes.passed.is_empty()
+            && returned
+                .as_ref()
+                .is_some_and(|(ty, _)| self.plain_abstract(ty))
+        {
+            return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+        }
         let result = match &returned {
             Some((_, schema)) => format!("::hgraph::Port<{schema}>"),
             None => "void".to_string(),

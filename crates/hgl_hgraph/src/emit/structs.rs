@@ -58,7 +58,7 @@ use std::cell::RefCell;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
-    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues,
+    LayoutChecks, NamedKind, Program, Scalar, Type, TypeValues, omission_removed,
 };
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
@@ -317,8 +317,9 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
         Argument::NoResult => false,
     }) && fields_of(program, ty).is_some_and(|fields| {
         fields.iter().all(|(member, field)| {
+            let whole_atomic = alone || atomic_list(&member.ty);
             !closes_cycle(program, (*module, *declaration), &member.name, field)
-                && member_field(program, alone, field, depth, checked).is_some()
+                && member_field(program, whole_atomic, field, depth, checked).is_some()
         })
     });
     if supported {
@@ -498,10 +499,18 @@ fn omitted_child(ty: &Type) -> bool {
     ) && matches!(ty, Type::Nullable(_))
 }
 
+/// TYPE-6, TYPE-9: a declared atomic list has one schema even when its
+/// element is the enclosing struct. Check the declaration because a template
+/// written with just a parameter cannot see the list in an application.
+fn atomic_list(ty: &Type) -> bool {
+    matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::List { .. }))
+}
+
 /// The schema of a struct's own field of type `ty`: [`bundle_field`]'s, but for
 /// two forms that hold the library's C++ value whole, which only a struct's
 /// own field is packed as (structs.h, `field_access`). `whole_atomic` allows
-/// packing an atomic whole for standalone structs and under an omission mark.
+/// packing an atomic whole for standalone structs, declared atomic lists and
+/// fields under an omission mark.
 fn member_field(
     program: &Program,
     whole_atomic: bool,
@@ -758,6 +767,11 @@ fn bundle_field(
 fn generic_field(program: &Program, ty: &Type, within: Declaring) -> Option<String> {
     let ns = runtime::NAMESPACE;
     match ty {
+        // TYPE-6, TYPE-9: name the list without expanding its element's bundle.
+        Type::Atomic(payload) if atomic_list(ty) => {
+            let written = cpp_type_in(program, payload, Some(within))?;
+            Some(format!("::{ns}::whole_value<{written}>"))
+        }
         // TYPE-5, TYPE-9: preserve the outer mark before the C++ member
         // erases it. An atomic collection or nullable stays one value.
         Type::Nullable(inner) if omitted_child(ty) => {
@@ -1395,7 +1409,8 @@ pub(super) fn endpoint_type(
     local: usize,
 ) -> Option<Type> {
     match emitter.role(local) {
-        Role::Input => Some(locals[local].ty.omission_removed().clone()),
+        // TYPE-14: a window field can decide the enclosing list's omission mark.
+        Role::Input => Some(omission_removed(emitter.program, &locals[local].ty).clone()),
         Role::Out => emitter
             .temporal
             .as_ref()
@@ -1626,7 +1641,7 @@ impl Emitter<'_> {
                     generic_field(program, &member.ty, within)
                 }
                 ty if generic => generic_field(program, ty, within),
-                ty => member_field(program, alone, ty, 0, &mut checked),
+                ty => member_field(program, alone || atomic_list(ty), ty, 0, &mut checked),
             };
             let field = field.or_else(|| {
                 if read.parents.is_empty() && !is_abstract {

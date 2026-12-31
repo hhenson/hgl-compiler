@@ -32,7 +32,7 @@ use super::candidates::{is_integer_written, reads_open_value, reads_type, typed_
 use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
 use super::fit::{collected, entry_count, fixed_list_for_parameter, not_null, open, placed, whole};
 use super::forms::Taken;
-use super::held::{ordinary_place, publications, trace_input_type, trace_pack_type};
+use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{
     constant_text, field_needs_argument_place, generic_default, has_ordered_block,
     needs_argument_place, takes_its_type,
@@ -2671,13 +2671,6 @@ impl<'a> Typer<'a> {
             &learned.found,
             widenable.map(|_| learned.by_argument.as_slice()),
         );
-        // TYPE-9, TST-5: known parts of a provisional constructor field
-        // shape an ordinary trace value while the other parts are inferred.
-        let read_as = if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
-            ordinary_place(self.env.program, &read_as)
-        } else {
-            Cow::Borrowed(read_as.as_ref())
-        };
         // TST-16: what a trace is where a `const fn` is given it
         // says what the parameter is, as any value's type does.
         let as_given = |value: hir::Expr| {
@@ -3295,7 +3288,10 @@ impl<'a> Typer<'a> {
                 at: node.at(),
                 facts,
                 partial: Vec::new(),
-                offers: Some(argument.value.ty.clone()),
+                // GEN-7: a tuple fitted to a provisional parent must offer
+                // its own type once its last entry settles.
+                offers: (!waiting_for_part(self, &argument.value))
+                    .then(|| argument.value.ty.clone()),
                 last: false,
                 ordered: false,
             });
@@ -3893,7 +3889,8 @@ pub(super) struct Inferred {
     /// The parameters that the tuples among the arguments decided together (GEN-3, GEN-10).
     pub(super) by_tuples: Vec<usize>,
     /// True when an argument other than `null` and `.member`, which
-    /// have no type of their own, has no whole type.
+    /// have no type of their own, has no whole type or can still widen
+    /// a binding in the instance (GEN-7).
     pub(super) unknown: bool,
     /// What the `requires` and the defaults resolved of `found`.
     pub(super) omitted: Omitted,

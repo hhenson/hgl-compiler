@@ -54,6 +54,9 @@ Crossing without_value(const hgraph::TSInputView& near) {
         }
     } else if (keyed_detail::holds_dictionary(*near.schema())) {
         const auto size = near.data_view().indexed_child_count();
+        if (near.schema()->is_unbounded_tsl()) {
+            crossing.size = size;
+        }
         for (std::size_t i = 0; i < size; ++i) {
             crossing.parts.emplace_back(i, without_value(near.indexed_child_at(i)));
         }
@@ -338,11 +341,19 @@ std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool s
 void withdraw(const hgraph::TSOutputView& far, const Crossing& crossing) {
     if (far.schema()->kind != TSTypeKind::TSD) {
         keyed_detail::withdraw_entry(far);
-        for (const auto& [index, child] : crossing.parts) {
-            // A growing list can have fewer here.
-            if (index < far.data_view().indexed_child_count()) {
-                withdraw(far.indexed_child_at(index), child);
+        // MAP-10, SET-1: withdrawal can clear the list even when a row
+        // still owns keys. Restore its extent before descending into it.
+        if (crossing.size) {
+            hglrt::detail::remember_list_value(far);
+            const auto held = far.data_view().indexed_child_count();
+            if (*crossing.size < held) {
+                hglrt::detail::withdraw_tail(far, *crossing.size);
+            } else if (*crossing.size > held) {
+                far.as_list().resize(*crossing.size);
             }
+        }
+        for (const auto& [index, child] : crossing.parts) {
+            withdraw(far.indexed_child_at(index), child);
         }
         return;
     }
@@ -473,8 +484,13 @@ namespace hglrt::detail {
 /// the current cycle for a reader that kept the same source.
 struct FieldSample {
     SampleSource source;
+    bool valid;
+    bool modified;
     services::detail::Crossing fields;
 };
+
+bool sample_valid(const FieldSample& sample) { return sample.valid; }
+bool sample_modified(const FieldSample& sample) { return sample.valid && sample.modified; }
 
 namespace {
 using Snapshot = services::detail::Crossing;
@@ -496,6 +512,9 @@ void mark_ticks(Snapshot& part, const hgraph::TSInputView& input, bool sampled) 
         }
     } else if (part.kind == PartKind::sample) {
         const auto window = input.as_window();
+        // END-9: a continuing window expires its own samples at the
+        // original times. Replacing them would erase its removed_value.
+        part.ticked = sampled || window_sampled(window);
         if (!sampled && window_has_arrival(window)) {
             part.arrival.emplace(window.delta_value());
             part.restart = window.data_view().cleared(input.evaluation_time());
@@ -573,10 +592,10 @@ void apply_fields(const hgraph::TSOutputView& out, const Snapshot& part, bool fr
 }
 } // namespace
 
-SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source) {
+SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source, bool valid, bool modified) {
     auto snapshot = services::detail::capture(input, nullptr, true);
     mark_ticks(snapshot.value(), input, false);
-    return std::make_shared<FieldSample>(FieldSample{source, std::move(*snapshot)});
+    return std::make_shared<FieldSample>(FieldSample{source, valid, modified, std::move(*snapshot)});
 }
 
 void deliver_fields(const hgraph::TSOutputView& output, const FieldSample& sample, SampleSource& previous) {

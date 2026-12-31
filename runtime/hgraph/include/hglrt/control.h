@@ -167,7 +167,30 @@ using SamplePtr = std::shared_ptr<const FieldSample>;
 using Delivery = hgraph::TS<configured<SamplePtr>>;
 
 /// TIME-7: crossing.cpp also handles partial collections and key changes.
-SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source);
+SamplePtr sample_fields(const hgraph::TSInputView& input, const SampleSource& source, bool valid, bool modified);
+bool sample_valid(const FieldSample& sample);
+bool sample_modified(const FieldSample& sample);
+
+/// RED-5, SET-1: a packet may carry keys while its value is absent.
+template <class S, class E>
+bool crossing_valid(const E& input) {
+    if constexpr (std::same_as<S, Delivery>) {
+        return input.valid() && sample_valid(*endpoint_read<Delivery>::delta(input));
+    } else {
+        return fn_valid(input);
+    }
+}
+
+/// ERR-8.3: only a publication of the original argument restarts a part.
+template <class S, class E>
+bool crossing_modified(const E& input) {
+    if constexpr (std::same_as<S, Delivery>) {
+        return fn_modified(input) && sample_modified(*endpoint_read<Delivery>::delta(input));
+    } else {
+        return fn_modified(input);
+    }
+}
+
 void deliver_fields(const hgraph::TSOutputView& output, const FieldSample& sample, SampleSource& previous);
 
 /// Some SDK views are themselves the untyped input, others wrap it.
@@ -188,8 +211,10 @@ struct SendFields {
 
     static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
                      SampleState state, hgraph::Out<Delivery> out) {
-        if (fn_valid(fields) || key_ticks::KeyTicks<S>::any) {
-            out.set(configured<SamplePtr>{sample_fields(sample_input(fields), state.get().held)});
+        const bool valid = fn_valid(fields);
+        if (valid || key_ticks::KeyTicks<S>::any) {
+            out.set(configured<SamplePtr>{sample_fields(sample_input(fields), state.get().held, valid,
+                                                        fn_modified(fields))});
         } else if (out.valid()) {
             fn_invalidate(out);
         }

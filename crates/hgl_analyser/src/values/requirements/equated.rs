@@ -395,7 +395,13 @@ impl Typer<'_> {
                 return !mentions(&expected, caller);
             }
             return self
-                .instance_value_with_keys(other.view(), &expected, (&[], &[]), keys)
+                .instance_value_with_keys(
+                    crate::values::part_equalities::core_equality,
+                    other.view(),
+                    &expected,
+                    (&[], &[]),
+                    keys,
+                )
                 .is_ok();
         }
         true

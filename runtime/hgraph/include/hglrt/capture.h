@@ -115,7 +115,7 @@ struct CaptureTick {
     static void eval(hgraph::In<"previous", CaptureKey, hgraph::InputValidity::Unchecked> previous,
                      hgraph::In<"input", S, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<CaptureKey> out) {
-        if (fn_modified(input) || fn_modified(previous)) {
+        if (crossing_modified<S>(input) || fn_modified(previous)) {
             out.set(i64{1});
         }
     }
@@ -688,6 +688,14 @@ struct GivenCapture<G, R (*)(hgraph::Wiring&, P...)> : CaptureRoutes<G, R> {
 
     template <class... A>
     auto wire(hgraph::Wiring& wiring, bool restart, const A&... args) {
+        // FN-16: a forwarded argument may designate another endpoint.
+        // Decoding its samples would make a saved reference follow the copy.
+        if constexpr (!std::is_same_v<typename CaptureSlot<R>::Type, R> && requires { G::returns_designation; }) {
+            if (CaptureBranches<G>::gives_reference(wiring, args...)) {
+                fail_uncoded("capture of a reference to a plain abstract struct is not written yet",
+                             std::source_location::current());
+            }
+        }
         auto result = [&]<std::size_t... I>(std::index_sequence<I...>) {
             return capture_with_restart<GivenCapture>(wiring, restart, std::get<I>(inputs).send(wiring, args)...);
         }(std::index_sequence_for<P...>{});

@@ -128,7 +128,80 @@ fn tag_count(s: Shape) -> i64 {
 fn count_caught(s: Shape) -> i64 => capture(tag_count, s).value
 fn tagged_count(item: TaggedShape) -> i64 => count_caught(item)
 
+# RED-5, SET-1: a packet of dictionary keys does not make a member valid.
+fn available_tags(active: bool, value: TaggedShape) -> TaggedShape {
+    inject out
+    when {
+        if active { out = value }
+        else { invalidate(out) }
+    }
+}
+fn keyed_pick(active: bool, a: TaggedShape, b: TaggedShape) -> str {
+    let seed: Shape = a
+    let row: list<Shape> = [a, available_tags(active, b)]
+    let chosen = reduce(pick, row, seed)
+    return chosen.name
+}
+
+# SET-1, MAP-10: a silent row still has positions and keys on first capture.
+struct Rows : Shape { rows: list<dict<i64, i64>> }
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+fn silent(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+fn first_keys(s: Shape) -> set<i64> {
+    let table = s as Rows
+    if table == null { return {-1,} }
+    return keys(table.rows[0])
+}
+fn across_rows(s: Shape) -> set<i64> => capture(first_keys, s).value
+fn silent_keys(rows: list<dict<i64, i64>>) -> set<i64> =>
+    across_rows(Rows(name: "rows", rows: map(silent, rows)))
+
+# ERR-8.3: the second key cannot restart the failed part. A name tick can.
+fn reject_name(s: Shape) -> i64 {
+    when modified(s.name) {
+        let failure: result<i64, error> = err(error(message: s.name))
+        return failure
+    }
+}
+fn failed(fault: error) -> bool {
+    when modified(fault) && valid(fault) { return true }
+}
+fn rejected(s: Shape) -> bool => failed(capture(reject_name, s).error)
+fn attempts(label: str, rows: list<dict<i64, i64>>) -> bool =>
+    rejected(Rows(name: label, rows: map(silent, rows)))
+
+# TYPE-11, END-9: an expiry without an arrival is still a departure.
+struct Recent : Shape { readings: rolling_window<i64, 3us, 1us> }
+fn collect_recent(reading: i64) -> rolling_window<i64, 3us, 1us> {
+    when { return reading }
+}
+fn departure(readings: rolling_window<i64, 3us, 1us>) -> i64 {
+    when modified(readings) {
+        let gone: result<i64, error> = removed_value(readings)
+        if is_ok(gone) { return gone.value }
+    }
+}
+fn last_exit(s: Shape) -> i64 {
+    let recent = s as Recent
+    if recent == null { return -1 }
+    return departure(recent.readings)
+}
+fn across_window(s: Shape) -> i64 => capture(last_exit, s).value
+fn exited(reading: i64) -> i64 =>
+    across_window(Recent(name: "recent", readings: collect_recent(reading)))
+
 test child_fields {
+    assert eval keyed_pick(active: [true, false], a: [TaggedShape(name: "a", tags: {"x": 1})],
+        b: [TaggedShape(name: "b", tags: {"y": 2})]) == ["b", "a"]
+    assert eval silent_keys(rows: [[{1: 0}],
+        delta<list<dict<i64, i64>>>(updated: {0: delta<dict<i64, i64>>(updated: {3: 0})})]) ==
+        [{1,}, delta<set<i64>>(added: {3,})]
+    assert eval attempts(label: ["first", _, "next"], rows: [[{1: 0}],
+        delta<list<dict<i64, i64>>>(updated: {0: delta<dict<i64, i64>>(updated: {3: 0})})]) ==
+        [true, _, true]
+    assert eval exited(reading: [1, 2]) == [_, _, _, _, 1, 2]
     let a = Round(name: "a", radius: 2.0)
     let b = Round(name: "b", radius: 5.0)
     assert eval caught(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
@@ -172,6 +245,23 @@ fn sized(short: bool, a: Round, b: Round, scale: f64) -> f64 {
     return scaled_size(row, scale)
 }
 
+# IDX-7, FN-11: a moving write can supply a new position.
+fn moved_size(i: i64, a: Round, b: Round) -> f64 {
+    var row: list<Shape> = [a]
+    row[i] = b
+    return scaled_size(row, 1.0)
+}
+
+# TIME-9a.1, RED-5: a fixed write keeps its concrete producer.
+fn written(side: bool, a: Round, b: Round) -> f64 {
+    let seed: Shape = a
+    let original: list<Shape> = [a]
+    var row = original
+    row[0] = b
+    let chosen = if side { row } else { original }
+    return radius(chosen[0]) + radius(reduce(pick, row, seed))
+}
+
 # FN-3: a constant's fields keep their own structs.
 fn left(pair: Pair) -> f64 => radius(pair.left)
 fn fixed(const pair: Pair) -> f64 => left(pair)
@@ -183,6 +273,8 @@ test whole_fields {
     assert eval sized(short: [true, false, true], a: [a], b: [b], scale: [1.0]) == [2.0, 7.0, 2.0]
     assert eval sized(short: [false], a: [a], b: [_], scale: [_]) == [_]
     assert raises("value.unset_read") { eval sized(short: [false], a: [a], b: [_], scale: [1.0]) }
+    assert eval moved_size(i: [1, 0, 1], a: [a], b: [b]) == [7.0, 5.0, 7.0]
+    assert eval written(side: [true, false], a: [a], b: [b]) == [10.0, 7.0]
     assert eval count_row(a: [a], b: [b]) == [2]
     assert eval fixed(pair: Pair(left: a, right: b)) == [2.0]
 }

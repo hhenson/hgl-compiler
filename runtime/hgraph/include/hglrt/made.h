@@ -379,6 +379,27 @@ hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
 }
 
 namespace detail {
+/// IDX-7: resolve each surviving write against the list before that write.
+/// A masked write has no destination, represented by -1 after resolution.
+template <class S>
+struct MovingPosition {
+    static constexpr auto name = "hgl.moving_position";
+
+    static void eval(hgraph::In<"original", S, hgraph::InputValidity::Unchecked> original,
+                     hgraph::In<"key", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> key,
+                     hgraph::In<"active", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> active,
+                     hgraph::Scalar<"site", Caller> site, hgraph::Out<hgraph::TS<i64>> out) {
+        i64 position = -1;
+        if (active.valid() && active.value()) {
+            position = write_index(whole<hgraph::TS<i64>>::read(key),
+                                   original.base().data_view().indexed_child_count(), site.value()).value_or(-1);
+        }
+        if (!out.valid() || out.value().template checked_as<i64>() != position) {
+            out.set(position);
+        }
+    }
+};
+
 /// TIME-9a.1, IDX-7: parts name possible producers. Only the live
 /// collection determines the length, including gaps and a selected prefix.
 template <class S, class C>
@@ -387,6 +408,7 @@ struct LivePositions {
 
     static void eval(hgraph::In<"extent", S, hgraph::InputValidity::Unchecked> extent,
                      hgraph::In<"slots", hgraph::TSL<C>, hgraph::InputValidity::Unchecked> slots,
+                     hgraph::In<"moving", hgraph::TSL<hgraph::TS<i64>>, hgraph::InputValidity::Unchecked> moving,
                      hgraph::Scalar<"indices", configured<list<i64>>> indices, hgraph::Out<hgraph::TSL<C>> out) {
         if (!fn_valid(extent)) {
             if (fn_valid(out)) {
@@ -399,17 +421,31 @@ struct LivePositions {
             resized(out, extent.size());
         }
         const auto& keys = indices.value().held;
+        std::vector<std::optional<std::size_t>> producers(extent.size());
+        for (std::size_t i = 0; i < moving.size(); ++i) {
+            if (fn_valid(moving[i])) {
+                const auto index = static_cast<std::size_t>(endpoint_read<hgraph::TS<i64>>::delta(moving[i]));
+                if (index < producers.size()) {
+                    producers[index] = keys.size() + i;
+                }
+            }
+        }
+        // A fixed reader already follows all writes to its position.
         for (std::size_t slot = 0; slot < keys.size(); ++slot) {
             const auto index = static_cast<std::size_t>(keys[slot]);
-            if (index >= extent.size()) {
-                continue;
+            if (index < producers.size()) {
+                producers[index] = slot;
             }
+        }
+        for (std::size_t index = 0; index < producers.size(); ++index) {
+            const auto slot = producers[index].value_or(slots.size());
             const auto target = out[index];
             if (slot >= slots.size() || !fn_valid(slots[slot])) {
                 if (fn_valid(target)) {
                     invalidated(target);
                 }
-            } else if (sample || !fn_valid(target) || fn_modified(slots[slot])) {
+            } else if (sample || !fn_valid(target) || fn_modified(slots[slot]) ||
+                       (slot >= keys.size() && fn_modified(moving[slot - keys.size()]))) {
                 publisher<C>::whole(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
             }
         }
@@ -431,8 +467,23 @@ hgraph::Port<hgraph::TSL<C>> live_positions(hgraph::Wiring& wiring, const hgraph
             }
         }
     }
+    std::vector<hgraph::WiringPortRef> moving;
+    if (const auto& facts = source.facts(); facts && facts->has_moving_parts()) {
+        if (!facts->moving_parts) {
+            fail(codes::struct_unknown, "a moving list position has no known producer", std::source_location::current());
+        }
+        for (const auto& write : facts->moving_parts(wiring, facts->reach)) {
+            auto index = hgraph::wire<MovingPosition<S>>(wiring, hgraph::Port<S>{wiring, write.parent},
+                hgraph::Port<hgraph::TS<i64>>{wiring, write.key},
+                hgraph::Port<hgraph::TS<hgraph::Bool>>{wiring, write.active}, write.site);
+            moving.push_back(index.erased());
+            slots.push_back(convert(given_port<part_schema_t<S>>(&wiring, write.value)).erased());
+        }
+    }
     auto values = made_list<C>(wiring, std::move(slots));
-    return hgraph::wire<LivePositions<S, C>>(wiring, source, values, configured<list<i64>>{std::move(indices)});
+    auto positions = made_list<hgraph::TS<i64>>(wiring, std::move(moving));
+    return hgraph::wire<LivePositions<S, C>>(wiring, source, values, positions,
+                                             configured<list<i64>>{std::move(indices)});
 }
 
 /// FN-11: read the children of a lifted argument after each abstract

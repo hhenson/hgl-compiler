@@ -628,7 +628,7 @@ fn a_constant_from_an_omitted_generic_default_is_registered() {
         "struct Round : Shape { radius: f64 }\n",
         "struct Tagged<T> : Shape { tag: T? }\n",
         "const fn chosen<T>(sample: T, value: Shape = Tagged<T>(name: \"x\")) -> Shape => value\n",
-        "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+        "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
         "fn wired(const shape: Shape) -> str => name_of(shape)\n",
     );
     let omitted = written(&format!(
@@ -656,7 +656,7 @@ fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
             concat!(
                 "module lib\n",
                 "export abstract struct Shape { name: str }\n",
-                "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+                "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
                 "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
                 "test own {\n",
                 "    struct Local : Shape { size: i64 }\n",
@@ -727,6 +727,34 @@ fn plain_abstract_connections_cross_graph_boundaries() {
             "missing {helper}"
         );
     }
+}
+
+/// ERR-7, FN-16: a saved reference must designate the original endpoint.
+/// Decline a captured abstract reference until its slot carries that route.
+#[test]
+fn capture_does_not_replace_an_abstract_reference_with_a_copy() {
+    let source = r#"module m
+abstract struct Shape { name: str }
+fn pick(side: bool, ref a: Shape, ref b: Shape) -> ref Shape {
+    when {
+        if side { return a }
+        return b
+    }
+}
+fn caught(side: bool, a: Shape, b: Shape) -> str {
+    let seen = capture(pick, side, a, b)
+    return seen.value.name
+}
+"#;
+    let emitted = super::emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("plain abstract struct")),
+        "{:?}",
+        emitted.reported
+    );
 }
 
 /// TYPE-3, TYPE-6, TYPE-9, TYPE-16, TYPE-18, hgl-compiler#3061: `abstract_atomic`

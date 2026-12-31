@@ -95,7 +95,8 @@ struct MemberPresent {
         hgraph::In<"member", Member, hgraph::InputValidity::Unchecked> member,
         hgraph::Out<hgraph::TS<hgraph::Bool>> out
     ) {
-        const auto present = fn_valid(accumulator) && fn_valid(member);
+        const auto present = detail::crossing_valid<Accumulator>(accumulator) &&
+                             detail::crossing_valid<Member>(member);
         if (!out.valid() || present != out.value().checked_as<hgraph::Bool>()) {
             out.set(present);
         }
@@ -293,7 +294,7 @@ struct GivenStep {
     auto positions(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<M>>& items) {
         if constexpr (detail::plain_abstract<M>) {
             detail::SelectedStruct selected{hgraph::schema_descriptor<M>::ts_meta()};
-            if (items.parts() && !items.facts()->open_parts && !items.facts()->moving_parts) {
+            if (items.parts() && !items.facts()->open_parts) {
                 for (const auto& part : *items.parts()) {
                     selected.take(part.second);
                 }
@@ -301,8 +302,8 @@ struct GivenStep {
             if (!selected.common()) {
                 return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
             }
-            for (const auto& [name, part] : *items.parts()) {
-                if (!name.has_value() || part.source.schema != selected.common()) {
+            for (const auto& part : *items.parts()) {
+                if (part.second.source.schema != selected.common()) {
                     return std::optional<hgraph::Port<hgraph::TSL<Slot<M>>>>{};
                 }
             }

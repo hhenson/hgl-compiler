@@ -24,6 +24,7 @@
 
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -322,6 +323,12 @@ struct GivenFacts {
     /// The moving producers, including their fields and which writes
     /// still supply a part after later writes (IDX-7, TIME-9a.1).
     std::function<std::vector<MovingPart>(hgraph::Wiring&, const Reach&)> moving_parts{};
+    /// IDX-7: fixed writes also install the callback to mask prior writes.
+    /// Only an unnamed producer needs a run-time key.
+    bool has_moving_parts() const {
+        return parts && std::ranges::any_of(*parts, [](const auto& entry) { return !entry.first.has_value(); });
+    }
+
     /// IDX-7: test a fixed name or a moving write against the resulting
     /// collection before counting its concrete fields for admission.
     hgraph::WiringPortRef (*present)(hgraph::Wiring&, const hgraph::WiringPortRef&, const hgraph::ValueView&,

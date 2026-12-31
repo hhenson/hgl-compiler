@@ -418,7 +418,7 @@ impl Writer<'_> {
         let nullable = nullable_scalar(ty);
         let ty = nullable
             .as_deref()
-            .unwrap_or_else(|| self.scalar(ty, replayed.at));
+            .unwrap_or_else(|| self.single(ty, replayed.at));
         let Trace::Cells(cells) = &replayed.trace else {
             self.decline(replayed.at, "a trace that is not written out");
             return String::new();
@@ -449,13 +449,13 @@ impl Writer<'_> {
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
             }
-            let plain = simple::literal(published).or_else(|| simple::local(published));
-            let value = match plain {
-                None if let Some(index) =
-                    simple::comparison_member(self.lowered.program, published) =>
-                {
-                    super::comparison_member(index)
-                }
+            // TYPE-7. A local of a program's enum has another Rust form than what a
+            // connection of one carries, so it is none that is written here.
+            let ty = &published.ty;
+            let named = simple::local(published)
+                .filter(|_| super::single_type(ty) == super::scalar_type(ty));
+            let value = match simple::literal(published).or(named) {
+                None if let Some(member) = self.member_literal(published) => member,
                 Some(value) => self.value(Some(value), published.at),
                 None => {
                     let Some(text) =
