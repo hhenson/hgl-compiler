@@ -34,6 +34,31 @@ fn hook(word: str) -> str {
     }
 }
 
+/// EXPR-2, EXPR-7. When either index can fail, evaluate the row
+/// before the column and read each operand once.
+#[test]
+fn nested_elements_hold_the_row_before_the_column() {
+    let unit = module(
+        r#"module m
+const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][cols[i]]
+"#,
+    );
+    let row = "::hglrt::item(rows_hgl, i_hgl)";
+    let column = "::hglrt::item(cols_hgl, i_hgl)";
+    assert_eq!(unit.matches(row).count(), 1, "{unit}");
+    assert_eq!(unit.matches(column).count(), 1, "{unit}");
+    super::in_order(
+        &unit,
+        &[
+            "const auto& list_",
+            row,
+            "const auto index_",
+            column,
+            "return ::hglrt::item(",
+        ],
+    );
+}
+
 /// TYPE-9, TYPE-14, EXPR-7: the optional input publishes a whole
 /// collection. Lowering selects the same position as on a required input.
 #[test]

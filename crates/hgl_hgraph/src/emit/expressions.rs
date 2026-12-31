@@ -27,7 +27,9 @@ use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Tenor,
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 pub(super) use hgl_lower::code::null_only;
-use hgl_lower::code::{Calls, Constant, Flow, Taken, Tested, Value as Code, ValueKind, Values};
+use hgl_lower::code::{
+    Calls, Constant, Element, ElementHold, Flow, Taken, Tested, Value as Code, ValueKind, Values,
+};
 use hgl_lower::wire::property;
 
 use super::Emitter;
@@ -94,6 +96,7 @@ impl Emitter<'_> {
         let boolean = Type::Scalar(Scalar::Bool);
         match &value.kind {
             K::Typed(expr) => self.typed_value(scope, expr),
+            K::Element(of) => self.element(scope, of, &value.ty, at),
             K::Format(plan) => self.format_call(scope, plan, at),
             K::Call(call) => {
                 let written = self.call(scope, call, at);
@@ -565,57 +568,9 @@ impl Emitter<'_> {
                         runtime::NAMESPACE
                     )
                 }
-                // EXPR-2: the list, then the index. Where they are held
-                // (`held_read`), the list is held first, and the element
-                // read is a value of its own. The list is held by
-                // reference only where it is what a local or a constant
-                // holds (`refers`) and the index changes nothing: any
-                // other may be part of a value that ends with its
-                // declaration, `[[7]][0]`.
-                of @ (Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes))
-                    if self.held_read(base, index) =>
-                {
-                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
-                        return "0".to_string();
-                    }
-                    let Some(ty) = self.written_type(&value.ty, value.at) else {
-                        return "0".to_string();
-                    };
-                    let site = self.index_location(index);
-                    let held = if self.refers(base) && !changes(index) {
-                        "const auto&"
-                    } else {
-                        "const auto"
-                    };
-                    let snapshot = held == "const auto"
-                        && base
-                            .local_read()
-                            .is_some_and(|local| scope.window_lists.contains(&local));
-                    let mut base = self.index_operand(scope, base);
-                    let held = if snapshot {
-                        base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
-                        "const auto&"
-                    } else {
-                        held
-                    };
-                    let index = self.expression(scope, index);
-                    scope.acted = true;
-                    let list = names::temporary("list", self.temporary());
-                    let at = names::temporary("index", self.temporary());
-                    format!(
-                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}{site}); }}()",
-                        element_read(of)
-                    )
-                }
-                of @ (Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes)) => {
-                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
-                        return "0".to_string();
-                    }
-                    let site = self.index_location(index);
-                    let base = self.index_operand(scope, base);
-                    let index = self.expression(scope, index);
-                    scope.acted = true;
-                    format!("{}({base}, {index}{site})", element_read(of))
+                Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes) => {
+                    let of = self.values(scope).indexed(base, index);
+                    self.element(scope, &of, &value.ty, value.at)
                 }
                 // ERR-6: a dictionary's value for a key (`composites`).
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
@@ -1204,6 +1159,63 @@ impl Emitter<'_> {
         Some(format!(
             "[&] {{ const {any_type} {first} = {left_boxed}; const {any_type} {second} = {right_boxed}; return {first} {symbol} {second}; }}()"
         ))
+    }
+
+    /// EXPR-2, EXPR-7. A held read returns a copy, since its container
+    /// may be a temporary. A borrowed window parameter needs a snapshot
+    /// when the index can change what it reads (TYPE-11).
+    fn element(&mut self, scope: &mut Scope, of: &Element, result: &Type, at: Location) -> String {
+        if !self.check_any_type(
+            &Type::Scalar(Scalar::I64),
+            &of.index.ty,
+            of.index.null_only,
+            of.site,
+        ) {
+            return "0".to_string();
+        }
+        let read = element_read(&of.list.ty);
+        let site = self.location_argument(of.site);
+        if of.hold == ElementHold::Inline {
+            let base = self.index_operand(scope, &of.list);
+            let index = self.code_value(scope, &of.index);
+            scope.acted = true;
+            return format!("{read}({base}, {index}{site})");
+        }
+        let Some(ty) = self.written_type(result, at) else {
+            return "0".to_string();
+        };
+        let (mut base, index) = if of.index_first {
+            let index = self.code_value(scope, &of.index);
+            (self.index_operand(scope, &of.list), index)
+        } else {
+            (
+                self.index_operand(scope, &of.list),
+                self.code_value(scope, &of.index),
+            )
+        };
+        scope.acted = true;
+        let held = if of.hold == ElementHold::Borrow {
+            "const auto&"
+        } else if of
+            .list
+            .local()
+            .is_some_and(|local| scope.window_lists.contains(&local))
+        {
+            base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
+            "const auto&"
+        } else {
+            "const auto"
+        };
+        let list = names::temporary("list", self.temporary());
+        let position = names::temporary("index", self.temporary());
+        let container = format!("{held} {list} = {base};");
+        let key = format!("const auto {position} = {index};");
+        let (first, second) = if of.index_first {
+            (key, container)
+        } else {
+            (container, key)
+        };
+        format!("[&]() -> {ty} {{ {first} {second} return {read}({list}, {position}{site}); }}()")
     }
 
     /// True where an element read of the list `base` at `index` holds the

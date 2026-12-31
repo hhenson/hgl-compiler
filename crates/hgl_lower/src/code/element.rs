@@ -1,9 +1,5 @@
 //! An element of an ordinary list as value code (EXPR-7): `values[i]`, and
 //! `window[i]`, since a window is read as the list it holds (TYPE-11).
-//!
-//! The read stays a typed leaf ([`super::ValueKind::Typed`]). What it
-//! evaluates stands beside it in [`Value::element`], for a target that reads
-//! no typed expression.
 
 use super::{Value, Values};
 use crate::endpoints::{Declared, declared, key_before_parent};
@@ -11,13 +7,28 @@ use crate::nodes::is_out;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, ExprKind};
 
-/// A read of one element of a list.
+/// EXPR-2, EXPR-7. How the container survives evaluation of the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementHold {
+    /// The operands may be evaluated together.
+    Inline,
+    /// The index leaves the existing container unchanged.
+    Borrow,
+    /// Keep the container's value before evaluating the index.
+    Own,
+}
+
+/// A read of one element of a sequence.
 #[derive(Debug, Clone)]
 pub struct Element {
     /// The list. A window that is read has the type of the list it holds.
     pub list: Value,
     /// The position. One below zero counts from the end (EXPR-7).
     pub index: Value,
+    /// ERR-17.3. The whole index span, even when a call points at its operator.
+    pub site: hgl_diagnostics::Location,
+    /// EXPR-2. Whether the operands need separate evaluation.
+    pub hold: ElementHold,
     /// The position is evaluated before the list: a call of `getitem_` that
     /// writes a constant `key` first (EXPR-2, IDX-2). The analyser binds any
     /// other key to a local in a block around the read.
@@ -41,17 +52,25 @@ impl Values<'_> {
         if matches!(child, Some(Declared::Endpoint(_))) {
             return None;
         }
-        // Those are for the first call that the target itself lowers, and
-        // no call inside this read is that.
-        let pending = self.calls.pending;
-        let (selected, updating) = (pending.selected.take(), pending.updating.take());
-        let element = Element {
-            list: self.value(base),
-            index: self.value(index),
-            index_first: key_before_parent(base, index),
+        Some(self.indexed(base, index))
+    }
+
+    /// EXPR-7. Typed containers (including str and bytes) use the same
+    /// operand plan once endpoint dispatch has ruled out a child.
+    pub fn indexed(&self, base: &Expr, index: &Expr) -> Element {
+        let hold = if !self.reads.held_read(base, index) {
+            ElementHold::Inline
+        } else if self.reads.refers(base) && !crate::calls::changes(index) {
+            ElementHold::Borrow
+        } else {
+            ElementHold::Own
         };
-        pending.selected.set(selected);
-        pending.updating.set(updating);
-        Some(element)
+        Element {
+            list: self.apart(base),
+            index: self.apart(index),
+            site: index.at,
+            hold,
+            index_first: key_before_parent(base, index),
+        }
     }
 }

@@ -205,6 +205,8 @@ analyser: partial
 
 lowering: partial
 
+- Both writers read the same plan for an element of a list or window in
+  value code (EXPR-2, TYPE-11, #4754). A temporal child stays an endpoint.
 - A child of a fixed list at a connection-valued index in a graph is a node
   of its own that designates the child, which its reader follows as the index
   ticks (TIME-10).

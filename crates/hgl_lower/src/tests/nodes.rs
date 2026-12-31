@@ -83,7 +83,7 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
 }
 
 /// EXPR-7, TYPE-11: an element of a window's held list, and of an ordinary one,
-/// has its list and its index beside the typed read. EXPR-2: a key written
+/// lowers to just the list, index and evaluation plan. EXPR-2: a key written
 /// first is evaluated first, one that is not constant in a block around the
 /// read. TIME-1: a child of a temporal list has no plan.
 #[test]
@@ -115,8 +115,9 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
         }
     };
     let element = |value: &Value| {
-        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
-        let element = value.element.as_ref().unwrap();
+        let ValueKind::Element(element) = &value.kind else {
+            panic!("{value:?}");
+        };
         assert_eq!(element.list.local(), Some(0));
         (element.index.local(), element.index_first)
     };
@@ -130,7 +131,28 @@ fn child(xs: list<i64, 2>) -> i64 { when all_valid(xs) { return xs[0] } }
     };
     assert_eq!(value.local(), Some(1));
     assert_eq!(element(read).0, Some(*local));
-    assert!(returned("child").element.is_none());
+    assert!(matches!(returned("child").kind, ValueKind::Typed(_)));
+}
+
+/// EXPR-2, EXPR-7. Both inner reads can fail. Hold the row before
+/// looking up the column, with no typed subtree for either operand.
+#[test]
+fn nested_elements_lower_both_operands() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][cols[i]]
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.starts_with("=== functions 1 typed statements 0 values 0"),
+        "{dump}"
+    );
+    assert_eq!(dump.matches("element Borrow").count(), 1, "{dump}");
+    assert_eq!(dump.matches("element Inline").count(), 2, "{dump}");
 }
 
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
