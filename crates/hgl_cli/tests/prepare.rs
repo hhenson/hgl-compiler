@@ -235,6 +235,7 @@ fn a_librarys_tree_is_not_written() {
             &format!("module {name}\nnative const fn one() -> i64\nnative fn two() -> i64\n"),
         );
     }
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("far", COMMIT);
     let before = tree(dir);
     let output = prepare(dir, &[], 0);
     assert_eq!(text(&output.stdout), "nothing to prepare for hgraph\n");
