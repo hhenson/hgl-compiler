@@ -157,6 +157,8 @@ pub(super) struct Context {
     /// True where the node's handlers can both invalidate `out` and write it:
     /// each write then goes through the evaluation's mark (TIME-7, END-4).
     marks_invalidation: bool,
+    /// TIME-7: a path through the selected handlers can write twice.
+    multiple_writes: bool,
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
     pub(super) loses: Vec<usize>,
@@ -185,8 +187,31 @@ impl Context {
             observed: Vec::new(),
             bound_roots: Vec::new(),
             marks_invalidation: false,
+            multiple_writes: false,
             loses: Vec::new(),
         }
+    }
+
+    /// TIME-7, END-5: bind the handlers' output to the evaluation, leaving
+    /// the direct publication of a single write unchanged.
+    pub(super) fn staged_handlers(&self, form: &str, name: &str, handlers: &str) -> Option<String> {
+        if !self.multiple_writes {
+            return None;
+        }
+        let indent = INDENT.repeat(2);
+        let inner: String = handlers
+            .lines()
+            .map(|line| format!("{INDENT}{line}\n"))
+            .collect();
+        let library = runtime::NAMESPACE;
+        let project = self
+            .result_forms
+            .as_ref()
+            .map_or_else(String::new, ResultForms::projection);
+        Some(format!(
+            "{indent}::{library}::{form}Evaluation<decltype({OUT})> {name}_evaluation_{{{OUT}}};\n\
+             {indent}{name}_evaluation_.run([&](auto& {OUT}) {{\n{inner}{indent}}}{project});\n"
+        ))
     }
 
     /// The C++ test of whether an input published, switched designation with
@@ -332,6 +357,39 @@ impl ResultForms {
             success: success_schema.map(|_| (**value).clone()),
             nullable: nullable.filter(|_| nullable_schema.is_some()),
         })
+    }
+
+    /// ERR-15: publish the projection of the last completed write. The
+    /// success mode already checked each outcome at its original call site.
+    fn projection(&self) -> String {
+        let indent = INDENT.repeat(3);
+        let mut text = String::from(", [&](const auto& held_) {\n");
+        for (form, value) in [
+            (ResultForm::Value, "**held_"),
+            (ResultForm::Nullable, "::hglrt::result_or_null(*held_)"),
+        ] {
+            let enabled = if form == ResultForm::Value {
+                self.success.is_some()
+            } else {
+                self.nullable.is_some()
+            };
+            if !enabled {
+                continue;
+            }
+            let view = Self::view(form);
+            let op = if form == ResultForm::Value {
+                "=="
+            } else {
+                "!="
+            };
+            let mode = ResultForm::Value.mode();
+            text.push_str(&format!(
+                "{indent}if ({RESULT_FORM}.value() {op} {mode}) {{\n\
+                 {indent}{INDENT}if (held_) {{ ::hglrt::publish({view}, {value}); }}\n\
+                 {indent}{INDENT}else {{ ::hglrt::fn_invalidate({view}); }}\n{indent}}}\n"
+            ));
+        }
+        format!("{text}{INDENT}{INDENT}}}")
     }
 
     /// The bundle's schema, where its last field is the nullable.
@@ -1208,6 +1266,19 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
+        context.multiple_writes = !reference
+            && context
+                .roles
+                .iter()
+                .position(|role| *role == Role::Out)
+                .is_some_and(|out| {
+                    hgl_lower::writes::stages_writes(
+                        running
+                            .iter()
+                            .map(|handler| (handler.body, handler.conditions.iter().copied())),
+                        out,
+                    )
+                });
         context.marks_invalidation = marks_invalidation(program, &context.roles, &running);
         if context.marks_invalidation {
             written.push_str(&format!(
@@ -1932,6 +2003,10 @@ impl Emitter<'_> {
         let raw = self.temporal_publish(ty, OUT, &held, at);
         let value = self.admitted(OUT, value);
         let mut text = format!("{indent}const auto {held} = {value};\n");
+        let staged = self
+            .temporal
+            .as_ref()
+            .is_some_and(|context| context.multiple_writes);
         let selects = forms.success.is_some();
         if let Some(ty) = forms.success {
             // ERR-17.3: a success projection reads the result at the call.
@@ -1940,15 +2015,25 @@ impl Emitter<'_> {
             } else {
                 self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
             };
-            let saved = names::temporary("published", self.temporary());
-            let view = ResultForms::view(ResultForm::Value);
-            let publish = self.temporal_publish(&ty, &view, &saved, at);
-            let mode = ResultForm::Value.mode();
-            text.push_str(&format!(
-                "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
+            if staged {
+                let mode = ResultForm::Value.mode();
+                text.push_str(&format!(
+                    "{indent}if ({RESULT_FORM}.value() == {mode}) {{ static_cast<void>({value}); }}\n"
+                ));
+            } else {
+                let saved = names::temporary("published", self.temporary());
+                let view = ResultForms::view(ResultForm::Value);
+                let publish = self.temporal_publish(&ty, &view, &saved, at);
+                let mode = ResultForm::Value.mode();
+                text.push_str(&format!(
+                    "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
                  {indent}{INDENT}const auto {saved} = {value};\n\
                  {indent}{INDENT}{raw}\n{indent}{INDENT}{publish}\n{indent}}}\n{indent}else\n"
-            ));
+                ));
+            }
+        }
+        if staged {
+            return format!("{text}{indent}{raw}\n");
         }
         // The outcome as data is the `else` of that, or stands alone.
         let inner = if selects {
@@ -2080,7 +2165,11 @@ impl Emitter<'_> {
     /// Invalidate the declared output and each field that is published with
     /// it, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {
-        let forms = self.temporal.as_ref()?.result_forms.as_ref()?;
+        let context = self.temporal.as_ref()?;
+        if context.multiple_writes {
+            return None;
+        }
+        let forms = context.result_forms.as_ref()?;
         let invalidate = format!("::{}::fn_invalidate", runtime::NAMESPACE);
         let mut text = format!("[&] {{ {invalidate}({OUT});");
         let mode = ResultForm::Value.mode();

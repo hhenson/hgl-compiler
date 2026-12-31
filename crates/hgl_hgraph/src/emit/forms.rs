@@ -94,7 +94,8 @@ pub(super) trait Family: Sync {
     /// result's form holds what the evaluation publishes and publishes it
     /// once the evaluation ends (END-5: "Further writes to the already
     /// modified endpoint in the same evaluation update its publication"):
-    /// a window, which takes at most one value a cycle (TYPE-11). `None`
+    /// a whole or keyed result with repeated writes (TIME-7), or a
+    /// window, which takes at most one value a cycle (TYPE-11). `None`
     /// where each write publishes as it is made.
     fn evaluation(
         &self,
