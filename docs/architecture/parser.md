@@ -92,7 +92,7 @@ readings for the analyser to resolve by name (GEN-14, #1446).
   operator selects the application (GEN-8). Other ordinary bindings
   select comparisons. An invalid generic application keeps its
   diagnostic without fallback (GEN-14).
-- The formatter (planned) runs without the analyser, so it keeps the
+- The formatter runs without the analyser, so it keeps the
   author's spacing inside an undecided node.
 
 The language is exactly GEN-14; only the stage that applies it differs.

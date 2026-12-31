@@ -145,6 +145,8 @@ pub struct Cell {
     pub kept: Kept,
     /// Its initialiser, if present.
     pub first: Option<Typed>,
+    /// The same, lowered.
+    pub initial: Option<Value>,
     /// Where it is declared.
     pub at: Location,
 }
@@ -506,6 +508,7 @@ impl Node {
                         ty: binding.ty.clone(),
                         kept,
                         first: value.as_ref().map(|_| typed),
+                        initial: value.as_ref().map(|value| lower.initial(value)),
                         at,
                     });
                 }
