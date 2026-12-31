@@ -1254,8 +1254,9 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
-        let memberships = self.call_memberships(&domains, &relevant, &dependencies, &values);
-        let mut combinations = self.admitted_trials(&domains, &memberships);
+        let choices = self.call_trials(&domains, &relevant, &dependencies, &values);
+        let (memberships, past_limit) = (choices.memberships, choices.past_limit);
+        let mut combinations = choices.trials;
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
@@ -1293,16 +1294,15 @@ impl<'a> Typer<'a> {
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
         let mut remaining = crate::INSTANCES;
+        let limit = || untold_with_reason(program, callee, at, condition, TRIAL_LIMIT);
         if combinations.len() > remaining {
-            self.report_branch_admission(untold_with_reason(
-                program,
-                callee,
-                at,
-                condition,
-                TRIAL_LIMIT,
-            ));
+            self.report_branch_admission(limit());
             return !reflected;
         }
+        // Past the limit a trial may be one that the `requires` excludes.
+        // Where the call is not proved, what the trials observed and reported is
+        // taken back: the limit is the reason.
+        let speculative = past_limit.then(|| self.mark());
         for combination in &combinations {
             let given: Vec<(Location, &Argument)> = bound
                 .iter()
@@ -1334,6 +1334,11 @@ impl<'a> Typer<'a> {
                 via: None,
             };
             if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
+                if let Some(mark) = speculative {
+                    self.take_back(mark, false);
+                    self.report_branch_admission(limit());
+                    return !reflected;
+                }
                 self.results.diagnostics.emit(if combination.is_empty() {
                     report
                 } else {
@@ -1349,13 +1354,10 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                self.report_branch_admission(untold_with_reason(
-                    program,
-                    callee,
-                    at,
-                    condition,
-                    TRIAL_LIMIT,
-                ));
+                if let Some(mark) = speculative {
+                    self.take_back(mark, false);
+                }
+                self.report_branch_admission(limit());
                 return !reflected;
             };
             remaining = rest;
@@ -1407,6 +1409,11 @@ impl<'a> Typer<'a> {
             let Some((held, before)) = failed else {
                 continue;
             };
+            if let Some(mark) = speculative {
+                self.take_back(mark, false);
+                self.report_branch_admission(limit());
+                return !reflected;
+            }
             // GEN-16: a cycle found under a member's trial is its
             // rejection, already reported where the test began.
             if self.solver.cycles() > cycles_before {

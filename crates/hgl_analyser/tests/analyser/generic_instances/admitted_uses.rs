@@ -237,6 +237,82 @@ fn a_condition_only_value_type_can_exclude_an_operand_type() {
     }
 }
 
+/// GEN-3b.5, GEN-7b, GEN-7c: a contradiction between parameters that the
+/// call does not use refuses no call that another stated fact proves. A
+/// condition that rules out the call's own choices still does (#4574).
+#[test]
+fn a_contradiction_beside_the_call_supplies_no_evidence() {
+    for (condition, admitted) in [
+        ("U == i64 && U == str && T in {U, f64} && T == f64", true),
+        ("U == i64 && U == str && T in {U, f64}", false),
+        ("U == i64 && U == str && T in {f64, bool} && T != U", false),
+        (
+            "U == str && V == i64 && U in {V} && T in {U, f64} && T == f64",
+            true,
+        ),
+        ("U == str && V == i64 && U in {V} && T in {U, f64}", false),
+        ("T in {f64} && T != U && U == f64", false),
+    ] {
+        for (call, code) in [
+            ("score(t)", "operator/operator.no_candidate"),
+            ("numeric(t)", "constraint/requires.unmet"),
+        ] {
+            let checked = module(&format!(
+                "operator score<X>(x: X) -> i64\n\
+                 impl const fn score(x: i64) -> i64 => 1\n\
+                 impl const fn score(x: f64) -> i64 => 2\n\
+                 const fn numeric<X>(x: X) -> i64 requires X in {{i64, f64}} => 3\n\
+                 const fn relay<T, U, V>(t: T, u: U, v: V) -> i64 requires {condition} => {call}\n"
+            ));
+            let codes: Vec<_> = checked.judging().map(|found| found.code.as_str()).collect();
+            let expected: &[&str] = if admitted { &[] } else { &[code] };
+            assert_eq!(codes, expected, "{condition}: {call}\n{}", checked.report);
+        }
+    }
+}
+
+/// GEN-3b, GEN-7: the choices of the call's own parameters can prove it
+/// where those of a long chain are too many to combine. Where they do not,
+/// the report names the limit, not a combination (#4574).
+#[test]
+fn a_direct_proof_needs_no_combination_of_a_long_chain() {
+    // Each parameter is the one before it or an `f64`: V, U0, U1, ..., T.
+    let mut names = vec!["V".to_string()];
+    names.extend((0..hgl_analyser::INSTANCES.ilog2()).map(|index| format!("U{index}")));
+    names.push("T".to_string());
+    let links = names
+        .windows(2)
+        .map(|pair| format!("{} in {{{}, f64}}", pair[1], pair[0]));
+    let chain = links.collect::<Vec<_>>().join(" && ");
+    for (call, code) in [
+        ("score(t)", None),
+        ("numeric(t)", None),
+        ("single(t)", Some("operator/operator.no_candidate")),
+        ("integer(t)", Some("constraint/requires.unmet")),
+    ] {
+        let checked = module(&format!(
+            "operator score<X>(x: X) -> i64\n\
+             impl const fn score(x: i64) -> i64 => 1\n\
+             impl const fn score(x: f64) -> i64 => 2\n\
+             operator single<X>(x: X) -> i64\n\
+             impl const fn single(x: i64) -> i64 => 1\n\
+             const fn numeric<X>(x: X) -> i64 requires X in {{i64, f64}} => 3\n\
+             const fn integer<X>(x: X) -> i64 requires X == i64 => 4\n\
+             const fn relay<{}>(t: T) -> i64 requires V in {{i64, f64}} && {chain} => {call}\n",
+            names.join(", ")
+        ));
+        let codes: Vec<_> = checked.judging().map(|found| found.code.as_str()).collect();
+        assert_eq!(codes, Vec::from_iter(code), "{call}\n{}", checked.report);
+        if code.is_some() {
+            assert!(
+                checked.report.contains("the analyser's limit"),
+                "{call}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// GEN-7b, GEN-10h, GEN-13b: the operator reads only the field, and a
 /// parameter that its `each` reads can exclude a field type (#2404, #2425).
 #[test]
