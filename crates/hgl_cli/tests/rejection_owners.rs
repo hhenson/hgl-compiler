@@ -135,6 +135,34 @@ fn check_warns_of_brackets_inside_a_case() {
     assert_eq!(status, Some(0), "{report}");
 }
 
+/// EXPR-9, TST-13: a default that only the calls of rejection cases make a
+/// set warns once, where it is written, outside the cases (#4062).
+#[test]
+fn check_warns_once_of_a_default_that_only_cases_make_a_set() {
+    let cases = concat!(
+        "module demo.cases\n",
+        "const fn plain<T, const S: T = [\"a\"]>(like: T) -> i64 => 1\n",
+        "const fn first() -> i64 {\n",
+        "    let held = plain({\"k\",})\n",
+        "    # expect-error(type, \"type.mismatch\")\n",
+        "    return \"text\"\n",
+        "}\n",
+        "const fn second() -> i64 {\n",
+        "    let held = plain({\"k\",})\n",
+        "    # expect-error(type, \"type.mismatch\")\n",
+        "    return \"text\"\n",
+        "}\n",
+    );
+    let (root, _) = tree("check_brackets_default", cases);
+    let (status, report) = json(&root);
+    let lines: Vec<_> = (report["diagnostics"].as_array().unwrap().iter())
+        .filter(|entry| entry["code"] == "sequence.braces_expected")
+        .map(|entry| entry["primary"]["start"]["line"].as_u64().unwrap() + 1)
+        .collect();
+    assert_eq!(lines, [2], "{report}");
+    assert_eq!(status, Some(0), "{report}");
+}
+
 /// TST-13: an expected error is in `--json` with `expected` true and the
 /// identity of its case (TST-15); every other entry has `expected` false
 /// and `case` null. The plugin reads both (hgl_jetbrains_plugin#256).

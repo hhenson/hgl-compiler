@@ -89,6 +89,7 @@ use crate::types::{
     Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
     Type,
 };
+use crate::written_use::OperandUses;
 
 mod computed;
 mod left_out;
@@ -175,8 +176,8 @@ pub(crate) struct Constants {
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
     left_out: RefCell<Followed>,
     /// Where asked for, the brackets read for the place of a set or a
-    /// dictionary, each with that type ([`bracket_warnings`]).
-    brackets: Option<RefCell<Vec<(Use, Type)>>>,
+    /// dictionary, each with its owner and that type ([`bracket_warnings`]).
+    brackets: Option<RefCell<Vec<(OwnerId, Use, Type)>>>,
 }
 
 impl Constants {
@@ -857,8 +858,11 @@ pub(crate) fn bracket_warnings(
     };
     // What is wrong with the constant is its own reading's to say.
     let _ = typed(used, expected, &apart);
-    for (literal, ty) in constants.brackets.into_iter().flat_map(RefCell::into_inner) {
-        let literal = crate::brackets::Source::new(store, used.0, literal);
+    // The reading follows a part of a constant into the owners that write it,
+    // a struct's field default among them: those have their own warnings.
+    let met = constants.brackets.into_iter().flat_map(RefCell::into_inner);
+    for (_, literal, ty) in met.filter(|(owner, ..)| *owner == used.0) {
+        let literal = scope.program.operand_use(used.0, literal);
         crate::brackets::warn_within(literal, &ty, &mut found);
     }
     found
@@ -2793,7 +2797,7 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
         && let Some(ty @ (Type::Set(_) | Type::Dict { .. })) = expected
         && scope.constants.following.borrow().is_empty()
     {
-        met.borrow_mut().push((at.used, ty.clone()));
+        met.borrow_mut().push((at.owner, at.used, ty.clone()));
     }
     // #4064: a declaration's own brackets, and not those of a constant it
     // names, are held for a dictionary as they read.

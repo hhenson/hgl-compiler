@@ -303,6 +303,12 @@ impl Diagnostics {
         self.pending_warnings.truncate(mark);
     }
 
+    /// Removes and returns the warnings deferred so far, for a stage that
+    /// reads into a sink of its own and keeps the reading.
+    pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.pending_warnings)
+    }
+
     /// Publish warnings belonging to committed readings.
     pub fn publish_warnings(&mut self) {
         self.items.append(&mut self.pending_warnings);

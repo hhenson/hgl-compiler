@@ -28,7 +28,7 @@ block. The other layers follow, one cut at a time (#3727).
 `cargo test -p hgl_analyser --test layers` fails where a file no `mod` reaches
 has no unit, a unit has no layer, a dependency against the order has no row, or
 a row or a count is not exactly what the source gives. A fall must be written
-down, as `WRITTEN_FORMS` is. Test code is not read.
+down, as in a row of `WRITTEN_FORMS` in `boundary.rs`. Test code is not read.
 
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
 with the base's, in CI and in the gate's build: the number of rows, the number
@@ -49,7 +49,7 @@ clean-up itself.
 | 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
 | 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`), and instance identity and its bounds, with the walk over the calls of a body (`instance_set`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice; whether a written name stands in a type position (`type_position`) and whether a call is a GEN-18 law predicate (`Law`, `predicate_term`) |
-| 5 | Constants | The value of a compile-time constant; the bounded reader of an expression whose value is known (`known_constants`); written constant operands, type inputs and generic defaults (`constant_terms`); the warning where brackets are read as a set or a dictionary, with the text to write (`brackets`); putting arguments in the place of parameters, and the bound on what a type then weighs (`substitution`) |
+| 5 | Constants | The value of a compile-time constant; the bounded reader of an expression whose value is known (`known_constants`); written constant operands, type inputs and generic defaults (`constant_terms`); the warning where brackets are read as a set or a dictionary, with the text to write (`brackets`); a written operand and its owner, as the readers of this layer and the typing pass share it (`written_use`); putting arguments in the place of parameters, and the bound on what a type then weighs (`substitution`) |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`); an operator's declared laws (`laws`) |
 | 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state; the data a read keeps for its readers (`values/read_state`) |
 | 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), result forms, deltas, sizes, connections; which argument takes which parameter or field (`values/slots`), matching a type against a pattern (`values/unification`), the terms of a call (`values/call_terms`); null proofs (`values/null_tests`) and type-query captures (`values/type_queries`) using nullability and local types supplied by their callers |

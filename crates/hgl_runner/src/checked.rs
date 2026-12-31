@@ -126,14 +126,14 @@ pub fn check_program(
         // Declared here so that `checks` may borrow it.
         let analysed;
         let mut baseline = Diagnostics::new();
-        let checks = match &checks {
-            Some(checks) => checks,
+        let (checks, baseline) = match &checks {
+            Some(checks) => (checks, &surviving),
             None => {
                 analysed = analyse_for_rejections(&surviving_files, &mut baseline).1;
-                &analysed
+                (&analysed, &baseline)
             }
         };
-        let found = discovery.check_cases(sources, files, &discovery.owning, checks, &baseline);
+        let found = discovery.check_cases(sources, files, &discovery.owning, checks, baseline);
         for warning in found.warnings {
             surviving.emit(warning);
         }

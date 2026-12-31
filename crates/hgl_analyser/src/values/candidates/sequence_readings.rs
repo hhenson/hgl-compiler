@@ -818,8 +818,7 @@ impl<'a> Typer<'a> {
             if others.is_empty() {
                 continue;
             }
-            let source = &reading.source;
-            let source = crate::brackets::Source::new(&source.store, source.owner, source.used);
+            let source = reading.source.view();
             let kinds: Vec<_> = others.iter().map(|other| other.named().0).collect();
             let mut found = local_warning(
                 Category::Operator,

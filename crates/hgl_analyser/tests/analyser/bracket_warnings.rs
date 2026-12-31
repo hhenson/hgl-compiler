@@ -109,6 +109,7 @@ const fn values(key: i64) -> set<i64> {
     let n = first(‹[1]|{1,}›) + any_first(‹[1, 2]|{1, 2}›) + configured{members: ‹[1]|{1,}›}(1)
     let c = Marks(members: ‹[1]|{1,}›, named: ‹[]|{:}›)
     let d = a == ‹[1, 2]|{1, 2}›
+    let o = ‹[]|{,}› == a && ‹[]|{:}› != b
     let e = b == ‹[]|{:}›
     var held: set<i64> = ‹[]|{,}›
     held = ‹[key]|{key,}›
@@ -186,6 +187,95 @@ const fn calls() -> i64 => plain({"k",}) + plain({"k",}) + public({"k",}) + opti
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
 }
 
+/// GEN-6g: a default that the operator alone has, for a parameter that the
+/// candidate does not name, warns where the call makes it a set.
+#[test]
+fn a_default_of_the_operator_alone_warns_where_it_is_a_set() {
+    each_warns_once(
+        r#"operator pick<T, const S: T = ‹["a"]|{"a",}›>(like: T) -> i64
+impl const fn pick(like: set<str>) -> i64 => 1
+const fn calls() -> i64 => pick({"k",}) + pick({"k",})
+operator wide<T, const S: T = ‹["a"]|{"a",}›>(like: T) -> i64
+impl const fn wide<K>(like: set<K>) -> i64 => 1
+const fn more() -> i64 => wide({"k",})
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9, GEN-13: brackets inside a list whose element type the call says.
+#[test]
+fn a_default_inside_a_type_the_call_says_warns_where_it_is_a_set() {
+    each_warns_once(
+        r#"const fn plain<T, const S: list<T> = [‹["a"]|{"a",}›]>(like: T) -> i64 => 1
+operator option<T>(like: T) -> i64
+impl const fn option<T, const S: list<T> = [‹["a"]|{"a",}›]>(like: T) -> i64 => 1
+operator public<T, const S: list<T> = [‹["a"]|{"a",}›]>(like: T) -> i64
+impl const fn public(like: set<str>) -> i64 => 1
+const fn calls() -> i64 => plain({"k",}) + option({"k",}) + public({"k",})
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9, UNIT-13: a literal inside a constant that a function or an `if`
+/// computes warns, also where nothing takes the default.
+#[test]
+fn a_literal_inside_a_computed_constant_warns_once() {
+    each_warns_once(
+        r#"const fn count(of: set<str>) -> i64 => 1
+const fn defaulted<const N: i64 = count(‹["a"]|{"a",}›)>() -> i64 => N
+const fn chosen<const S: set<str> = if 1 < 2 { ‹["a"]|{"a",}› } else { ‹["b"]|{"b",}› }>() -> i64 => 1
+const fn sized<const N: i64>() -> i64 => N
+const fn calls() -> i64 => sized<count(‹["a"]|{"a",}›)>() + sized(N: count(‹["b"]|{"b",}›))
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9: a constant that reads a field's default reads another
+/// declaration's literal: that one warns where it is written, and the
+/// reading of the constant neither repeats it nor fails.
+#[test]
+fn a_part_of_a_constant_warns_where_it_is_written() {
+    each_warns_once(
+        r#"struct Wide {
+    a: i64 = 1
+    b: i64 = 2 + 3
+    c: list<i64> = [1, 2, 3, 4]
+    d: str = "text"
+    e: tuple<i64, i64> = (1, 2)
+    tags: set<str> = ‹["x"]|{"x",}›
+}
+const C: Wide = Wide()
+const fn held<const S: list<set<str>> = [C.tags]>() -> i64 => 1
+const fn calls() -> i64 => held() + held<[C.tags]>()
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9, OPS-2: brackets with entries on the left of `==` are a list, which no
+/// set or dictionary equals: that is an error already, and no warning.
+#[test]
+fn brackets_with_entries_on_the_left_of_an_equality_are_refused() {
+    let checked = module(
+        "const fn a(s: set<i64>) -> bool => [1, 2] == s\n\
+         const fn b(d: dict<bool, i64>) -> bool => [true: 1] == d\n\
+         const fn c(s: set<i64>) -> bool => {1, 2} == s\n\
+         const fn e(d: dict<bool, i64>) -> bool => {true: 1} == d\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:43 operator/operator.no_candidate OPS-2",
+            "m.hgl:3:53 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// EXPR-10, CTRL-9: the text has parentheses where the braces need them: in a
 /// header, and after a symbol where the first key is a name.
 #[test]
@@ -209,6 +299,8 @@ const fn headers(name: i64, s: set<i64>, d: dict<i64, i64>) -> i64 {
     let f = if s == ‹[9]|({9,})› { 1 } else { 2 }
     return f
 }
+const fn words(d: dict<bool, i64>, s: dict<str, i64>) -> bool =>
+    d == ‹[true: 1]|({true: 1})› && s == ‹["a": 1]|{"a": 1}›
 fn node(s: set<i64>) -> bool {
     when s == ‹[1]|({1,})› { return true }
 }

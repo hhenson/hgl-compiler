@@ -7,102 +7,29 @@
 //! expression, and the constant reader (`constant.rs`), for a generic value
 //! parameter's default and argument. Both ask here for the report.
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic};
 use hgl_source::Span;
 
 use crate::body::origin::TokenRole;
 use crate::body::terms::{
-    Aggregate, CollectionMode, CoreName, Head, Hook, Match, NameKey, Operand, Predicate, Primitive,
-    Role,
+    Aggregate, CollectionMode, CoreName, Head, Hook, Match, Operand, Predicate, Primitive, Role,
 };
 use crate::body::walk::{self, Edge, Holder};
-use crate::body::{BodyStore, OwnerBody, OwnerId, Term, Use, WrittenForm};
+use crate::body::{OwnerBody, Term, Use};
 use crate::types::Type;
+use crate::written_use::Written;
 use crate::{codes, local_warning};
 
-/// A written expression: one use of a term, in its owner.
-#[derive(Clone, Copy)]
-pub(crate) struct Source<'a> {
-    store: &'a BodyStore,
-    owner: OwnerId,
-    used: Use,
+/// The text of `node`'s file from `start` to `end`, as the parser saw it
+/// (SDOC-9).
+fn spelling(node: Written<'_>, start: u32, end: u32) -> &str {
+    let file = &node.store.files[node.body().key.file as usize];
+    file.spelling(node.owner, Span::new(start, end))
 }
 
-impl<'a> Source<'a> {
-    /// The expression `used` of `owner`.
-    pub(crate) fn new(store: &'a BodyStore, owner: OwnerId, used: Use) -> Self {
-        Self { store, owner, used }
-    }
-
-    fn body(self) -> &'a OwnerBody {
-        self.store.owner(self.owner)
-    }
-
-    fn to(self, used: Use) -> Self {
-        Self { used, ..self }
-    }
-
-    fn own(self) -> Self {
-        self.to(walk::own(self.body(), self.used))
-    }
-
-    fn ungrouped(self) -> Self {
-        self.to(walk::ungrouped(self.body(), self.used))
-    }
-
-    fn span(self) -> Span {
-        self.body().origin(self.own().used.at).span
-    }
-
-    fn at(self) -> Location {
-        let file = &self.store.files[self.body().key.file as usize];
-        Location::new(file.file, self.span())
-    }
-
-    /// The text from `start` to `end`, as the parser saw it (SDOC-9).
-    fn spelling(self, start: u32, end: u32) -> &'a str {
-        let file = &self.store.files[self.body().key.file as usize];
-        file.spelling(self.owner, Span::new(start, end))
-    }
-
-    fn aggregate(self) -> Option<Aggregate> {
-        match self.body().term(self.own().used.term) {
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(kind)),
-                ..
-            } => Some(*kind),
-            _ => None,
-        }
-    }
-
-    /// The written entries of a collection or a tuple, or the two sides of a pair.
-    fn entries(self) -> impl Iterator<Item = Self> {
-        let inputs = match self.body().term(self.own().used.term) {
-            Term::Apply { inputs, .. } => inputs.as_slice(),
-            _ => &[],
-        };
-        inputs
-            .iter()
-            .map(move |input| self.to(input.value))
-            .filter(|entry| entry.body().origin(entry.own().used.at).is_written())
-    }
-
-    /// EXPR-9: an entry `key: value`, and no parentheses around one.
-    fn pair(self) -> bool {
-        !self.grouped()
-            && matches!(
-                self.body().term(self.own().used.term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
-                    inputs,
-                } if inputs.first().is_some_and(|side| side.role == Role::Operand(Operand::Key))
-            )
-    }
-
-    /// EXPR-1: whether parentheses stand around the expression.
-    fn grouped(self) -> bool {
-        self.ungrouped().used.at != self.own().used.at
-    }
+/// EXPR-9: an entry `key: value`, and no parentheses around one.
+fn colon(entry: Written<'_>) -> bool {
+    entry.direct() && entry.pair()
 }
 
 /// `ty`, or what it holds where it takes a null too (TYPE-14).
@@ -115,13 +42,13 @@ fn present(ty: &Type) -> &Type {
 
 /// Whether `node` is brackets that `ty` makes a set or a dictionary. Entries
 /// of the other form are reported, and make neither.
-fn reads_as_other(node: Source<'_>, ty: &Type) -> bool {
+fn reads_as_other(node: Written<'_>, ty: &Type) -> bool {
     node.aggregate() == Some(Aggregate::Sequence)
         && match ty {
-            Type::Set(_) => !node.entries().any(Source::pair),
+            Type::Set(_) => !node.entries().any(colon),
             // A place of another type leaves both sides unknown.
             Type::Dict { key, value } => {
-                node.entries().all(Source::pair)
+                node.entries().all(colon)
                     && (node.entries().next().is_none()
                         || **key != Type::Unknown
                         || **value != Type::Unknown)
@@ -132,7 +59,7 @@ fn reads_as_other(node: Source<'_>, ty: &Type) -> bool {
 
 /// The warning at the literal `node`, whose final reading is `ty`; `None`
 /// where it is no set or dictionary in brackets.
-pub(crate) fn warning(node: Source<'_>, ty: &Type) -> Option<Diagnostic> {
+pub(crate) fn warning(node: Written<'_>, ty: &Type) -> Option<Diagnostic> {
     let ty = present(ty);
     let node = node.ungrouped();
     if !reads_as_other(node, ty) {
@@ -163,23 +90,23 @@ pub(crate) fn warning(node: Source<'_>, ty: &Type) -> Option<Diagnostic> {
 /// The text of `node`, a value of `ty`, with each set and each dictionary that
 /// it writes in brackets written in braces. What a nested call or block gives
 /// is left as it is: its own literals have their own warnings.
-pub(crate) fn in_braces(node: Source<'_>, ty: &Type) -> String {
+pub(crate) fn in_braces(node: Written<'_>, ty: &Type) -> String {
     let ty = present(ty);
     let node = node.own();
     let span = node.span();
-    if node.grouped() {
+    if !node.direct() {
         let inner = node.ungrouped();
         return replaced(node, span, vec![(inner.span(), in_braces(inner, ty))]);
     }
-    let of = |entry: Source<'_>, ty: &Type| (entry.span(), in_braces(entry, ty));
-    let sides = |entry: Source<'_>, types: [&Type; 2]| {
+    let of = |entry: Written<'_>, ty: &Type| (entry.span(), in_braces(entry, ty));
+    let sides = |entry: Written<'_>, types: [&Type; 2]| {
         let sides: Vec<_> = entry.entries().zip(types).collect();
         sides.into_iter().map(|(side, ty)| of(side, ty)).collect()
     };
     let parts: Vec<(Span, String)> = match (node.aggregate(), ty) {
         (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => node
             .entries()
-            .filter(|entry| entry.pair())
+            .filter(|entry| colon(*entry))
             .flat_map(|entry| -> Vec<_> { sides(entry, [key, value]) })
             .collect(),
         (Some(Aggregate::Sequence | Aggregate::Braces), Type::Set(element))
@@ -214,39 +141,34 @@ pub(crate) fn in_braces(node: Source<'_>, ty: &Type) -> String {
 
 /// The text of `span` with each of `parts`, which stand in it in written
 /// order, replaced by its text.
-fn replaced(node: Source<'_>, span: Span, parts: Vec<(Span, String)>) -> String {
+fn replaced(node: Written<'_>, span: Span, parts: Vec<(Span, String)>) -> String {
     let mut text = String::new();
     let mut from = span.start;
     for (part, written) in parts {
-        text += node.spelling(from, part.start);
+        text += spelling(node, from, part.start);
         text += &written;
         from = part.end;
     }
-    text + node.spelling(from, span.end)
+    text + spelling(node, from, span.end)
 }
 
 /// Whether a comma stands directly in the literal `node`.
-fn has_comma(node: Source<'_>) -> bool {
+fn has_comma(node: Written<'_>) -> bool {
     let tokens = &node.body().origin(node.own().used.at).tokens;
     tokens.iter().any(|(role, _)| *role == TokenRole::Comma)
 }
 
 /// Whether braces that begin with `name:` would be read as a symbol's
 /// configuration (EXPR-10).
-fn begins_with_a_name(node: Source<'_>) -> bool {
-    let Some(key) = node
-        .entries()
-        .next()
-        .filter(|entry| entry.pair())
-        .and_then(|entry| entry.entries().next())
-    else {
-        return false;
-    };
-    !key.grouped()
-        && matches!(
-            key.body().term(key.own().used.term),
-            Term::Ref(NameKey::Lexical(path)) if path.len() == 1
-        )
+fn begins_with_a_name(node: Written<'_>) -> bool {
+    let key = (node.entries().next())
+        .filter(|entry| colon(*entry))
+        .and_then(|entry| entry.entries().next());
+    // LEX-9: a member name is any word, a reserved one such as `true` too.
+    key.is_some_and(|key| {
+        let word = |c: char| c == '_' || c.is_alphanumeric();
+        key.text().chars().all(word) && !key.text().starts_with(|c: char| c.is_numeric())
+    })
 }
 
 /// Whether the literal `node`, written in braces where it stands, needs
@@ -254,7 +176,7 @@ fn begins_with_a_name(node: Source<'_>) -> bool {
 /// the header of an `if`, `for`, `switch`, `when` or `while`, whose first
 /// open brace begins the body (CTRL-9); and in a relation of a `requires`,
 /// where a brace opens a set of types or constants (GEN-3).
-fn needs_parentheses(node: Source<'_>) -> bool {
+fn needs_parentheses(node: Written<'_>) -> bool {
     let body = node.body();
     let start = node.span().start;
     let named = begins_with_a_name(node);
@@ -331,32 +253,20 @@ fn needs_parentheses(node: Source<'_>) -> bool {
     false
 }
 
-/// Whether parentheses stand between the occurrence `used` and its term.
+/// Whether parentheses stand around the occurrence `used` of its term.
 fn in_group(body: &OwnerBody, used: Use) -> bool {
-    let site = body.term_site(used.term);
-    let mut at = used.at;
-    while at != site {
-        let origin = body.origin(at);
-        if origin.form == WrittenForm::Paren {
-            return true;
-        }
-        let Some(inner) = origin.wrapped else {
-            return false;
-        };
-        at = inner;
-    }
-    false
+    walk::ungrouped(body, used).at != walk::own(body, used).at
 }
 
 /// The warning for `node`, a value of `ty`, and for each literal that is a
 /// part of it, added to `found`.
-pub(crate) fn warn_within(node: Source<'_>, ty: &Type, found: &mut Vec<Diagnostic>) {
+pub(crate) fn warn_within(node: Written<'_>, ty: &Type, found: &mut Vec<Diagnostic>) {
     let ty = present(ty);
     let node = node.ungrouped();
     found.extend(warning(node, ty));
     match (node.aggregate(), ty) {
         (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
-            for entry in node.entries().filter(|entry| entry.pair()) {
+            for entry in node.entries().filter(|entry| colon(*entry)) {
                 for (side, ty) in entry.entries().zip([key, value]) {
                     warn_within(side, ty, found);
                 }

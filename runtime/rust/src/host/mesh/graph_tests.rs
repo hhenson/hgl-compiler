@@ -467,6 +467,37 @@ fn clock_and_wiring_store() {
     host.end().unwrap();
 }
 
+/// Panics as it is copied for the first time.
+struct FailsToCopy(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Clone for FailsToCopy {
+    fn clone(&self) -> Self {
+        let again = self.0.swap(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(again, "copy");
+        Self(self.0.clone())
+    }
+}
+
+// ERR-8, FN-9. The copy of the store that a run begins with is a part of its
+// first turn. The requests for that turn go with it.
+#[test]
+fn a_store_that_cannot_be_copied_fails_the_turn() {
+    let mut host = Graphs::new(number);
+    host.wire(
+        |w, key| {
+            let value = FailsToCopy(Default::default());
+            w.global_state().put("value", value, MAP.at).unwrap();
+            key
+        },
+        error,
+    );
+    host.request(id(), 0);
+    let failed = host.cycle(1).unwrap_err();
+    assert_eq!(failed.code, crate::Failure::PANIC);
+    assert_eq!(failed.panic.as_deref(), Some("copy"));
+    assert_eq!(host.cycle(2).unwrap().starts, 0);
+    host.end().unwrap();
+}
+
 // ERR-8, ERR-17. Both a dispatch during creation and a circle
 // factory during a walk can fail with other hooks already started.
 #[test]

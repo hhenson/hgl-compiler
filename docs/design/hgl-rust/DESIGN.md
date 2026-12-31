@@ -255,6 +255,10 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
   field's type, one step at a time. Those steps raised the limit of the unsafe core from 950 to 1010 lines. An input is a link for each
   leaf, as its parts may come from several nodes. Writes and `invalidate` of one part, with a list of readers for each part and the
   count of valid children, are the second part.
+  **As built (hgl-compiler#4608).** An entry of a dictionary can be such a composite. A write of an entry is a change with a place for
+  each leaf (`composite::EntryParts`), so one part is stamped and the others keep theirs. The leaf is stamped at once and the entry as
+  the evaluation ends, so a leaf counts only while its entry has a value. In a graph a part of an entry has a node of its own, which
+  ends the ticks of the other parts and entries. It runs at each tick of the dictionary, as a resolver does.
 - A removal stamps the value's children lost; key and bytes stay readable for the delta's `removed`. The writer's
   epilogue raises the generation, only for a slot that ends removed: a key removed and set again in one evaluation
   ends no saved reference (END-10). The slot is freed after the cycle, in slices; an insert that finds its key

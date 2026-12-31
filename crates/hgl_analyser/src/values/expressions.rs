@@ -621,8 +621,7 @@ impl<'a> Typer<'a> {
     /// nothing.
     #[inline(never)]
     fn warn_brackets(&mut self, node: &SourceUse, ty: &Type) {
-        let source = crate::brackets::Source::new(&node.store, node.owner, node.used);
-        if let Some(warning) = crate::brackets::warning(source, ty) {
+        if let Some(warning) = crate::brackets::warning(node.view(), ty) {
             self.results.diagnostics.defer_warning(warning);
         }
     }

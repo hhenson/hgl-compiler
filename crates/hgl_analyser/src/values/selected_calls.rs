@@ -378,10 +378,12 @@ impl<'a> Typer<'a> {
             value: role == Some(Role::Value),
         };
         let fitted = self.fitted_inputs(&candidate, given, selecting.as_deref_mut());
-        if let Some(public) = public {
-            self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
-        }
-        self.warn_default_brackets(operator, (module, declaration), (&generics, &defaulted));
+        self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
+        let taken = [
+            (&*generics, &*defaulted),
+            (&operator_generics, &operator_defaulted),
+        ];
+        self.warn_default_brackets(operator, (module, declaration), signature, taken);
         let site = self.results.reports().map(|_| at);
         let requirements = self.answers_under(test.as_deref(), |typer| {
             typer.answers_at(module, declaration, &generics, &[], site)
@@ -451,42 +453,69 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: warns where the call selected takes a default that writes a set
-    /// or a dictionary in brackets for a `const x: T`, whose type the call
-    /// says. `defaulted` are the generic parameters of the candidate that the
-    /// call leaves to a default, its own or its operator's (GEN-6), and
-    /// `given` what each stands for.
+    /// or a dictionary in brackets for a parameter whose type names another,
+    /// such as `const x: T`: the call says what that is. `signature` is the
+    /// candidate's as the call takes it. `own` is what each generic parameter
+    /// of the candidate stands for, and which are left to a default, the
+    /// candidate's or its operator's (GEN-6g). `public` is the same of the
+    /// operator, for those that the candidate does not have. A call that asks
+    /// nothing of them says what they are by the types of its inputs alone.
+    #[inline(never)]
     fn warn_default_brackets(
         &mut self,
         operator: OperatorRef,
-        candidate: (usize, usize),
-        (given, defaulted): (&[Argument], &[usize]),
+        (module, index): (usize, usize),
+        signature: &Signature,
+        [own, public]: [(&[Argument], &[usize]); 2],
     ) {
+        if own.1.is_empty() && public.1.is_empty() {
+            return;
+        }
         let program = self.env.program;
-        let signature =
-            |(module, index): (usize, usize)| match program.modules[module].details.get(index) {
-                Some(Detail::Callable(signature)) => signature.generics.as_slice(),
-                _ => &[],
-            };
-        let generics = signature(candidate);
-        let own: Vec<_> = generics.iter().map(|own| own.at).collect();
-        let found: Vec<_> = given.iter().cloned().map(Some).collect();
-        for generic in defaulted.iter().filter_map(|&index| generics.get(index)) {
-            let GenericKind::Value(declared) = &generic.kind else {
-                continue;
-            };
-            let public = (operator.module, operator.declaration);
-            let written = [candidate, public].into_iter().find_map(|(module, index)| {
-                let writer = (signature((module, index)).iter())
-                    .find(|writer| writer.name == generic.name)?;
-                let declaration = &program.modules[module].declarations[index];
-                Some((writer, generic_default(program, declaration, writer)?))
-            });
-            // Any other type is warned of where the default is declared.
-            if let Some((writer, default)) = written
-                && matches!(writer.kind, GenericKind::Value(Type::Parameter { .. }))
-            {
-                let expected = generic_value_place(declared, &own, &found);
-                self.warn_constant_brackets(default.view(), Some(&expected));
+        let Some(theirs) = program_callable(program, operator) else {
+            return;
+        };
+        let Some(Detail::Callable(ours)) = program.modules[module].details.get(index) else {
+            return;
+        };
+        let candidate = &program.modules[module].declarations[index];
+        let declared = &program.modules[operator.module].declarations[operator.declaration];
+        let implementation = ((candidate, ours), (declared, theirs));
+        let inherited = (own.1.iter()).filter_map(|&slot| {
+            let generic = ours.generics.get(slot)?;
+            let default = self.candidate_default(implementation, generic)?;
+            Some((generic, default, &ours.generics))
+        });
+        let only_public = (public.1.iter()).filter_map(|&slot| {
+            let generic = theirs.generics.get(slot)?;
+            if ours.generics.iter().any(|own| own.name == generic.name) {
+                return None;
+            }
+            let default = generic_default(program, declared, generic)
+                .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())?;
+            Some((generic, default, &theirs.generics))
+        });
+        let inherited: Vec<_> = inherited.collect();
+        let only_public: Vec<_> = only_public.collect();
+        let mut asked = vec![None; theirs.generics.len()];
+        if !only_public.is_empty() {
+            for (asked, given) in asked.iter_mut().zip(public.0) {
+                *asked =
+                    Some(given.clone()).filter(|given| *given != Argument::Type(Type::Unknown));
+            }
+            let inputs: Vec<_> = (theirs.candidate_parameters(signature))
+                .map(|slot| Some(&signature.parameters[slot?].ty))
+                .collect();
+            self.infer_operator_inputs(theirs, &mut asked, &inputs);
+        }
+        let given: Vec<_> = own.0.iter().cloned().map(Some).collect();
+        for (taken, found) in [(inherited, given), (only_public, asked)] {
+            for (generic, default, generics) in taken {
+                if let GenericKind::Value(declared) = &generic.kind {
+                    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+                    let expected = generic_value_place(declared, &own, &found);
+                    self.warn_constant_brackets(default.view(), Some(&expected));
+                }
             }
         }
     }
@@ -767,10 +796,11 @@ impl<'a> Typer<'a> {
     /// Fitting a literal to f64? gives f64; it does not make it nullable.
     fn infer_inherited_defaults(
         &self,
-        public: &Signature,
+        public: Option<&Signature>,
         operator_generics: &mut [Argument],
         fitted: &[Option<Type>],
     ) {
+        let Some(public) = public else { return };
         let mut found: Vec<_> = operator_generics
             .iter()
             .map(|argument| match argument {

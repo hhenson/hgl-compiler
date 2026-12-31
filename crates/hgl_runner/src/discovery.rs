@@ -441,7 +441,7 @@ impl Discovery {
             let mut reported = self.front_end_of[owner].clone();
             analyse(&self.without(files, Some(owner)), &mut reported);
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-            outcomes.push((owner, outcome, expected, self.brackets(owner, &reported)));
+            outcomes.push((owner, outcome, expected, brackets(&reported)));
         }
         let next = AtomicUsize::new(0);
         // Each worker takes the next case not yet taken, so a slow case
@@ -457,7 +457,7 @@ impl Discovery {
                 let mut reported = self.front_end_of[owner].clone();
                 checks.check(Location::new(candidate.file, candidate.span), &mut reported);
                 let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
-                done.push((owner, outcome, expected, self.brackets(owner, &reported)));
+                done.push((owner, outcome, expected, brackets(&reported)));
             }
         };
         let threads = std::thread::available_parallelism()
@@ -467,31 +467,22 @@ impl Discovery {
         outcomes.extend(on_threads(threads, self.stack, &work));
         // Back in the order asked for.
         outcomes.sort_by_key(|(owner, ..)| chosen.iter().position(|of| of == owner));
+        // One place warns once, whichever analyses met it.
         let mut warnings = Vec::new();
+        let mut met: HashSet<Location> = (brackets(baseline).iter())
+            .map(|found| found.primary)
+            .collect();
         let outcomes = (outcomes.into_iter())
-            .map(|(owner, outcome, expected, brackets)| {
-                warnings.extend(brackets);
+            .map(|(owner, outcome, expected, found)| {
+                for warning in found {
+                    if met.insert(warning.primary) {
+                        warnings.push(warning);
+                    }
+                }
                 (owner, outcome, expected)
             })
             .collect();
         CheckedCases { outcomes, warnings }
-    }
-
-    /// The warnings `reported` for `owner`'s own source that brackets there
-    /// are read as a set or a dictionary. Those of the surviving source
-    /// beside it are reported with that.
-    fn brackets(&self, owner: usize, reported: &Diagnostics) -> Vec<Diagnostic> {
-        let owner = &self.candidates[owner];
-        (reported.as_slice().iter())
-            .filter(|found| {
-                let at = found.primary;
-                found.code.as_str() == codes::local::SEQUENCE_BRACES_EXPECTED
-                    && at.file == owner.file
-                    && (owner.whole_file
-                        || owner.span.start <= at.span.start && at.span.end <= owner.span.end)
-            })
-            .cloned()
-            .collect()
     }
 
     /// The outcome of `owner`'s case, from what checking it `reported`:
@@ -556,14 +547,25 @@ impl Discovery {
     }
 }
 
+/// The warnings `reported` that brackets are read as a set or a dictionary
+/// (EXPR-9).
+fn brackets(reported: &Diagnostics) -> Vec<Diagnostic> {
+    (reported.as_slice().iter())
+        .filter(|found| found.code.as_str() == codes::local::SEQUENCE_BRACES_EXPECTED)
+        .cloned()
+        .collect()
+}
+
 /// What [`Discovery::check_cases`] finds.
 pub struct CheckedCases {
     /// Each owner with its case's outcome and the errors its annotations
     /// met, in the order the owners were given.
     pub outcomes: Vec<(usize, Outcome, Vec<Diagnostic>)>,
-    /// The warnings that brackets in the cases' own source are read as a set
-    /// or a dictionary (EXPR-9). A case is asked for its errors alone, and
-    /// its author is still to be told what will be refused (#4064).
+    /// The warnings that brackets are read as a set or a dictionary (EXPR-9)
+    /// which the baseline does not have, each place once: those in the cases'
+    /// own source, and those at a default that only a case's call makes one.
+    /// A case is asked for its errors alone, and its author is still to be
+    /// told what will be refused (#4064).
     pub warnings: Vec<Diagnostic>,
 }
 

@@ -47,7 +47,7 @@ use crate::table::endpoint::{Dict, Key};
 use crate::table::slots::{Look, Seen, Slots};
 use crate::views::{NEVER, News, Time};
 use crate::wakes::Found as Wake;
-use crate::wants::Wants;
+use crate::wants::{Wantable, Wants};
 
 /// Which keys have a member, where a `map` splits two dictionaries (MAP-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,8 +310,6 @@ pub(crate) trait Wanted: Send + Sync {
 }
 
 impl<K: Key, V: Stored> Wanted for Link<Dict<K, V>> {
-    /// It goes through the keys that changed or those that are wanted, whichever
-    /// are fewer.
     fn gather(
         &self,
         host: &Lower<'_>,
@@ -323,25 +321,38 @@ impl<K: Key, V: Stored> Wanted for Link<Dict<K, V>> {
     ) {
         let dict = host.input(*self, now).place();
         let keys = dict.map(|dict| dict.inside().slots());
-        let same = wants.there(nth, keys.is_some());
-        let (replaced, touched) = keys.map_or((false, &[][..]), |keys| seen.gather(keys, now));
-        let wants = &*wants;
-        let mut wake = |key: &K| wants.of(nth, key).for_each(|(slot, node)| wake(slot, node));
-        match keys {
-            // The old entries expire on replacement too (END-10).
-            _ if !same || replaced => wants.each_key(nth, wake),
-            None => {}
-            Some(keys) if touched.len() <= wants.keys(nth) => {
-                let news = touched.iter().filter(|at| keys.is_news(**at, now));
-                news.for_each(|at| wake(keys.look(*at).key));
-            }
-            Some(keys) => wants.each_key(nth, |key| {
-                // Also a key that has left has a slot, until the next cycle.
-                if keys.indexed(key).is_some_and(|at| keys.is_news(at, now)) {
-                    wake(key);
-                }
-            }),
+        gather_keys::<K, _>(keys, now, seen, wants, nth, wake);
+    }
+}
+
+/// The same, once the keys are found, if they are there. It goes through those
+/// that changed or those that are wanted, whichever are fewer.
+pub(crate) fn gather_keys<K: Wantable, S: Slots<K> + ?Sized>(
+    keys: Option<&S>,
+    now: Time,
+    seen: &mut Seen,
+    wants: &mut Wants,
+    nth: usize,
+    wake: &mut dyn FnMut(u32, u32),
+) {
+    let same = wants.there(nth, keys.is_some());
+    let (replaced, touched) = keys.map_or((false, &[][..]), |keys| seen.gather(keys, now));
+    let wants = &*wants;
+    let mut wake = |key: &K| wants.of(nth, key).for_each(|(slot, node)| wake(slot, node));
+    match keys {
+        // The old entries expire on replacement too (END-10).
+        _ if !same || replaced => wants.each_key(nth, wake),
+        None => {}
+        Some(keys) if touched.len() <= wants.keys(nth) => {
+            let news = touched.iter().filter(|at| keys.is_news(**at, now));
+            news.for_each(|at| wake(keys.look(*at).key));
         }
+        Some(keys) => wants.each_key(nth, |key| {
+            // Also a key that has left has a slot, until the next cycle.
+            if keys.indexed(key).is_some_and(|at| keys.is_news(at, now)) {
+                wake(key);
+            }
+        }),
     }
 }
 
