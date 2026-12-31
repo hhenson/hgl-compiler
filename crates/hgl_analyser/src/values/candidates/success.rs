@@ -791,7 +791,7 @@ impl ParameterTypes<'_> {
     ) -> Option<Type> {
         let open = || Some(symbolic.unwrap_or(Type::Unknown));
         let Some(pack) = self.reflected_pack(public, at) else {
-            return open();
+            return self.tuple_member(public, at, key).unwrap_or_else(open);
         };
         // GEN-17a: a named input has its name for a key and no position, and
         // no entry of a reflected pack is counted from the end.
@@ -810,6 +810,45 @@ impl ParameterTypes<'_> {
             _ => false,
         };
         if missing { None } else { open() }
+    }
+
+    /// GEN-6b.1, GEN-17b: the entry at the position `key` of the operator's pack
+    /// `at` that a tuple gives, or `Some(None)` where it has none. `None` where
+    /// that is open: a pack of the candidate stands before the entry, or the
+    /// pack takes named arguments too, whose keys are names.
+    fn tuple_member(
+        &self,
+        public: &Signature,
+        at: Location,
+        key: &Constant,
+    ) -> Option<Option<Type>> {
+        let ConstantValue::Int(position) = key.value else {
+            return None;
+        };
+        let named = |input: &Parameter| {
+            input.pack == Some(crate::types::Pack::Named) && names_one_of(&input.ty, &[at])
+        };
+        let captured = |pack: &&hir::TypePackArgument| public.generics[pack.parameter].at == at;
+        let pack = self.captured.iter().find(captured)?;
+        if public.parameters.iter().any(named) {
+            return None;
+        }
+        let index = hir::resolve_index(position, pack.types.len());
+        let sources = &pack.tuple_sources;
+        if sources.is_empty() {
+            return Some(index.map(|index| pack.types[index].clone()));
+        }
+        let index = index?;
+        let passed = if position < 0 {
+            &pack.types[index..]
+        } else {
+            &pack.types[..=index]
+        };
+        let open = passed.iter().any(|ty| {
+            matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+                if sources.contains(at))
+        });
+        (!open).then(|| Some(pack.types[index].clone()))
     }
 
     /// What the callbacks make of the operator's pack `at`.

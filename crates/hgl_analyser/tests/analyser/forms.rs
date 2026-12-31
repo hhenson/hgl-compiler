@@ -575,6 +575,25 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...As{2}>(x: tuple<...As>) -> i64\nimpl const fn p(x: tuple<str>) -> i64 => 1\n",
             "3:17",
         ),
+        // GEN-10c: one pack of the candidate has one width in all its places.
+        (
+            "operator p<...As{1}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> i64\nimpl const fn p<...Qs>(x: tuple<...Qs, ...Qs>) -> i64 => 1\n",
+            "3:24",
+        ),
+        (
+            "operator p<...As{1}, ...Bs{2}>(x: tuple<...As>, y: tuple<...Bs>) -> i64\nimpl const fn p<...Qs>(x: tuple<...Qs>, y: tuple<...Qs>) -> i64 => 1\n",
+            "3:41",
+        ),
+        // GEN-17b: a member of a pack that a tuple gives, whole or by its only
+        // split.
+        (
+            "operator p<...As{1:*}>(x: tuple<...As>, y: As[0]) -> i64\nimpl const fn p(x: tuple<str>, y: i64) -> i64 => 1\n",
+            "3:32",
+        ),
+        (
+            "operator p<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[0]) -> i64\nimpl const fn p(x: tuple<str, i64, bool>, y: i64) -> i64 => 1\n",
+            "3:43",
+        ),
         // GEN-3c: the candidate's condition says what its callback takes.
         (
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<str> => 1\n",
@@ -644,6 +663,11 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         // GEN-10c: the bounds of both packs admit one split.
         "operator pairs<...As{2}, ...Bs{2}>(x: tuple<...As, ...Bs>) -> tuple<...As>\n",
         "impl const fn pairs(x: tuple<str, i64, bool, f64>) -> tuple<str, i64> => (x[0], x[1])\n",
+        "operator even<...As{1}, ...Bs{1}>(x: tuple<...As, ...Bs>) -> i64\n",
+        "impl const fn even<...Qs>(x: tuple<...Qs, ...Qs>) -> i64 => 1\n",
+        // GEN-17b: a member of a pack that the only split of a tuple gives.
+        "operator beside<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[0]) -> i64\n",
+        "impl const fn beside(x: tuple<str, i64, bool>, y: str) -> i64 => 1\n",
         // GEN-3c: a condition that gives the callback the operator's inputs.
         "operator agreed<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\n",
         "impl const fn agreed<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<i64> => 1\n",

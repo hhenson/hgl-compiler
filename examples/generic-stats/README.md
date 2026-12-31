@@ -87,6 +87,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 `generic_stats.hgl` is the module `examples.generic_stats`. It declares
 `Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
 
+`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`.
+
 ### The running summary
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):

@@ -730,35 +730,36 @@ fn compared_constraints(
     parameters: &mut ParameterTypes<'_>,
     read: &dyn Fn(&ParameterTypes<'_>) -> Constraints,
 ) -> Result<Constraints, Box<Diagnostic>> {
-    let constraints = read(parameters);
-    // A pack of the candidate is a sequence of its own, and so is a size of
-    // the operator that no input decides, as a list without one leaves it.
-    let own_packs = signature.generics.iter().filter(|generic| {
-        matches!(generic.kind, GenericKind::Pack { .. }) && !constraints.open.contains(&generic.at)
-    });
-    let sizes = public
-        .generics
-        .iter()
-        .filter(|generic| matches!(generic.kind, GenericKind::Value(_)));
-    let fixed: Vec<_> = constraints
-        .fixed
-        .iter()
-        .copied()
-        .chain(own_packs.chain(sizes).map(|generic| generic.at))
-        .collect();
-    let scope = InputScope {
-        fixed: &fixed,
-        replacements: &constraints.replacements,
-    };
-    let (Input { parameter, given }, expected) =
-        *match compared_inputs(public, signature, inputs, parameters, &scope) {
-            Ok(settled) if settled.is_empty() => return Ok(constraints),
-            Ok(settled) => {
-                parameters.captured.extend(settled);
-                return Ok(read(parameters));
-            }
-            Err(mismatch) => mismatch,
+    let (Input { parameter, given }, expected) = loop {
+        let constraints = read(parameters);
+        // A pack of the candidate is a sequence of its own, and so is a size of
+        // the operator that no input decides, as a list without one leaves it.
+        let own_packs = signature.generics.iter().filter(|generic| {
+            matches!(generic.kind, GenericKind::Pack { .. })
+                && !constraints.open.contains(&generic.at)
+        });
+        let sizes = public
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)));
+        let fixed: Vec<_> = constraints
+            .fixed
+            .iter()
+            .copied()
+            .chain(own_packs.chain(sizes).map(|generic| generic.at))
+            .collect();
+        let scope = InputScope {
+            fixed: &fixed,
+            replacements: &constraints.replacements,
         };
+        match compared_inputs(public, signature, inputs, parameters, &scope) {
+            Ok(settled) if settled.is_empty() => return Ok(constraints),
+            // GEN-17b: an input can name a member of a pack that is settled
+            // now. Each round settles one more pack, or it is the last.
+            Ok(settled) => parameters.captured.extend(settled),
+            Err(mismatch) => break *mismatch,
+        }
+    };
     let message = format!(
         "parameter `{}: {}` must have the type `{expected}` of the operator's `{}`",
         given.name, given.ty, parameter.name

@@ -45,12 +45,17 @@ pub(in crate::values) fn compared_inputs<'a>(
         fixed: scope.fixed,
         packs: &packs,
         widths: packs.iter().map(|at| pack_widths(public, *at)).collect(),
-        own: candidate
-            .generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| (generic.at, pack_widths(candidate, generic.at)))
+        trials: width_trials(own_widths(candidate), &own_widths(public)),
+        trial: Cell::new(0),
+        known: parameters
+            .known_packs()
+            .into_iter()
+            .map(|pack| {
+                let at = public.generics[pack.parameter].at;
+                (at, pack_widths(public, at), pack)
+            })
             .collect(),
+        seen: RefCell::default(),
         sequences: RefCell::default(),
         nested: Cell::new(false),
     };
@@ -58,22 +63,6 @@ pub(in crate::values) fn compared_inputs<'a>(
         .replacements
         .iter()
         .map(|(at, argument)| (*at, argument))
-        .collect();
-    // GEN-10c: the packs that the inputs give a number of types that the
-    // operator's bounds do not admit.
-    let misfits: Vec<_> = parameters
-        .known_packs()
-        .iter()
-        .filter_map(|pack| {
-            let at = public.generics[pack.parameter].at;
-            let own = pack.types.iter().map(|ty| comparison.width(ty));
-            let rest = pack
-                .forwarded_from
-                .filter(|_| pack.tuple_sources.is_empty())
-                .and_then(|source| comparison.own_width(source));
-            let given = own.chain(rest).fold((0, Some(0)), wider);
-            (!meet(given, pack_widths(public, at))).then_some(at)
-        })
         .collect();
     let mismatch = inputs.iter().find_map(|input| {
         // A type pack is a sequence, of which the candidate's own pack can be
@@ -91,18 +80,16 @@ pub(in crate::values) fn compared_inputs<'a>(
             },
             &|_| false,
         );
-        let holds_misfit = misfits.iter().any(|at| {
-            mentions(&input.parameter.ty, &[*at])
-                || matches!(&input.parameter.ty, Type::Function(function)
-                    if function.named_pack.as_ref().is_some_and(|pack| pack.at == *at))
-        });
         let boxed = matches!(input.given.ty, Type::Scalar(Scalar::Any));
+        if !boxed {
+            comparison.sees(&input.parameter.ty);
+        }
         let fits = !missing
-            && (boxed || !holds_misfit)
             && comparison.takes(
                 &substitute_within(&expected, &equal),
                 &substitute_within(&input.given.ty, &equal),
-            );
+            )
+            && (boxed || comparison.admits());
         (!fits).then_some((*input, expected))
     });
     if let Some(mismatch) = mismatch {
@@ -141,6 +128,60 @@ fn meet(one: Width, other: Width) -> bool {
     one.1.is_none_or(|most| other.0 <= most) && other.1.is_none_or(|most| one.0 <= most)
 }
 
+/// The type packs of a declaration, with the widths that it admits for each.
+fn own_widths(signature: &Signature) -> Vec<(Location, Width)> {
+    signature
+        .generics
+        .iter()
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| (generic.at, pack_widths(signature, generic.at)))
+        .collect()
+}
+
+/// The most choices of widths that are compared one by one (GEN-13).
+const WIDTH_TRIALS: u64 = 1 << 10;
+
+/// GEN-10c: the choices of one width for each of the candidate's own packs. A
+/// pack has the same width wherever it stands. All widths above the operator's
+/// greatest bound meet the same bounds, so one of them stands for the rest.
+/// With too many choices, each pack keeps its range at each place.
+fn width_trials(
+    own: Vec<(Location, Width)>,
+    public: &[(Location, Width)],
+) -> Vec<Vec<(Location, Width)>> {
+    if public.iter().all(|(_, width)| *width == (0, None)) {
+        return vec![own];
+    }
+    let bounds = public
+        .iter()
+        .map(|(_, (low, high))| high.unwrap_or(*low).max(*low));
+    let most = bounds.max().unwrap_or(0).saturating_add(1);
+    let ranges: Vec<_> = own
+        .iter()
+        .map(|(at, (low, high))| (*at, *low, high.unwrap_or(most).min(most).max(*low)))
+        .collect();
+    let choices = ranges
+        .iter()
+        .map(|(_, low, high)| (high - low).saturating_add(1))
+        .fold(1, u64::saturating_mul);
+    if choices > WIDTH_TRIALS {
+        return vec![own];
+    }
+    let mut trials = vec![Vec::new()];
+    for (at, low, high) in ranges {
+        let mut next = Vec::new();
+        for trial in &trials {
+            for width in low..=high {
+                let mut trial = trial.clone();
+                trial.push((at, (width, Some(width))));
+                next.push(trial);
+            }
+        }
+        trials = next;
+    }
+    trials
+}
+
 /// Compares the type an operator gives with the one a candidate writes.
 struct Comparison<'a> {
     /// See [`InputScope::fixed`].
@@ -149,8 +190,15 @@ struct Comparison<'a> {
     packs: &'a [Location],
     /// The widths that the operator admits for each of them (GEN-10c).
     widths: Vec<Width>,
-    /// The candidate's own packs, with the widths that it admits.
-    own: Vec<(Location, Width)>,
+    /// See [`width_trials`].
+    trials: Vec<Vec<(Location, Width)>>,
+    /// The one of them that is compared.
+    trial: Cell<usize>,
+    /// The operator's packs that the inputs bind, with the widths that it
+    /// admits for each.
+    known: Vec<(Location, Width, hir::TypePackArgument)>,
+    /// Those of them that the inputs so far mention, by their places.
+    seen: RefCell<Vec<usize>>,
     /// What the inputs so far give the sequences that hold such a pack: the
     /// entries of the operator's and of the candidate's. One binding of the
     /// packs has to fit them all (GEN-6b.1).
@@ -177,11 +225,8 @@ impl Comparison<'_> {
     /// Whether two types are one with those of the inputs before.
     fn fits(&self, expected: &Type, given: &Type) -> bool {
         let before = self.sequences.borrow().len();
-        let same = self.same(expected, given);
-        let fits = same && {
-            let sequences = self.sequences.borrow();
-            sequences.len() == before || self.split(&sequences)
-        };
+        let fits = self.same(expected, given)
+            && (self.sequences.borrow().len() == before || self.admits());
         if !fits {
             self.sequences.borrow_mut().truncate(before);
         }
@@ -338,9 +383,43 @@ impl Comparison<'_> {
         true
     }
 
+    /// Notes the packs that `ty` mentions, of those that the inputs bind.
+    fn sees(&self, ty: &Type) {
+        let mut seen = self.seen.borrow_mut();
+        for (index, (at, ..)) in self.known.iter().enumerate() {
+            let named = matches!(ty, Type::Function(function)
+                if function.named_pack.as_ref().is_some_and(|pack| pack.at == *at));
+            if (named || mentions(ty, &[*at])) && !seen.contains(&index) {
+                seen.push(index);
+            }
+        }
+    }
+
+    /// GEN-6b.1, GEN-10c: whether the inputs so far fit together, with one
+    /// width for each of the candidate's own packs.
+    fn admits(&self) -> bool {
+        (0..self.trials.len()).any(|trial| self.holds(trial))
+    }
+
+    /// Whether they fit with the widths of `trial`, which it leaves chosen.
+    fn holds(&self, trial: usize) -> bool {
+        self.trial.set(trial);
+        let sequences = self.sequences.borrow();
+        self.seen.borrow().iter().all(|index| {
+            let (_, bounds, pack) = &self.known[*index];
+            let own = pack.types.iter().map(|ty| self.width(ty));
+            // A tuple holds the marker of the candidate's pack among its types.
+            let rest = pack
+                .forwarded_from
+                .filter(|_| pack.tuple_sources.is_empty())
+                .and_then(|source| self.own_width(source));
+            meet(own.chain(rest).fold((0, Some(0)), wider), *bounds)
+        }) && (sequences.is_empty() || self.split(&sequences))
+    }
+
     /// The widths of the candidate's own pack at `at`.
     fn own_width(&self, at: Location) -> Option<Width> {
-        self.own
+        self.trials[self.trial.get()]
             .iter()
             .find_map(|(own, width)| (*own == at).then_some(*width))
     }
@@ -390,17 +469,35 @@ impl Comparison<'_> {
                 })
                 .collect::<Option<Vec<_>>>()
         };
-        self.joined(&sequences, |places, expected, given| {
-            // A pattern's entries are not the types of its pack.
-            let plain = |place: &Entry<'_>| {
-                matches!(place, Entry::Of(Argument::Type(Type::Parameter { .. })))
+        let mut common: Option<Vec<(Location, Vec<Type>)>> = None;
+        for trial in 0..self.trials.len() {
+            if !self.holds(trial) {
+                continue;
+            }
+            let found: Vec<_> = self.joined(&sequences, |places, expected, given| {
+                // A pattern's entries are not the types of its pack.
+                let plain = |place: &Entry<'_>| {
+                    matches!(place, Entry::Of(Argument::Type(Type::Parameter { .. })))
+                };
+                places
+                    .settled(expected, given, &plain)
+                    .into_iter()
+                    .filter_map(|(index, entries)| Some((self.packs[index], types(entries)?)))
+                    .collect()
+            });
+            let packs = match common {
+                None => found,
+                Some(mut packs) => {
+                    packs.retain(|pack| found.contains(pack));
+                    packs
+                }
             };
-            places
-                .settled(expected, given, &plain)
-                .into_iter()
-                .filter_map(|(index, entries)| Some((self.packs[index], types(entries)?)))
-                .collect()
-        })
+            if packs.is_empty() {
+                return packs;
+            }
+            common = Some(packs);
+        }
+        common.unwrap_or_default()
     }
 
     /// Reads the pairs as one sequence, in which an end stands after each.
@@ -438,7 +535,7 @@ impl Comparison<'_> {
                 _ => (1, Some(1)),
             },
             widths: &self.widths,
-            left: Cell::new(COMPARISONS),
+            left: Cell::new(COMPARISONS / self.trials.len()),
         };
         let nested = self.nested.replace(true);
         let answer = read(&places, &expected, &given);
@@ -477,8 +574,8 @@ impl Comparison<'_> {
     }
 }
 
-/// The most steps that a search for the sequence of a repeated pack takes
-/// (GEN-13).
+/// The most steps that a search for the sequence of a repeated pack takes, with
+/// all the choices of widths (GEN-13).
 const COMPARISONS: usize = 1 << 24;
 
 /// A place of the sequence that [`Comparison::joined`] makes of several.
@@ -542,27 +639,20 @@ impl<T> Places<'_, T> {
         given.iter().map(|one| (self.fits)(place, one)).collect()
     }
 
-    /// For each number of places, by how many entries they can take in all.
-    fn starts(&self, expected: &[T], given: &[T]) -> Vec<Vec<bool>> {
-        let mut starts = vec![vec![false; given.len() + 1]];
-        starts[0][0] = true;
-        for (at, place) in expected.iter().enumerate() {
-            let fits = self.fitting(place, given);
-            let mut next = vec![false; given.len() + 1];
-            for start in (0..next.len()).filter(|start| starts[at][*start]) {
-                for end in self.ends(place, given, &fits, start) {
-                    next[end] = true;
-                }
-            }
-            starts.push(next);
-        }
-        starts
-    }
-
     /// GEN-10: whether `given` can be split over the places of `expected`. It
     /// does not ask that a repeated pack has one sequence.
     fn reaches(&self, expected: &[T], given: &[T]) -> bool {
-        self.starts(expected, given)[expected.len()][given.len()]
+        let fitting = self.fitting_all(expected, given);
+        let ends = |at: usize, start| self.ends(&expected[at], given, &fitting[at], start);
+        starts(expected.len(), given.len(), &ends)[expected.len()][given.len()]
+    }
+
+    /// Whether each entry of `given` fits each place of `expected`.
+    fn fitting_all(&self, expected: &[T], given: &[T]) -> Vec<Vec<bool>> {
+        expected
+            .iter()
+            .map(|place| self.fitting(place, given))
+            .collect()
     }
 
     /// GEN-10: whether `expected` can be `given` with one sequence for each
@@ -646,7 +736,6 @@ impl<T> Places<'_, T> {
         // The number of entries of each repeated pack, where it has one number.
         let packs = self.widths.len();
         let mut lengths: Vec<Vec<usize>> = vec![Vec::new(); packs];
-        self.left.set(COMPARISONS);
         let searched = self.split(expected, given, &mut vec![None; packs], &mut |found| {
             for (lengths, taken) in lengths.iter_mut().zip(found) {
                 if let Some(taken) = taken
@@ -662,34 +751,21 @@ impl<T> Places<'_, T> {
             _ => None,
         };
         // Which part each pack can take, by the places before and after it.
-        let admitted = |place: &T, fits: &[bool], start: usize| {
+        let fitting = self.fitting_all(expected, given);
+        let admitted = |at: usize, start: usize| {
+            let place = &expected[at];
             let length = (self.pack)(place).and_then(only);
-            let mut ends = self.ends(place, given, fits, start);
+            let mut ends = self.ends(place, given, &fitting[at], start);
             ends.retain(|end| length.is_none_or(|length| end - start == length));
             ends
         };
-        let fitting: Vec<_> = expected
-            .iter()
-            .map(|place| self.fitting(place, given))
-            .collect();
-        let none = vec![false; given.len() + 1];
-        let mut before = vec![none.clone(); expected.len() + 1];
-        let mut after = before.clone();
-        before[0][0] = true;
+        let before = starts(expected.len(), given.len(), &admitted);
+        let mut after = vec![vec![false; given.len() + 1]; expected.len() + 1];
         after[expected.len()][given.len()] = true;
-        for (at, place) in expected.iter().enumerate() {
-            for start in 0..none.len() {
-                if before[at][start] {
-                    for end in admitted(place, &fitting[at], start) {
-                        before[at + 1][end] = true;
-                    }
-                }
-            }
-        }
-        for (at, place) in expected.iter().enumerate().rev() {
-            for start in 0..none.len() {
+        for at in (0..expected.len()).rev() {
+            for start in 0..=given.len() {
                 after[at][start] = before[at][start]
-                    && admitted(place, &fitting[at], start)
+                    && admitted(at, start)
                         .into_iter()
                         .any(|end| after[at + 1][end]);
             }
@@ -702,10 +778,10 @@ impl<T> Places<'_, T> {
             if settled.iter().any(|(known, _)| *known == index) {
                 continue;
             }
-            let mut parts = (0..none.len())
+            let mut parts = (0..=given.len())
                 .filter(|start| after[at][*start])
                 .flat_map(|start| {
-                    admitted(place, &fitting[at], start)
+                    admitted(at, start)
                         .into_iter()
                         .filter(|end| after[at + 1][*end])
                         .map(move |end| (start, end))
@@ -720,4 +796,25 @@ impl<T> Places<'_, T> {
         }
         settled
     }
+}
+
+/// For each number of places, by how many of the entries they can take in all,
+/// where `ends` gives the ends of the part that one place takes from a start.
+fn starts(
+    places: usize,
+    entries: usize,
+    ends: &dyn Fn(usize, usize) -> Vec<usize>,
+) -> Vec<Vec<bool>> {
+    let mut starts = vec![vec![false; entries + 1]; places + 1];
+    starts[0][0] = true;
+    for at in 0..places {
+        for start in 0..=entries {
+            if starts[at][start] {
+                for end in ends(at, start) {
+                    starts[at + 1][end] = true;
+                }
+            }
+        }
+    }
+    starts
 }
