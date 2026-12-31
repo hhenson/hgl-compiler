@@ -1058,7 +1058,14 @@ run prints its failure to standard error and exits with status 1. If the
 application could not be run, `hgl` exits with status 2. TIME is the
 instant in UTC, `1970-01-01T00:00:01.000001Z`, and TEXT the value as the
 library's `text_of` writes it, as a trace's text is. What the program
-and hgraph print goes to standard error. An interrupt of `hgl`, or a
+writes goes to the stream of `hgl` with the same name, as the run goes
+(OUT-1). Its standard output is a pipe that `hgl` copies, and the record of
+the run follows it on a line of its own. Once `hgl` sees
+that the program has exited, which it checks every 20 ms, it copies what is in
+the pipe at that moment and no more. So a process that the program leaves
+behind does not hold it up, though what that process writes before then is
+copied too. The host sends hgraph's log, which hgraph writes to standard
+output, to standard error. An interrupt of `hgl`, or a
 request for it to end, is passed to the executable down its standard
 input, `stop`; an interrupt from a terminal reaches it as well. A run in
 real time asked to stop is stopped through hgraph's executor, as a test
