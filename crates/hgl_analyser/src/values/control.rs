@@ -649,7 +649,7 @@ impl<'a> Typer<'a> {
             // operand is typed, not evaluated.
             if checked_condition.is_none()
                 && (!self.flow.field_passes().is_empty() || !self.flow.pack_passes().is_empty())
-                && holds_type_query(&condition)
+                && super::type_queries::holds_type_query(&condition)
             {
                 checked_condition = Some(self.condition(&condition));
             }
@@ -3321,13 +3321,6 @@ fn settled_by_instance(case: &hir::Case) -> bool {
         };
     });
     names && case.value.is_none()
-}
-
-/// True where `node` holds a `type(...)` query (TYPE-18).
-fn holds_type_query(node: &SourceUse) -> bool {
-    let mut queries = Vec::new();
-    super::type_queries::outermost_type_queries(node, &mut queries);
-    !queries.is_empty()
 }
 
 /// CTRL-12, CTRL-15: the switch cannot select on this type.
