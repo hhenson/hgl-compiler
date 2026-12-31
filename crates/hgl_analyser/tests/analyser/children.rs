@@ -2839,7 +2839,7 @@ export fn ref_window<T>(ref book: T) -> i64 requires T == Book {
     );
 }
 
-/// GEN-7, GEN-19, TIME-9.
+/// GEN-7b, GEN-19, TIME-9: a struct bound leaves the field to the instance.
 #[test]
 fn dependent_selectors_name_the_guarded_child() {
     let checked = common::module(
@@ -2853,9 +2853,10 @@ export fn chained_selectors<T>(book: T) -> i64 requires T == Book {
         return book.quote.bid
     }
 }
-export fn open_selector<T>(quote: T) -> bool {
+export fn open_selector<T>(quote: T) -> bool requires T in struct {
     when { return valid(getattr_(quote, "bid")) }
 }
+fn quote_has_bid(quote: Quote) -> bool => open_selector(quote)
 export fn symmetric_child<T>(book: T) -> i64 requires Book == T {
     when valid(book.quote.bid) { return book.quote.bid }
 }
@@ -2865,6 +2866,19 @@ export fn linked_child<T, U>(book: T) -> i64 requires T == U && U == Book {
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7b, GEN-19, TIME-9: naming an endpoint still requires a known getter.
+#[test]
+fn an_unbounded_selector_rejects_where_declared() {
+    let checked = common::module(
+        r#"export fn open_selector<T>(quote: T) -> bool {
+    when { return valid(getattr_(quote, "bid")) }
+}
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
 }
 
 /// GEN-7, GEN-17, TIME-9.
