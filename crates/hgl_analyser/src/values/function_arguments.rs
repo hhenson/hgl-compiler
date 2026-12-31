@@ -672,6 +672,34 @@ impl<'a> Typer<'a> {
             .known_result_shapes(template, bindings.is_none() || written_shape.is_some())
             .chain(&reflected_result.shapes)
             .collect();
+        // FN-17d.3–5: bind public value arguments from the template and
+        // reflected operands before ordinary admission can take defaults.
+        if node.is_name()
+            && public
+                .generics
+                .iter()
+                .any(|generic| matches!(generic.kind, GenericKind::Value(_)))
+        {
+            let mut found = vec![None; public.generics.len()];
+            let mut read = lifted_template(self.env.program, template, true);
+            if let Some(result) = inputs.requested_result(node, template, &result_shapes) {
+                read.to_mut().result = Some(result.clone());
+            }
+            let operands = if reflected { given.as_slice() } else { &[] };
+            infer_from_template(self.env.program, public, &read, operands, &mut found);
+            if let Some((generic, _)) =
+                public.generics.iter().zip(&found).find(|(generic, value)| {
+                    value.is_none()
+                        && matches!(generic.kind, GenericKind::Value(_))
+                        && !given
+                            .iter()
+                            .any(|argument| argument.key.name() == Some(generic.name.as_str()))
+                })
+            {
+                self.unresolved_reference(node, name, Some(&generic.name));
+                return None;
+            }
+        }
         // GEN-16: a cycle found under the callback's test is its
         // rejection, reported at the operator reference: nothing here
         // reports beside it.

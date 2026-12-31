@@ -345,3 +345,28 @@ fn bare_callbacks_report_unresolved_generics_at_the_reference() {
         }
     }
 }
+
+/// FN-17d.3–5: candidate admission cannot take a bare reference's
+/// unresolved public generic default.
+#[test]
+fn bare_operator_callbacks_need_public_value_arguments() {
+    let source = |reference| {
+        format!(
+            "module m\n\
+             operator pick<const n: i64 = 3>(value: i64) -> i64\n\
+             impl const fn pick<const n: i64>(value: i64) -> i64 => n\n\
+             const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             const fn use_it() -> i64 => apply({reference})\n"
+        )
+    };
+    let rejected = check(&[("m.hgl", &source("pick"))]);
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:5:35 type/generic.unresolved FN-17"],
+        "{}",
+        rejected.report,
+    );
+    assert!(rejected.report.contains("generic `n` unresolved"));
+    let explicit = check(&[("m.hgl", &source("pick<3>"))]);
+    assert!(explicit.summary().is_empty(), "{}", explicit.report);
+}
