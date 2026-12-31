@@ -177,14 +177,32 @@ fn paired(x: i64) -> i64 {
     );
 }
 
-/// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
-/// crate. One that would call the `==` of a module that imports it is left out, and with
-/// it what calls it: the two crates would use each other.
-#[test]
-fn an_instance_calls_no_module_that_imports_it() {
-    let lower = "module lower
+/// What each test of `files` is blocked by, and the crates.
+fn crates(files: &[(&str, &str)]) -> (Vec<Option<String>>, Vec<crate::Crate>) {
+    let (output, _) = written(files);
+    let blocked = output.tests.iter().map(|test| {
+        let form = test.blocked.as_ref()?.unsupported_form.as_deref()?;
+        Some(form.to_owned())
+    });
+    (blocked.collect(), output.crates)
+}
+
+/// Whether the crate `name` uses the crate `used`.
+fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
+    let made = made.iter().find(|made| made.name == name);
+    made.unwrap().uses.iter().any(|name| name == used)
+}
+
+const BACK: &str = "a specialization that calls back into a crate that uses its own";
+const LOWER: &str = "module lower
 export const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b
 ";
+
+/// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
+/// crate. One that would call the `==` of a module whose crate uses that one is left out,
+/// and with it what calls it.
+#[test]
+fn an_instance_calls_no_crate_that_uses_its_own() {
     let upper = "module upper
 use lower::{same}
 struct Grade {
@@ -198,14 +216,70 @@ test whole { assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank:
 test plain { assert same(1, 1) }
 test here { assert graded(1) == graded(1) }
 ";
-    let (output, _) = written(&[("lower.hgl", lower), ("upper.hgl", upper)]);
-    let blocked = output.tests.iter().map(|test| {
-        let form = test.blocked.as_ref();
-        form.and_then(|report| report.unsupported_form.as_deref())
-    });
-    let back = Some("a specialization that calls back into a module that it does not import");
-    assert_eq!(blocked.collect::<Vec<_>>(), [back, back, None, None]);
-    let made = output.crates.iter().find(|made| made.name == "lower");
-    let uses = &made.expect("the crate of `lower`").uses;
-    assert!(!uses.iter().any(|used| used == "upper"), "{uses:?}");
+    let (blocked, made) = crates(&[("lower.hgl", LOWER), ("upper.hgl", upper)]);
+    let back = Some(BACK.to_owned());
+    assert_eq!(blocked, [back.clone(), back, None, None]);
+    assert!(uses(&made, "upper", "lower") && !uses(&made, "lower", "upper"));
+}
+
+/// GEN-2, GEN-16: such an instance is written where the crate that it calls does not use
+/// its own, though its module does not import that one.
+#[test]
+fn an_instance_calls_a_module_that_it_does_not_import() {
+    let grades = "module grades
+export struct Grade {
+    label: str
+    rank: i64
+}
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank
+";
+    let client = "module client
+use lower::{same}
+use grades::{Grade}
+const fn graded(rank: i64) -> tuple<Grade, i64> => (Grade(label: \"a\", rank: rank), 1)
+test through { assert same(graded(1), graded(1)) }
+test whole { assert same(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1)) }
+";
+    let files = [
+        ("lower.hgl", LOWER),
+        ("grades.hgl", grades),
+        ("client.hgl", client),
+    ];
+    let (blocked, made) = crates(&files);
+    assert_eq!(blocked, [None, None]);
+    assert!(uses(&made, "client", "lower") && uses(&made, "lower", "grades"));
+    assert!(!uses(&made, "grades", "lower"));
+}
+
+/// Two generic modules, neither of which imports the other, can each call back into the
+/// other. The first call is written, and the one that would close the circle is not.
+#[test]
+fn two_modules_that_call_back_into_each_other_are_no_circle() {
+    let part = |name: &str, of: &str| {
+        format!(
+            "module {name}
+export struct {of} {{
+    rank: i64
+    note: str
+}}
+impl const fn eq_(lhs: {of}, rhs: {of}) -> bool => lhs.rank == rhs.rank
+export const fn same_{name}<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b
+"
+        )
+    };
+    let (left, right) = (part("left", "Left"), part("right", "Right"));
+    let client = "module client
+use left::{Left, same_left}
+use right::{Right, same_right}
+test one { assert same_left(Right(rank: 1, note: \"a\"), Right(rank: 1, note: \"b\")) }
+test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \"b\")) }
+";
+    let files = [
+        ("left.hgl", &*left),
+        ("right.hgl", &*right),
+        ("client.hgl", client),
+    ];
+    let (blocked, made) = crates(&files);
+    assert_eq!(blocked, [None, Some(BACK.to_owned())]);
+    assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
 }

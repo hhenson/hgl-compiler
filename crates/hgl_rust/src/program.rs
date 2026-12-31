@@ -66,6 +66,18 @@ impl Pieces {
             .flat_map(|(declared, instances)| std::iter::once(declared).chain(instances.values()))
     }
 
+    /// Every piece, in the order of [`Self::functions`] and then the tests.
+    fn each_mut(&mut self) -> impl Iterator<Item = &mut Piece> {
+        let instances = self.instances.iter_mut();
+        self.declarations
+            .iter_mut()
+            .zip(instances)
+            .flat_map(|(declared, instances)| {
+                std::iter::once(declared).chain(instances.values_mut())
+            })
+            .chain(self.tests.iter_mut().map(|test| &mut test.piece))
+    }
+
     fn function(&self, declaration: usize, suffix: Option<&str>) -> Option<&Piece> {
         match suffix {
             Some(suffix) => self.instances.get(declaration)?.get(suffix),
@@ -89,9 +101,10 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     let program = lowered.program;
     let core = program.core();
     let names = ProgramNames::of(lowered);
-    let written: Vec<Pieces> = (0..program.modules.len())
+    let mut written: Vec<Pieces> = (0..program.modules.len())
         .map(|module| pieces(lowered, &names, module))
         .collect();
+    decline_cycles(&mut written);
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
     };
@@ -174,6 +187,54 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         output.crates.push(made);
     }
     output
+}
+
+/// Declines each piece with a call that would make two crates use each other, which Cargo
+/// does not take. The calls that a module's imports lead to are counted first, and then
+/// those of the others in the order of the pieces, so the same ones are declined each time.
+fn decline_cycles(written: &mut [Pieces]) {
+    let mut uses = vec![BTreeSet::new(); written.len()];
+    for (module, made) in written.iter().enumerate() {
+        let tests = made.tests.iter().map(|test| &test.piece);
+        let whole = |piece: &&Piece| piece.reach.broken.is_none();
+        for piece in made.functions().chain(tests).filter(whole) {
+            let called = piece.reach.uses.iter().map(|(used, _, _)| *used);
+            let unimported = |used: &usize| piece.unimported.iter().any(|(of, _)| of == used);
+            uses[module].extend(called.filter(|used| *used != module && !unimported(used)));
+        }
+    }
+    for (module, made) in written.iter_mut().enumerate() {
+        for piece in made.each_mut() {
+            if piece.reach.broken.is_some() {
+                continue;
+            }
+            let back = piece
+                .unimported
+                .iter()
+                .find(|(of, _)| leads(&uses, *of, module));
+            if let Some((_, at)) = back {
+                let what = "a specialization that calls back into a crate that uses its own";
+                piece.reach.broken = Some(unsupported(*at, what));
+            } else {
+                uses[module].extend(piece.unimported.iter().map(|(of, _)| *of));
+            }
+        }
+    }
+}
+
+/// Whether the crate `from` uses the crate `to`, itself or through others.
+fn leads(uses: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut waiting = vec![from];
+    while let Some(next) = waiting.pop() {
+        if next == to {
+            return true;
+        }
+        if seen.insert(next) {
+            waiting.extend(&uses[next]);
+        }
+    }
+    false
 }
 
 /// `test` of `module` for the driver.

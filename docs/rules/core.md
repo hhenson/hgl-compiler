@@ -335,7 +335,7 @@ hgl-rust: partial
   members part by part, each by the `==` that its type selects (#4683).
 - Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
   instance of another module's generic function, core's `!=` among them, that would have to
-  call an `==` of a module that imports it: the two crates would use each other.
+  call an `==` of a module whose crate uses its own.
 
 ## OPS-3
 

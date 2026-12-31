@@ -253,8 +253,8 @@ impl Writer<'_> {
         let Some(function) = lowered.functions.get(id, suffix) else {
             return self.missing(at, format!("the `{name}` of a part"));
         };
-        if let Some(back) = self.calls_back(id.0) {
-            return self.missing(at, back);
+        if !self.may_call(id.0, at) {
+            return String::new();
         }
         // It takes the two parts as they are, and no option (OPS-2).
         let part = self.repr(&of.ty);

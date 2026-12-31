@@ -603,31 +603,27 @@ impl Writer<'_> {
         }
     }
 
-    /// What is said of a call of a function of `module`, where the crate of this one cannot
-    /// use that crate. An instance of a generic function stands in the crate of its own
-    /// module and can call a candidate of a module that imports it (GEN-2, GEN-16), whose
-    /// crate uses this one. Cargo takes no such cycle.
-    pub(super) fn calls_back(&self, module: usize) -> Option<&'static str> {
+    /// Notes a call at `at` of a function of `module`, which can stand in a crate that uses
+    /// this one: an instance of a generic function stands in the crate of its own module and
+    /// can call a candidate of a module that it does not import (GEN-2, GEN-16). Whether the
+    /// crates would then use each other is known once all are written
+    /// (`program::decline_cycles`). `false` where the call is declined here: nearly every
+    /// crate uses that of core.
+    pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
         let program = self.lowered.program;
         if module == self.module || program.core() == Some(module) {
-            return None;
+            return true;
         }
         if program.core() == Some(self.module) {
-            return Some("a core specialization that calls back into the program");
+            self.decline(at, "a core specialization that calls back into the program");
+            return false;
         }
-        let mut seen = vec![false; program.modules.len()];
-        let mut waiting = vec![self.module];
-        while let Some(next) = waiting.pop() {
-            if next == module {
-                return None;
-            }
-            if !std::mem::replace(&mut seen[next], true) {
-                let files = program.modules[next].files.iter();
-                let imports = files.flat_map(|file| &file.imports);
-                waiting.extend(imports.filter_map(|import| import.module));
-            }
+        let mut files = program.modules[self.module].files.iter();
+        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
+        if !imported {
+            self.piece.unimported.push((module, at));
         }
-        Some("a specialization that calls back into a module that it does not import")
+        true
     }
 
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.
@@ -648,8 +644,8 @@ impl Writer<'_> {
                 format_args!("the call of `{name}` without a lowered function"),
             );
         };
-        if let Some(back) = self.calls_back(id.0) {
-            return self.missing(call.site, back);
+        if !self.may_call(id.0, call.site) {
+            return String::new();
         }
         // A `Vec` that the function gives, where this node has the engine's row.
         if let Some(ty) = &function.result
