@@ -139,13 +139,16 @@ pub(crate) fn walk(
             }
             #[cfg(test)]
             crate::trial::count(|counts| counts.nodes += 1);
+            cx.parts = None;
             match plan.records.call(seq, Job::Run(frame.again(), cx)) {
                 Flow::Idle => {}
                 Flow::Ran(readers) => {
                     let due = frame.due();
-                    for &reader in readers {
-                        plan.levels.add(due, reader);
-                    }
+                    crate::plan::notify(readers, cx.parts.as_ref(), |list| {
+                        for &reader in list {
+                            plan.levels.add(due, reader);
+                        }
+                    });
                 }
                 Flow::Fail(failure) => return Err(failure),
                 Flow::Waits => {

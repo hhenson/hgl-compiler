@@ -92,8 +92,10 @@ restored in one evaluation of the source: neither list runs; the member is woken
 ## 3. `switch` and temporal `if`
 **As built (#3797, #4737).** The switch copies its result and drops the old frame after stops: a scalar whole,
 a composite part by part, a set or a dictionary whole at a flip and by its changes after. At a flip a part or a
-key that the new result lacks is removed, which is the delta of CTRL-13. A node follows each part that is read, as the
-plan has one list of readers for an output.
+key that the new result lacks is removed, which is the delta of CTRL-13.
+The plan groups branch readers by leaf (#4547). The host records changed offsets on later walks but leaves
+the `cx.parts` mask unset, so `notify` wakes every group. Each `PartLeaf` checks its leaf's stamp or the
+later walk's publication report before waking downstream readers (TIME-3).
 One region fits the largest arm. Each start runs the initializers in that region.
 Only nested hosts save their own reusable buffers by arm. See [the counts](DECISIONS.md#bounded-storage-3797).
 

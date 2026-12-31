@@ -116,6 +116,8 @@ pub struct Cx<'r> {
     run: Option<(InstanceId, HintQueue<'r>)>,
     /// The walk at this time, also passed to stop hooks after failure.
     pub(crate) walk: u64,
+    /// TIME-7. A piece editing a fixed output reports which leaves changed.
+    pub(crate) parts: Option<crate::composite::Touched>,
     /// Present only on a further walk at this time.
     pub(crate) publications: Option<&'r mut Publications>,
     /// The member that the graph is of its host, and the wants of all of these.
@@ -177,6 +179,7 @@ impl<'r> Cx<'r> {
             in_cycle: false,
             run: None,
             walk: 0,
+            parts: None,
             publications: None,
             host: None,
             of: None,
@@ -202,7 +205,13 @@ impl<'r> Cx<'r> {
         if let Some(all) = &mut self.publications {
             let slot = self.host.as_ref().map_or(0, |host| host.0);
             all.record(slot, link, news);
-            T::parts(link, None, &mut |offset, _| all.part(slot, offset, news));
+            let mut index = 0;
+            T::parts(link, None, &mut |offset, _| {
+                if self.parts.as_ref().is_none_or(|parts| parts.has(index)) {
+                    all.part(slot, offset, news);
+                }
+                index += 1;
+            });
         }
     }
 
