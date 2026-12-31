@@ -1357,10 +1357,10 @@ impl<'a> Typer<'a> {
         let expected = generic_value_place(ty, &own, found);
         if !whole(&expected)
             || names_parameter(&expected)
+            || !default.has_value_operator()
             || !(names_parameter(ty)
                 || reads_open_value(self.env.program, generics, &default)
                 || reads_type(self.env.program, generics, &default))
-            || !default.has_value_operator()
             || crate::laws::predicate(default.body(), default.used).is_some()
         {
             return None;
@@ -1409,7 +1409,7 @@ impl<'a> Typer<'a> {
             .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
-            let declaration = declared.map(|ty| (signature.generics.as_slice(), ty));
+            let declaration = declared.map(|ty| (signature, ty));
             reader.default_operator_error(default, expected, declaration)
         })
     }
@@ -3518,7 +3518,7 @@ impl Typer<'_> {
         value
     }
 
-    /// EXPR-9, GEN-2, GEN-7: keeps the dictionary's value `node`, whose column
+    /// EXPR-9, GEN-2, GEN-7: keeps a dictionary key or value whose column
     /// has no type yet, for a generic graph's instance to read again in the
     /// type the column settles as. One whose type does not turn on its place
     /// is not kept.

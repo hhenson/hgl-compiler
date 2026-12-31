@@ -177,7 +177,7 @@ pub(crate) struct Wired {
     edges: u32,
     /// Which leaf of a composite output it is, from 1 (TYPE-5). It then has the
     /// `kind` and `of_kind` of the node that gives the output, its one input.
-    part: Option<NonZeroU32>,
+    pub(crate) part: Option<NonZeroU32>,
 }
 
 /// The nodes and connections, without their types.

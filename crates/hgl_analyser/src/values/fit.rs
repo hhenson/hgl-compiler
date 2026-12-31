@@ -37,6 +37,112 @@ use crate::hir::{
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
 
+/// TYPE-10: give a list literal the length its place requests when it matches.
+fn fit_list_length(value: &mut Expr, expected: &Type) {
+    if let ExprKind::Sequence(entries) = &value.kind
+        && let Type::List {
+            element,
+            size: None,
+        } = &value.ty
+        && let Type::List {
+            size: Some(size), ..
+        } = expected
+        && i64::try_from(entries.len())
+            .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
+    {
+        value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
+    }
+}
+
+/// GEN-3e: an instance can still supply an abstract struct for an open type.
+pub(super) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
+    match ty {
+        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_) => {
+            None
+        }
+        Type::Named {
+            kind: NamedKind::Struct,
+            module,
+            declaration,
+            ..
+        } => {
+            let declared = &program.modules[*module].declarations[*declaration];
+            Some(
+                declared.kind == DeclarationKind::Struct
+                    && program
+                        .body_tree
+                        .owner(declared.typing_owner())
+                        .declaration
+                        .abstract_struct,
+            )
+        }
+        _ => Some(false),
+    }
+}
+
+/// GEN-7d: evidence from the declaration's requirements for a delta payload.
+pub(super) trait PayloadFacts {
+    /// Whether the requirements establish a struct or enum category.
+    fn has_named_category(&self, ty: &Type) -> bool;
+}
+
+/// GEN-7d: an open payload is non-null if its category excludes null.
+fn non_null_payload(facts: &impl PayloadFacts, ty: &Type) -> bool {
+    never_null(ty) || matches!(ty, Type::StripNull(_)) || facts.has_named_category(ty)
+}
+
+/// Whether no instance can make a nullable type of `ty`.
+pub(super) fn never_null(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(_)
+        | Type::StripNull(_)
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Expansion { .. }
+        | Type::Unknown => false,
+        // TYPE-9: `atomic<U>` of an `i64?` is an `i64?`.
+        Type::Atomic(_) => !crate::declared::names_parameter(ty),
+        // TYPE-16: even an open delta has its own type or reduces to
+        // a non-null value. A published null is carried inside it.
+        _ => true,
+    }
+}
+
+/// GEN-7a.1: pack evidence supplied by generic selection for type comparison.
+pub(super) trait PackFacts {
+    /// Expand the splices whose entries are known.
+    fn known_tuple_entries(&self, types: &[Type]) -> Option<Vec<Type>>;
+    /// The positional places for a tuple with a fixed tail.
+    fn projected_places(&self, types: &[Type], count: usize) -> Option<Vec<Type>>;
+    /// The type established for a single projected entry.
+    fn stated_projection(&self, ty: &Type) -> Option<Type>;
+
+    /// GEN-7a.1, GEN-10: compare the same sequences used to settle the
+    /// shared pack. A callback can prove a splice empty even when the
+    /// generic parameter by itself allows entries.
+    fn stated_tuple_agrees(&self, expected: &[Type], actual: &[Type]) -> bool {
+        let left = self.known_tuple_entries(expected);
+        let right = self.known_tuple_entries(actual);
+        let actual = right.as_deref().unwrap_or(actual);
+        let places = left.or_else(|| self.projected_places(expected, actual.len()));
+        let places = places.as_deref().unwrap_or(expected);
+        places.len() == actual.len()
+            && places
+                .iter()
+                .zip(actual)
+                .all(|(a, b)| crate::declared::agree(a, b) || self.stated_projection_agrees(a, b))
+    }
+
+    /// GEN-7a.1: either side may still denote a projected entry.
+    fn stated_projection_agrees(&self, expected: &Type, actual: &Type) -> bool {
+        self.stated_projection(actual)
+            .is_some_and(|entry| crate::declared::agree(expected, &entry))
+            || self
+                .stated_projection(expected)
+                .is_some_and(|entry| crate::declared::agree(&entry, actual))
+    }
+}
+
 /// FN-17a: true for the operand that stands for an input a function type
 /// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
 /// given (`callback_operand`). An operand of a requirement has no
@@ -229,22 +335,8 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        // TYPE-10: a list a call gives a value parameter written without a
-        // type is one of its length where the place asks for that.
         let mut value = value;
-        if let ExprKind::Sequence(entries) = &value.kind
-            && let Type::List {
-                element,
-                size: None,
-            } = &value.ty
-            && let Type::List {
-                size: Some(size), ..
-            } = expected
-            && i64::try_from(entries.len())
-                .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
-        {
-            value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
-        }
+        fit_list_length(&mut value, expected);
         // GEN-3b, GEN-7d: of a value parameter whose type is one of those
         // `type(N) in {i64, str}` lists, the place admits every one.
         if value.ty == Type::Unknown
@@ -393,8 +485,7 @@ impl<'a> Typer<'a> {
             let placed = self.flow.equated().placed_in(payload);
             let payload = placed.as_ref().unwrap_or(payload);
             if self.has_stated_parent(&value.ty, |parent| {
-                parent == payload
-                    && super::requirements::abstract_struct(self.env.program, parent) == Some(false)
+                parent == payload && abstract_struct(self.env.program, parent) == Some(false)
             }) {
                 value.widened = true;
             }
@@ -854,8 +945,7 @@ impl<'a> Typer<'a> {
                 // GEN-7d: equality with W alone does not exclude a null
                 // when an instance can still choose a nullable W.
                 Type::Atomic(_) => atomic_delta_payload(of).is_some_and(|payload| {
-                    super::requirements::non_null_payload(self.env.program, payload)
-                        && self.admits(payload, ty)
+                    non_null_payload(self.env.program, payload) && self.admits(payload, ty)
                 }),
                 // TYPE-16d: "A held tuple must already have that type", the
                 // one of the delta's `updated`.

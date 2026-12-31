@@ -618,6 +618,17 @@ pub(in crate::values) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
     // EXPR-9, TYPE-5: neither brackets nor braces construct a scalar.
     // TYPE-8 still permits boxing the literal as `any`.
     let scalar = matches!(ty, Type::Scalar(kind) if *kind != Scalar::Any);
+    // CTRL-10, EXPR-9: a block or conditional passes its place to its
+    // results. A scalar overload cannot take a braced tail either.
+    if matches!(
+        node.view().term(),
+        Term::Region { .. } | Term::Select { .. }
+    ) {
+        return node
+            .view()
+            .contextual_values()
+            .all(|part| form_admits(&part.retain(), ty));
+    }
     match node.view().aggregate() {
         Some(Aggregate::Sequence | Aggregate::Braces) if scalar => false,
         Some(Aggregate::Sequence) => match ty {

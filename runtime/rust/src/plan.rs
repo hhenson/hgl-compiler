@@ -21,6 +21,7 @@ use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time};
+use crate::numbers::ByNumber;
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
 use crate::views::{Evaluation, NEVER, News};
@@ -60,6 +61,84 @@ pub struct Plan {
     /// begins with a copy.
     pub(crate) globals: Entries,
     pub(crate) services: Box<[crate::services::Service]>,
+}
+
+/// Temporary storage for the reader lists of fixed outputs. All nodes
+/// share one buffer during planning. The lists end up in the records.
+#[derive(Default)]
+struct PartReaders {
+    ranges: ByNumber<u32, std::ops::Range<usize>>,
+    lists: Vec<u32>,
+}
+
+impl PartReaders {
+    fn of(&self, node: u32) -> Option<&[u32]> {
+        self.ranges
+            .get(&node)
+            .map(|range| &self.lists[range.clone()])
+    }
+}
+
+/// TIME-2, TIME-3. Depth-first placement sees all readers together.
+/// In the record keep a separate list for each leaf that has readers.
+/// A seq is below 2^28 (Edge), so UNUSED unambiguously marks these lists.
+/// Each group is its one-based leaf number (zero for the whole), length,
+/// then the readers.
+fn part_readers(graph: &Graph, used: &[bool], seqs: &[u32]) -> PartReaders {
+    let mut groups = PartReaders::default();
+    if graph.parts.is_empty() {
+        return groups;
+    }
+    let direct = Readers::new(graph, used, false);
+    let append = |list: &mut Vec<u32>, node, nth| {
+        let start = list.len();
+        list.extend([nth, 0]);
+        list.extend(direct.woken(node).map(|(reader, _)| seqs[reader as usize]));
+        let count = list.len() - start - 2;
+        if count == 0 {
+            list.truncate(start);
+        } else {
+            list[start + 1] = count as u32;
+        }
+    };
+    // Wiring::parts adds all leaves of a producer in one call.
+    for parts in graph
+        .parts
+        .chunk_by(|&a, &b| graph.giver(a) == graph.giver(b))
+    {
+        let giver = graph.giver(parts[0]);
+        if !used[giver as usize] {
+            continue;
+        }
+        let list = &mut groups.lists;
+        let start = list.len();
+        list.push(UNUSED);
+        append(list, giver, 0);
+        for &part in parts {
+            let nth = graph.nodes[part as usize].part.expect("a leaf");
+            append(list, part, nth.get());
+        }
+        groups.ranges.insert(giver, start..list.len());
+    }
+    groups
+}
+
+/// Visit only lists whose leaf changed. A whole write wakes every list.
+pub(crate) fn notify(
+    readers: &[u32],
+    touched: Option<&crate::composite::Touched>,
+    mut wake: impl FnMut(&[u32]),
+) {
+    let Some((&UNUSED, mut groups)) = readers.split_first() else {
+        return wake(readers);
+    };
+    while let [nth, count, rest @ ..] = groups {
+        let (list, next) = rest.split_at(*count as usize);
+        if *nth == 0 || touched.is_none_or(|set| set.has(*nth as usize - 1)) {
+            wake(list);
+        }
+        groups = next;
+    }
 }
 
 /// The nodes that hear what happens at one port, by `seq`.
@@ -350,7 +429,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     }
     let clocked = clocked.iter().any(|node| used[*node as usize]);
     let (seqs, count) = by_rank(&graph, &used);
-    let readers = Readers::new(&graph, &used);
+    let readers = Readers::new(&graph, &used, true);
+    let parts = part_readers(&graph, &used, &seqs);
     let order = match storage {
         Storage::DepthFirst => depth_first(&graph, &used, &readers, count),
         Storage::Wired => numbers(&used).collect(),
@@ -362,7 +442,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     layout.begin(levels.words() + graph.retired_words(&used, count), count);
     for &node in &order {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
-        let woken = readers.woken(node).count();
+        let woken = parts
+            .of(node)
+            .map_or_else(|| readers.woken(node).count(), <[u32]>::len);
         let hooks = kinds.place(wired, woken, &mut layout, &mut room);
         if hooks.starts {
             starts.push(seq);
@@ -384,7 +466,10 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let mut places = vec![0; count];
     let mut woken = Vec::new();
     for (&node, place) in order.iter().zip(0..) {
-        let heard = readers.hear(node, &seqs, &mut woken);
+        let mut heard = readers.hear(node, &seqs, &mut woken);
+        if let Some(lists) = parts.of(node) {
+            heard.all = lists;
+        }
         kinds.record(&graph, node, heard, &mut records);
         places[seqs[node as usize] as usize] = place;
     }
@@ -394,7 +479,8 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     stops.sort_unstable();
     let mesh_alias = result
         .as_ref()
-        .is_some_and(|r| wiring.mesh_aliases.contains(&r.nodes[0]));
+        .and_then(|r| r.nodes.first())
+        .is_some_and(|node| wiring.mesh_aliases.contains(node));
     let result = result.map(|result| kinds.result(&graph, &result));
     let ports = ports.iter().map(|port| {
         let Heard { all, splitters, .. } = readers.hear(port.node, &seqs, &mut woken);
@@ -497,19 +583,26 @@ struct Readers {
 }
 
 impl Readers {
-    fn new(graph: &Graph, used: &[bool]) -> Self {
+    fn new(graph: &Graph, used: &[bool], together: bool) -> Self {
+        let source = |input: &Edge| {
+            if together {
+                graph.giver(input.node())
+            } else {
+                input.node()
+            }
+        };
         // One entry more than nodes, for the end of the last.
         let mut first = vec![0; used.len() + 1];
         for node in numbers(used) {
             for input in graph.inputs(node) {
-                first[graph.giver(input.node()) as usize] += 1;
+                first[source(input) as usize] += 1;
             }
         }
         let count = running_sum(&mut first);
         let mut edges = vec![Edge::new(0, 0); count as usize];
         for node in numbers(used) {
             for input in graph.inputs(node) {
-                let next = &mut first[graph.giver(input.node()) as usize];
+                let next = &mut first[source(input) as usize];
                 edges[*next as usize] = Edge::new(node, input.marks());
                 *next += 1;
             }

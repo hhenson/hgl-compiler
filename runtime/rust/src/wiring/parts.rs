@@ -2,7 +2,7 @@
 //!
 //! A part has a number among the nodes, so that it is given on, compared and
 //! read as any connection is. It gets no record, no place and no `seq`: the plan
-//! counts its readers as those of the node that gives it, and its link leads
+//! keeps its readers together in the record of its producer, and its link leads
 //! into the output of that node.
 //!
 //! The parts of an entry of a dictionary change apart, so each that is read is
@@ -94,8 +94,9 @@ impl Wiring {
         self.node::<EntryLeaf<K, P, T>>(Nth(nth), on);
     }
 
-    /// Follows a part of an output whose parts change apart. The plan has one list of
-    /// readers for the whole output, so another part would wake those of this one.
+    /// TIME-3. The branch host records changed leaf offsets on later walks but
+    /// leaves `cx.parts` unset, so `notify` wakes every leaf's reader list.
+    /// `PartLeaf` filters those wakes before they reach this leaf's consumers.
     pub(crate) fn follow_part<T: Stored + Default + Clone>(&mut self, part: Wire<T>) -> Wire<T> {
         let leaf = self.node::<PartLeaf<T>>((), (part,));
         // TIME-2. It is no step of the program: its readers are one above the node that

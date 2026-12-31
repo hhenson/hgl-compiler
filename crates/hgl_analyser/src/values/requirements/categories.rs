@@ -11,7 +11,7 @@ use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::RequirementSource;
 
-use crate::program::{DeclarationKind, Program};
+use crate::program::Program;
 use crate::types::{NamedKind, Type};
 
 /// A set of categories. GEN-3: "The two struct categories are disjoint",
@@ -55,25 +55,12 @@ impl Categories {
             } => Some(Some(Self::ENUM)),
             Type::Named {
                 kind: NamedKind::Struct,
-                module,
-                declaration,
                 ..
-            } => {
-                let declared = &program.modules[*module].declarations[*declaration];
-                Some(Some(
-                    if declared.kind == DeclarationKind::Struct
-                        && program
-                            .body_tree
-                            .owner(declared.typing_owner())
-                            .declaration
-                            .abstract_struct
-                    {
-                        Self::ABSTRACT_STRUCT
-                    } else {
-                        Self::STRUCT
-                    },
-                ))
-            }
+            } => Some(Some(if crate::values::fit::abstract_struct(program, ty)? {
+                Self::ABSTRACT_STRUCT
+            } else {
+                Self::STRUCT
+            })),
             _ => Some(None),
         }
     }
