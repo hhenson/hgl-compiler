@@ -130,17 +130,57 @@ pub(in crate::values) fn undecided(given: &Given) -> bool {
 /// taken as an `f64`: alone it has an `i64` where `ty` has an `f64`. The types
 /// tell, wherever the literal is, one in a callback's body among them, and
 /// whatever a generic body's own candidate read the argument as (GEN-7).
-pub(super) fn widened(given: &Given, ty: &Type) -> bool {
-    fn part(alone: &Type, place: &Type) -> bool {
-        match (alone, place) {
-            (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => true,
-            (Type::Nullable(alone), place) => part(alone, place),
-            (alone, Type::Nullable(place)) => part(alone, place),
-            _ => parts_alike(alone, place)
-                .is_some_and(|parts| parts.into_iter().any(|(alone, place)| part(alone, place))),
-        }
+/// An argument that [answers otherwise](answers_otherwise) there is not one.
+pub(super) fn widened(program: &Program, given: &Given, ty: &Type) -> bool {
+    given.alone.as_ref().is_some_and(|alone| floats(alone, ty))
+        && !answers_otherwise(program, given)
+}
+
+/// GEN-5h.1, GEN-5h.2: whether `given` can be read otherwise in another place
+/// though no integer literal is written in it. R3 is of literals only. In
+/// `Box(value: pick(n))` the operator `pick` can select a candidate that gives
+/// an `f64` where one is expected, and no `i64` is widened (#4579).
+fn answers_otherwise(program: &Program, given: &Given) -> bool {
+    let Some(node) = &given.node else {
+        return false;
+    };
+    let mut literal = false;
+    node.visit(|part| {
+        literal |= part.whole_number().is_some();
+        !literal
+    });
+    !literal && !settled(program, &given.value)
+}
+
+/// Which of two places takes `given`, which [answers
+/// otherwise](answers_otherwise), as the type it has alone, where the other
+/// has it answer an `f64` for an `i64`. The first is preferred: `Box<i64>`
+/// before `Box<f64>` for the `Box(value: pick(n))` that is a `Box<i64>` alone.
+pub(super) fn answers_alone(
+    program: &Program,
+    given: &Given,
+    left: &Type,
+    right: &Type,
+) -> Specific {
+    let Some(alone) = &given.alone else {
+        return Specific::Same;
+    };
+    let (left, right) = (floats(alone, left), floats(alone, right));
+    if left == right || !answers_otherwise(program, given) {
+        return Specific::Same;
     }
-    given.alone.as_ref().is_some_and(|alone| part(alone, ty))
+    widening_order(Some(left), Some(right))
+}
+
+/// Whether `alone` has an `i64` where `place` has an `f64`, at any depth.
+fn floats(alone: &Type, place: &Type) -> bool {
+    match (alone, place) {
+        (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64)) => true,
+        (Type::Nullable(alone), place) => floats(alone, place),
+        (alone, Type::Nullable(place)) => floats(alone, place),
+        _ => parts_alike(alone, place)
+            .is_some_and(|parts| parts.into_iter().any(|(alone, place)| floats(alone, place))),
+    }
 }
 
 /// What the calls and callbacks of a node write of their types, which no place
