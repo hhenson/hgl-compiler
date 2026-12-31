@@ -1997,10 +1997,13 @@ pub(in crate::values) fn condition_arms(
             let Some((left, right)) = condition.predicate_pair() else {
                 return vec![Vec::new()];
             };
-            // GEN-6h.2, GEN-7 D1: identical branches contribute the same
-            // facts in either polarity. Collapse them before the product
-            // limit can discard a later conjunct.
-            if crate::values::written::same_operand(left.view(), right.view()) {
+            // GEN-6h.2, GEN-7 D1: grouping a branch does not change
+            // its facts. Collapse duplicates before the product limit
+            // can discard a later conjunct.
+            if crate::values::written::same_operand(
+                left.view().ungrouped(),
+                right.view().ungrouped(),
+            ) {
                 return condition_arms(&left, positive);
             }
             let mut left = condition_arms(&left, positive);
