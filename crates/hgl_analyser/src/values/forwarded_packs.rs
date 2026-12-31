@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
+use super::modes::Modes;
 use super::read_state::BoundPack;
 use super::{Typer, Written};
 use crate::constant::Fault;
@@ -271,23 +272,27 @@ impl<'a> Typer<'a> {
     /// Whether an argument that the call `list` writes beside its spreads is
     /// a connection (FN-6), for a call that does not keep what it reads. Each
     /// is read as any expression is, so that [`Typer::category`] says it, and
-    /// the reading is taken back: it reports nothing, makes no instance and
-    /// spends none of the construct's allowance (EXPR-5).
+    /// the reading is taken back, as [`Typer::pending_call_requires`] takes
+    /// its own of the same arguments: it reports nothing, judges no test and
+    /// no branch for the instances (EXPR-34, CTRL-16), and spends none of the
+    /// construct's allowance (EXPR-5).
     fn written_connects(&mut self, list: &SourceUse) -> bool {
         if !self.in_composition() {
             return false;
         }
         let program = self.env.program;
         self.call_entries(list).into_iter().any(|(_, _, value)| {
-            let _apart = program.read_apart();
             let mark = self.mark();
+            let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
-            let connects =
-                self.trial_expression(&value, &Type::Unknown)
-                    .is_some_and(|(read, _)| {
-                        self.constant_place_category(&read) == ValueCategory::Connection
-                    });
+            let read = self.with_position(Modes::JUDGING_NOTHING, true, |typer| {
+                typer.trial_expression(&value, &Type::Unknown)
+            });
+            let connects = read.is_some_and(|(read, _)| {
+                self.constant_place_category(&read) == ValueCategory::Connection
+            });
             self.take_back(mark, false);
+            self.keep_rejected(rejected);
             (self.rereads, self.spent) = allowance;
             connects
         })

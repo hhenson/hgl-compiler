@@ -221,6 +221,53 @@ fn ordinary(rest: ...i64{2}) -> i64 {
     )]);
 }
 
+/// CTRL-14, FN-19: a `var` whose first value is a pack entry is a connection
+/// from there, and takes no ordinary value later. It is told once, in the
+/// declaration and not again for a call (ERR-9).
+#[test]
+fn a_var_that_holds_a_pack_entry_takes_no_ordinary_value() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn initialized(rest: ...i64{2}) -> i64 {
+    var held = rest[0]
+    held = 1 #! type/binding.category CTRL-14
+    return held
+}
+fn assigned(rest: ...i64{2}) -> i64 {
+    var held: i64
+    held = rest[0]
+    held = 1 #! type/binding.category CTRL-14
+    return held
+}
+fn kept(rest: ...i64{2}) -> i64 {
+    var held = rest[0]
+    held = rest[1]
+    held = held + 1
+    return held
+}
+fn called(a: i64, b: i64) -> i64 => initialized(a, b) + assigned(a, b) + kept(a, b)
+"#,
+    )]);
+}
+
+/// EXPR-34, CTRL-16: a test of a generic type selects its branch in the
+/// instance, so what the `if` gives waits for one, beside a pack as alone.
+#[test]
+fn an_argument_read_beside_a_pack_is_left_to_the_instance() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const fn k(const x: i64) -> i64 => x
+const fn add(x: i64, tail: ...i64) -> i64 => x
+fn chosen<T>(x: T, rest: ...i64) -> i64 => k(add(if T is i64 { x } else { 1 }, ...rest))
+fn bare<T>(x: T) -> i64 => k(if T is i64 { x } else { 1 })
+fn plain<T>(x: T, rest: ...i64) -> i64 => add(if T is i64 { x } else { 1 }, ...rest)
+fn called(a: i64, b: str) -> i64 => plain(a, a) + plain(b, a)
+"#,
+    )]);
+}
+
 /// FN-1, FN-6: a `const` parameter beside a pack still takes an ordinary
 /// value, and what a value function gives for a pack that may be empty is
 /// left to the call that gives the entries.

@@ -6,6 +6,7 @@ pub(super) use crate::constant::sequence_element;
 use crate::layout_queries::LayoutChecks;
 use crate::values::deltas::DeltaProperties;
 use crate::values::operands::SourceOperands;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
@@ -312,17 +313,22 @@ impl<'a> Typer<'a> {
         (given, at): (ValueCategory, Location),
         inside: bool,
     ) {
-        if self.flow.locals()[local].category == ValueCategory::Unsettled && !inside {
+        let binding = &self.flow.locals()[local];
+        let unsettled = binding.category == ValueCategory::Unsettled;
+        // FN-19: a `var` whose first value is a pack read known to be a
+        // connection keeps that category, though an instance settles it.
+        let connected = unsettled && self.pack_connections.contains(&binding.at);
+        if unsettled && !inside && !(connected && given == ValueCategory::Value) {
             self.flow.settle_category(local, given);
+        }
+        let mut binding = Cow::Borrowed(&self.flow.locals()[local]);
+        if connected {
+            binding.to_mut().category = ValueCategory::Connection;
         }
         // Declared before the nearest `if` selected at runtime.
         let chosen_at_runtime = self.flow.temporal().is_some_and(|outside| local < outside);
-        if let Some(report) = assignment_category(
-            &self.flow.locals()[local],
-            (given, at),
-            inside,
-            chosen_at_runtime,
-        ) {
+        if let Some(report) = assignment_category(&binding, (given, at), inside, chosen_at_runtime)
+        {
             self.results.diagnostics.emit(report);
         }
     }
@@ -937,8 +943,7 @@ fn category_with_facts(
         ExprKind::Pairs(entries) => all(&mut entries.iter().flat_map(|(key, value)| [key, value])),
         ExprKind::Block {
             statements,
-            value: Some(value),
-        } => {
+            value: Some(value), .. } => {
             // EXPR-17: an expanded field comprehension holds the iterable
             // once. Its connection counts even if every entry is a name.
             if let [Stmt::Declare { local, value: Some(receiver) }] = statements.as_slice()
@@ -1035,6 +1040,15 @@ pub(crate) fn record(program: &Program, body: &mut Body, composition: bool) {
 /// True for a construction with fields still to read again (GEN-2b).
 fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
+}
+
+/// EXPR-9: whether a value of the dictionary `value`, whose type has settled,
+/// has another type than its values share. The values are read before it.
+fn pending_entries(value: &Expr) -> bool {
+    let (ExprKind::Pairs(entries), Type::Dict { value: of, .. }) = (&value.kind, &value.ty) else {
+        return false;
+    };
+    whole(&value.ty) && (entries.iter()).any(|(_, entry)| whole(&entry.ty) && entry.ty != **of)
 }
 
 /// Settle a concrete graph with source branch and field inference available.
@@ -1152,7 +1166,11 @@ pub(super) fn record_with(
                     if composition
                         && (pending_function_inference(&value.kind)
                             // TYPE-5: so for the fields kept with a type pack.
-                            || pending_fields(&value.kind)) =>
+                            || pending_fields(&value.kind)
+                            // EXPR-9: and for the values kept with a dictionary.
+                            || typer.as_deref().is_some_and(|typer| {
+                                typer.sources.entries.is_some() && pending_entries(value)
+                            })) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
                         // Inference and admission use the concrete locals
