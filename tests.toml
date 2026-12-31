@@ -331,7 +331,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-full"
-on = ["nightly", "release"]
+on = ["release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -343,6 +343,22 @@ memcap_gb = 20 # #2975
 time = "210m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+# The serial integration step proves the other half of the nightly SDK list.
+[[step]]
+name = "sdk-full-nightly"
+on = ["nightly"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full-nightly"
+platforms = ["linux"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20 # #2975
+time = "210m"
+parser = "cargo"
+needs = ["step:check-lists", "step:sdk-integration-nightly", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
 name = "sdk-integration"
@@ -372,7 +388,7 @@ job_budget_mib = 15360
 memcap_gb = 18 # #2975
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "step:sdk-full", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 # Keep SDK and Core sanitizers on nightly and release (#3783). On 27 Dec 2026
 # the Linux SDK sanitizer took 22.7 min at the median and reserved 15 GB.
@@ -474,7 +490,7 @@ needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-full"
-on = ["nightly", "release"]
+on = ["release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
@@ -486,6 +502,22 @@ memcap_gb = 20
 time = "150m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+
+# The serial integration step proves the other half of the nightly SDK list.
+[[step]]
+name = "macos-sdk-full-nightly"
+on = ["nightly"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full-nightly"
+platforms = ["macos"]
+env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20
+time = "150m"
+parser = "cargo"
+needs = ["step:check-lists", "step:macos-sdk-integration-nightly", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-integration"
@@ -515,7 +547,7 @@ job_budget_mib = 15360
 memcap_gb = 20
 time = "90m"
 parser = "cargo"
-needs = ["step:check-lists", "step:macos-sdk-full", "sdk:hgraph-deps", "tool:tar"]
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
 name = "macos-sdk-sanitize-full"
