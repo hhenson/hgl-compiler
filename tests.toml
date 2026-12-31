@@ -236,8 +236,9 @@ name = "runtime-plain-test"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/runtime-plain/cpp-plain.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["linux"]
@@ -256,8 +257,9 @@ name = "runtime-sanitize-test"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/runtime-sanitize/cpp-sanitize.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["linux"]
@@ -395,8 +397,9 @@ name = "macos-runtime-plain-test"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/macos-runtime-plain/cpp-macos-plain.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["macos"]
@@ -414,8 +417,9 @@ name = "macos-runtime-sanitize-test"
 paths = [
     "runtime/hgraph/**", "native/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE",
     "crates/hgl_build_tool/check-sdk-stamp", "crates/hgl_build_tool/src/bin/hgl_sdk_stamp.rs",
-    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/**", "rust-toolchain*", ".cargo/**",
-    "Cargo.*", "crates/*/Cargo.toml", "crates/*/build.rs", "recipe.toml", "tests.toml",
+    "crates/hgl_build_tool/src/sdk_stamp.rs", "scripts/pack/pack-runtime", "scripts/pack/with-sdk",
+    "scripts/provision-hgraph-sdk.sh", "scripts/hgraph-dependencies.sh", "scripts/gather-dsyms.sh",
+    "scripts/keep-lto-objects.sh", "rust-toolchain*", ".cargo/**", "recipe.toml", "tests.toml",
 ]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/macos-runtime-sanitize/cpp-macos-sanitize.tar.gz && ./with-sdk ctest --test-dir runtime --output-on-failure"
 platforms = ["macos"]
