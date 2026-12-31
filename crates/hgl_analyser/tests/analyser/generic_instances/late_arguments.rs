@@ -1742,3 +1742,54 @@ fn late_graph_constructor_waits_for_the_candidate() {
         checked.report
     );
 }
+
+/// GEN-2, GEN-5, GEN-7 (#4200): an operator's call in the constructor whose
+/// result only the candidate says does not hold the outer call back once the
+/// graph has settled the rest. Both then select their candidate.
+#[test]
+fn late_graph_constructor_gives_a_nested_call_its_place() {
+    for (place, given) in [
+        ("Box<tuple<i64, i64>>", "Box(value: (chosen, make()))"),
+        ("Box<tuple<i64, i64>>", "Box(value: (make(), chosen))"),
+        (
+            "Box<Box<tuple<i64, i64>>>",
+            "Box(value: Box(value: (chosen, make())))",
+        ),
+    ] {
+        let checked = late_graph(
+            &format!(
+                "struct Box<V> {{ value: V }}\n\
+                 operator make<R>() -> R\n\
+                 impl const fn make() -> i64 => 1\n\
+                 impl const fn make() -> bool => true\n\
+                 operator pick<V>(a: V) -> i64\n\
+                 impl const fn pick(a: {place}) -> i64 => 1"
+            ),
+            "i64",
+            &format!("return pick({given})"),
+        );
+        let instance = settled_graph(&checked);
+        let called = super::called(&checked, &instance);
+        for callee in [format!("pick({place})"), "make()".to_string()] {
+            assert!(called.contains(&callee), "{given}: {called:?}");
+        }
+        assert!(
+            !called.iter().any(|callee| callee == "none"),
+            "{given}: {called:?}"
+        );
+        // The two candidates of `make` differ in their result alone.
+        let mut results = Vec::new();
+        walk_statements(&instance.statements, &mut |value| {
+            if let super::ExprKind::Call {
+                callee: super::Callee::Candidate { .. },
+                arguments,
+                ..
+            } = &value.kind
+                && arguments.is_empty()
+            {
+                results.push(value.ty.to_string());
+            }
+        });
+        assert_eq!(results, ["i64"], "{given}");
+    }
+}

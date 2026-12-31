@@ -22,7 +22,7 @@ use crate::types::{
 use crate::values::fit::{arithmetic, negated, not_null, open, whole};
 use crate::values::inference::given_slots;
 use crate::values::operands::SourceOperands;
-use crate::values::shared_packs::{is_pack, waiting_for_input, with_written_packs};
+use crate::values::shared_packs::{is_pack, waiting_beside_place, with_written_packs};
 use crate::values::unification::{bare_parameter, infer};
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -53,10 +53,11 @@ impl Typer<'_> {
     }
 
     /// GEN-7: whether a constructor or a call that takes its type from its
-    /// place still has a part that the graph instance can settle. A `.member`
-    /// or a `null` in it is none: that waits for the candidate.
+    /// place still has a part that the graph instance can settle. A `.member`,
+    /// a `null` or an operator's call with an open result in it is none: that
+    /// waits for the candidate.
     pub(in crate::values) fn still_settles(&self, value: &Expr) -> bool {
-        adapts(self.env.program, value) && waiting_for_input(self, value)
+        adapts(self.env.program, value) && waiting_beside_place(self, value)
     }
 
     /// Whether `given` is read again to be the `ty` of its `place`: it takes
