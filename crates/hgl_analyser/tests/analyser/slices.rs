@@ -1597,6 +1597,30 @@ fn fallible_named(xs: atomic<result<list<i64>, error>>) -> list<i64> => slice(xs
     }
 }
 
+/// GEN-21h, EXPR-35: core's `slice` takes no tuple, and an atomic that can
+/// publish a null has no children, so a graph is told to read one in a node.
+#[test]
+fn a_nullable_tuple_in_an_atomic_is_sliced_in_a_node() {
+    let checked = sliced(
+        r#"module m
+fn brackets(xs: atomic<tuple<i64, str>?>) -> tuple<str> => xs[1:] #! type/type.mismatch GEN-21
+fn named(xs: atomic<tuple<i64, str>?>) -> tuple<str> => slice(xs, 1) #! type/type.mismatch GEN-21
+fn empty(xs: atomic<tuple<i64, str>?>) -> tuple<> => xs[2:] #! type/type.mismatch GEN-21
+fn generic<T>(xs: T) -> tuple<str> => xs[1:]
+fn instance(xs: atomic<tuple<i64, str>?>) -> tuple<str> => generic(xs) #! type/type.mismatch GEN-21
+fn plain(xs: atomic<tuple<i64, str>>) -> tuple<str> => xs[1:]
+fn node(xs: atomic<tuple<i64, str>?>) -> tuple<str> {
+    when valid(xs) { return xs[1:] }
+}
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "this is a connection of `atomic<tuple<i64, str>?>`, and a slice is taken of a \
+         `tuple<i64, str>`: read it in a node, which says what a null or a failure does"
+    );
+}
+
 /// GEN-8, GEN-19e, GEN-19f: the S written for a slice is held to what is
 /// sliced once its result and its nullable are read, as the type written for
 /// an index is. One written with them takes the value whole first.

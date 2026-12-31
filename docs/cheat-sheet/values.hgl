@@ -619,10 +619,12 @@ test any_type_that_is_a_shape {
 }
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
+const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round
 
 test one_branch_for_each_type {
     assert radius_of(Round(area: 12.5, radius: 2.0)) == 2.0
     assert radius_of(7) == 0.0
+    assert is_round(Round(area: 12.5, radius: 2.0)) && !is_round(7)
 }
 
 # EXPR-34: of a value, whatever type its place has.

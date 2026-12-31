@@ -108,6 +108,8 @@ impl Comparisons {
     /// GEN-14: return only the written entry and the list fragment that
     /// replaces it, including its own commas. The fragment can still be
     /// one entry when a nested trial is what exposes the comma.
+    /// `None` where an operator stands around a bare lambda, `[!fn(x) => ...]`,
+    /// which FN-10 refuses: only an argument has a label or spread to keep.
     pub fn entry_fork(&self, run: &SyntaxNode) -> Option<(SyntaxNode, SyntaxNode)> {
         let entry = self.splitting_entry(run)?;
         let (slot, fragment, _) = self.join(run)?;
@@ -117,7 +119,9 @@ impl Comparisons {
                 list.green().kind(),
                 fragment.children().map(|child| child.to_owned()),
             )
-        } else if slot.parent().as_ref() == Some(&entry) {
+        } else if matches!(entry.kind(), K::Arg | K::PackSpreadArg)
+            && slot.parent().as_ref() == Some(&entry)
+        {
             argument_entries(&entry, &slot, fragment)
         } else {
             return None;
@@ -581,4 +585,39 @@ fn list_probe_and_block_keep_distinct_comparison_trials() {
             .descendants()
             .any(|n| n.kind() == K::TypedConstructor)
     );
+}
+
+/// FN-10: an operator around a bare lambda is refused, and is no argument
+/// that the split entries can be wrapped in, under one operator or several.
+#[test]
+fn an_operator_around_a_lambda_is_no_argument() {
+    let entry = |text: &str| {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("entry.hgl", text).unwrap();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
+        let parsed = crate::parse(
+            &sources,
+            file,
+            &tokens,
+            crate::Entry::Statements,
+            Limits::default(),
+            &mut diagnostics,
+        );
+        let run = parsed
+            .syntax()
+            .descendants()
+            .find(|node| node.kind() == K::UndecidedConstructor)
+            .unwrap();
+        let fork = parsed.comparisons.entry_fork(&run);
+        (diagnostics.is_empty(), fork.map(|(_, list)| list.kind()))
+    };
+    for operand in ["!", "!!", "1 + "] {
+        let text = format!("let x = [{operand}fn(x: i64) => a<b, c>(d)]\n");
+        assert_eq!(entry(&text), (false, None), "{text}");
+    }
+    let bare = "let x = [fn(x: i64) => a<b, c>(d)]\n";
+    assert_eq!(entry(bare), (true, Some(K::SequenceExpr)));
+    let argument = "f(fn(x: i64) => a<b, c>(d))\n";
+    assert_eq!(entry(argument), (true, Some(K::ArgList)));
 }

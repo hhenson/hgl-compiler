@@ -772,6 +772,14 @@ impl<'a> Defaults<'a> {
             diagnostics,
         );
         if !reports.has_errors() {
+            // ERR-10, FN-7: a callback in an arm this call selects is typed
+            // only here, not where the default is declared (CTRL-16).
+            with_configuration_typer(program, owner, &mut reports, |typer| {
+                let locals = &specialized.locals;
+                typer.results.record_warning_reads(locals, |visit| {
+                    specialized.value.walk(visit);
+                });
+            });
             // GEN-16: the specialized expression can call a candidate
             // that was not known when its source declaration was read.
             let dependent_calls = if carry_path {
