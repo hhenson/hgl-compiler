@@ -889,6 +889,8 @@ impl Values<'_> {
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
                         format: None,
                         element: None,
+                        part: None,
+                        make: None,
                     };
                     let held = parameter.ty.clone();
                     argument(

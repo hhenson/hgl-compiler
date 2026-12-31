@@ -1,7 +1,7 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Element, Format, Lower, Reads, Source};
+use super::{Block, Call, Calls, Element, Format, Lower, Make, Part, Reads, Source};
 use crate::copies::{call_assigns, changes_in};
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
@@ -42,6 +42,10 @@ pub struct Value {
     pub format: Option<Box<Format>>,
     /// EXPR-7. What a typed read of an element of a list evaluates.
     pub element: Option<Box<Element>>,
+    /// TIME-1, TIME-9. The part of an input that a typed value reads or asks.
+    pub part: Option<Box<Part>>,
+    /// TYPE-5, EXPR-8. What a typed construction is made of.
+    pub make: Option<Box<Make>>,
 }
 
 impl Value {
@@ -163,6 +167,8 @@ impl Value {
                     arguments.any(|argument| argument.value.leaves())
                 });
                 let element = self.element.as_ref();
+                // The plans of a part and of a construction are left out: the C++
+                // target asks this too, and its text does not depend on them.
                 format || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
             }
             _ => false,
@@ -356,9 +362,17 @@ impl Values<'_> {
             // Not in `typed`, which ends a default that calls itself (UNIT-8).
             let format = self.format(expr).map(Box::new);
             let element = self.element(expr).map(Box::new);
+            // An element of a window has its plan, and needs no second one.
+            let (part, make) = if self.reads.plans_parts() && element.is_none() {
+                (self.part(expr), self.make(expr))
+            } else {
+                (None, None)
+            };
             Value {
                 format,
                 element,
+                part: part.map(Box::new),
+                make: make.map(Box::new),
                 ..self.typed(expr)
             }
         })
@@ -408,6 +422,8 @@ impl Values<'_> {
             kind,
             format: None,
             element: None,
+            part: None,
+            make: None,
         }
     }
 
