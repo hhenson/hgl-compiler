@@ -4,7 +4,7 @@ use std::path::Path;
 use walkdir::WalkDir;
 
 /// Line limits for source and for files below a `tests` directory.
-pub(crate) const LIMITS: [usize; 2] = [5437, 7186];
+pub(crate) const LIMITS: [usize; 2] = [5437, 6961];
 
 /// Report every oversized file and return the longest of each kind.
 pub(crate) fn check(root: &Path, limits: [usize; 2]) -> crate::Result<[usize; 2]> {

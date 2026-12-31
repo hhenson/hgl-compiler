@@ -20,8 +20,8 @@ use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 use hgl_lower::types::{fields_of, fixed_list_size};
 use hgl_lower::wire::shape::abstract_type;
 
-use crate::collections::Keyed;
-use crate::graphs::scalar_type;
+use crate::collections::{Entries, Keyed};
+use crate::graphs::{CMP, scalar_type};
 use crate::windows::Window;
 
 /// Where the engine has the types.
@@ -125,6 +125,22 @@ impl Shape {
         }
     }
 
+    /// Whether a dictionary's entry can be one: the engine keeps and compares each
+    /// scalar in it.
+    pub(crate) fn is_kept(&self) -> bool {
+        match self {
+            Self::Leaf(ty) => *ty != CMP,
+            Self::Members(members) => members.iter().all(Self::is_kept),
+            Self::List(element, _) => element.is_kept(),
+        }
+    }
+
+    /// The Rust that names what the engine does with such parts of an entry:
+    /// `<P as EntryParts>`.
+    pub(crate) fn entry_parts(&self) -> String {
+        format!("<{} as {PATH}::EntryParts>", self.places())
+    }
+
     /// The Rust type of its plain value.
     pub(crate) fn value(&self) -> String {
         self.text(&|leaf| leaf.to_owned(), &|element, length| {
@@ -200,9 +216,10 @@ pub(crate) fn together(parts: impl DoubleEndedIterator<Item = String>) -> String
     })
 }
 
-/// The Rust type of what one connection of `ty` carries: a scalar, a window, a set
-/// or a dictionary of some, or the plain value of an `atomic` composite (TYPE-9). `None` for a type
-/// that is not written, and for a composite, which is a connection for each part.
+/// The Rust type of what one connection of `ty` carries: a scalar, a window, a set or
+/// a dictionary of some, a dictionary of composites, or the plain value of an `atomic`
+/// composite (TYPE-9). `None` for a type that is not written, and for a composite,
+/// which is a connection for each part.
 pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     if let Some(scalar) = scalar_type(ty) {
         return Some(scalar.to_string());
@@ -212,6 +229,9 @@ pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     }
     if let Some(keyed) = Keyed::of(ty) {
         return Some(keyed.endpoint());
+    }
+    if let Some(entries) = Entries::of(program, ty) {
+        return Some(entries.endpoint());
     }
     Window::of(ty).map(|window| window.text())
 }
