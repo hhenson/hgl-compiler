@@ -378,7 +378,7 @@ impl fn live<const on: bool>(id: str) -> result<f64, error> requires on => ok(1.
     );
 }
 
-/// GEN-40.3: a parameter that the mesh writes twice, a requirement that the
+/// GEN-6d, GEN-40.3: a parameter that the mesh writes twice, a requirement that the
 /// candidate repeats, and a condition that no argument fails.
 #[test]
 fn a_candidate_restricts_what_some_set_fails() {
@@ -387,7 +387,8 @@ fn a_candidate_restricts_what_some_set_fails() {
         r#"module m
 mesh source<R>(id: str) -> result<R, error>
 mesh couple<T>(id: str) -> result<tuple<T, T>, error> { return couple<T>(id) }
-impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id)
+impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id) #! operator/impl.result GEN-6
+impl fn couple(id: str) -> result<tuple<i64, i64>, error> => source<tuple<i64, i64>>(id)
 impl fn couple<U>(id: str) -> result<tuple<U, U>, error> => source<tuple<U, U>>(id) #! operator/impl.default GEN-40
 mesh summed<T>(k: T) -> result<T, error> requires add_(T, T) -> T => ok(k + k)
 impl fn summed<U>(k: U) -> result<U, error> requires add_(U, U) -> U => ok(k + k) #! operator/impl.default GEN-40
