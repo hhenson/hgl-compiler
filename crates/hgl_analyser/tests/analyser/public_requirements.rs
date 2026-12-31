@@ -1451,6 +1451,19 @@ fn dependent_result_equalities_apply_transitively() {
     }
 }
 
+/// GEN-3c, GEN-6d.1, TYPE-14. B and C can both be `i64?`. Their
+/// cycle leaves the element open, but A must still be a list.
+#[test]
+fn nullable_cycle_preserves_dependent_result_shape() {
+    for guard in [
+        "A == list<B> && B == C? && C == B?",
+        "C == B? && B == C? && A == list<B>",
+    ] {
+        check_keep_result("T", guard, "i64", "0", false);
+        check_keep_result("T", guard, "A", "x", true);
+    }
+}
+
 /// GEN-3c, GEN-6d.1. Two shapes for A also equate their elements.
 #[test]
 fn repeated_shapes_constrain_nested_result_parameters() {

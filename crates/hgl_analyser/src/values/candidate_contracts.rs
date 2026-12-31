@@ -820,10 +820,35 @@ fn normalize_result(ty: &mut Type, forms: &[Vec<Type>]) {
     }
 }
 
+/// GEN-3c, GEN-6d.1, TYPE-14: mutually nullable parameters can form a
+/// satisfiable cycle. Leave only the cycle open so a dependent binding
+/// such as `A == list<B>` still contributes its outer shape.
+fn open_result_cycles(pending: &mut [(Location, Argument)]) {
+    let mut graph = petgraph::graph::DiGraph::new();
+    let nodes: Vec<_> = pending.iter().map(|_| graph.add_node(())).collect();
+    for (source, (_, argument)) in nodes.iter().zip(pending.iter()) {
+        let Argument::Type(ty) = argument else {
+            continue;
+        };
+        for (target, (at, _)) in nodes.iter().zip(pending.iter()) {
+            if mentions(ty, &[*at]) {
+                graph.add_edge(*source, *target, ());
+            }
+        }
+    }
+    for component in petgraph::algo::kosaraju_scc(&graph) {
+        if component.len() > 1 || graph.contains_edge(component[0], component[0]) {
+            for member in component {
+                pending[member.index()].1 = Argument::Type(Type::Unknown);
+            }
+        }
+    }
+}
+
 /// GEN-6d.1: resolve leaves first so A == list<B> and B == list<C>
 /// give the same projection for A and list<B>. Each round removes at
-/// least one binding or stops at a cycle. GEN-13d bounds each expansion
-/// in substitute_within, and the accumulated expansions share a budget.
+/// least one binding or opens the remaining cycles. GEN-13d bounds
+/// each expansion in substitute_within and the total expansion weight.
 fn compose_result_constraints(mut pending: Vec<(Location, Argument)>) -> Vec<(Location, Argument)> {
     if pending.len() < 2 {
         return pending;
@@ -837,7 +862,8 @@ fn compose_result_constraints(mut pending: Vec<(Location, Argument)>) -> Vec<(Lo
             .partition(|(_, arg)| !matches!(arg, Argument::Type(ty) if mentions(ty, &open)));
         pending = waiting;
         if ready.is_empty() {
-            break;
+            open_result_cycles(&mut pending);
+            continue;
         }
         let map: Vec<_> = resolved.iter().map(|(at, arg)| (*at, arg)).collect();
         for (_, arg) in &mut ready {
@@ -859,7 +885,7 @@ fn compose_result_constraints(mut pending: Vec<(Location, Argument)>) -> Vec<(Lo
             return resolved;
         }
     }
-    // Cyclic or over-deep dependencies cannot prove a mismatch.
+    // Over-deep dependencies cannot prove a mismatch.
     resolved.extend(
         pending
             .into_iter()
