@@ -50,7 +50,9 @@ use crate::instance_set::{
     InstanceKey, bounded_instance_key, called_or_referenced, walk_nested_calls,
 };
 use crate::program::{DeclarationKind, LocalKind, Phase, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
+};
 use crate::values;
 
 /// How many instances one call is followed to ([`crate::INSTANCES`]). A
@@ -308,26 +310,26 @@ pub(in crate::values) fn instances_hold(
     );
 }
 
-/// Checks the instances that `instantiate` requests make, as a call that
+/// Checks the instances that `requests` make, each at every `instantiate`
+/// that asks for it, as a call that
 /// writes the same arguments checks its own, and adds their uses of store
 /// keys to `store_keys` (GEN-7, GEN-8, TIME-12).
 pub(in crate::values) fn check_requests(
     program: &Program,
+    requests: Vec<InstantiationRequest>,
     store_keys: &mut crate::store_keys::KeyUses,
     diagnostics: &mut Diagnostics,
 ) {
-    let given: Vec<_> = program
-        .modules
-        .iter()
-        .flat_map(|module| &module.instantiation_requests)
+    let given: Vec<_> = requests
+        .into_iter()
         .map(|request| Made {
             rejected: false,
             callee: request.target,
-            generics: request.generics.clone(),
-            type_packs: request.type_packs.clone(),
+            generics: request.generics,
+            type_packs: request.type_packs,
             defaulted: Vec::new(),
             constants: ConstArguments::default(),
-            answers: request.requirements.clone(),
+            answers: request.requirements,
             laws: Vec::new(),
             test_candidates: request.test_candidates,
             required: None,

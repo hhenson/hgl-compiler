@@ -440,8 +440,8 @@ fn analyse_store(
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, reports);
     let mut store_key_uses = values::instance_checks::check(&mut program, diagnostics);
-    values::materialize_instantiations(&mut program, diagnostics);
-    values::instance_checks::check_requests(&program, &mut store_key_uses, diagnostics);
+    let requests = values::materialize_instantiations(&mut program, diagnostics);
+    values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the

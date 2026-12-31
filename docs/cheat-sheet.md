@@ -107,6 +107,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
+| `struct Boxed<T> { v: T }`, `operator make<T>() -> T`<br>`const x: Boxed<T> = Boxed(v: make())`, `const x: T = pass<T>(make())` | A generic default can hold a call that is chosen by its result. The call that leaves the default out chooses it: with a `make` for `i64` and one for `str`, `boxed_default<i64>()` takes the first and `boxed_default<str>()` the second. A type without a `make` is rejected at that call. `hgl check` takes it. Running it: **Not yet** ([4747][i4747]) | [GEN-2d][gen], [GEN-5][gen], [GEN-8][gen] |
 | `struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }` | The bare type `Sized` takes N from the first field of `WeekRow` that fits, before the default. With a `marks: list<i64, 5>` it is `Sized<5>` | [GEN-2d][gen], [GEN-10b][gen] |
 | `applied(fn(n: i64) => n + 1, lots)` | A function written where an operator takes one, in a `const fn` too: value code where the candidate declares `f: const fn(...{Ps}) -> R`. It holds no `state`, `cache` or hook: `node.in_value_function` there, `node.in_composition` where a `fn` is expected | [FN-17][fn] |
 | `const fn(x: i64, x: i64) -> i64` | A callback signature with a repeated parameter name reports `name.duplicate` at the second `x`. Parameters may also be unnamed. | [FN-17][fn], [UNIT-5][unit] |
@@ -552,6 +553,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
+[i4747]: https://github.com/hhenson/hgl-compiler/issues/4747
 [i3905]: https://github.com/hhenson/hgl-compiler/issues/3905
 [i4586]: https://github.com/hhenson/hgl-compiler/issues/4586
 [p645]: https://github.com/hhenson/hgl_spec/issues/645

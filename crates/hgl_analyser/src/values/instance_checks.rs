@@ -6,17 +6,19 @@ use hgl_diagnostics::Diagnostics;
 use crate::Program;
 use crate::const_inputs;
 use crate::store_keys::KeyUses;
+use crate::types::InstantiationRequest;
 
 use super::{application_views, forwarding_walk, instance_walk, omitted_defaults, sizes};
 
-/// Checks the instances that the materialized `instantiate` requests make
+/// Checks the instances that the admitted `instantiate` `requests` make
 /// (GEN-7, GEN-8), adding their store key uses to `store_keys`.
 pub(crate) fn check_requests(
     program: &Program,
+    requests: Vec<InstantiationRequest>,
     store_keys: &mut KeyUses,
     diagnostics: &mut Diagnostics,
 ) {
-    instance_walk::check_requests(program, store_keys, diagnostics);
+    instance_walk::check_requests(program, requests, store_keys, diagnostics);
 }
 
 /// Collects const demands, checks instances and applications, and returns

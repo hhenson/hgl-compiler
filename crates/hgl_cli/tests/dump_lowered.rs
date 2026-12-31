@@ -76,45 +76,56 @@ fn a_rejected_program_is_not_lowered() {
     assert_ne!(dumped.status.code(), Some(0));
 }
 
+/// A program whose `+` of two `Money` gives another type, so an instance for
+/// `Money` that compares a sum with a `Money` rejects.
+const MONEY: &str = "\
+module m
+struct Money { cents: i64 }
+struct Total { cents: i64 }
+impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
+";
+
+/// After [`MONEY`], a struct whose field has an `==` of its own, which
+/// rejects for `Money`.
+const PAIR: &str = "\
+struct Held<T> { value: T }
+impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool
+    requires add_(T, T)
+=> {
+    let s = lhs.value + rhs.value == lhs.value
+    true
+}
+struct Pair { held: Held<Money> }
+";
+
 /// GEN-7, GEN-8, OPS-2: the checks alone reject the instance that an
 /// `instantiate` or a structural `==` asks for, where it is asked for.
 #[test]
 fn the_checks_reject_a_requested_and_a_compared_instance() {
-    let shared = concat!(
-        "module m\n",
-        "struct Money { cents: i64 }\n",
-        "struct Total { cents: i64 }\n",
-        "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
-    );
-    let requested = concat!(
-        "const fn summed<T>(value: T, zero: T) -> T\n",
-        "    requires add_(T, T)\n",
-        "=> {\n",
-        "    let s = value + zero == value\n",
-        "    value\n",
-        "}\n",
-        "instantiate summed<Money>\n",
-    );
-    let compared = concat!(
-        "struct Held<T> { value: T }\n",
-        "impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool\n",
-        "    requires add_(T, T)\n",
-        "=> {\n",
-        "    let s = lhs.value + rhs.value == lhs.value\n",
-        "    true\n",
-        "}\n",
-        "struct Pair { held: Held<Money> }\n",
-        "test compares_it {\n",
-        "    let pair = Pair(held: Held<Money>(value: Money(cents: 1)))\n",
-        "    assert pair == pair\n",
-        "}\n",
+    let requested = "\
+const fn summed<T>(value: T, zero: T) -> T
+    requires add_(T, T)
+=> {
+    let s = value + zero == value
+    value
+}
+instantiate summed<Money>
+";
+    let compared = format!(
+        "{PAIR}{}",
+        "\
+test compares_it {
+    let pair = Pair(held: Held<Money>(value: Money(cents: 1)))
+    assert pair == pair
+}
+"
     );
     for (name, body, at) in [
         ("requested-instance", requested, "m.hgl:11:13"),
-        ("compared-instance", compared, "m.hgl:15:12"),
+        ("compared-instance", compared.as_str(), "m.hgl:15:12"),
     ] {
         let root = scratch(name);
-        write(&root, "m.hgl", &format!("{shared}{body}"));
+        write(&root, "m.hgl", &format!("{MONEY}{body}"));
         for command in ["check", "dump-typed-bodies"] {
             let checked = hgl(&[command, &argument(&root)]);
             let errors = text(&checked.stderr);
@@ -135,26 +146,11 @@ fn the_checks_reject_a_requested_and_a_compared_instance() {
 #[test]
 fn a_program_lowering_rejects_prints_nothing() {
     let root = scratch("lowered-instance-rejected");
-    write(
-        &root,
-        "m.hgl",
-        concat!(
-            "module m\n",
-            "struct Money { cents: i64 }\n",
-            "struct Total { cents: i64 }\n",
-            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
-            "struct Held<T> { value: T }\n",
-            "impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool\n",
-            "    requires add_(T, T)\n",
-            "=> {\n",
-            "    let s = lhs.value + rhs.value == lhs.value\n",
-            "    true\n",
-            "}\n",
-            "struct Pair { held: Held<Money> }\n",
-            "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b\n",
-            "const fn compares_it(pair: Pair) -> bool => same(pair, pair)\n",
-        ),
-    );
+    let entry = "\
+const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b
+const fn compares_it(pair: Pair) -> bool => same(pair, pair)
+";
+    write(&root, "m.hgl", &format!("{MONEY}{PAIR}{entry}"));
     // The analyser accepts it, as `hgl check` and the typed dump do.
     let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
     assert_eq!(text(&typed.stderr), "");

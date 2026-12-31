@@ -517,6 +517,33 @@ instantiate keyed<GIVEN>
     assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
     assert_eq!(rejected.findings[0].code, "type/key.unstable");
     clean(&keyed.replace("GIVEN", "i64"));
+    // So does what `requires` binds from that default.
+    let bound = "\
+operator bound<T, const n: i64 = 3, const m: i64>(x: set<T>) -> list<i64, m> requires m == n + 1
+impl const fn bound<T, const n: i64, const m: i64>(x: set<T>) -> list<i64, m> => [for i in 0..<m: i]
+instantiate bound<GIVEN>
+";
+    let rejected = module(&bound.replace("GIVEN", "f64"));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "type/key.unstable");
+    assert_eq!(rejected.findings[0].at, "m.hgl:4:13");
+    clean(&bound.replace("GIVEN", "i64"));
+}
+
+/// GEN-8a.3, GEN-8b: a pack takes every argument that is left, so a
+/// parameter after it stays open however many the request writes.
+#[test]
+fn an_instantiate_request_leaves_a_parameter_after_a_pack_open() {
+    let source = "\
+operator keyed<T, ...Ts, U>(x: set<T>, rest: ...Ts) -> U CONDITION
+impl const fn keyed<T, ...Ts>(x: set<T>, rest: ...Ts) -> i64 => 1
+instantiate keyed<f64, i64, str>
+";
+    clean(&source.replace("CONDITION", "requires U in {i64, str}"));
+    // One that `requires` binds is not open.
+    let closed = module(&source.replace("CONDITION", "requires U == i64"));
+    assert_eq!(closed.findings.len(), 1, "{}", closed.report);
+    assert_eq!(closed.findings[0].code, "type/key.unstable");
 }
 
 /// GEN-8a.3: a request of a native function is judged as any other.
@@ -614,6 +641,41 @@ instantiate summed<Money>, summed<i64>, relayed<Money>, show<Money>
         "{}",
         checked.report
     );
+}
+
+/// GEN-7, GEN-8: each request that asks for a faulty instance is told, while
+/// lowering makes the instance once.
+#[test]
+fn a_repeated_request_is_checked_at_each_place() {
+    let source = "\
+struct Money { cents: i64 }
+struct Total { cents: i64 }
+impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
+const fn summed<T>(value: T) -> T requires add_(T, T) => {
+    let s = value + value == value
+    value
+}
+instantiate summed<GIVEN>
+instantiate summed<GIVEN>, summed<GIVEN>
+";
+    let rejected = module(&source.replace("GIVEN", "Money"));
+    let found: Vec<_> = (rejected.judging())
+        .map(|finding| (finding.at.as_str(), finding.code.as_str()))
+        .collect();
+    let code = "operator/operator.no_candidate";
+    assert_eq!(
+        found,
+        [
+            ("m.hgl:9:13", code),
+            ("m.hgl:10:13", code),
+            ("m.hgl:10:28", code)
+        ],
+        "{}",
+        rejected.report
+    );
+    let admitted = module(&source.replace("GIVEN", "i64"));
+    assert!(admitted.findings.is_empty(), "{}", admitted.report);
+    assert_eq!(admitted.modules()[0].instantiation_requests.len(), 1);
 }
 
 /// OPS-2, GEN-7: core's structural `==` calls the equality that a program

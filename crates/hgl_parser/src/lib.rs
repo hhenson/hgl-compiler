@@ -71,7 +71,7 @@ mod tree;
 
 use std::collections::HashSet;
 
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_lexer::Token;
 use hgl_source::{FileId, SourceMap};
 
@@ -213,8 +213,12 @@ fn parse_among(
     }
     let (events, mut reports, trials) = parser.finish_parse();
     let green = event::build(&input, &events, file, limits.tree_depth, &mut reports);
+    let has_errors = reports
+        .iter()
+        .any(|report| report.severity == Severity::Error);
     for report in reports {
         diagnostics.emit(report);
     }
-    Parse::new(green, Comparisons::build(&input, file, limits, trials))
+    let comparisons = Comparisons::build(&input, file, limits, trials);
+    Parse::new(green, comparisons, has_errors)
 }

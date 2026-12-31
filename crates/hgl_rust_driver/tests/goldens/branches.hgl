@@ -1,0 +1,64 @@
+# `if` and `switch` over a connection (CTRL-2, CTRL-3, CTRL-6, CTRL-13, CTRL-15).
+module demo.branches
+
+fn doubled(x: i64) -> i64 {
+    when valid(x) { return x * 2 }
+}
+
+fn counted(x: i64) -> i64 {
+    state n: i64 = 0
+    when valid(x) {
+        n += 1
+        return n
+    }
+}
+
+fn chosen(open: bool, x: i64) -> i64 => if open { doubled(x) } else { counted(x) }
+
+fn opened(open: bool, x: i64) -> i64 => if open { doubled(x) }
+
+fn by_side(side: str, x: i64) -> i64 {
+    switch side {
+        case "buy": { return doubled(x) }
+        default: { return counted(x) }
+    }
+}
+
+fn nested(side: str, open: bool, x: i64) -> i64 {
+    switch side {
+        case "buy": { if open { return doubled(x) } else { return counted(x) } }
+        default: { return x }
+    }
+}
+
+test two_arms {
+    assert eval chosen([true, _, false, _], [1, 2, _, 5]) == [2, 4, 1, 2]
+}
+
+test one_arm {
+    assert eval opened([false, true, _], [1, _, 3]) == [_, 2, 6]
+}
+
+test by_label {
+    assert eval by_side(["buy", _, "sell"], [1, 2, _]) == [2, 4, 1]
+}
+
+test an_if_in_a_case {
+    assert eval nested(["buy", _, _, "sell"], [true, false, _, _], [1, 2, 3, _]) == [2, 1, 2, 3]
+}
+
+# A branch that is entered again starts fresh (CTRL-2).
+test back_to_a_branch_with_state {
+    assert eval by_side(["sell", _, "buy", "sell", _], [5, 6, _, _, 7]) == [1, 2, 12, 1, 2]
+}
+
+# A selector that repeats its value keeps the branch, and gives no tick.
+test the_same_value_again {
+    assert eval by_side(["sell", "sell", _], [1, _, 2]) == [1, _, 2]
+}
+
+test an_input_without_a_value {
+    assert eval chosen([false, _, true, _], [_, 3, _, 4]) == [_, 1, 6, 8]
+}
+
+# eval-run: compiler, 7 tests: if and switch over a connection, by one record for both targets
