@@ -78,8 +78,16 @@ pub const PASS_EXPANSION_LIMIT: Reason = Reason {
     issue: Some(1042),
 };
 
-/// Refusals for graph composition loops in lowering.
-pub const EACH: &[&Reason] = &[&LOOP_SIZE, &PASS_EXPANSION_LIMIT];
+/// CTRL-5, CTRL-14: too many arms duplicate the remaining statements.
+pub const CONTINUATION_LIMIT: Reason = Reason {
+    name: "CONTINUATION_LIMIT",
+    text: "a graph exceeding the continuation copy limit for guarded returns",
+    rule: Some("CTRL-5"),
+    issue: None,
+};
+
+/// Refusals for graph composition loops and continuation expansion.
+pub const EACH: &[&Reason] = &[&LOOP_SIZE, &PASS_EXPANSION_LIMIT, &CONTINUATION_LIMIT];
 
 /// Refusals for selection in lowering.
 pub const SELECTION: &[&Reason] = &[

@@ -30,6 +30,8 @@ hgraph: partial
 hgl-rust: partial
 
 - Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+- A parameter, a result and a local hold a struct, a tuple, a list, a set, a dictionary or a nullable, each of any of these (#4683).
+- Left: a `var` parameter, a result, an abstract struct, and a lifted call that takes or gives any of these.
 
 ## FN-2
 
@@ -53,6 +55,7 @@ analyser: partial
 - So does value code, a test's outside an `eval` or a `run` and an application's statements, where a temporal function called is `call.role`, the code proposed (TST-3, UNIT-14)
 - A node's hook is read as value code: a temporal parameter that is not `ref` is a value of its declared type, a `ref` one an endpoint (FN-16), and a temporal function called there is rejected (`call.role`)
 - A graph's body calls any function: a temporal parameter and the result of a temporal or lifted call are connections, and a connection given to a `const` parameter, or as a tuple's index (EXPR-7, #1611), is rejected (`connection.as_constant`)
+- An entry of a temporal pack is a connection, and so is the result of a call that spreads one: of a temporal function or a function parameter that composes one, or of any call where the pack, or the slice of it, cannot be empty or where another argument is a connection. Given to a `const` parameter either rejects where it is written, through a `let`, a `var`, a slice or a loop too (FN-1, FN-17, FN-19, #1496, tested in `phases.rs`). A call of a value function or an operator given only a pack that can be empty, and an entry of a pack declared for a function or made by a loop, wait for the instance
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - The `graph.recursive` check excludes dispatch calls. The program checks dispatch rounds separately, including calls through function parameters (GEN-39g, tests in `dispatch.rs`).
@@ -74,10 +77,12 @@ hgraph: partial
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
-  connection (ERR-15, #2156). Two uses of a held result as its nullable outside a node
-  share one reader. The hgraph test `shared_results` counts starts, checks and stops.
-- Left: a node given `quote(x)` as a nullable, and the same node given a saved `quote(x)`
-  as one, are two nodes. `quote` is one (#4585).
+  connection (ERR-15, #2156). A saved result read as its nullable is that connection too
+  (`hglrt::result_nullable`), so a node given `quote(x)` as a nullable and the same node
+  given a saved `quote(x)` are one (#4585). Two uses of a result from elsewhere as its
+  nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Left: a branch or another child that is given a result, and its nullable as another
+  input, reads the result with a node of its own.
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
   (TIME-7), whether written as a literal or made by a loop.
@@ -133,7 +138,7 @@ analyser: partial
 - Nested anonymous callbacks given to pairs reuse phase checks across unread lexical locals, branches, and monotonic temporal probes, and skip redundant inner committed reads while probing a role so each callback is read a bounded number of times at arbitrary nesting depth. A referenced local whose category or type affects selection still keeps its actual phase and type. In a generic pair, an unresolved callback input leaves independent result and parameter-annotation evidence in declared argument order (GEN-2, FN-17).
 - While the role of a pair is probed, an argument of an operator call in a callback is read in the place of each candidate, also where that place names the callback input whose type is still inferred. An operator call inside a constructor or a generic call can give another type there than alone, so the callback selects the candidates that it selects with its input type written (GEN-5, #4579). Left: an argument that itself holds an anonymous function keeps the type it has alone there (#4508).
 - A call in value code takes the value definition. An eval's target takes the temporal definition where it exists.
-- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666). The parameter's type can come from a written generic, or be the element type of a homogeneous pack (GEN-8, FN-8).
+- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666). The parameter's type can come from a written generic, or be the element type of a homogeneous pack (GEN-8, FN-8). In a generic pair it can also come from the type that the call's place expects of the result, as in `let v: i64 = same(made())`, through a pair in the operand too (GEN-2b, #2924). Tests: `written_selection`.
 
 ## FN-5
 
@@ -258,11 +263,11 @@ analyser: partial
 - A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
 - An entry of the enclosing declaration's pack given on to another pack, `inner(n: args["n"])`, has its type in the instance, which resolves that pack (GEN-7, #686).
-- An operator call gives each entry of a pack declared for its callback as the callback's call would. A named or anonymous function entry is read against the callback parameter its key reaches. An anonymous entry takes its input types and kind there, and its body can resolve an open result (FN-17c, #3106). A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
+- An operator call gives each entry of a pack declared for its callback as the callback's call would. A named or anonymous function entry is read against the callback parameter its key reaches. An anonymous entry takes its input types and kind there, and its body can resolve an open result (FN-17c, #3106). A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). In an instance, a call that passes a function parameter on to an operator beside the pack selects by the inputs of the function given, also for each key of a loop over the pack (GEN-7, CTRL-16, #2721). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
 
 lowering: partial
 
-- Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys (`hgl_lower::instances`).
+- Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys, and by the function where an entry is one given whole (FN-17, #2720). Such an entry takes no slot, and what it captures follows the declaration's parameters (`hgl_lower::instances`).
 - Left: a lifted call that leaves out a pack is reported (`LIFT_PACK`).
 
 hgraph: partial
@@ -310,6 +315,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
 
@@ -381,6 +387,11 @@ lowering: partial
 - Choice lowering counts an anonymous function's captures as reads of the
   enclosing locals, including bindings from a preceding switch (UNIT-12, CTRL-6, #3444).
 - Left: value code keeps the typed tree for the targets to write.
+
+hgl-rust: partial
+
+- An anonymous graph function takes the connections and the ordinary values that it captures after its parameters (#4736). Tests: `maps_tests`, `generated::maps`.
+- Left: an anonymous value function over connections.
 
 ## FN-15
 
@@ -536,7 +547,7 @@ analyser: partial
 - A named callback's `requires` is tested once its own input and result types are whole, though the template's result is still open, as `R` in `const fn(...{Ps}) -> R` (GEN-3).
 - A call through a function parameter gives arguments by position or by a name written in its template (FN-17).
 - A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports `function.value` where it is written. Explicit generic references follow the same rule, including in parentheses and through dependent packs (EXPR-1, FN-8). An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
-- An anonymous function read as an ordinary value reports `function.value` where it is written, a result, an entry, an operand and a branch among them. The direct call and the argument of a parameter that takes a function accept one (FN-7, #2305). Left: a `let` or a `var` with no written type still takes one, and its uses are unchecked (#2445).
+- An anonymous function read as an ordinary value reports `function.value` where it is written, a result, an entry, an operand and a branch among them. The direct call and the argument of a parameter that takes a function accept one (FN-7, #2305). A `let`, a `var`, a `state` and a `cache` with no written type give it no context, so each rejects one too; its body is still checked, and a later use of the local adds no report (ERR-9, #2445).
 - A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports `function.value`.
 - A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`, an `i64`. A whole argument reads no entry, so its `at` is held only to the type core declares, with the call's generic arguments in place: a key of any known type where that is generic, not a `null`, a `[]` or a function (#2719). A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. FN-17 pinned carries the sentence (hgl_spec#406).
 
@@ -555,6 +566,11 @@ hgraph: partial
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
 - An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
 - A value callback that reads one admitted child of an input, or of an entry of a pack, captures the input's endpoint and reads that child alone: its siblings can have no value yet (FN-14, TIME-1, #4425).
+
+hgl-rust: partial
+
+- A call of an anonymous graph function, that of a `map` among them, is a Rust function of its own in that of the graph (#4736). A named function is given to a `map` as its call.
+- Left: a function specialized with a callable argument, and an anonymous value function over connections.
 
 ## FN-18
 

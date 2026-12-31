@@ -115,9 +115,13 @@ pub fn holds_itself(program: &Program, of: (usize, usize)) -> bool {
     false
 }
 
-/// True if `payload` names a struct for which [`holds_itself`] returns true.
+/// True if `payload` names a struct for which [`holds_itself`] returns true,
+/// itself or in an atomic, whose value is that struct (TYPE-9).
 /// The same TYPE-6 limits on windows and abstract descendants apply.
 pub fn recursive_struct(program: &Program, payload: &Type) -> bool {
+    if let Type::Atomic(held) = payload {
+        return recursive_struct(program, held);
+    }
     let Type::Named {
         module,
         declaration,

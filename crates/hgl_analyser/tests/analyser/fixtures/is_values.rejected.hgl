@@ -275,8 +275,7 @@ const fn entry_in_instance<T>(ns: list<i64>) -> bool {
 
 const fn function_in_instance<T>() -> bool {
     if T is Round {
-        let f = fn(a: i64) -> bool => a is Shape
-        return f(1)
+        return (fn(a: i64) -> bool => a is Shape)(1)
     }
     return false
 }
@@ -310,8 +309,7 @@ const fn first_kept<T>(xs: list<T>) -> f64 {
 
 const fn argument_kept<T>(x: T) -> f64 {
     if T is Shape {
-        let f = fn(a: T) -> f64 => if a is Round { a.radius } else { 0.0 }
-        return f(x)
+        return (fn(a: T) -> f64 => if a is Round { a.radius } else { 0.0 })(x)
     }
     return 0.0
 }

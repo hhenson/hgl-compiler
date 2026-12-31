@@ -11,6 +11,7 @@ use std::borrow::Cow;
 
 use super::*;
 use crate::body::TermKey;
+use crate::values::part_equalities::{PartEqualities, compared_by_parts};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -1780,16 +1781,26 @@ fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Arg
 
 /// The instance a call, function reference, or struct construction makes.
 pub(in crate::values) fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    if let Some((callee, constants)) = program.made_const_inputs(expression) {
+    for (at, callee, constants) in program.all_made_const_inputs(expression) {
         // EXPR-5, CTRL-12: two readings of one site can supply
         // different argument types. Ask before grouping by instance.
         make_call(
             callee,
-            expression.at,
+            at,
             constants,
             rejected_call(program, expression),
             made,
         );
+    }
+    // OPS-2, GEN-7: core's structural `==` calls the equality a program
+    // declares for a part's type. A part that names a generic parameter is
+    // compared by the instance, which reads the comparison again.
+    if let Some((compared, scope)) = compared_by_parts(program, expression)
+        && !crate::type_facts::mentions_any(&compared)
+    {
+        for call in program.part_calls(&compared, scope, expression.at) {
+            made_at(program, &call, made);
+        }
     }
     match &expression.kind {
         ExprKind::Construct {

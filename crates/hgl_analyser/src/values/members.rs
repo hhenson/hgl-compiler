@@ -1131,6 +1131,9 @@ impl<'a> Typer<'a> {
                 None => self.pack_entry(pack, named, index),
             };
             let at = node.at();
+            if matches!(kind, ExprKind::DeferredPackRead) && self.connected_pack(root).is_some() {
+                self.pack_connections.insert(at);
+            }
             let input = self.is_temporal_input(pack);
             let child = self.reads_children()
                 && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
@@ -1337,13 +1340,7 @@ impl<'a> Typer<'a> {
             );
             return unread;
         };
-        (
-            ExprKind::PackEntry {
-                pack,
-                key: entry.key.clone(),
-            },
-            entry.ty.clone(),
-        )
+        (entry.read(pack), entry.ty.clone())
     }
 
     /// FN-19d, condition 1: the entry of `slice`, written `named`, at a
@@ -1375,11 +1372,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(index.at(), &MemberFault::Missing { pack, key });
             return (ExprKind::Unread, Type::Unknown);
         };
-        let kind = ExprKind::PackEntry {
-            pack: slice.origin,
-            key: entry.key.clone(),
-        };
-        (kind, entry.ty.clone())
+        (entry.read(slice.origin), entry.ty.clone())
     }
 
     /// An entry of a slice of `pack` that only an instance selects. In a hook
@@ -1670,6 +1663,19 @@ impl<'a> Typer<'a> {
         if !raised && matches!(projection, Projection::Children) {
             return true;
         }
+        self.reject_connection_read(base.at, &given.ty, &base.ty, projection);
+        false
+    }
+
+    /// GEN-19e, GEN-21h: say that a connection of `given` has no `read` to
+    /// project in composition, and that a node can read it.
+    pub(super) fn reject_connection_read(
+        &mut self,
+        at: Location,
+        given: &Type,
+        read: &Type,
+        projection: Projection,
+    ) {
         let (action, rule) = match projection {
             Projection::Element => ("an element is read from", "GEN-19"),
             Projection::Property => ("a property is read from", "GEN-19"),
@@ -1678,15 +1684,14 @@ impl<'a> Typer<'a> {
         self.results.diagnostics.emit(error(
             Category::Type,
             codes::TYPE_MISMATCH,
-            base.at,
+            at,
             format!(
                 "this is a connection of `{}`, and {action} a `{}`: \
                  read it in a node, which says what a null or a failure does",
-                given.ty, base.ty
+                given, read
             ),
             rule,
         ));
-        false
     }
 
     /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count

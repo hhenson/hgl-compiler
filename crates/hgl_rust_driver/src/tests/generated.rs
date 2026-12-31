@@ -14,19 +14,16 @@ mod branches;
 mod composites;
 mod format;
 mod keyed;
+mod maps;
 mod nodes;
+mod ordinary;
 mod shapes;
 mod sinks;
 mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
 fn run_probe(directory: &Path, output: &mut Output, source: &str) {
-    let main = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == MAIN)
-        .unwrap();
-    main.text = source.into();
+    emitted(output, MAIN).text = source.into();
     let program = output
         .crates
         .iter_mut()
@@ -34,6 +31,7 @@ fn run_probe(directory: &Path, output: &mut Output, source: &str) {
         .unwrap();
     program.uses.push("hgl_engine".into());
 
+    shared_runtime::write_to(directory);
     let workspace = Workspace::open(Some(directory), &[]).unwrap();
     let built = workspace
         .build(output, None, hgl_driver::target::Optimisation::None)
@@ -47,6 +45,30 @@ fn run_probe(directory: &Path, output: &mut Output, source: &str) {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+}
+
+/// Counts how often the hook of a generated function runs, for a probe to read from
+/// `EVALUATIONS` of its crate. `path` is the module's file, and `function` the start of
+/// the function's declaration there, such as `fn scaled(`.
+fn count_evaluations(output: &mut Output, path: &str, function: &str) {
+    const ENTRY: &str = ") -> Result<(), Fault> {\n";
+    let text = &mut emitted(output, path).text;
+    let from = text.find(function).unwrap();
+    let entry = from + text[from..].find(ENTRY).unwrap() + ENTRY.len();
+    text.insert_str(
+        entry,
+        "crate::EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    );
+    text.push_str(
+        "\n/// How often the hook ran.\n\
+         pub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n",
+    );
+}
+
+/// The generated file `path`.
+fn emitted<'a>(output: &'a mut Output, path: &str) -> &'a mut File {
+    let mut files = output.files.iter_mut();
+    files.find(|file| file.path == path).unwrap()
 }
 
 /// Names that Rust or the generated code has a use for, as functions,
@@ -125,6 +147,7 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
         fs::write(root.join(path), text).unwrap();
     }
     let record = directory.join("record.txt");
+    shared_runtime::write_to(&directory.join("w"));
     let status = test(
         &arguments(&root, &directory.join("w")),
         &Selection::default(),
@@ -291,6 +314,7 @@ fn a_failure_names_the_right_eval_on_one_line() {
         test one { eval div0([0]); eval div0([1]) }\n\
         test two { eval div0([1]); eval div0([0]) }\n";
     let directory = scratch();
+    shared_runtime::write_to(&directory.path().join("w"));
     // LEX-4, LEX-6 require separate lines. Compile with line breaks,
     // then give the driver a source map with the same byte offsets
     // but both statements on one line.
@@ -334,6 +358,7 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
 /// Run a generated program and keep both the reports and the full record.
 fn recorded(file: &Path, directory: &Path) -> (Vec<CaseOutcome>, String) {
     let args = arguments(file, &directory.join("w"));
+    shared_runtime::write_to(&directory.join("w"));
     let (sources, prepared) = Checked::prepare(&args);
     let Some(program) = prepared.program else {
         let _ = print_report(&sources, &prepared.report, None);

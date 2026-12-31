@@ -928,6 +928,36 @@ const fn calls() {
     );
 }
 
+/// GEN-5h.2, GEN-2b (#4198): a literal that an earlier argument of its call, or
+/// an earlier field of its constructor, already makes an `f64` is no candidate's
+/// widening, so the integer beside the call stays the `i64` it is.
+#[test]
+fn a_literal_beside_a_float_of_its_type_does_not_force_the_widening_pass() {
+    let checked = module(
+        r#"struct Two<A> {
+    a: A
+    b: A
+}
+const fn first<T>(x: T, y: T) -> T => x
+operator pick<T, N>(v: T, n: N) -> str
+impl const fn pick(v: f64, n: i64) -> str => "exact int"
+impl const fn pick(v: f64, n: f64) -> str => "widened float"
+impl const fn pick(v: Two<f64>, n: i64) -> str => "exact int in a struct"
+impl const fn pick(v: Two<f64>, n: f64) -> str => "widened float in a struct"
+
+const fn calls() {
+    let a = pick(first(2.5, 1), 1)
+    let b = pick(Two(a: 2.5, b: 1), 1)
+}
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "calls"),
+        ["pick(f64, i64)", "pick(Two<f64>, i64)"]
+    );
+}
+
 /// GEN-5h.2, GEN-8 (#4570): a call that writes the first of its generic
 /// arguments leaves the rest to its place, so a literal given to one of
 /// those counts at R3, in a nested call too. A literal whose type the call

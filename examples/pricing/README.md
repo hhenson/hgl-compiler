@@ -17,10 +17,14 @@ grows.
 - A struct, `Quote` ([TYPE-3][types]).
 - Value functions, `const fn` ([FN-1][functions]), lifted onto connections
   in a graph ([FN-6][functions]).
+- A constant that a value function gives ([UNIT-13][units]), and two structs
+  compared whole ([OPS-2][core-scalar]).
 - A graph that composes them ([FN-2][functions]).
 - A node that remembers: `state` kept from one evaluation to the next
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
   [TIME-6][temporal]).
+- One calculation for each entry of a dictionary, with an input they all share
+  ([MAP-2][mapping]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -58,6 +62,23 @@ const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(
 
 ```hgl
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
+```
+
+A value function can give a struct too, and a constant can be what one
+gives ([UNIT-13][units]). It is worked out once:
+
+```hgl
+const fn around(mid: f64, half_spread: f64) -> Quote => Quote(bid: mid - half_spread, ask: mid + half_spread)
+```
+
+```hgl
+const OPENING: Quote = around(100.0, half_spread: 1.0)
+```
+
+Two quotes are equal where both prices are ([OPS-2][core-scalar]):
+
+```hgl
+const fn has_moved(quote: Quote) -> bool => quote != OPENING
 ```
 
 `fair` is a graph: its body has no node-only construct, so it describes
@@ -427,6 +448,27 @@ export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
 }
 ```
 
+A desk prices many instruments with one skew. `map` runs `shifted` once for
+each entry of `mids`, with that entry's mid and the skew they all share
+([MAP-2][mapping]). A new mid reprices its own instrument, a new skew reprices
+all of them, and an instrument that leaves `mids` leaves the prices
+([MAP-7][mapping]). This runs on both hgraph and hgl-rust.
+
+```hgl
+/** The fair price of each instrument: its own mid, moved by the skew that all of them share. */
+export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => map(shifted, mids, skew_bps)
+
+# MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
+test one_skew_moves_every_instrument {
+    assert eval fair_prices(
+        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
+                   delta<dict<str, f64>>(removed: {"BP",})],
+        skew_bps: [50.0, _, 100.0, _],
+    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target. Save the case
@@ -480,4 +522,5 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
