@@ -1739,6 +1739,21 @@ const fn trigger() -> bool => build_it<{value}>()
     let unrelated = r#"struct Quote { price: i64 }
 struct DifferentQuote { price: i64 }
 impl const fn eq_(lhs: Quote, rhs: DifferentQuote) -> bool => true"#;
+    // GEN-7l, ERR-9, CTRL-10: the diagnostic read must select the same
+    // arm as specialization even with another equality in scope.
+    let guarded = source("Settings", "settings", unrelated);
+    let fails = guarded.replace("-1", "4 // 0");
+    assert_eq!(found(&fails), ["30 type/constant.failure"]);
+    assert_eq!(found(&fails.replace("x == x", "x != x")), [""; 0]);
+    // EXPR-9: the selected value can also repeat a dictionary key.
+    let keys = guarded
+        .replace(
+            "native const fn wide<const N: i64>() -> list<i64, N>",
+            "const fn wide<const D: dict<i64, i64>>() -> i64 => len(D)",
+        )
+        .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
+    assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
+    assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
     let results = "impl const fn eq_(lhs: result<i64, str>, rhs: result<i64, str>) -> bool => true";
     let boxes = "impl const fn eq_(lhs: Box<str>, rhs: Box<str>) -> bool => true";
     // GEN-2, GEN-6: neither a mismatched constructor nor a missing

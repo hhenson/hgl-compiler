@@ -2634,12 +2634,13 @@ impl Reader<'_> {
             let rejected =
                 |why: NoDefault| why.report((&forms[position].1.text, &text), "type", at_name);
             let known = (self.program, &self.constants);
-            let value = if let Some(why) = crate::constant::default_failure(value, &given, known) {
-                self.diagnostics.emit(rejected(why));
-                ConstantValue::Unknown
-            } else {
-                value.substituted(&given)
-            };
+            let value =
+                if let Some(why) = crate::constant::default_failure(value, &given, known, None) {
+                    self.diagnostics.emit(rejected(why));
+                    ConstantValue::Unknown
+                } else {
+                    value.substituted(&given)
+                };
             // LEX-12, GEN-2d item 7: a default that another parameter decides
             // is judged at the application, and any other where it is
             // declared (`signatures`).

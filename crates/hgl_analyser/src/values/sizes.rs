@@ -1116,7 +1116,7 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known);
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, None);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,

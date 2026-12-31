@@ -1080,7 +1080,12 @@ pub(in crate::values) fn argument_fails(
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
             let known = (program, constants);
-            let unvalued = crate::constant::unvalued_when_given(&constant.value, &given, known);
+            let unvalued = crate::constant::unvalued_when_given(
+                &constant.value,
+                &given,
+                known,
+                Some(crate::values::part_equalities::core_equality),
+            );
             let Some(unvalued) = unvalued else {
                 continue;
             };

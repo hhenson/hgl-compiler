@@ -58,7 +58,7 @@ fn a_repeat_read_late_is_not_folded_away() {
             "{folded:?}"
         );
         let known = (&program, &Constants::default());
-        let unvalued = unvalued_when_given(&compared, &|_| None, known);
+        let unvalued = unvalued_when_given(&compared, &|_| None, known, None);
         assert!(matches!(unvalued, Some(Unvalued::Repeats(_))));
         let skipped = binary(Or, Bool(true), compared);
         assert_eq!(

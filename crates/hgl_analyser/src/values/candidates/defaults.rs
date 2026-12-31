@@ -980,8 +980,14 @@ impl Typer<'_> {
             }
         };
         let known = (self.env.program, &self.constants);
-        read.failure = (read.failure)
-            .or_else(|| crate::constant::default_failure(&read.constant.value, &given, known));
+        read.failure = (read.failure).or_else(|| {
+            crate::constant::default_failure(
+                &read.constant.value,
+                &given,
+                known,
+                Some(crate::values::part_equalities::core_equality),
+            )
+        });
         read.constant.value = read.constant.value.substituted(&given);
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
@@ -1590,7 +1596,14 @@ impl ReadDefault {
         let given = crate::constant::given_to(own, found);
         self.failure
             .filter(|why| matches!(why, NoDefault::Repeats(_)))
-            .or_else(|| crate::constant::default_failure(&self.constant.value, &given, known))
+            .or_else(|| {
+                crate::constant::default_failure(
+                    &self.constant.value,
+                    &given,
+                    known,
+                    Some(crate::values::part_equalities::core_equality),
+                )
+            })
             .or_else(|| self.left_out.then_some(NoDefault::LeftOut))
     }
 

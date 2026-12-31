@@ -5016,14 +5016,17 @@ pub(crate) fn fold_projected_entries(
 
 /// Why `value`, with what `given` gives each generic value parameter in it,
 /// has no value, where it has none. A part it reads of a constant is looked
-/// for in what declares that ([`parts::read_out`]).
+/// for in what declares that ([`parts::read_out`]). GEN-7l, ERR-9: use
+/// the same equality selection as specialization when revisiting a guard
+/// whose selected arm failed. Early reads have no solver yet.
 pub(crate) fn unvalued_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
+    select: Option<CoreEquality>,
 ) -> Option<Unvalued> {
     let placed = value.substituted(given);
-    let repeated = || repeated_when_given(value, given, known).map(Unvalued::Repeats);
+    let repeated = || repeated_when_given(value, given, known, select).map(Unvalued::Repeats);
     if !worked_out(&placed) {
         return Some(repeated().unwrap_or_else(|| {
             if fails_when_given(value, given) {
@@ -5033,7 +5036,7 @@ pub(crate) fn unvalued_when_given(
             }
         }));
     }
-    let read = parts::read_out(&placed, known.0, known.1, None);
+    let read = parts::read_out(&placed, known.0, known.1, select);
     if fails_when_given(&read, &|_| None) {
         return Some(repeated().unwrap_or(Unvalued::Fails));
     }
@@ -5065,8 +5068,18 @@ pub(crate) fn default_failure(
     default: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
+    select: Option<CoreEquality>,
 ) -> Option<NoDefault> {
-    repeated_when_given(default, given, known)
+    // GEN-2d, CTRL-10: a default can contain the same guarded failure
+    // as an explicit argument. An undecided choice alone is no failure.
+    if select.is_some() {
+        return match unvalued_when_given(default, given, known, select)? {
+            Unvalued::Repeats(repeated) => Some(NoDefault::Repeats(repeated)),
+            Unvalued::Fails => Some(NoDefault::Fails),
+            Unvalued::Unworked => None,
+        };
+    }
+    repeated_when_given(default, given, known, select)
         .map(NoDefault::Repeats)
         .or_else(|| fails_when_given(default, given).then_some(NoDefault::Fails))
 }
@@ -5077,10 +5090,12 @@ pub(crate) fn repeated_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
+    select: Option<CoreEquality>,
 ) -> Option<Repeated> {
-    let within = |value: &ConstantValue| repeated_when_given(value, given, known);
-    let read =
-        |value: &ConstantValue| parts::read_out(&value.substituted(given), known.0, known.1, None);
+    let within = |value: &ConstantValue| repeated_when_given(value, given, known, select);
+    let read = |value: &ConstantValue| {
+        parts::read_out(&value.substituted(given), known.0, known.1, select)
+    };
     let (kind, parts, places) = match value {
         ConstantValue::Set(parts, places) => (Keyed::Member, parts, places),
         ConstantValue::Dict(parts, places) => (Keyed::Key, parts, places),

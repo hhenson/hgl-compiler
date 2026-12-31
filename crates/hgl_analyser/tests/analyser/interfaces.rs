@@ -275,3 +275,66 @@ fn a_key_of_an_applications_comment_names_nothing() {
     }
     assert_eq!(check(&[("app.hgl", &source(""))]).summary(), NONE);
 }
+
+/// SDOC-3: only a field's own comment documents it. Type Args still applies.
+#[test]
+fn struct_fields_are_not_parameters() {
+    let checked = module(
+        "/** A quote.
+Args:
+    bid: Price.
+    ask: Absent.
+Type Args:
+    T: Price type.
+*/
+struct Quote<T> {
+    /** Price. */
+    bid: T
+}
+",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:5 name/doc.unknown_key SDOC-3",
+            "m.hgl:5:5 name/doc.unknown_key SDOC-3",
+        ]
+    );
+}
+
+/// SDOC-3, GEN-9: check the written requirement and recorded property names.
+#[test]
+fn documentation_keys_match_the_declared_contract() {
+    let checked = module(
+        "/** Combine.
+Properties:
+    associative:
+    commutative: Absent.
+    ~~~text
+    identity: Literal.
+    ~~~
+*/
+operator combine<T>(a: T, b: T) -> T properties<i64> { associative }
+/** Read.
+Requires:
+    N == 3: Three.
+    N == 4: Absent.
+    ~~~text
+    N == 5: Literal.
+    ~~~
+*/
+const fn read<const N: i64 = 3>() -> i64 requires N == 3 => N
+",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:5 name/doc.unknown_key SDOC-3",
+            "m.hgl:14:5 name/doc.unknown_key SDOC-3",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "commutative");
+    assert_eq!(checked.findings[1].primary, "N == 4");
+}

@@ -1220,7 +1220,12 @@ impl<'a> Typer<'a> {
         }
         let given = crate::constant::given_to(&own, found);
         let known = (self.env.program, &self.constants);
-        crate::constant::default_failure(&constant.value, &given, known)
+        crate::constant::default_failure(
+            &constant.value,
+            &given,
+            known,
+            Some(crate::values::part_equalities::core_equality),
+        )
     }
 
     /// EXPR-6: a skipped operand can lack a constant value and still have a
