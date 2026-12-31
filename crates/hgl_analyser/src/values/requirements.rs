@@ -50,6 +50,7 @@ mod type_pass;
 mod type_tests;
 mod unmatched;
 use super::equal_types::combinations;
+pub(super) use super::fit::abstract_struct;
 use crate::body::OwnerId;
 use crate::body::Use;
 pub(super) use crate::substitution::strip_null_where_resolved;
@@ -78,8 +79,7 @@ use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
-    ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
-    matching_requirement, non_null_payload,
+    ArmTerm, condition_arms, declared_condition, matching_condition, matching_requirement,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;

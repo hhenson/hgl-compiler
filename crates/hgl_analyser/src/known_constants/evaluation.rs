@@ -80,7 +80,7 @@ pub(crate) struct Reader<'a> {
     pub(crate) read_string_helpers: bool,
     /// CTRL-6: only a label follows configured implementations. For
     /// a label, remember whether we found one through its declarations.
-    pub(super) configured_label: Option<bool>,
+    pub(super) label: Option<super::LabelRead>,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
     /// This read may keep collections with unread entries for projection.
     pub(super) composed: Option<&'a HashMap<*const Expr, Expr>>,
@@ -146,7 +146,7 @@ impl<'a> Reader<'a> {
             proven_helpers: HashSet::new(),
             helper_reads: 0,
             read_string_helpers: true,
-            configured_label: None,
+            label: None,
             composed: None,
             frame: None,
             value_calls: None,
@@ -223,7 +223,7 @@ impl<'a> Reader<'a> {
             proven_helpers: self.proven_helpers.clone(),
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
-            configured_label: self.configured_label,
+            label: self.label,
             ..Reader::new(self.program)
         };
         let read = scope.read(expression, depth, &[]);
@@ -285,6 +285,18 @@ impl<'a> Reader<'a> {
         } else {
             expression
         };
+        self.resolved_call_value(expression, depth, generics)
+    }
+
+    /// FN-17, FN-20: evaluate a non-builtin call with its GEN-2d defaults in place.
+    fn resolved_call_value(
+        &mut self,
+        expression: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        use ConstInputFault::Unread;
+
         let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind

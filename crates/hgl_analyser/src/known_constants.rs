@@ -103,6 +103,16 @@ impl Program {
     }
 }
 
+/// CTRL-6, TYPE-5: the label reader supplies a way to read unpublished defaults.
+type LabelDefault = fn(&Program, crate::types::FieldRef, &Type) -> Option<crate::hir::DefaultExpr>;
+
+/// CTRL-6: a switch label can reach a configured call through a declaration.
+#[derive(Clone, Copy)]
+struct LabelRead {
+    configured: bool,
+    read_default: LabelDefault,
+}
+
 /// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
 /// on demand, including in a helper body reached during evaluation.
 pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
@@ -314,6 +324,7 @@ pub(crate) fn configured_label(
     program: &Program,
     expression: &Expr,
     instance: &[(Location, GenericArgument)],
+    label_default: LabelDefault,
 ) -> Option<Expr> {
     let mut configured = false;
     let mut indirect = false;
@@ -329,32 +340,16 @@ pub(crate) fn configured_label(
     }
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
-    reader.configured_label = Some(configured);
+    reader.label = Some(LabelRead {
+        configured,
+        read_default: label_default,
+    });
     let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
     let result = reader.read(expression, INPUT_DEPTH, &generics).ok()?;
-    (reader.configured_label == Some(true)).then_some(result)
-}
-
-/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
-/// label with a fresh reader. Leave nested speculative reads to the
-/// ordinary defaults pass and its cycle check. Once typing returns, the
-/// original reader follows further defaults with its own dependency stack.
-fn early_label_default(
-    program: &Program,
-    field: crate::types::FieldRef,
-    ty: &Type,
-) -> Option<crate::hir::DefaultExpr> {
-    use crate::FieldDefaultInstances;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
-    }
-    SPECIALIZING.with(|active| {
-        // The borrow spans specialization and is released even on unwinding.
-        let _guard = active.try_borrow_mut().ok()?;
-        program.specialize_field_default(field, &[], ty)
-    })
+    reader
+        .label
+        .is_some_and(|label| label.configured)
+        .then_some(result)
 }
 
 fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
@@ -494,10 +489,10 @@ impl<'a> Reader<'a> {
             .composed
             .and_then(|results| results.get(&std::ptr::from_ref(expression)))
             .unwrap_or(expression);
-        if self.configured_label.is_some()
+        if let Some(label) = &mut self.label
             && let Some((id, arguments)) = configured_call(expression)
         {
-            self.configured_label = Some(true);
+            label.configured = true;
             return self.configured_result(id, arguments, next, generics);
         }
         if let Some(frame) = &self.frame {
@@ -718,14 +713,14 @@ impl<'a> Reader<'a> {
                         } else {
                             // CTRL-6, TYPE-5: the module publishes defaults after
                             // its bodies. Read a fixed field in its defining scope.
-                            if self.configured_label.is_none()
-                                || !matches!(owner.details.get(default.declaration),
+                            let read_default = self.label.ok_or(Unread)?.read_default;
+                            if !matches!(owner.details.get(default.declaration),
                                     Some(Detail::Struct(read)) if read.generics.is_empty())
                             {
                                 return Err(Unread);
                             }
-                            early = early_label_default(self.program, default, &member.ty)
-                                .ok_or(Unread)?;
+                            early =
+                                read_default(self.program, default, &member.ty).ok_or(Unread)?;
                             &early
                         };
                         self.read_declaration(
