@@ -4,7 +4,7 @@
 use super::{
     At, BinaryOperator, ConstantValue, CoreName, Fault, Head, Literal, Location, Operand, Role,
     Scalar, Scope, Term, Type, Typed, binary_type, configured_value, fold_binary, names_enum,
-    operand, operator_token, rules, value, walk,
+    operand, rules, value, walk,
 };
 
 /// NUM-3: distinguish a failed option expression from an unknown member.
@@ -138,7 +138,7 @@ pub(super) fn configured_binary(
             })
         }
         "nan" | "ieee" if !float && numeric(&left) && numeric(&right) => {
-            let symbol = operator_token(at).ok_or(Fault::Reported)?;
+            let symbol = walk::operator_token(at.body, at.used).ok_or(Fault::Reported)?;
             Err(Fault::IntegerZeroPolicy(Location::new(
                 scope.file,
                 symbol.span,

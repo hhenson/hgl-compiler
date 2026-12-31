@@ -649,7 +649,7 @@ pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
         let [input] = inputs.as_slice() else {
             return false;
         };
-        if input.role != Role::Operand(super::Operand::Sole) || super::configured(at) {
+        if input.role != Role::Operand(super::Operand::Sole) || walk::configured(at.body, at.used) {
             return false;
         }
         at = at.to(walk::ungrouped(at.body, input.value));
