@@ -111,6 +111,8 @@ const fn tick_label(price: i64) -> str =>
 test scalar_traces {
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]
+    # TST-4, TST-7: separate runs can write the first tick either way.
+    assert eval doubled([7]) == eval doubled([0s: 7])
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
     assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []
@@ -155,6 +157,23 @@ test run_failure {
 
 test failures {
     assert raises("numeric.division_by_zero") { let bad = 1 // 0 }
+}
+
+# TST-10: the code must be a literal, even if the block yields one.
+test code_literal {
+    # expect-error(type, "test.raises_code")
+    assert raises({ "value.missing_key" }) { assert true }
+}
+
+abstract struct Item { id: i64 }
+struct Stock : Item {}
+fn item_seen(item: Item) -> Item => item
+
+# TST-5, CTRL-10: a block still expects the abstract result's delta.
+test abstract_result {
+    let stock = Stock(id: 1)
+    # expect-error(type, "type.mismatch")
+    assert eval item_seen([stock]) == { [stock] }
 }
 
 test trace_storage {

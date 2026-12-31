@@ -3478,7 +3478,13 @@ pub(crate) fn agree(left: &Type, right: &Type) -> bool {
 /// NATIVE-2, GEN-8: after positional renaming the parameters are fixed.
 /// Only unknown types and unresolved constant comparisons remain open.
 pub(crate) fn agree_with_fixed_parameters(left: &Type, right: &Type) -> bool {
-    agree_as(left, right, Agreement::Possible)
+    agree_as(left, right, Agreement::FixedParameters)
+}
+
+/// NATIVE-2, GEN-8: a bare value slot in a served channel has the same
+/// identity as it does inside a parameter or result type.
+pub(crate) fn fixed_constants_agree(left: &Constant, right: &Constant) -> bool {
+    constants_agree_as(left, right, Agreement::FixedParameters)
 }
 
 /// True when two types are one but for what of either is not read: a
@@ -3614,10 +3620,15 @@ pub(crate) fn result_types_differ(expected: &Type, actual: &Type, fixed: &[Locat
     )
 }
 
-/// GEN-6d: whether one constant is a parameter in `fixed` and the other
+/// GEN-6d, NATIVE-2: whether one constant is a fixed parameter and the other
 /// is another of them or a known value, two that no call makes one.
-fn known_apart(left: &ConstantValue, right: &ConstantValue, fixed: &[Location]) -> bool {
-    let own = |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed.contains(at));
+fn known_apart(
+    left: &ConstantValue,
+    right: &ConstantValue,
+    fixed: impl Fn(&Location) -> bool,
+) -> bool {
+    let own =
+        |value: &ConstantValue| matches!(value, ConstantValue::Parameter { at, .. } if fixed(at));
     let known = |value: &ConstantValue| own(value) || value.key().is_some();
     (own(left) && known(right)) || (known(left) && own(right))
 }
@@ -4002,6 +4013,7 @@ enum Agreement<'a> {
     InputPattern,
     BraceInput,
     Possible,
+    FixedParameters,
     CandidateResult(&'a [Location]),
     AsRead,
 }
@@ -4023,7 +4035,10 @@ fn constants_agree_as(left: &Constant, right: &Constant, agreement: Agreement<'_
             .same(&right.value)
             .unwrap_or_else(|| match agreement {
                 Agreement::Possible => true,
-                Agreement::CandidateResult(fixed) => !known_apart(&left.value, &right.value, fixed),
+                Agreement::FixedParameters => !known_apart(&left.value, &right.value, |_| true),
+                Agreement::CandidateResult(fixed) => {
+                    !known_apart(&left.value, &right.value, |at| fixed.contains(at))
+                }
                 Agreement::AsRead => unread(left) || unread(right),
                 _ => false,
             })
@@ -4055,7 +4070,7 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> bool {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
         (Type::PackMember { sequence: Some(_), .. }, _)
         | (_, Type::PackMember { sequence: Some(_), .. })
-            if matches!(agreement, Agreement::Possible) => true,
+            if matches!(agreement, Agreement::Possible | Agreement::FixedParameters) => true,
         (_, Type::Scalar(Scalar::Any)) if matches!(agreement, Agreement::BraceInput) => true,
         (
             Type::Named {

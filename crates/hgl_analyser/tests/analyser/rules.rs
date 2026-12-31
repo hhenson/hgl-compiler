@@ -378,6 +378,16 @@ fn an_import_after_a_declaration_is_rejected() {
     // It is bound all the same.
     let app = checked.program.module("app").unwrap();
     assert_eq!(app.files[0].imports.len(), 3);
+
+    // UNIT-2: either kind of test alone ends the imports.
+    for first in ["test {}", "test t { assert true }"] {
+        let app = format!("module app\n{first}\nuse lib as dep\n");
+        let checked = check(&[("lib.hgl", "module lib\n"), ("app.hgl", &app)]);
+        assert_eq!(
+            checked.summary(),
+            ["app.hgl:3:1 module/import.misplaced UNIT-2"]
+        );
+    }
 }
 
 /// UNIT-12: a `use` binds no name already bound in its file. UNIT-2:
@@ -1205,6 +1215,8 @@ fn native_parts_keep_the_generic_positions() {
                 "native const fn pick<T, U>(a: T, b: U) -> T\n",
                 "native const fn nested<T, U>(a: list<T>, b: U) -> U\n",
                 "native const fn renamed<T, U>(a: T, b: U) -> T\n",
+                "native const fn sized<const N: i64, const M: i64>() -> list<i64, N>\n",
+                "native const fn kept<const N: i64, const M: i64>() -> list<i64, N>\n",
             ),
         ),
         (
@@ -1214,6 +1226,8 @@ fn native_parts_keep_the_generic_positions() {
                 "native const fn pick<A, B>(a: A, b: B) -> B {}\n",
                 "native const fn nested<A, B>(a: list<B>, b: B) -> B {}\n",
                 "native const fn renamed<A, B>(a: A, b: B) -> A {}\n",
+                "native const fn sized<const A: i64, const B: i64>() -> list<i64, B> {}\n",
+                "native const fn kept<const A: i64, const B: i64>() -> list<i64, A> {}\n",
             ),
         ),
     ]);
@@ -1222,6 +1236,7 @@ fn native_parts_keep_the_generic_positions() {
         [
             "provider.hgl:2:17 name/native.signature NATIVE-2",
             "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
         ]
     );
 }

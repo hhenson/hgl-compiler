@@ -7,7 +7,9 @@ use crate::body::terms::Predicate;
 use crate::body::{BodyStore, OwnerId, Slot, Term, Use, walk};
 use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
-use crate::declared::{agree, agree_with_fixed_parameters, same_type, substitute_within};
+use crate::declared::{
+    agree, agree_with_fixed_parameters, fixed_constants_agree, same_type, substitute_within,
+};
 use crate::hir::BinaryOperator;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
 use crate::types::{
@@ -380,7 +382,7 @@ fn serves_another(
                     }
                     _ => None,
                 });
-            public.value.same(&given.unwrap_or(part).value) == Some(false)
+            !fixed_constants_agree(public, given.unwrap_or(part))
         }
         _ => false,
     };

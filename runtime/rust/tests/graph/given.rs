@@ -841,52 +841,34 @@ fn start_is_above_never_and_end_is_below_forever() {
     assert_eq!(gives(Some(5), None, Some(Time::MAX)), refused);
 }
 
-/// RUN-4, RUN-5, CRUN-3: even a replay due at startup has no eligible cycle
-/// at the exclusive ceiling, at forever or on 2300-01-01 UTC.
-#[test]
-fn a_late_start_has_no_cycle() {
-    let mut wiring = Wiring::new();
-    let x = row(&mut wiring, "1");
-    wiring.node::<Ends>(Ending { how: 0 }, (x,));
-    let plan = Arc::new(wiring.plan());
-    for start in [FOREVER - 1, FOREVER, 10_413_792_000_000_000] {
-        let records = Records::default();
-        let given = records.of(Given::simulation(), Level::Info);
-        let config = RunConfig {
-            start: Some(start),
-            ..RunConfig::default()
-        };
-        let bounds = config.bounds(&given).unwrap();
-        let mut run = Run::start_with(&plan, bounds, given).unwrap();
-        assert_eq!(run.next(Driver::Simulation), Next::End);
-        run.end().unwrap();
-        assert!(
-            records
-                .take()
-                .contains(&format!("{start} Error ends Text(\"stops\")"))
-        );
-    }
-}
-
-/// CRUN-3: a run whose end is not after its start is right. Its nodes start and stop, and
-/// no cycle comes, though one is due.
+/// RUN-4, RUN-5, CRUN-3: the end or the cycle ceiling excludes a replay
+/// due at startup. Nodes still start and stop at the requested time.
 #[test]
 fn a_run_without_time_starts_and_stops_its_nodes() {
     let mut wiring = Wiring::new();
     let x = row(&mut wiring, "1");
     wiring.node::<Ends>(Ending { how: 0 }, (x,));
     let plan = Arc::new(wiring.plan());
-    for end in [START, START - 1, -5] {
+    let ended = [START, START - 1, -5].map(|end| (START, Some(end)));
+    // The exclusive ceiling, forever and 2300-01-01 UTC.
+    let late = [FOREVER - 1, FOREVER, 10_413_792_000_000_000].map(|start| (start, None));
+    for (start, end) in ended.into_iter().chain(late) {
         let records = Records::default();
         let given = records.of(Given::simulation(), Level::Info);
-        let bounds = Bounds { start: START, end };
+        let bounds = RunConfig {
+            start: Some(start),
+            end,
+            length: None,
+        }
+        .bounds(&given)
+        .unwrap();
         let mut run = Run::start_with(&plan, bounds, given).expect("it starts");
         assert_eq!(run.next(Driver::Simulation), Next::End);
         run.end().expect("it stops");
         let expected = [
-            "1000 Warning ends Dropped(999)",
-            "1000 Error ends Text(\"stops\")",
-            "1000 Info ends MoreDropped(1)",
+            format!("{start} Warning ends Dropped({})", start - 1),
+            format!("{start} Error ends Text(\"stops\")"),
+            format!("{start} Info ends MoreDropped(1)"),
         ];
         assert_eq!(records.take(), expected);
     }
