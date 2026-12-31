@@ -330,7 +330,7 @@ test t {
         &[
             "{ let entry = wiring.select_parts(book, temp",
             "(\"bid\", entry.first.into()), (\"ask\", entry.rest.first.into()), ]) }",
-            ".field::<f64>(\"ask\")",
+            ".field_or_silent::<f64>(\"ask\", wiring)",
             "wiring.replay_entries::<::hgl_engine::types::Str, ",
             &format!(
                 "::hgl_engine::collections::EntriesEdit::Whole(vec![({key}, \

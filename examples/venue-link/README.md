@@ -81,10 +81,12 @@ A second venue, in [`venue_book.hgl`](venue_book.hgl), gives a price for each
 symbol:
 
 ```hgl
-channel book(symbols: atomic<set<str>>) -> dict<str, f64>
+channel book(symbols: delta<set<str>>) -> dict<str, f64>
 ```
 
-Its [source](native/hgraph/examples/venue_book.cpp) offers changes, a
+The desk sends its initial selection as the additions in a set delta.
+The [provider](native/hgraph/examples/venue_book.cpp) reads those additions
+in `on_input` and offers changes as a
 `::hglrt::dict_delta`: the prices set and the symbols withdrawn. Changes that
 wait and name different symbols arrive in one cycle. A second price of one
 symbol waits for a later cycle, so none is missed.
