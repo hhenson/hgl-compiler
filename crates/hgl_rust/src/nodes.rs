@@ -164,6 +164,8 @@ pub(crate) fn write(
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
     let body = writer.handlers();
+    let edited = writer.edited();
+    let context = if edited.is_some() { "temp2" } else { "_" };
     let mut cells = writer.cells();
     let mut wakes = "";
     let mut expire = String::new();
@@ -254,12 +256,19 @@ pub(crate) fn write(
             temp1: &Self::Consts,
             {input_names}: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
             temp0: &mut Out<'_, Self::Out>,
-            _: &mut Cx<'_>,
+            {context}: &mut Cx<'_>,
         ) -> Result<(), Fault> {{
 "
     );
     text.push_str(&expire);
     text.push_str(&given);
+    if let Some(shape) = edited {
+        let leaves = shape.leaves().len();
+        let _ = writeln!(
+            text,
+            "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
+        );
+    }
     text.push_str(&body);
     let mut wired = format!(
         "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])"
@@ -565,7 +574,9 @@ impl Writer<'_> {
             .map(|&local| {
                 let view = self.view(local);
                 // TIME-9. An input with parts is asked through each of them.
-                if self.composite(local).is_some() {
+                if self.bindings[local].role == Role::Out && self.edited().is_some() {
+                    format!("{}::{method}(&{view}.parts())", composites::PATH)
+                } else if self.composite(local).is_some() {
                     format!("{}::{method}(&{view})", composites::PATH)
                 } else {
                     format!("{view}.{method}()")
