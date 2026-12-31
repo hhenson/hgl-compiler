@@ -393,3 +393,30 @@ fn each_comparison_is_told_what_a_field_candidate_rejects() {
         "{reported:#?}"
     );
 }
+
+/// OPS-2, OPS-12, OPS-14: the tuple comparison alone must request the
+/// parent's default equality and the order of its held fields (#4630).
+#[test]
+fn a_tuple_requests_the_parent_order_without_a_direct_comparison() {
+    let source =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/types/audit.parent_equality.hgl");
+    let paired = source.split_once("const fn same(").unwrap().0;
+    for (text, has_list) in [(paired, false), (source, true)] {
+        let output = emitted("audit.parent_equality.hgl", text);
+        let orders = tables(&output);
+        assert!(
+            orders.iter().any(|table| table.contains("Money_hgl>([](")),
+            "{orders:#?}"
+        );
+        output.writes(&["(::std::get<0>(lhs), ::std::get<0>(rhs))"]);
+        if has_list {
+            // GEN-2: the list also needs the field's generic equality.
+            assert!(
+                orders
+                    .iter()
+                    .any(|table| table.contains("::eq_1_1Label_1T_1_1Label_1T_")),
+                "{orders:#?}"
+            );
+        }
+    }
+}

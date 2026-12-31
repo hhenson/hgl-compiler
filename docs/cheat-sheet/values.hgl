@@ -581,6 +581,23 @@ test keys_with_parts {
     }
 }
 
+# OPS-2, OPS-12, OPS-14
+struct Money {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+
+const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)
+
+test paired_fees_compare_by_amount {
+    let a = Fee(cost: Money(amount: 1, note: "x"))
+    let b = Fee(cost: Money(amount: 1, note: "y"))
+    assert paired(a, b)
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 

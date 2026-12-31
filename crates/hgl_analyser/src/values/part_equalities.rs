@@ -119,7 +119,22 @@ impl Program {
         part_call(self, answer, ty, test_candidates, at)
     }
 
-    /// The calls ([`Program::part_call`]) of each equality a program
+    /// OPS-2, OPS-12, OPS-14: for a plain abstract part, keep core's
+    /// default `eq_` as a call. Its instance registers the parent comparison
+    /// and selects candidates for the fields of each possible held struct.
+    pub fn parent_equality_call(
+        &self,
+        ty: &Type,
+        scope: Option<TestCandidateScope>,
+        at: Location,
+    ) -> Option<Expr> {
+        if super::requirements::abstract_struct(self, ty) != Some(true) {
+            return None;
+        }
+        candidate_call(&self.equality(ty, scope)?, ty, scope, at)
+    }
+
+    /// The calls of core's default equality for abstract parts and each equality a program
     /// declares that `==` of two values of `ty` reaches through its
     /// parts at any depth, with the candidates of `test_candidates` in
     /// view (OPS-2).
@@ -826,6 +841,16 @@ pub(crate) fn part_call(
     } else {
         answer
     };
+    candidate_call(called, ty, scope, at)
+}
+
+/// Build the selected call with two unread operands for instance lookup.
+fn candidate_call(
+    called: &Answer,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    at: Location,
+) -> Option<Expr> {
     let Answer::Candidate {
         operator,
         module,
@@ -881,7 +906,7 @@ pub(crate) fn part_call(
     })
 }
 
-/// The calls of each declared equality that `==` of two values of `ty`
+/// The calls of each part equality that `==` of two values of `ty`
 /// reaches through its parts ([`Program::part_calls`]).
 pub(crate) fn part_calls(
     program: &Program,
@@ -906,6 +931,10 @@ pub(crate) fn part_calls(
                 PartEquality::Declared(answer) if !seen.contains(&part) => {
                     seen.push(part.clone());
                     found.extend(part_call(program, &answer, &part, scope, at));
+                }
+                PartEquality::Plain if !seen.contains(&part) => {
+                    seen.push(part.clone());
+                    found.extend(program.parent_equality_call(&part, scope, at));
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),
                 PartEquality::Declared(_) | PartEquality::Plain | PartEquality::Unselected => {}
