@@ -508,7 +508,7 @@ impl<'a> Typer<'a> {
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.pack_entries_of(root)?;
         let (key, ty) = match &value.kind {
-            ExprKind::PackEntry { pack, key } => (
+            ExprKind::PackEntry { pack, key, .. } => (
                 EntryKey::Key(key.clone()),
                 self.packed_input_type(*pack, Some(key))?,
             ),
@@ -561,7 +561,7 @@ impl<'a> Typer<'a> {
 
     fn packed_read_type(&self, value: &Expr) -> Option<&Type> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
+            ExprKind::PackEntry { pack, key, .. } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
                 let base = self
                     .retained_operand(Read::Pack, value.at)?
@@ -2606,7 +2606,7 @@ impl<'a> Typer<'a> {
         value: &Expr,
     ) -> Vec<Fact> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => child_facts(
+            ExprKind::PackEntry { pack, key, .. } => child_facts(
                 operation,
                 ChildPath::pack_entry(*pack, EntryKey::Key(key.clone())),
             ),
@@ -2699,7 +2699,7 @@ impl<'a> Typer<'a> {
     /// key before it knows the shape of that entry (FN-19, GEN-7).
     pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
+            ExprKind::PackEntry { pack, key, .. } => Some(PackEndpointSelection {
                 pack: *pack,
                 key: Some(key.clone()),
             }),

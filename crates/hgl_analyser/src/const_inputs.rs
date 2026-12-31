@@ -28,8 +28,7 @@ use petgraph::graph::DiGraph;
 
 use crate::formatting;
 use crate::hir::{
-    Answer, Argument, Callee, Expr, ExprKind, Form, LocalId, PackInput, PackKey, Stmt, Value,
-    ValueCategory,
+    Answer, Argument, Callee, Expr, ExprKind, Form, LocalId, PackInput, Stmt, Value, ValueCategory,
 };
 pub use crate::instance_set::ConstInput;
 use crate::known_constants::{
@@ -1144,102 +1143,7 @@ pub(crate) fn demands(
     )
 }
 
-/// The checked static callback of a core `map` or `reduce` (CTRL-7).
-pub(crate) fn collection_callback<'p, 'a>(
-    program: &'p Program,
-    (module, declaration): (usize, usize),
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != name {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
-    let slot = signature
-        .parameters
-        .iter()
-        .position(|item| item.name == "f")?;
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(slot))?
-        .value;
-    let ExprKind::StaticCallable(target) = &callback.kind else {
-        return None;
-    };
-    Some((signature, callback, target))
-}
-
-/// One ordinary parameter of a `map`'s callback, and what the call gives it.
-pub(crate) struct MapBinding<'p, 'a> {
-    /// Its position among the callback type's parameters.
-    pub parameter: usize,
-    /// The parameter itself.
-    pub item: &'p crate::FunctionParameter,
-    /// The argument of its pack key, with its place in the written list.
-    pub given: Option<(usize, &'a Argument)>,
-}
-
-impl MapBinding<'_, '_> {
-    /// Whether the parameter is a `const` one (FN-1).
-    pub(crate) fn is_constant(&self) -> bool {
-        self.item
-            .declared()
-            .is_some_and(|declared| declared.constant)
-    }
-
-    /// The child's argument for a `const` parameter that is given one: the
-    /// written value whole, with its place in the written list.
-    pub(crate) fn configuration(&self) -> Option<(usize, Argument)> {
-        let (source, argument) = self.given.filter(|_| self.is_constant())?;
-        Some((
-            source,
-            Argument {
-                parameter: Some(self.parameter),
-                pack: None,
-                value: argument.value.clone(),
-            },
-        ))
-    }
-}
-
-/// MAP-2: bind the dependent pack of a call of `map` to its callback's
-/// ordinary `parameters`. The same keys select fixed and dynamic children.
-pub(crate) fn map_bindings<'p, 'a>(
-    map: &Signature,
-    parameters: &'p [crate::FunctionParameter],
-    arguments: &'a [Argument],
-) -> Option<Vec<MapBinding<'p, 'a>>> {
-    let pack = map.parameters.iter().position(|item| item.name == "args")?;
-    let ordinary = parameters.iter().enumerate().filter(|(_, item)| {
-        item.declared()
-            .is_none_or(|declared| !declared.configuration)
-    });
-    Some(
-        ordinary
-            .enumerate()
-            .map(|(ordinal, (parameter, item))| {
-                let key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                    PackKey::Name(name.to_string())
-                });
-                let given = arguments.iter().enumerate().find(|(_, argument)| {
-                    argument.parameter == Some(pack) && argument.pack.as_ref() == Some(&key)
-                });
-                MapBinding {
-                    parameter,
-                    item,
-                    given,
-                }
-            })
-            .collect(),
-    )
-}
+pub(crate) use crate::values::{collection_callback, map_bindings};
 
 /// FN-1, FN-17, MAP-2: the named callback of a checked core `map`, with what
 /// the call gives its `const` parameters, in the callback's own slots. Its

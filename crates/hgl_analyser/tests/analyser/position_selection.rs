@@ -46,6 +46,33 @@ fn whole_values_and_split_entries_are_selected() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// MAP-2, MAP-7, FN-1: a whole ordinary argument reaches the const
+/// parameter in each fixed-position call. A connection still rejects (FN-3).
+#[test]
+fn whole_constant_inputs_keep_their_category() {
+    const SOURCE: &str = concat!(
+        "fn save(value: i64, const tag: str) -> i64 { when { return value } }\n",
+        "fn all(values: list<i64, 2>) -> list<i64, 2> => map(save, values, \"mine\")\n",
+        "fn named(values: list<i64, 2>, const tag: str) -> list<i64, 2> => map(save, values, tag: tag)\n",
+    );
+    let accepted = module(SOURCE);
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+
+    let rejected = module(&format!(
+        "{SOURCE}fn live(values: list<i64, 2>, tag: str) -> list<i64, 2> => map(save, values, tag)\n"
+    ));
+    let findings = rejected.summary();
+    assert!(!findings.is_empty(), "{}", rejected.report);
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.starts_with("m.hgl:5:")
+                && finding.ends_with("phase/connection.as_constant FN-3")),
+        "{}",
+        rejected.report,
+    );
+}
+
 /// MAP-2 and FN-17 (hgl_spec#406): a function given for the child's own
 /// function parameter is given whole. The selection passes on the
 /// function the call fixed, by position or by name, and the result is

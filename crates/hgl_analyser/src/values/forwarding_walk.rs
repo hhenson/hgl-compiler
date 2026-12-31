@@ -72,6 +72,7 @@ impl ForwardingCheck {
                     parameter: entry.parameter,
                     key: entry.key.clone(),
                     ty: entry.ty.clone(),
+                    ordinary: entry.ordinary,
                     function: None,
                 })
                 .collect(),
@@ -1226,6 +1227,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
                 parameter: 0,
                 key: PackKey::Position(0),
                 ty,
+                ordinary: false,
                 function: None,
             }],
             constants: Default::default(),

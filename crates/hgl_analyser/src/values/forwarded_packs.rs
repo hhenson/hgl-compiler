@@ -884,9 +884,38 @@ impl crate::Program {
             .map(|parameter| parameter.at)
             .zip(callee.generics())
             .collect();
+        // MAP-2, MAP-7, FN-1: an ordinary argument given to a fixed map's
+        // const callback parameter must remain ordinary in each composed call.
+        let ordinary = callee
+            .declaration()
+            .filter(|&(module, declaration)| {
+                Some(module) == self.core()
+                    && matches!(
+                        self.modules[module].declarations[declaration].kind,
+                        DeclarationKind::Implementation(Role::Temporal, _)
+                    )
+            })
+            .and_then(|owner| {
+                super::position_selection::collection_callback(self, owner, arguments, "map")
+            })
+            .and_then(|(map, callback, _)| {
+                let Type::Function(function) = &callback.ty else {
+                    return None;
+                };
+                super::position_selection::map_bindings(map, &function.parameters, arguments)
+            })
+            .into_iter()
+            .flatten()
+            .filter(|binding| binding.is_constant())
+            .filter_map(|binding| {
+                let (index, argument) = binding.given?;
+                (argument.value.category == ValueCategory::Value).then_some(index)
+            })
+            .collect::<HashSet<_>>();
         arguments
             .iter()
-            .filter_map(|argument| {
+            .enumerate()
+            .filter_map(|(position, argument)| {
                 let parameter = argument.parameter?;
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
@@ -930,6 +959,7 @@ impl crate::Program {
                     parameter,
                     key: key.clone(),
                     ty,
+                    ordinary: ordinary.contains(&position),
                     function: match &argument.value.kind {
                         ExprKind::StaticCallable(function) => Some(function.clone()),
                         _ => None,
