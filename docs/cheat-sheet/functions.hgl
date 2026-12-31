@@ -25,10 +25,6 @@ export fn double_lots(lots: i64) -> i64 => lots * 2
 /** Uses `double_lots`. */
 export const fn double_a_lot() -> i64 => double_lots(1)
 
-# `hgl check --deny missing-docs` rejects this export without its comment.
-/** The lots of one block trade. */
-export const BLOCK_LOTS: i64 = 100
-
 operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
     requires each arg in arg_keys(As) { As[arg] == Ps[arg] } => f(...args)

@@ -1310,7 +1310,7 @@ fn late_graph_tuple_pack_callback() {
     let bad = check("i64", "(true,)");
     assert_eq!(
         bad.summary(),
-        ["m.hgl:13:23 type/type.mismatch FN-17"],
+        ["m.hgl:13:23 operator/operator.no_candidate FN-17"],
         "{}",
         bad.report
     );
@@ -1608,7 +1608,7 @@ fn late_graph_failed_selection() {
         );
         assert_eq!(
             checked.summary(),
-            ["m.hgl:12:23 type/type.mismatch FN-17"],
+            ["m.hgl:12:23 operator/operator.no_candidate FN-17"],
             "{generics} {}",
             checked.report
         );
@@ -1791,5 +1791,215 @@ fn late_graph_constructor_gives_a_nested_call_its_place() {
             }
         });
         assert_eq!(results, ["i64"], "{given}");
+    }
+}
+
+/// The struct of two fields and the calls that the cases below read.
+const PLACES: &str = "\
+struct Two<V> {
+    first: V
+    second: V
+}
+struct Three<V> {
+    a: V
+    b: V
+    c: V
+}
+struct Listed<V> {
+    first: V
+    rest: list<V>
+}
+abstract struct Shape<V> { size: V }
+struct Square<V> : Shape<V> { side: V }
+";
+
+/// Reads each of `cases`, a late value and the statements beside it, in a
+/// `const fn` and in a generic graph, and gives both. `ITEM` is the graph's
+/// parameter, and the `i64` given for it in the direct reading.
+fn both_readings(cases: &[(&str, &str)]) -> [super::Checked; 2] {
+    let mut direct = format!("{HELPERS}{PLACES}");
+    let mut graph = format!("{}{direct}", super::LATE_PREAMBLE);
+    for (index, (chosen, statements)) in cases.iter().enumerate() {
+        let (early, late) = (
+            statements.replace("ITEM", "i64"),
+            statements.replace("ITEM", "T"),
+        );
+        direct += &format!(
+            "const fn direct_{index}(shape: Shape<i64>, maybe: f64?) -> bool {{\n\
+             let chosen = {chosen}\n{early}\nreturn true\n}}\n"
+        );
+        graph += &format!(
+            "fn wrapper_{index}<T>(const input: T, const shape: Shape<T>, const maybe: f64?) \
+             -> bool {{\n\
+             let chosen = if predicate(input) {{ {chosen} }}\n{late}\nreturn true\n}}\n\
+             fn run_{index}() -> bool => wrapper_{index}(1, Square(size: 1, side: 1), 2.0)\n"
+        );
+    }
+    [super::module(&direct), super::module(&graph)]
+}
+
+/// GEN-2, EXPR-5, EXPR-9 (#2977): a generic call in a constructor's field, or
+/// among a dictionary's values, is read in the place that settles late, alone
+/// and inside what passes its place on.
+#[test]
+fn a_settled_place_reaches_a_field_and_a_dictionary_value() {
+    let cases = [
+        // GEN-2e: the struct's order decides, not the order written.
+        ("1.5", "let a = Two(first: chosen, second: id(1))"),
+        ("1.5", "let a = Two(second: id(1), first: chosen)"),
+        ("1.5", "let a = Two(first: mk(chosen), second: mk(1))"),
+        ("1.5", "let a = Two(first: (chosen, 1), second: (id(1), 2))"),
+        ("1.5", "let a = Two(first: {1: chosen}, second: {1: id(1)})"),
+        ("1.5", "let a = Listed(first: chosen, rest: [id(1)])"),
+        (
+            "1.5",
+            "let a = Two(first: chosen, second: {\nlet one = 1\nid(one + 1)\n})",
+        ),
+        ("1.5", "let b = {1: chosen, 2: id(1)}"),
+        ("1.5", "let b = {1: id(1), 2: chosen}"),
+        ("1.5", "let b = {1: 1, 2: chosen, 3: id(id(1) + 2)}"),
+        ("1.5", "let b = {1: mk(chosen), 2: mk(1), 3: Box(val: 2)}"),
+        ("1.5", "let b = {1: (chosen, 1), 2: (id(1), id(2))}"),
+        ("1.5", "let b = {1: {1: chosen}, 2: {1: id(1)}}"),
+        (
+            "1.5",
+            "let b = {1: chosen, 2: if true { 1 } else { id(2) }}",
+        ),
+        (
+            "1.5",
+            "let b = {1: Two(first: chosen, second: id(1)), 2: Two(first: id(1), second: 2)}",
+        ),
+        // ERR-12, EXPR-34: what a test proved still holds as it is read again.
+        (
+            "1.5",
+            "if maybe != null {\nlet b = {1: (chosen, 1.0), 2: (id(1), id(maybe))}\n}",
+        ),
+        (
+            "1.5",
+            "if maybe != null {\n\
+             let a = Two(first: (chosen, 1.0), second: (id(1), id(maybe)))\n}",
+        ),
+        (
+            "1.5",
+            "if shape is Square<ITEM> {\nlet b = {1: (chosen, 1), 2: (id(1), id(shape.side))}\n}",
+        ),
+        // GEN-8: what the call writes is read again too.
+        ("1.5", "let b = {1: (chosen, 1), 2: (id(1), id<i64>(2))}"),
+    ];
+    let [direct, graph] = both_readings(&cases);
+    assert_eq!(direct.summary(), NONE, "{}", direct.report);
+    assert_eq!(graph.summary(), NONE, "{}", graph.report);
+    for (index, (_, statements)) in cases.iter().enumerate() {
+        let caller = body(&graph, &format!("run_{index}"));
+        let instance = instance_called_by(&graph, caller);
+        // CTRL-10: an `if` that is a statement, and its block, have no type.
+        walk_statements(&instance.statements, &mut |value| {
+            let ty = value.ty.to_string();
+            let statement = matches!(
+                value.kind,
+                super::ExprKind::If { .. } | super::ExprKind::Block { .. }
+            );
+            assert!(
+                statement || !ty.contains('_'),
+                "{statements}: {ty} in {:?}",
+                value.kind
+            );
+        });
+    }
+}
+
+/// GEN-2b, EXPR-5, EXPR-9 (#2977): the settled place decides the generic
+/// arguments of the call as the direct reading has it, also where the type
+/// that the call has alone would fit there.
+#[test]
+fn a_settled_place_decides_the_arguments_of_a_call_that_fits_it() {
+    let cases = [
+        ("as_base()", "let b = {1: chosen, 2: id(Child(count: 2))}"),
+        (
+            "as_base()",
+            "let b = {1: (chosen, 1), 2: (id(Child(count: 2)), id(1))}",
+        ),
+        (
+            "as_base()",
+            "let a = Two(first: chosen, second: id(Child(count: 2)))",
+        ),
+        // GEN-1c: a struct at a bare parameter is read alone, to widen it.
+        ("as_base()", "let a = same(chosen, id(Child(count: 2)))"),
+        ("as_base()", "let a = same(id(Child(count: 2)), chosen)"),
+        (
+            "as_base()",
+            "let a = Two(first: id(Child(count: 2)), second: chosen)",
+        ),
+        (
+            "as_base()",
+            "let a = Two(first: (chosen, 1), second: (id(Child(count: 2)), 1))",
+        ),
+        (
+            "as_base()",
+            "let a = Two<Base>(first: chosen, second: id(Child(count: 2)))",
+        ),
+        // CTRL-10: a block with state in any argument has each one read in its
+        // place alone, wherever the block stands.
+        (
+            "as_base()",
+            "let a = three(chosen, id(Child(count: 2)), {\nvar n = 1\nn = 2\nas_base()\n})",
+        ),
+        (
+            "as_base()",
+            "let a = three({\nvar n = 1\nn = 2\nas_base()\n}, id(Child(count: 2)), chosen)",
+        ),
+        (
+            "as_base()",
+            "let a = three(id(Child(count: 2)), chosen, id({\nvar n = 1\nn = 2\nas_base()\n}))",
+        ),
+        (
+            "as_base()",
+            "let a = Three(a: chosen, b: id(Child(count: 2)), c: {\n\
+             var n = 1\nn = 2\nas_base()\n})",
+        ),
+        ("1.5", "let b = {1: chosen, 2: null, 3: id(2.5)}"),
+        ("1.5", "let b = {1: chosen, 2: id(1), 3: id<f64>(2)}"),
+        // GEN-8: what the call writes is kept.
+        (
+            "as_base()",
+            "let b = {1: chosen, 2: id<Child>(Child(count: 2))}",
+        ),
+        (
+            "as_base()",
+            "let one = 1\nlet b = {1: chosen, 2: id<Child>(Child(count: id(one) + 1))}",
+        ),
+    ];
+    let [direct, graph] = both_readings(&cases);
+    assert_eq!(direct.summary(), NONE, "{}", direct.report);
+    assert_eq!(graph.summary(), NONE, "{}", graph.report);
+    let calls = |checked: &super::Checked, read: &Body| {
+        let mut calls = super::called(checked, read);
+        calls.retain(|call| call.starts_with("id("));
+        calls
+    };
+    for (index, (_, statements)) in cases.iter().enumerate() {
+        let early = calls(&direct, body(&direct, &format!("direct_{index}")));
+        let caller = body(&graph, &format!("run_{index}"));
+        let late = calls(&graph, &instance_called_by(&graph, caller));
+        assert!(!early.is_empty(), "{statements}");
+        assert_eq!(late, early, "{statements}");
+    }
+}
+
+/// EXPR-5, EXPR-9, ERR-9 (#2977): one that does not fit the settled place
+/// either is reported once, as the direct reading reports it.
+#[test]
+fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
+    let cases = [
+        ("\"a\"", "let a = Two(first: chosen, second: id(1))"),
+        ("1.5", "let a = Two(first: id(1), second: chosen)"),
+        ("1", "let a = Two(first: chosen, second: id(1.5))"),
+        ("\"a\"", "let b = {1: chosen, 2: id(1)}"),
+        ("1.5", "let b = {1: chosen, 2: mk(1)}"),
+        ("1.5", "let b = {1: chosen, 2: id<i64>(1)}"),
+    ];
+    for checked in both_readings(&cases) {
+        let codes = call_codes(&checked);
+        assert_eq!(codes, [MISMATCH[0]; 6], "{}", checked.report);
     }
 }

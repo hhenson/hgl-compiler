@@ -767,8 +767,8 @@ const fn grouped() { (debug_print)("a") }
     let wanted = [(3, 25), (5, 37), (7, 55), (8, 21)];
     assert_eq!(denied_at(&report), wanted, "{report}");
 
-    // No function type has the `const` parameter of `debug_print`, so the
-    // language refuses it as an argument, and nothing calls it.
+    // No function type has the `const` parameter of `debug_print`, so none of
+    // its candidates fits one (FN-17), and nothing calls it.
     let given = write(
         &root,
         "given.hgl",
@@ -779,7 +779,7 @@ const fn grouped() { (debug_print)("a") }
         assert_eq!(status, Some(1), "{report}");
         let entries = report["diagnostics"].as_array().unwrap();
         assert_eq!(entries.len(), 1, "{report}");
-        assert_eq!(entries[0]["code"], "type.mismatch", "{report}");
+        assert_eq!(entries[0]["code"], "operator.no_candidate", "{report}");
     }
 }
 
@@ -937,9 +937,17 @@ const fn used() -> i64 => apply(twice)
 /// before anything is written, built or run.
 #[test]
 fn deny_debug_print_rejects_in_every_command() {
-    let root = scratch("deny-commands");
+    let error = "error[constraint/denied.debug_print]";
+    rejects_in_every_command("deny-commands", PRINTS, "debug-print", error, 2);
+}
+
+/// Asserts that `--deny check` rejects a program holding `module`, in each
+/// command that takes the option, with `count` times `error` and nothing
+/// written. `name` is the test's scratch directory.
+fn rejects_in_every_command(name: &str, module: &str, check: &str, error: &str, count: usize) {
+    let root = scratch(name);
     let source = root.join("source");
-    write(&source, "log.hgl", PRINTS);
+    write(&source, "log.hgl", module);
     write(
         &source,
         "app.hgl",
@@ -970,14 +978,12 @@ fn deny_debug_print_rejects_in_every_command() {
             "not run: the program is rejected\n",
         ),
     ] {
-        let output = hgl(&[command.as_slice(), &["--deny", "debug-print"]].concat());
+        let output = hgl(&[command.as_slice(), &["--deny", check]].concat());
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
         assert_eq!(text(&output.stdout), said, "{command:?}");
-        let reported = stderr
-            .matches("error[constraint/denied.debug_print]")
-            .count();
-        assert_eq!(reported, 2, "{command:?}: {stderr}");
+        let reported = stderr.matches(error).count();
+        assert_eq!(reported, count, "{command:?}: {stderr}");
         assert!(!out.join("modules").exists(), "{command:?}");
     }
 }
@@ -1117,7 +1123,7 @@ export enum Side {
 fn deny_missing_docs_joins_debug_print_in_every_command() {
     let root = scratch("deny-docs-both");
     let source = PRINTS.replace("fn report", "export fn report");
-    let file = write(&root, "source/log.hgl", &source);
+    let file = write(&root, "log.hgl", &source);
     let both = ["--deny", "debug-print", "--deny", "missing-docs"];
     let (status, report) = json_check(&[&[file.as_str()], &both[..]].concat());
     assert_eq!(status, Some(1), "{report}");
@@ -1125,29 +1131,29 @@ fn deny_missing_docs_joins_debug_print_in_every_command() {
     assert_eq!(denied_at(&report), [(3, 8), (4, 8)]);
     assert_eq!(undocumented(&report, &source), ["report"], "{report}");
 
-    write(
-        &root,
-        "source/app.hgl",
-        "application demo.app\nfn entry() -> i64 => 1\neval entry()\n",
-    );
-    let sources = argument(&root.join("source"));
-    let out = root.join("out");
-    let written = argument(&out);
-    for command in [
-        vec!["emit", &sources, "--out", &written],
-        vec!["test", &sources],
-        vec!["build", &sources, "--out", &written],
-        vec!["run", &sources, "--keep", &written],
-    ] {
-        let output = hgl(&[command.as_slice(), &["--deny", "missing-docs"]].concat());
-        let stderr = text(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{command:?}: {stderr}");
-        let reported = stderr
-            .matches("error[constraint/denied.missing_docs]")
-            .count();
-        assert_eq!(reported, 1, "{command:?}: {stderr}");
-        assert!(!out.join("modules").exists(), "{command:?}");
-    }
+    let error = "error[constraint/denied.missing_docs]";
+    rejects_in_every_command("deny-docs-commands", &source, "missing-docs", error, 1);
+}
+
+/// #459: the cheat sheet's source is accepted without the check, which rejects
+/// only the export under the comment that says so. The example's sources pass
+/// both checks.
+#[test]
+fn deny_missing_docs_on_the_documents_sources() {
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
+    let sheet = root.join("docs/cheat-sheet/documented.hgl");
+    let source = fs::read_to_string(&sheet).unwrap();
+    let sheet = argument(&sheet);
+    let (status, report) = json_check(&[&sheet]);
+    assert_eq!(status, Some(0), "{report}");
+    let (status, report) = json_check(&[&sheet, "--deny", "missing-docs"]);
+    assert_eq!(status, Some(1), "{report}");
+    assert_eq!(undocumented(&report, &source), ["ODD_LOTS"], "{report}");
+
+    let example = argument(&root.join("examples/backtest-and-live"));
+    let both = ["--deny", "debug-print", "--deny", "missing-docs"];
+    let (status, report) = json_check(&[&[example.as_str()], &both[..]].concat());
+    assert_eq!(status, Some(0), "{report}");
 }
 
 /// #435: a name no check has is an error of the command line, which lists
