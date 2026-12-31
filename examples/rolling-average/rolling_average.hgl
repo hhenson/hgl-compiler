@@ -176,6 +176,15 @@ test the_average_waits_for_two_readings {
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 
+test a_steady_sensor_averages_its_reading {
+    let steady = 2.5
+    var sum = 0.0
+    for reading in [steady, steady] { sum += reading }
+    let mean = sum / 2.0
+    assert mean == steady
+    assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
+}
+
 test a_full_window_drops_its_oldest {
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
 }

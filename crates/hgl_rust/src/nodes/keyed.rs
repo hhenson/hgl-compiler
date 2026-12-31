@@ -9,8 +9,8 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, LocalId};
+use hgl_analyser::{DeclarationKind, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
@@ -109,6 +109,16 @@ impl Writer<'_> {
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
     }
 
+    /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body
+    /// goes through a `result`, which has no form here.
+    pub(super) fn gets(&self, (module, declaration): (usize, usize)) -> bool {
+        let program = self.lowered.program;
+        let declared = &program.modules[module].declarations[declaration];
+        program.core() == Some(module)
+            && declared.name == "get"
+            && matches!(declared.kind, DeclarationKind::Implementation(..))
+    }
+
     /// END-8. An entry of the dictionary of keys `ty` that the endpoint `of.root` is,
     /// read or asked by `key`. A key that is not there has no value.
     pub(super) fn entry(
@@ -157,7 +167,8 @@ impl Writer<'_> {
         }
         match of {
             Collection::Set(members) => {
-                let Some(Repr::Elements(ty)) = self.repr(&value.ty) else {
+                let members_of = self.repr(&value.ty).filter(|_| hashed(value));
+                let Some(Repr::Elements(ty)) = members_of else {
                     return self.unheld(value);
                 };
                 let members: Vec<_> = members
@@ -168,7 +179,8 @@ impl Writer<'_> {
                 format!("{PATH}::set::<{ty}>(::std::vec![{}])", members.join(", "))
             }
             Collection::Dict(entries) => {
-                let Some(Repr::Entries(key_ty, value_ty)) = self.repr(&value.ty) else {
+                let entries_of = self.repr(&value.ty).filter(|_| hashed(value));
+                let Some(Repr::Entries(key_ty, value_ty)) = entries_of else {
                     return self.unheld(value);
                 };
                 let entries: Vec<_> = entries
@@ -301,5 +313,14 @@ impl Writer<'_> {
             "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2, {place})?;\n",
             repr.text()
         )
+    }
+}
+
+/// COLL-7. Whether the engine can find two equal members or keys of `value`, a set or
+/// a dictionary written out. It has no hash of an `f64`.
+fn hashed(value: &Value) -> bool {
+    match &value.ty {
+        Type::Set(key) | Type::Dict { key, .. } => **key != Type::Scalar(Scalar::F64),
+        _ => false,
     }
 }
