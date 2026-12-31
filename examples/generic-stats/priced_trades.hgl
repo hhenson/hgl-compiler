@@ -97,6 +97,22 @@ test forward_trades_go_to_the_forwards_desk {
     assert booking_desk(ForwardTrade(book: "metals", quantity: 5, months: 1)) == "forwards"
 }
 
+/** A one-lot trade of the kind that a new book starts with. */
+const FIRST_TRADE: SpotTrade =
+    SpotTrade(book: "new", quantity: 1, price: Money(currency: "GBP", minor: 100))
+
+/** A book and its desk: the one that takes its first trade, unless another is given. */
+const fn book_and_desk(
+    book: str, desk: str = booking_desk(FIRST_TRADE)
+) -> tuple<str, str> => (book, desk)
+
+# TST-1: the omitted `desk` is chosen among this test's candidates too.
+test a_new_book_can_try_another_desk {
+    impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
+    assert book_and_desk("rates") == ("rates", "spot")
+    assert book_and_desk("metals", "forwards") == ("metals", "forwards")
+}
+
 /** The months until a trade of any kind settles. */
 export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
     if T is ForwardTrade { return trade.months }

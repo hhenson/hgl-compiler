@@ -59,6 +59,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   `if T is ForwardTrade` ([CTRL-16][control]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
+- A test that tries another desk for the argument a call leaves out, by
+  declaring its own `booking_desk` candidate ([TST-1][tests],
+  [UNIT-8][units]).
 - A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
@@ -588,6 +591,25 @@ test the_larger_trade_keeps_its_own_type {
 }
 ```
 
+`book_and_desk` asks `booking_desk` for the desk when the call gives none.
+That default is part of the function, so a test's own candidate decides it
+too ([TST-1][tests], [UNIT-8][units]). Outside this module's tests, the
+desk is still `"general"`:
+
+```hgl
+/** A book and its desk: the one that takes its first trade, unless another is given. */
+const fn book_and_desk(
+    book: str, desk: str = booking_desk(FIRST_TRADE)
+) -> tuple<str, str> => (book, desk)
+
+# TST-1: the omitted `desk` is chosen among this test's candidates too.
+test a_new_book_can_try_another_desk {
+    impl const fn booking_desk(trade: SpotTrade) -> str => "spot"
+    assert book_and_desk("rates") == ("rates", "spot")
+    assert book_and_desk("metals", "forwards") == ("metals", "forwards")
+}
+```
+
 `months_to_settle` tests the type itself, `if T is ForwardTrade`. Each
 type it is given has one branch, and only that branch is checked
 ([CTRL-16][control]): a `SpotTrade` has no `months`, and its instance
@@ -653,6 +675,10 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).
 
+A generic default that takes the zero of each type, chosen by its result,
+is left out: `hgl check` accepts one, and no target writes a call that
+takes it yet ([hgl-compiler#4747](https://github.com/hhenson/hgl-compiler/issues/4747)).
+
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
@@ -661,5 +687,6 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
+[units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
 [core-formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
