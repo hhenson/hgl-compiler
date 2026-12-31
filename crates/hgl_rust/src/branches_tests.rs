@@ -130,7 +130,7 @@ fn an_if_wires_the_writes_of_a_nested_covered_default() {
         &text,
         &[
             "wiring.if_then(",
-            "wiring.switch::<_, ()>(",
+            "wiring.switch::<_, ::hgl_engine::Wire<()>>(",
             "cases.default(|wiring| {",
             "y = crate::doubled(wiring, x);",
             "z = crate::doubled(wiring, x);",

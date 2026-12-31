@@ -1595,3 +1595,19 @@ struct Saved { change: delta<Recent> }
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// GEN-16, GEN-17b: the type operand names its position by a constant.
+/// The corresponding value access can index by the literal directly.
+#[test]
+fn a_named_position_supplies_the_first_pack_type() {
+    let checked = module(
+        r#"const FIRST: i64 = 0
+operator render<T>(value: T) -> str
+impl const fn render(value: i64) -> str => "integer"
+const fn indexed<...As{1:*}>(values: ...As) -> str
+    requires render(As[FIRST]) -> str => render(values[0])
+test first_entry { assert indexed(7, "other") == "integer" }
+"#,
+    );
+    assert_eq!(checked.judged(), NONE, "{}", checked.report);
+}

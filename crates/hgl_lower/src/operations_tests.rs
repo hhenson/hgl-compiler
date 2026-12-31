@@ -111,6 +111,7 @@ fn a_function_is_matched_by_the_position_of_its_generics() {
             form: super::Form::Function,
             generics: generics.iter().map(ToString::to_string).collect(),
             parameters: parameters.iter().map(ToString::to_string).collect(),
+            var_parameters: Vec::new(),
             result: result.map(str::to_string),
         };
         OPERATIONS.iter().any(|row| row.declares(&declared))
@@ -225,6 +226,7 @@ fn candidate_binders_are_positional() {
             form,
             generics: binders.iter().map(ToString::to_string).collect(),
             parameters: parameters.iter().map(ToString::to_string).collect(),
+            var_parameters: Vec::new(),
             result: result.map(str::to_owned),
         };
         assert_eq!(
