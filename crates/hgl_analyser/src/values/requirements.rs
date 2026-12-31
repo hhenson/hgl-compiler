@@ -45,8 +45,10 @@ mod stated_types;
 mod type_pass;
 mod type_tests;
 mod unmatched;
+use super::equal_types::combinations;
 use crate::body::OwnerId;
 use crate::body::Use;
+pub(super) use crate::substitution::strip_null_where_resolved;
 use applied::{
     applied_packs, arguments_by_slot, open_parameters, packed_struct, struct_applications,
 };
@@ -55,6 +57,7 @@ pub(super) use constants::{
     all_known, known_constant, resolved_default_argument, resolved_default_constant,
 };
 use constants::{compared, one_of, unworked};
+pub(in crate::values) use equated::ParameterLinks;
 pub(super) use listed_results::{intersect_results, projected_results};
 use of_callee::{ToldOfCallee, conjuncts_of_spreads};
 pub(crate) use omitted::default_arguments_settled;
@@ -68,11 +71,10 @@ pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
-pub(super) use solving::{
-    PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
-};
+pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
-    abstract_struct, declared_condition, matching_condition, matching_requirement,
+    ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
+    matching_requirement,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
@@ -81,7 +83,7 @@ pub(crate) use unmatched::warn_unmatched;
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
-use finite::{FiniteDomains, combinations};
+use finite::FiniteDomains;
 pub(in crate::values) use instances::unmet_reported;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
@@ -278,8 +280,38 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let owner = self.env.declaration.typing_owner();
         let branches = super::tables::type_test_branches(program, owner);
+        let mut applications = Vec::new();
         for (at, ty) in program.owner_types(owner, branches) {
-            self.check_struct_applications(at, ty);
+            let mut found = Vec::new();
+            struct_applications(ty, &mut found);
+            if !found.is_empty() {
+                applications.push((at, found));
+            }
+        }
+        // CTRL-16, GEN-7a condition 5: even a concrete requirement can
+        // belong to an arm or loop that only the instance composes.
+        let places: Vec<_> = applications
+            .iter()
+            .filter_map(|(at, found)| {
+                found
+                    .iter()
+                    .any(|(callee, _, _)| required(program, *callee).is_some())
+                    .then_some(*at)
+            })
+            .collect();
+        let selection = if places.is_empty() {
+            None
+        } else {
+            declaration_index(program, self.env.declaration).map(|callee| {
+                branch_types::InstanceBranches::at_declaration(program, callee, &places)
+            })
+        };
+        let generic = !self.env.signature.generics.is_empty();
+        for (at, found) in applications {
+            let check = selection.as_ref().is_none_or(|branches| {
+                branches.composes(at) && !(generic && branches.awaits_instance(at))
+            });
+            self.check_applications_at(at, &found, check);
         }
     }
 
@@ -291,7 +323,11 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let site = super::tables::branch_site(program, branch.owner, branch.used);
         let within = program.written_in_branch(site);
-        let written = program.types_in_branch(site, &within);
+        // CTRL-16, GEN-7j: select the inner arms before checking spreads
+        // or requirements, using the bindings of this reading's pass.
+        let written = program.types_in_branch(site, |key| {
+            within(key) && self.composes_in_branch(site, key)
+        });
         // CTRL-16, GEN-17: sizes and keys depend on the same loop pass.
         let instance = !self.env.instance().is_empty();
         let given: Vec<_> = self
@@ -313,9 +349,7 @@ impl<'a> Typer<'a> {
             return;
         }
         for (key, written) in written.types {
-            if let Some(ty) = self.env.written_at(key)
-                && self.composes_in_branch(site, key)
-            {
+            if let Some(ty) = self.env.written_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
                 if sized {
@@ -334,9 +368,6 @@ impl<'a> Typer<'a> {
             let Some(call) = self.env.call_at(key) else {
                 continue;
             };
-            if !self.composes_in_branch(site, key) {
-                continue;
-            }
             for (at, argument) in &call.arguments {
                 if let Argument::Type(ty) = argument {
                     let ty = self.project_pack_pass_type(ty, *at);
@@ -359,6 +390,17 @@ impl<'a> Typer<'a> {
     pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
+        self.check_applications_at(at, &found, true);
+    }
+
+    /// GEN-3, GEN-7c: check forwarding even when the instance walk
+    /// will check the requirements of the selected applications.
+    fn check_applications_at(
+        &mut self,
+        at: Location,
+        found: &[applied::StructApplication],
+        check_requires: bool,
+    ) {
         for (position, (struct_, arguments, widths)) in found.iter().enumerate() {
             let deferred = arguments.iter().any(|argument| match argument {
                 Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
@@ -375,7 +417,7 @@ impl<'a> Typer<'a> {
                     .filter(|prior| **prior == found[position])
                     .count()
             });
-            if !deferred && required(self.env.program, *struct_).is_some() {
+            if check_requires && !deferred && required(self.env.program, *struct_).is_some() {
                 self.struct_requires_met(at, *struct_, arguments, widths.as_deref(), false);
             }
         }
@@ -1188,11 +1230,7 @@ impl<'a> Typer<'a> {
         condition: &SourceUse,
         laws: &[LawAnswer],
     ) -> bool {
-        // GEN-7c: retain ordinary D3 admission and try the new evidence
-        // only for a call that the ordinary proof could not admit.
         let before = self.results.diagnostics.len();
-        let cycles = self.solver.cycles();
-        let past_requiring = self.solver.past_requiring();
         let ordinary = self.check_requirement_trials(at, callee, arguments, condition, laws);
         // GEN-7e, GEN-16: the types a trial lists may each select another
         // candidate for a requirement of the callee. Each instance reads
@@ -1200,26 +1238,6 @@ impl<'a> Typer<'a> {
         if self.results.diagnostics.len() == before && names_operator(self.env.program, condition) {
             self.defer_use(condition, crate::program_tables::Entry::Select, at);
         }
-        let reports = &self.results.diagnostics.as_slice()[before..];
-        if reports.len() != 1
-            || reports[0].code != Code::Catalogued(codes::REQUIRES_UNMET)
-            || self.solver.cycles() != cycles
-            || self.solver.past_requiring() != past_requiring
-        {
-            return ordinary;
-        }
-        let Some(trials) = self.stated_type_trials(arguments.0) else {
-            return ordinary;
-        };
-        let original = reports[0].clone();
-        self.results.drop_diagnostics(before);
-        let mark = self.mark();
-        let stated = self.prove_stated_types(callee, arguments, &trials, laws);
-        if stated && self.results.diagnostics.len() == before {
-            return true;
-        }
-        self.take_back(mark, false);
-        self.report_branch_admission(original);
         ordinary
     }
 
@@ -1320,6 +1338,8 @@ impl<'a> Typer<'a> {
         let bound = self.flow.bound().to_vec();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
+        // OnceCell delays the product of value types until a trial needs it.
+        let value_trials = std::cell::OnceCell::new();
         let mut remaining = crate::INSTANCES;
         let limit = || untold_with_reason(program, callee, at, condition, TRIAL_LIMIT);
         if combinations.len() > remaining {
@@ -1419,6 +1439,7 @@ impl<'a> Typer<'a> {
                     })
                     .collect::<Vec<_>>();
                 let before = self.solver.past_requiring();
+                let reports = self.results.diagnostics.len();
                 let held = self
                     .requires_for_trial(
                         callee,
@@ -1431,9 +1452,37 @@ impl<'a> Typer<'a> {
                         },
                     )
                     .map(|(_, held, _)| held);
-                (held != Some(Some(true))).then_some((held, before))
+                if held == Some(Some(true)) {
+                    return None;
+                }
+                // GEN-7c.2: try the value types alongside this ordinary
+                // choice. Cache the domains, never a verdict for another choice.
+                if self.solver.cycles() == cycles_before
+                    && self.solver.past_requiring() == before
+                    && self.results.diagnostics.len() == reports
+                    && let Some(trials) =
+                        value_trials.get_or_init(|| self.stated_type_trials(generics))
+                {
+                    let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
+                        return Some(Err(()));
+                    };
+                    remaining = rest;
+                    let mark = self.mark();
+                    if self.prove_stated_types(
+                        callee,
+                        (&placed_generics, &placed_packs),
+                        trials,
+                        laws,
+                        &stated,
+                    ) && self.results.diagnostics.len() == reports
+                    {
+                        return None;
+                    }
+                    self.take_back(mark, false);
+                }
+                Some(Ok((held, before)))
             });
-            let Some((held, before)) = failed else {
+            let Some(outcome) = failed else {
                 continue;
             };
             if let Some(mark) = speculative {
@@ -1441,6 +1490,10 @@ impl<'a> Typer<'a> {
                 self.report_branch_admission(limit());
                 return !reflected;
             }
+            let Ok((held, before)) = outcome else {
+                self.report_branch_admission(limit());
+                return !reflected;
+            };
             // GEN-16: a cycle found under a member's trial is its
             // rejection, already reported where the test began.
             if self.solver.cycles() > cycles_before {
@@ -1518,28 +1571,21 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-7c: try direct value-type evidence on the arguments of the
-    /// call. The ordinary D3 trials are independent of this proof.
+    /// call after substituting the ordinary D3 trial.
     fn prove_stated_types(
         &mut self,
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
+        stated: &[crate::body::Site],
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
         let used_value_type = Cell::new(false);
-        let left: Vec<crate::body::Site> = self
-            .conjuncts_of_operators(callee, (generics, packs))
-            .iter()
-            .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
-            .chain(&conjuncts_of_spreads(program, callee, (generics, packs)))
-            .chain(&self.conjuncts_of_selected_types(callee, (generics, packs)))
-            .map(SourceUse::site)
-            .chain(self.left_to_instance.iter().copied())
-            .collect();
         trials.iter().all(|types| {
-            plain_forwarding(program, callee, generics, types, &own)
+            let mut types = types.clone();
+            plain_forwarding(program, callee, generics, &mut types, &own)
                 && self
                     .requires_for_trial(
                         callee,
@@ -1547,8 +1593,8 @@ impl<'a> Typer<'a> {
                         None,
                         TrialFacts {
                             laws,
-                            stated: &left,
-                            value_types: types,
+                            stated,
+                            value_types: &types,
                             used_value_type: Some(&used_value_type),
                             ..TrialFacts::default()
                         },

@@ -298,6 +298,32 @@ pub(super) fn requires_holds(
         {
             return None;
         }
+        // GEN-7c, GEN-17b: a representative key of a forwarded pack
+        // cannot select a concrete input of a different pack. Its absence
+        // there would not establish a missing key either.
+        if !keys.is_empty()
+            && read.ty.any_part(
+                &|part| {
+                    let Type::PackMember { pack, key, .. } = part else {
+                        return false;
+                    };
+                    keys.iter().any(|bound| {
+                        !bound.exact
+                            && bound
+                                .entry
+                                .as_ref()
+                                .is_some_and(|entry| entry.pack != *pack)
+                            && key.value.names_one_of(&[bound.at])
+                    }) && pack_types
+                        .bindings()
+                        .iter()
+                        .any(|(at, given)| at == pack && pack_keys::exact(given))
+                },
+                &|_| false,
+            )
+        {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -469,10 +495,10 @@ pub(super) fn law_unknown(laws: &[LawAnswer]) -> bool {
 /// of them with a function whose law its `requires` asks and does not hold.
 /// The body that names its parameter `f` knows nothing of that `requires`
 /// (FN-17e), so `f(plus, ...args)` is judged where `f` is known.
-pub(in crate::values) fn given_law_unmet(
+pub(in crate::values) fn given_law_unmet<'a>(
     program: &Program,
     call: &Expr,
-    functions: &[(usize, Callee)],
+    mut functions: impl Iterator<Item = &'a Callee>,
     test_candidates: Option<crate::TestCandidateScope>,
 ) -> Option<Diagnostic> {
     let ExprKind::Call {
@@ -493,9 +519,7 @@ pub(in crate::values) fn given_law_unmet(
     let target = (*module, *declaration);
     let unit = &program.modules[target.0];
     let item = &unit.declarations[target.1];
-    let given = functions
-        .iter()
-        .any(|(_, function)| function.declaration() == Some(target));
+    let given = functions.any(|function| function.declaration() == Some(target));
     if !given || item.requirement(program).is_none() {
         return None;
     }
@@ -892,7 +916,11 @@ fn holds_subtree(
                 })
             };
             if let Some(held) = scope.and_then(|scope| {
-                identity::one_type(node, |operand| (scope.symbolic)(operand, keys))
+                identity::one_type(
+                    node,
+                    |operand| (scope.symbolic)(operand, keys),
+                    |left, right| same_type(left, right) == Some(true),
+                )
             }) {
                 return Some(held);
             }

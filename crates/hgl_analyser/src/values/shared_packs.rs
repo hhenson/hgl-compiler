@@ -13,7 +13,7 @@
 
 use crate::declared::MemberTypes;
 use crate::values::candidates::GivenOperands;
-use crate::values::operands::SourceOperands;
+use crate::values::operands::{DeclarationOperands, SourceOperands};
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
@@ -930,6 +930,48 @@ impl Typer<'_> {
         written.mark_sources(|ty| Some(enclosing[expanded_pack(ty, enclosing)?].at));
         if let Some(packs) = self.env.inputs.type_packs {
             packs.place_forwarded(&mut written);
+        } else if !written.tuple_sources.is_empty()
+            && let Some(condition) = self.env.declaration.written_condition(self.env.program)
+        {
+            // GEN-29a.4: only a positive tuple equality fixes the entries
+            // written out for an expansion. Keep the call's explicit pack
+            // even when the equality supplies no types.
+            let mut equalities = Vec::new();
+            super::requirements::conjoined_terms(
+                &condition,
+                &|term| term.predicate() == Some(crate::body::terms::Predicate::Equal),
+                &mut equalities,
+            );
+            let mut packs = Vec::new();
+            for equality in equalities {
+                let Some((a, b)) = equality.predicate_pair() else {
+                    continue;
+                };
+                for (lhs, rhs) in [(&a, &b), (&b, &a)] {
+                    let Some(Type::Tuple(left)) = self.env.written_of(lhs.owner, lhs.used) else {
+                        continue;
+                    };
+                    let [Type::Parameter { at, .. }] = left.as_slice() else {
+                        continue;
+                    };
+                    if !written.tuple_sources.contains(at) {
+                        continue;
+                    }
+                    let Some(Type::Tuple(types)) = self.env.written_of(rhs.owner, rhs.used) else {
+                        continue;
+                    };
+                    if types
+                        .iter()
+                        .any(|ty| expanded_pack(ty, enclosing).is_some())
+                    {
+                        continue;
+                    }
+                    if let Some(slot) = enclosing.iter().position(|g| g.at == *at) {
+                        packs.push(TypePackArgument::positional(slot, types.clone()));
+                    }
+                }
+            }
+            PackTypes::new(enclosing, &packs).place_forwarded(&mut written);
         }
         written
     }
@@ -1222,6 +1264,11 @@ impl Typer<'_> {
                     .assigned
                     .iter()
                     .position(|entry| entry.slot == Some(slot))?;
+                // ERR-9: read_dependent_call omits failed reflections.
+                // Pair the remaining packs with their own callbacks.
+                if matches!(shared.values[position].as_ref()?.ty, Type::Unknown) {
+                    return None;
+                }
                 Some((slot, position))
             })
             .collect();

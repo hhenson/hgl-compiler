@@ -232,15 +232,7 @@ class GivenBranches {
                                     : shaped_.shapes.at(at);
                 if constexpr (detail::holds_abstract<typename P::schema>) {
                     const auto& input = given_.at(at - (takes_key ? 1 : 0));
-                    // A part is captured as it is read.
-                    const detail::Reach reach = [child = made.child.get()](const hgraph::WiringPortRef& part) {
-                        return child->capture_outer_source(part);
-                    };
-                    P port{*made.child, GivenSource{boundary, detail::reached(input.facts, reach)}};
-                    port.defer_own([child = made.child.get(), own = input.own, boundary, schema] {
-                        return detail::within_child(*child, own(), boundary, schema);
-                    });
-                    return port;
+                    return detail::given_inside<typename P::schema>(*made.child, boundary, input.own, input.facts);
                 } else {
                     return P{*made.child, std::move(boundary)};
                 }

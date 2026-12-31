@@ -13,11 +13,12 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let rate = if a { 1.5 } else if b { 2 } else { 3 }` | In value code, infers `f64` for the whole conditional and widens the integers in the nested arms | [CTRL-10][ctrl], [EXPR-5][expr] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
+| `if key { if other { return 1 } }`<br>`return 0` | Two paths reach `return 0`, so lowering writes one extra copy. Repeating the guard doubles the paths each time. Both targets report a local limit above 128 extra copies per graph. | [CTRL-5][ctrl], [CTRL-14][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
 | `fn has_quote(q: Quote?) -> bool => q != null` | A graph publishes whether each nullable quote is present | [ERR-12][err], [TYPE-14][types] |
 | `x != null && x > 3`<br><code>x == null &#124;&#124; x > 3</code><br>`q != null && ({ let current = q`<br>`current.bid > 3 })` | In a graph, a null test guards the remaining comparisons, including a field read through a block's `let` | [EXPR-6][expr], [ERR-12][err] |
 | `(if gate { null } else { null }) == null` | In value code, evaluates the condition and tests the selected null. No payload type is needed | [ERR-12][err], [TYPE-14][types], [CTRL-10][ctrl] |
-| `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in the call. The graph takes the fallback on a null publication | [ERR-12][err], [TYPE-9][types] |
+| `let leg = what.leg`<br>`if leg != null { return worth(leg, spot) }`<br>`when { return leg != null && leg.id != "" }` | The guard narrows `atomic<Leg?>` to `atomic<Leg>` in a graph call. The graph takes the fallback on a null publication. A hook reads the held `Leg` after the guard | [ERR-12][err], [TYPE-9][types] |
 | `not_null(what.leg)` | Keeps the `atomic<Leg>` connection and skips null publications | [FILT-5][filt], [TYPE-9][types] |
 | `fn ack(x: tuple<>?) -> bool => x != null` | A presence-only nullable connection: `()` is present, `null` is absent | [TYPE-14][types] |
 | `if open { return }`<br>`return x` | In a graph with a result, a bare `return` publishes nothing while that path runs; reaching the end with no value is `return.missing` | [CTRL-14][ctrl], [FN-7][fn] |

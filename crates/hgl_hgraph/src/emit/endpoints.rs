@@ -10,6 +10,7 @@
 //! | `key`, a `const` parameter read in a hook | `key.value()`, the node's `hgraph::Scalar` |
 //! | `valid(a)`, `valid(a, b)`, `valid()`, `valid([])` (END-1) | `::hglrt::fn_valid(a)`, each of them, every temporal input, `true` |
 //! | `modified(a)`, `modified(a, b)`, `modified()` (END-2) | `::hglrt::fn_modified(a)`, any of them, any temporal input |
+//! | `modified([])` in a handler (TIME-3) | lowered to `true` in the selected body, otherwise no temporal input counts as modified |
 //! | `delta_value(a)` (END-3, ERR-14) | the plain read, or the read whose place takes a `result` where the analyser recorded it so ([`ExprKind::CheckedDelta`]): `::hglrt::fn_delta_value(a)`, `fn_delta_value_checked(a)` for a scalar |
 //! | `last_modified(a)` (END-6) | `::hglrt::fn_last_modified(a)` |
 //! | `invalidate(out)` (END-4) | `::hglrt::fn_invalidate(out_)`, marked in `invalidated_` where a handler also writes `out` (TIME-7, `nodes`) |
@@ -19,18 +20,20 @@
 //! | `clock.evaluation_time`, a property of a capability (CAP-1) | `clock.evaluation_time()`: the library's capability, made at the top of the hook |
 //!
 //! `is_active`, `activate` and `passivate` of an input are the `activity`
-//! family's, `scheduled()` and `modified([])` read as a value in a
+//! family's, `scheduled()` read as a value in a
 //! handler the `scheduling` family's, and `all_valid` of a window the
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
 pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
+use hgl_lower::types::is_nullable;
 
 use super::Emitter;
 use super::forms::Family;
+use super::keyed;
 use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
@@ -284,11 +287,7 @@ impl Family for Endpoints {
                 scope.acted = true;
                 // TIME-9: this read is admitted, as one at a selector known
                 // when it runs is a `CheckedChild` below (ERR-14).
-                let native = if optional_child(emitter, scope, value) {
-                    "checked_whole<::hglrt::read_as::admitted_result>"
-                } else {
-                    "checked_whole<::hglrt::read_as::result>"
-                };
+                let native = checked_reader(emitter, scope, value, true, true);
                 Some(format!(
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
@@ -298,11 +297,24 @@ impl Family for Endpoints {
                 scope.acted = true;
                 Some(view)
             }
-            // TIME-1: an entry or an element of `out`, `out["a"]` or
-            // `out[0]`, is a child endpoint, read under its own admission:
-            // not written yet, though `out` itself is read whole below.
+            // TIME-1, TIME-7: an entry of a dictionary `out`, at any depth, is
+            // a child endpoint, checked where it is read. As `out` itself, it
+            // holds what the hook has written so far. What an atomic entry
+            // holds is a part of the value read.
             ExprKind::Index { .. } if collection_out_child(emitter, locals, value) => {
-                Some(emitter.missing(value.at, "a read of `out`"))
+                match declared(emitter, scope, value) {
+                    Some(Declared::Payload) => None,
+                    Some(Declared::Endpoint(_)) if keyed::out_entry(emitter, value) => {
+                        let view = emitter.read_endpoint_view(scope, value)?;
+                        let at = emitter.source_location(value.at);
+                        scope.read = true;
+                        scope.acted = true;
+                        Some(format!("::{lib}::checked_whole({view}, {at})"))
+                    }
+                    // Left: an element of a list, and an entry whose own parts
+                    // are endpoints (#2026).
+                    _ => Some(emitter.missing(value.at, "a read of `out`")),
+                }
             }
             ExprKind::ChildEndpoint { operation, child } => {
                 let view = emitter.read_endpoint_view(scope, child)?;
@@ -403,19 +415,33 @@ impl Family for Endpoints {
                         read
                     })
                 }
-                // TIME-7, TYPE-9: scalar and atomic writes update the
-                // whole value of the output view used by the hook.
-                Role::Out if matches!(locals[*local].ty, Type::Scalar(_) | Type::Atomic(_)) => {
+                // TIME-1, TIME-7, ERR-12: read the current whole output,
+                // taking just its payload after a non-null test.
+                Role::Out
+                    if matches!(
+                        locals[*local].ty,
+                        Type::Scalar(_) | Type::Nullable(_) | Type::Atomic(_)
+                    ) =>
+                {
                     scope.read = true;
                     scope.acted = true;
-                    Some(format!("::{lib}::checked_whole({OUT})"))
+                    Some(if value.is_narrowed() {
+                        format!("::{lib}::nullable_payload({OUT})")
+                    } else {
+                        format!("::{lib}::checked_whole({OUT})")
+                    })
                 }
                 // TIME-7: "`inject out` exposes that same result for
-                // reads": a dictionary or a list result is read whole, as
-                // its temporal form reads an input (TIME-1). A read of `out`
-                // keeps the keyed result's writes unstaged (`keyed`), so
-                // the view holds what the hook has written so far.
-                Role::Out if matches!(locals[*local].ty, Type::Dict { .. } | Type::List { .. }) => {
+                // reads": a set, a dictionary or a list result is read
+                // whole, as its temporal form reads an input (TIME-1). What
+                // `OUT` names holds what the hook has written so far: the
+                // output, or the evaluation that holds its writes (`keyed`).
+                Role::Out
+                    if matches!(
+                        locals[*local].ty,
+                        Type::Set(_) | Type::Dict { .. } | Type::List { .. }
+                    ) =>
+                {
                     scope.read = true;
                     scope.acted = true;
                     Some(emitter.temporal_read(&locals[*local].ty, OUT, value.at))
@@ -571,11 +597,20 @@ fn endpoint(
         return emitter.missing(value.at, &format!("`{}` here", operation.name()));
     }
     let locals = &scope.body.locals;
-    // With no argument, every temporal input (TIME-3).
+    // TIME-3. Lowering folds modified([]) to true in the selected body.
+    // Elsewhere in a handler it negates modified(), including samples.
+    let none_modified = operation == EndpointOperation::Modified && inputs == Some(&[]);
+    if none_modified && emitter.kind() != Some(Kind::Hook(Hook::When)) {
+        return emitter.missing(value.at, "`modified([])` as a value");
+    }
     let every: Vec<usize> = (0..locals.len())
         .filter(|&local| emitter.role(local) == Role::Input)
         .collect();
-    let named: &[usize] = inputs.unwrap_or(&every);
+    let named: &[usize] = if none_modified {
+        &every
+    } else {
+        inputs.unwrap_or(&every)
+    };
     let views: Option<Vec<String>> = named
         .iter()
         .map(|&local| {
@@ -605,8 +640,7 @@ fn endpoint(
             ),
         },
         // END-2, TIME-3: "`modified(a, b)` ... requires a publication on
-        // at least one of them". `modified([])` read as a value is the
-        // timers' work (TIME-3).
+        // at least one of them".
         EndpointOperation::Modified => {
             let tests: Vec<String> = named
                 .iter()
@@ -614,7 +648,8 @@ fn endpoint(
                 .map(|(&local, view)| emitter.modified_test(local, view))
                 .collect();
             match tests.as_slice() {
-                [] => emitter.missing(value.at, "`modified([])` as a value"),
+                [] => none_modified.to_string(),
+                _ if none_modified => format!("!({})", tests.join(" || ")),
                 [one] => one.clone(),
                 several => format!("({})", several.join(" || ")),
             }
@@ -783,29 +818,20 @@ impl Emitter<'_> {
     }
 }
 
-/// True where an admitted read of the child `value` is null while the child is
-/// not valid, and is written as `::hglrt::checked_whole<::hglrt::read_as::admitted_value>` (TIME-9): its type
-/// is `T?` or `atomic<T?>` (TYPE-4). The mark of a signal's or a window's type
-/// affects omission alone (TYPE-14). This may be a dictionary's own entry: a
-/// helper that captured the child (FN-14) does not say here whether it is.
-/// The library knows, and fails the read of an entry that is not valid
-/// (`Child::entry`, TIME-1).
-pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
-    declared_child(emitter, scope, value)
-        .as_ref()
-        .is_some_and(endpoints::optional_child)
-}
-
 /// True where `value` is a part of what an atomic or a window of its path
 /// holds, which is read of that value and is no endpoint (TYPE-9, TYPE-11).
 pub(super) fn part_of_payload(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
     matches!(declared(emitter, scope, value), Some(Declared::Payload))
 }
 
-/// The library's reader of a child whose read is checked when it runs
-/// (ERR-14), in the form of a `result` or as the value. TIME-9: where
-/// `all_valid` of its parent admits it, an optional child that is not valid
-/// is null.
+/// The library's reader of a child, in the form of a `result` or as the value
+/// (ERR-14). TIME-9: where `all_valid` of its parent admits it, or a guard of
+/// its own does (`admitted`), an optional child that is not valid is null: one
+/// of a type `T?` or `atomic<T?>` (TYPE-4), or a field whose `?` says that it may
+/// be left out (TYPE-14). The child may be a dictionary's own entry: a helper
+/// that captured it (FN-14) does not say here whether it is. The library knows,
+/// and fails the read of an entry that is not valid (`Child::entry`, TIME-1).
+/// Every family chooses the reader of a child here.
 pub(super) fn checked_reader(
     emitter: &Emitter,
     scope: &Scope,
@@ -813,11 +839,21 @@ pub(super) fn checked_reader(
     admitted: bool,
     result: bool,
 ) -> &'static str {
-    match (admitted && optional_child(emitter, scope, read), result) {
-        (true, true) => "checked_whole<::hglrt::read_as::admitted_result>",
-        (true, false) => "checked_whole<::hglrt::read_as::admitted_value>",
-        (false, true) => "checked_whole<::hglrt::read_as::result>",
-        (false, false) => "checked_whole",
+    let declared = declared_child(emitter, scope, read);
+    // TYPE-14, FN-14: where `valid` of a captured input proves it given, the read
+    // is of what it holds, and no nullable.
+    let omitted =
+        is_nullable(&read.ty) && declared.as_ref().is_some_and(endpoints::omitted_payload);
+    let optional = omitted || declared.as_ref().is_some_and(endpoints::optional_child);
+    match (omitted, admitted && optional, result) {
+        (true, true, true) => "optional_whole<::hglrt::read_as::admitted_result>",
+        (true, true, false) => "optional_whole<::hglrt::read_as::admitted_value>",
+        (true, false, true) => "optional_whole<::hglrt::read_as::result>",
+        (true, false, false) => "optional_whole",
+        (false, true, true) => "checked_whole<::hglrt::read_as::admitted_result>",
+        (false, true, false) => "checked_whole<::hglrt::read_as::admitted_value>",
+        (false, false, true) => "checked_whole<::hglrt::read_as::result>",
+        (false, false, false) => "checked_whole",
     }
 }
 

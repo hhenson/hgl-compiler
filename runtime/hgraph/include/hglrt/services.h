@@ -118,6 +118,11 @@ struct Feedbacks {
 
 namespace detail {
 
+#ifdef HGLRT_COUNT_WITHDRAWALS
+/// Addition keys compared by withdrawals on this test thread.
+[[nodiscard]] std::size_t withdrawal_comparisons();
+#endif
+
 /// A node to schedule from another, and the graph it is in.
 class Wake {
   public:
@@ -385,8 +390,8 @@ class PublishBook {
     /// on. A key with no value comes and goes with no tick of the argument
     /// (SET-1), so this wakes what copies the entries.
     void rekey(requestor_id client, datetime now);
-    /// The clients of [`rekey`] in this cycle, which it forgets.
-    [[nodiscard]] std::vector<requestor_id> rekeyed();
+    /// Copied and Cross both read the clients of [`rekey`] in this cycle (SET-1).
+    [[nodiscard]] const std::set<std::uint64_t>& rekeyed(datetime now);
 
     /// What `far` changes by to hold what `near` does is delivered one
     /// smallest step later (CSVC-5, CSVC-46). Nothing where it changes by
@@ -401,6 +406,7 @@ class PublishBook {
     Wake copied_{};
     Wake cross_{};
     Wake crossed_{};
+    datetime rekeyed_at_ = hgraph::MIN_DT;
     std::set<std::uint64_t> rekeyed_{};
     std::map<std::uint64_t, hgraph::TimeSeriesReference> held_{};
     std::set<std::uint64_t> touched_{};
@@ -949,7 +955,7 @@ bool holds_collection(const hgraph::TSValueTypeMetaData& schema);
 /// Changes `own` as `entries` changed in this cycle. The entries of `rekeyed`
 /// have a dictionary whose keys did, with or without a tick (SET-1).
 void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
-                  const std::vector<requestor_id>& rekeyed);
+                  const std::set<std::uint64_t>& rekeyed);
 
 /// The dictionary of a type with a set, a list or a dictionary in it, as storage
 /// of its own. Where an entry is a reference that is new, or another one,
@@ -965,7 +971,7 @@ struct Copied {
     }
     static void eval(InstanceOf<PublishBook> instance, hgraph::In<"entries", DictionarySchema<S>> entries,
                      hgraph::Out<DictionarySchema<S>> out) {
-        copy_entries(out.base(), entries.base(), instance.value().book->rekeyed());
+        copy_entries(out.base(), entries.base(), instance.value().book->rekeyed(entries.base().evaluation_time()));
     }
 };
 

@@ -1,0 +1,252 @@
+module demo.net_writes
+
+# TIME-7, END-4, END-5: one evaluation of a node changes a set or a dictionary
+# once, by the net of its writes. Each reader counts every wake it is given,
+# those for a value that is lost among them.
+fn book_wakes(book: dict<i64, i64>) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        return count
+    }
+}
+fn member_wakes(members: set<i64>) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        return count
+    }
+}
+
+# A dictionary of scalars. Step 1 takes a write back, 2 removes a held key and
+# writes it again, 3 writes and invalidates, and 4 does so while not valid.
+fn book(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 0 { return {5: 1} }
+        if step == 1 {
+            out = delta<dict<i64, i64>>(updated: {8: 1})
+            out = delta<dict<i64, i64>>(removed: {8,})
+        }
+        if step == 2 {
+            out = delta<dict<i64, i64>>(removed: {5,})
+            out = delta<dict<i64, i64>>(updated: {5: 2})
+        }
+        if step == 3 || step == 4 {
+            out = delta<dict<i64, i64>>(updated: {8: 1})
+            invalidate(out)
+        }
+    }
+}
+fn count_book(step: i64) -> i64 => book_wakes(book(step))
+
+test a_dictionary_of_scalars {
+    assert eval book(step: [0, 1, 2]) == [{5: 1}, _, delta<dict<i64, i64>>(updated: {5: 2})]
+    assert eval count_book(step: [0, 1, 2, 3, 4, 0]) == [1, _, 2, 3, _, 4]
+}
+
+# The same steps, with `out` read whole between the writes. Step 9 gives what
+# the reads found.
+fn read_book(step: i64) -> dict<i64, i64> {
+    inject out
+    cache found: i64 = 0
+    when {
+        if step == 0 { return {5: 1} }
+        if step == 1 {
+            out = delta<dict<i64, i64>>(updated: {8: 1})
+            found = found * 10 + len(out)
+            out = delta<dict<i64, i64>>(removed: {8,})
+            found = found * 10 + len(out)
+        }
+        if step == 2 {
+            out = delta<dict<i64, i64>>(removed: {5,})
+            found = found * 10 + get(out, 5, 7)
+            out = delta<dict<i64, i64>>(updated: {5: 2})
+            found = found * 10 + get(out, 5, 7)
+        }
+        if step == 3 || step == 4 {
+            out = {8: 1, 9: 3}
+            found = found * 10 + len(out)
+            invalidate(out)
+        }
+        if step == 9 { return {0: found} }
+    }
+}
+fn count_read_book(step: i64) -> i64 => book_wakes(read_book(step))
+
+test a_dictionary_read_between_its_writes {
+    assert eval read_book(step: [0, 1, 2, 3, 4, 9]) == [
+        {5: 1}, _, delta<dict<i64, i64>>(updated: {5: 2}), _, _, {0: 217222}]
+    assert eval count_read_book(step: [0, 1, 2, 3, 4, 9]) == [1, _, 2, 3, _, 4]
+}
+
+# A set read whole. A member that is removed and added again is no change.
+fn members(step: i64) -> set<i64> {
+    inject out
+    cache found: i64 = 0
+    when {
+        if step == 0 { return {5,} }
+        if step == 1 {
+            out = delta<set<i64>>(added: {8,})
+            found = found * 10 + len(out)
+            out = delta<set<i64>>(removed: {8,})
+            found = found * 10 + len(out)
+        }
+        if step == 2 {
+            out = delta<set<i64>>(removed: {5,})
+            found = found * 10 + len(out)
+            out = delta<set<i64>>(added: {5,})
+        }
+        if step == 3 || step == 4 {
+            out = {8, 9, 10}
+            found = found * 10 + len(out)
+            invalidate(out)
+        }
+        if step == 9 { return {found,} }
+    }
+}
+fn count_members(step: i64) -> i64 => member_wakes(members(step))
+
+test a_set_read_between_its_writes {
+    assert eval members(step: [0, 1, 2, 3, 4, 9]) == [{5,}, _, _, _, _, {21033,}]
+    assert eval count_members(step: [0, 1, 2, 3, 4, 9]) == [1, _, _, 2, _, 3]
+}
+
+# A set that one write gives is read from the output itself.
+fn grown(member: i64) -> set<i64> {
+    inject out
+    when {
+        if valid(out) && len(out) == 2 { return {member,} }
+        return delta<set<i64>>(added: {member,})
+    }
+}
+test a_set_read_before_its_one_write {
+    assert eval grown(member: [1, 2, 3]) == [{1,}, {1, 2}, {3,}]
+}
+
+# GEN-20: `out[key] = value` is a write among the others.
+fn placed(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 0 { return {5: 1} }
+        out[8] = step
+        if step == 1 {
+            out = delta<dict<i64, i64>>(removed: {8,})
+        } else {
+            out[8] = get(out, 8, 0) + 1
+        }
+    }
+}
+fn count_placed(step: i64) -> i64 => book_wakes(placed(step))
+
+test an_entry_that_is_written_and_removed {
+    assert eval placed(step: [0, 1, 2]) == [{5: 1}, _, delta<dict<i64, i64>>(updated: {8: 3})]
+    assert eval count_placed(step: [0, 1, 2]) == [1, _, 2]
+}
+
+# TIME-1: an entry of `out` read between the writes: one added, one removed and
+# restored, and one that a whole write gives. Step 9 gives what the reads found.
+fn read_entries(step: i64) -> dict<i64, i64> {
+    inject out
+    cache found: i64 = 0
+    when {
+        if step == 0 { return {5: 1} }
+        if step == 1 {
+            found = out[5]
+            out[8] = 2
+            found = found * 10 + out[8]
+            out = delta<dict<i64, i64>>(removed: {5, 8})
+            out[5] = 3
+            found = found * 10 + out[5]
+            out = {5: 4}
+            found = found * 10 + out[5]
+            out[5] = 1
+        }
+        if step == 9 { return {0: found} }
+    }
+}
+test entries_read_between_their_writes {
+    assert eval read_entries(step: [0, 1, 9]) == [
+        {5: 1}, delta<dict<i64, i64>>(updated: {5: 1}), {0: 1234}]
+}
+
+# A read of an entry that `out` has not fails: one never written, one that the
+# evaluation removed, and each after `invalidate(out)`.
+fn read_missing(step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if step == 0 { return {5: 1} }
+        out[8] = step
+        if step == 2 { out = delta<dict<i64, i64>>(removed: {5,}) }
+        if step == 3 { invalidate(out) }
+        if out[if step == 1 { 7 } else { 5 }] > 0 { out[9] = step }
+    }
+}
+test a_missing_entry_fails_the_read {
+    assert raises("value.unset_read") { eval read_missing(step: [0, 1]) }
+    assert raises("value.unset_read") { eval read_missing(step: [0, 2]) }
+    assert raises("value.unset_read") { eval read_missing(step: [0, 3]) }
+    assert eval read_missing(step: [0, 4]) == [{5: 1}, delta<dict<i64, i64>>(updated: {8: 4, 9: 4})]
+}
+
+# A node with one write reads the entry of the output itself.
+fn running(key: i64, step: i64) -> dict<i64, i64> {
+    inject out
+    when {
+        if valid(out) && has(out, key) { return delta<dict<i64, i64>>(updated: {key: out[key] + step}) }
+        return delta<dict<i64, i64>>(updated: {key: step})
+    }
+}
+test an_entry_read_by_its_one_write {
+    assert eval running(key: [1, 1, 2], step: [3, 4, 5]) == [{1: 3}, {1: 7}, {1: 7, 2: 5}]
+}
+
+# #1070: a held empty entry that is removed and restored is no change, whether
+# or not `out` is read whole between the two.
+fn emptied(step: i64) -> dict<i64, dict<i64, i64>> {
+    inject out
+    when {
+        if step == 0 { return {1: {:}} }
+        out = delta<dict<i64, dict<i64, i64>>>(removed: {1,})
+        out = delta<dict<i64, dict<i64, i64>>>(updated: {1: delta<dict<i64, i64>>()})
+    }
+}
+fn read_emptied(step: i64) -> dict<i64, dict<i64, i64>> {
+    inject out
+    when {
+        if step == 0 { return {1: {:}} }
+        out = delta<dict<i64, dict<i64, i64>>>(removed: {1,})
+        if len(out) == 0 { out = delta<dict<i64, dict<i64, i64>>>(updated: {1: delta<dict<i64, i64>>()}) }
+    }
+}
+fn nested_wakes(book: dict<i64, dict<i64, i64>>) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        return count
+    }
+}
+fn count_emptied(step: i64) -> i64 => nested_wakes(emptied(step))
+fn count_read_emptied(step: i64) -> i64 => nested_wakes(read_emptied(step))
+test an_empty_entry_removed_and_restored {
+    assert eval emptied(step: [0, 1]) == [{1: {:}}, _]
+    assert eval count_emptied(step: [0, 1]) == [1, _]
+    assert eval read_emptied(step: [0, 1]) == [{1: {:}}, _]
+    assert eval count_read_emptied(step: [0, 1]) == [1, _]
+}
+
+# A nested entry given back what it held is no change.
+fn nested(step: i64) -> dict<i64, dict<i64, set<i64>>> {
+    inject out
+    when {
+        if step == 0 { return {1: {2: {3,}}} }
+        out[1][2] = {4,}
+        if len(out[1][2]) == 1 { out[1][2] = {3,} }
+        if step == 2 { out[1][5] = {6,} }
+    }
+}
+test a_nested_entry {
+    assert eval nested(step: [0, 1, 2]) == [
+        {1: {2: {3,}}}, _, {1: {2: {3,}, 5: {6,}}}]
+}
+# eval-run: compiler, 10 tests: Hgraph's net of the writes to a set or a dictionary, with `out` read between them (#4702)

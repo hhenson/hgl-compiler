@@ -946,6 +946,48 @@ pub(crate) fn part_calls(
     found
 }
 
+/// The type a comparison compares part by part, with the test
+/// candidates in view where it is read (OPS-2, TST-1): the `T` of a call
+/// of core's structural `eq_<T>`, or the `T?` of `==` or `!=` of a `T?`.
+pub(crate) fn compared_by_parts(
+    program: &Program,
+    value: &Expr,
+) -> Option<(Type, Option<TestCandidateScope>)> {
+    match &value.kind {
+        ExprKind::Call {
+            callee:
+                callee @ Callee::Candidate {
+                    module,
+                    declaration,
+                    generics,
+                    ..
+                },
+            ..
+        } if program.structural_equality() == Some((*module, *declaration)) => {
+            match generics.as_slice() {
+                [Argument::Type(compared)] => Some((compared.clone(), callee.test_candidates())),
+                _ => None,
+            }
+        }
+        ExprKind::Binary {
+            operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
+            left,
+            right,
+            test_candidates,
+        } if ![left, right]
+            .into_iter()
+            .any(|operand| matches!(operand.kind, ExprKind::Literal(Value::Null))) =>
+        {
+            // A test against `null` compares no payloads (TYPE-14).
+            [&left.ty, &right.ty]
+                .into_iter()
+                .find(|ty| matches!(ty, Type::Nullable(_)))
+                .map(|compared| (compared.clone(), *test_candidates))
+        }
+        _ => None,
+    }
+}
+
 /// The parts of a value of `ty` that core's structural `==` compares,
 /// each by its own type's `==` (OPS-2): a tuple's positions, a
 /// nullable's payload, a result's value and error (ERR-2), a list's

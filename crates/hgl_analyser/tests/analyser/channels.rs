@@ -897,6 +897,31 @@ adaptor single serves heard {
     );
 }
 
+/// CTRL-15, SVC-13 item 2: a while body can compose no calls.
+#[test]
+fn a_while_body_is_not_a_guaranteed_call() {
+    channels(
+        r#"adaptor skipped serves heard {
+    let off = false
+    while off { sink(1)
+        sink(2) }
+    heard = wire(1)
+}
+adaptor first_test serves heard {
+    while ({
+        let first = wire(1)
+        false
+    }) { sink(1) }
+    heard = wire(2) #! local:type/channel.call SVC-13
+}
+adaptor configured{enabled: bool} serves heard {
+    while enabled { let skipped = wire(1) }
+    heard = wire(2)
+}
+"#,
+    );
+}
+
 /// SVC-13 item 2, ERR-9: a loop that calls one channel at two places says so
 /// once, and still says that it repeats another.
 #[test]
@@ -1945,6 +1970,39 @@ fn no_channel() -> i64 => heard{reset: open()}() #! name/argument.unknown EXPR-2
 }
 
 // ---- Names (SVC-43) ----
+
+/// SVC-43, SVC-16 item 1, LEX-10: a receiving form calls only the inner
+/// channel. A qualified call still reserves its import alias.
+#[test]
+fn receiving_forms_do_not_reserve_unrelated_channel_names() {
+    marked(&[
+        ("a.hgl", "module a\nexport channel wire() -> i64\n"),
+        (
+            "m.hgl",
+            r#"module m
+channel conflate() -> i64
+channel burst() -> i64
+channel wire() -> i64
+feed heard() -> i64
+fn values(taken: atomic<list<i64>>) -> i64 { when valid(taken) { } }
+adaptor relay{conflate: i64 = 1} serves heard {
+    heard = conflate(wire())
+}
+adaptor batch{burst: i64 = 1} serves heard {
+    heard = values(burst{max_burst: burst}(wire()))
+}
+"#,
+        ),
+        (
+            "q.hgl",
+            r#"module q
+use a as burst
+feed heard() -> i64
+adaptor relay{burst: i64 = 1} serves heard { heard = burst::wire() } #! local:name/adaptor.hides_served SVC-43
+"#,
+        ),
+    ]);
+}
 
 /// SVC-43: no binding of an adaptor takes the name of a channel its body
 /// calls, or an alias one is called through.

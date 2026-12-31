@@ -93,7 +93,7 @@ impl<'a> Typer<'a> {
                 // LEX-7: 2^63 is an integer only as the operand of a
                 // minus, where the two are the least `i64`.
                 if config.is_none()
-                    && crate::constant::is_least_magnitude(operand.body(), operand.used)
+                    && crate::body::walk::is_least_magnitude(operand.body(), operand.used)
                 {
                     return (
                         ExprKind::Literal(Value::Int(i64::MIN)),
@@ -242,8 +242,32 @@ impl<'a> Typer<'a> {
         }
         // The link inside the one being read, as its left operand.
         let mut inside: Option<Expr> = None;
+        // GEN-14, condition 3: a rejected application is not read again
+        // as a comparison. The run of comparisons that begins at its name
+        // has no type, and nothing more is reported of it.
+        let mut rejected = links.last().is_some_and(|link| {
+            self.env
+                .program
+                .is_rejected_application(link.owner, link.used)
+        });
         loop {
             let link = links.pop().expect("never empty");
+            rejected = rejected && binary(&link).is_some_and(BinaryOperator::is_comparison);
+            if rejected {
+                self.rejected_link(&link);
+                if links.is_empty() {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
+                self.forget();
+                inside = Some(Expr {
+                    kind: ExprKind::Unread,
+                    ty: Type::Unknown,
+                    at: link.at(),
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                });
+                continue;
+            }
             // The type the place expects is of the whole chain, which
             // is its outermost link: a link inside is an operand, read
             // as an argument is.
@@ -263,6 +287,29 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
                 widened: false,
             });
+        }
+    }
+
+    /// GEN-14: whether `node` is the name of a generic type or callable
+    /// whose `<` the resolver has rejected as a malformed application.
+    pub(super) fn rejected_application(&self, node: &SourceUse) -> bool {
+        node.parent().is_some_and(|parent| {
+            parent.operand(Operand::Left).as_ref() == Some(node)
+                && self
+                    .env
+                    .program
+                    .is_rejected_application(parent.owner, parent.used)
+        })
+    }
+
+    /// One comparison of a rejected application (GEN-14): what it writes
+    /// after its operator is read for its own errors, with nothing asked
+    /// of its type.
+    fn rejected_link(&mut self, link: &SourceUse) {
+        let entries = link.configuration().map(|(_, value)| value);
+        let operands: Vec<_> = entries.chain(link.operand(Operand::Right)).collect();
+        for operand in operands {
+            self.read_source(&operand, Some(&Type::Unknown));
         }
     }
 
@@ -375,7 +422,7 @@ impl<'a> Typer<'a> {
     /// (TST-4). TST-3: a trace is "compared with `==` or `!=` against a
     /// trace written out or another eval". The side that gives a trace
     /// says what the other is: a sequence written out is read as a
-    /// trace of the same cells. TST-7: the two are of one style.
+    /// trace of the same cells and notation (TST-7).
     fn trace_comparison(
         &mut self,
         operator: BinaryOperator,
@@ -425,48 +472,8 @@ impl<'a> Typer<'a> {
             let left = self.fit(left, &expected, "the trace it is compared with");
             (left, right)
         };
-        // TST-5, TIME-9a.3: a test can replay a concrete input through
-        // an abstract parameter, but can only observe the declared delta.
-        for (expected, trace) in [(&left, &right), (&right, &left)] {
-            if let ExprKind::Trace(cells) = &expected.kind
-                // TYPE-16: atomic<S> publishes S itself. Only a distinct
-                // delta cell retains a structural endpoint to inspect.
-                && let Type::Trace { cell, .. } = &trace.ty
-                && let Type::Delta(payload) = cell.as_ref()
-                && super::held::has_abstract_child(self.env.program, payload)
-            {
-                for cell in cells {
-                    if !cell.publication.is_delta()
-                        && let Some(value) = &cell.value
-                        && !matches!(value.kind, ExprKind::Literal(Value::Null))
-                    {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            value.at,
-                            format!(
-                                "a trace of `{payload}` has no whole value to compare, use a delta"
-                            ),
-                            "TST-5",
-                        ));
-                    }
-                }
-            }
-        }
-        // TST-7: "Within one eval all inputs and expectation use the
-        // same dense/timed style", reported at the later trace.
-        if let (
-            Type::Trace {
-                style: Some(first), ..
-            },
-            Type::Trace {
-                style: Some(later), ..
-            },
-        ) = (&left.ty, &right.ty)
-            && !first.same_notation(*later)
-        {
-            self.trace_style(right.at, *first, *later);
-        }
+        self.trace_expectation(&left, &right, true);
+        self.trace_expectation(&right, &left, false);
         if let Some(config) = config {
             if self.results.diagnostics.len() == reported
                 && matches!(
@@ -492,6 +499,61 @@ impl<'a> Typer<'a> {
             negated: operator == BinaryOperator::NotEqual,
         };
         (kind, BOOL)
+    }
+
+    /// CTRL-10, TST-5, TST-7: follow only the values a comparison operand
+    /// can yield. A second recording has its own inputs and notation.
+    fn trace_expectation(&mut self, expected: &Expr, trace: &Expr, expected_first: bool) {
+        if let Some(arms) = expected.kind.branch_values() {
+            for arm in arms {
+                self.trace_expectation(arm, trace, expected_first);
+            }
+            return;
+        }
+        let ExprKind::Trace(cells) = &expected.kind else {
+            return;
+        };
+        let Type::Trace { cell, style } = &trace.ty else {
+            return;
+        };
+        // TIME-9a.3, TYPE-16: atomic<S> publishes S itself. Only a
+        // distinct delta cell retains a structural endpoint to inspect.
+        if let Type::Delta(payload) = cell.as_ref()
+            && super::held::has_abstract_child(self.env.program, payload)
+        {
+            for cell in cells {
+                if !cell.publication.is_delta()
+                    && let Some(value) = &cell.value
+                    && !matches!(value.kind, ExprKind::Literal(Value::Null))
+                {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        value.at,
+                        format!(
+                            "a trace of `{payload}` has no whole value to compare, use a delta"
+                        ),
+                        "TST-5",
+                    ));
+                }
+            }
+        }
+        // TST-7: report at the later trace, in either operand order.
+        if let (
+            Some(run),
+            Type::Trace {
+                style: Some(written),
+                ..
+            },
+        ) = (style, &expected.ty)
+            && !run.same_notation(*written)
+        {
+            if expected_first {
+                self.trace_style(trace.at, *written, *run);
+            } else {
+                self.trace_style(expected.at, *run, *written);
+            }
+        }
     }
 
     /// Reports a trace of one style where the eval it belongs to has
@@ -2544,7 +2606,7 @@ impl<'a> Typer<'a> {
                 operator,
                 &given,
                 (&wanted, None, &operator_generics),
-                &result_sets,
+                (&result_sets, &[]),
                 (symbol.form, written, symbol.at),
                 (untold, provisional),
             );

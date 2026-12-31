@@ -2,8 +2,8 @@
 //! alarm add to a node (core's CAP-4, CAP-5; the language's TIME-3,
 //! TIME-8, TIME-9, TIME-11), and what the declarations and hooks of a source add
 //! to its node (SOURCE-1 to SOURCE-4). Part of the transpiler, the last
-//! stage; a family of the dispatch point (`forms`) for `scheduled()` and
-//! `modified([])` read as values and for a capability read in a source's
+//! stage; a family of the dispatch point (`forms`) for `scheduled()` read
+//! as a value and for a capability read in a source's
 //! body. `nodes` and `sources` ask it for the rest.
 //!
 //! | HGL | C++ |
@@ -13,7 +13,6 @@
 //! | A handler a wake by the timer runs: `scheduled()` in its header, or no input it subscribes to (TIME-3) | guarded by `timer_woke_` |
 //! | Any other handler in a node with a timer | guarded by `input_woke_`: "Such a wake alone runs no other handler" |
 //! | `scheduled()` read as a `bool` (TIME-9) | `timer_woke_` |
-//! | `modified([])` read as a `bool` (TIME-3) | `true` in the body of the handler whose header selects it, and elsewhere that no input published |
 //! | `schedule`, `un_schedule`, `reset` (CAP-4, CAP-5) | the library's natives, called as the value code calls any |
 //! | A source's `state`, `cache` and `inject` (SOURCE-1) | members of a `slot_type_`, which the node's state keeps on the heap and the body is given by reference: each `state` and `cache`, and each capability the body reads, lent to it for one resumption, `::hglrt::Lent<::hglrt::Clock>` |
 //! | A source's `start` | the slot made, its `state` and `cache` given their first values, the body made, then the hook's statements |
@@ -201,8 +200,7 @@ const INPUT_WOKE: &str = "input_woke_";
 /// the slot, a parameter of the body and a member of the node's state.
 const SLOT: &str = "slot_";
 
-/// The timing family: `scheduled()`, `modified([])` read as a value, and
-/// a capability read in a source's body.
+/// The timing family: `scheduled()` and a capability read in a source's body.
 pub(super) struct Scheduling;
 
 impl Family for Scheduling {
@@ -213,36 +211,14 @@ impl Family for Scheduling {
         value: &Expr,
     ) -> Option<String> {
         match &value.kind {
-            ExprKind::Endpoint { operation, inputs } => {
+            // TIME-9, TIME-11. Use the wake saved on entry.
+            ExprKind::Endpoint {
+                operation: EndpointOperation::Scheduled,
+                ..
+            } => {
                 let context = emitter.temporal.as_ref()?;
-                if context.kind != Kind::Hook(Hook::When) {
-                    return None;
-                }
-                match operation {
-                    // TIME-9, TIME-11. Use the wake saved on entry.
-                    EndpointOperation::Scheduled if context.timer.is_some() => {
-                        Some(TIMER_WOKE.to_string())
-                    }
-                    // TIME-3. Lowering already replaced the question with
-                    // true inside the handler selected by modified([]).
-                    EndpointOperation::Modified if inputs.as_ref().is_some_and(Vec::is_empty) => {
-                        let modified: Vec<String> = (0..scope.body.locals.len())
-                            .filter(|&local| emitter.role(local) == Role::Input)
-                            .map(|local| {
-                                format!(
-                                    "::{}::fn_modified({})",
-                                    runtime::NAMESPACE,
-                                    scope.local(local)
-                                )
-                            })
-                            .collect();
-                        Some(match modified.as_slice() {
-                            [] => "true".to_string(),
-                            _ => format!("!({})", modified.join(" || ")),
-                        })
-                    }
-                    _ => None,
-                }
+                (context.kind == Kind::Hook(Hook::When) && context.timer.is_some())
+                    .then(|| TIMER_WOKE.to_string())
             }
             // SOURCE-1, TIME-8: a capability a source's body injects, lent
             // to it for the resumption it is read in.

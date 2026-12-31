@@ -1,6 +1,84 @@
 //! Temporal forms that are one endpoint, and where another form holds them.
 
-use super::emit;
+use super::{emit, module};
+
+/// TIME-7, END-5: both writes target the same staged output.
+#[test]
+fn repeated_whole_writes_share_an_evaluation() {
+    for ty in ["i64", "i64?", "atomic<Meter>", "Side", "result<i64, error>"] {
+        let unit = module(&format!(
+            "module m
+struct Meter {{ total: i64 }}
+enum Side {{ buy, sell }}
+export fn twice(x: {ty}) -> {ty} {{
+    inject out
+    when {{
+        out = x
+        return x
+    }}
+}}
+"
+        ));
+        assert_eq!(
+            unit.matches("::hglrt::WholeEvaluation<").count(),
+            1,
+            "{unit}"
+        );
+        let (before, rest) = unit
+            .split_once("whole_evaluation_.run([&](auto& out_) {")
+            .unwrap_or_else(|| panic!("{unit}"));
+        let (body, after) = rest
+            .split_once("\n        }")
+            .unwrap_or_else(|| panic!("{unit}"));
+        assert_eq!(body.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
+        assert!(
+            !before.contains("publish(out_") && !after.contains("publish(out_"),
+            "{unit}"
+        );
+    }
+}
+
+/// TIME-1, TIME-7: a whole read and a null test both use the staged view.
+#[test]
+fn nullable_output_reads_use_the_evaluation() {
+    let unit = module(
+        "module m
+export fn held(x: i64?) -> i64? {
+    inject out
+    when {
+        out = x
+        let saved: i64? = out
+        if out == null { invalidate(out) } else { return saved }
+    }
+}
+",
+    );
+    assert!(unit.contains("whole_evaluation_.run("), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
+    assert!(unit.contains("checked_whole(out_).has_value()"), "{unit}");
+}
+
+/// TIME-7: a return ends its path. Both branches still publish directly.
+#[test]
+fn alternative_scalar_writes_stay_direct() {
+    let unit = module(
+        "module m
+export fn once(x: i64) -> i64 {
+    inject out
+    when {
+        if x > 0 { return x }
+        out = 0
+    }
+}
+",
+    );
+    assert!(!unit.contains("WholeEvaluation"), "{unit}");
+    assert_eq!(unit.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
+}
 
 /// TIME-7, END-4, END-11: the forwarded delta must reach the same mark
 /// as a whole publication, including when only a field was invalidated.
@@ -270,9 +348,9 @@ fn struct_tests_and_casts_ask_a_value_or_the_connection_given() {
     for expected in [
         format!("::hglrt::is_struct<{round}>(shape_hgl)"),
         format!("(::hglrt::proved_struct<{round}>(shape_hgl)).radius_hgl"),
-        format!("::hglrt::as_struct<::std::optional<{round}>>(shape_hgl)"),
-        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl)"),
-        format!("::hglrt::struct_cast<::std::optional<{round}>, "),
+        format!("::hglrt::as_struct<{round}, ::std::optional<{round}>>(shape_hgl)"),
+        format!("::hglrt::struct_test<{round}>(wiring_, shape_hgl, "),
+        format!("::hglrt::struct_cast<{round}, ::std::optional<{round}>, "),
         format!("::hglrt::graph_is<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
         format!("round_hgl = ::hglrt::graph_cast<::hgraph::NativeTSB<{round}>>(shape_hgl, "),
         "(round_hgl.present())".to_string(),
@@ -446,6 +524,172 @@ fn a_lift_with_sized_entries_keeps_watch_state_out_of_lookup() {
     assert!(unit.contains("::hglrt::ticked(held_back_"), "{unit}");
 }
 
+/// TIME-9a.1, CTRL-7, MAP-10: the child graph of a map takes its own key and the
+/// connection around it, and reads there what its entry was given. A callback
+/// that takes the key shares it, and a map of ordinary structs takes neither.
+#[test]
+fn a_map_gives_its_child_what_each_entry_was_given() {
+    let types = concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "fn seen(shape: Shape) { when { return } }\n",
+        "fn keyed(key: str, shape: Shape) -> str { when { return key } }\n",
+        "fn plain(round: Round) -> f64 => round.radius\n",
+    );
+    let unit = written(&format!(
+        "{types}fn mapped(book: dict<str, Shape>) {{ map(seen, book) }}\n"
+    ));
+    super::in_order(
+        &unit,
+        &[
+            "compose(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_, ",
+            "::hgraph::Scalar<\"around_0_\", ::hglrt::Around<::hgraph::TSD<",
+            "const auto given_0_ = ::hglrt::given_member(wiring_, input_0_, around_0_.value(), key_);",
+            "seen_hgl(wiring_, given_0_)",
+            "::hglrt::around(keyed_map_",
+            "::hgraph::MapKeyArg::First",
+        ],
+    );
+    let unit = written(&format!(
+        "{types}fn mapped(book: dict<str, Shape>) -> dict<str, str> => map(keyed, book)\n"
+    ));
+    assert!(
+        unit.contains("given_member(wiring_, input_1_, around_1_.value(), input_0_)"),
+        "{unit}"
+    );
+    let unit = written(&format!(
+        "{types}fn mapped(book: dict<str, Round>) -> dict<str, f64> => map(plain, book)\n"
+    ));
+    assert!(!unit.contains("::hglrt::around("), "{unit}");
+    assert!(unit.contains("::hgraph::MapKeyArg::None"), "{unit}");
+}
+
+/// The unit of `emitted` whose path starts with `modules/STEM.`.
+fn unit_of<'a>(emitted: &'a super::Emitted, stem: &str) -> &'a str {
+    let prefix = format!("modules/{stem}.");
+    let file = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path.starts_with(&prefix) && file.path.ends_with(".cpp"));
+    &file.unwrap_or_else(|| panic!("no unit `{stem}`")).text
+}
+
+/// How many times `unit` registers a struct whose C++ type ends in `leaf`.
+fn registers(unit: &str, leaf: &str) -> usize {
+    unit.lines()
+        .filter(|line| line.contains("::hglrt::register_constant<") && line.contains(leaf))
+        .count()
+}
+
+/// TIME-9a.1, FN-3: an ordinary value of an abstract struct is wired as the
+/// constant of the struct that it holds, which the code that makes it registers.
+#[test]
+fn a_constant_of_an_abstract_struct_is_registered_where_its_struct_is_made() {
+    let types = concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "abstract struct Flat : Shape { sides: i64 }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Tile : Flat { edge: f64 }\n",
+        "struct Unmade : Shape { size: i64 }\n",
+        "struct Apart { name: str }\n",
+        "const fn round() -> Shape => Round(name: \"r\", radius: 1.0)\n",
+        "const fn again() -> Shape => Round(name: \"s\", radius: 2.0)\n",
+        "const fn tile() -> Flat => Tile(name: \"t\", sides: 4, edge: 1.0)\n",
+        "const fn apart() -> Apart => Apart(name: \"a\")\n",
+        "fn passed(shape: Shape) -> Shape => shape\n",
+    );
+    let unit = written(&format!(
+        "{types}fn wired(const shape: Shape) -> Shape => passed(shape)\n"
+    ));
+    assert!(unit.contains("::hglrt::given_constant<"), "{unit}");
+    for (leaf, times) in [
+        ("Round_hgl>", 1),
+        ("Tile_hgl>", 1),
+        ("Unmade_hgl>", 0),
+        ("Apart_hgl>", 0),
+    ] {
+        assert_eq!(registers(&unit, leaf), times, "`{leaf}` in {unit}");
+    }
+    // Nothing is registered where no value of a `Shape` is wired.
+    let unit = written(types);
+    assert!(!unit.contains("register_constant"), "{unit}");
+}
+
+/// UNIT-8, TYPE-4, GEN-2, TIME-9a.1: a default left out is the only code that
+/// makes a `Tagged<i64>`. One that is given makes none.
+#[test]
+fn a_constant_from_an_omitted_generic_default_is_registered() {
+    let source = concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Tagged<T> : Shape { tag: T? }\n",
+        "const fn chosen<T>(sample: T, value: Shape = Tagged<T>(name: \"x\")) -> Shape => value\n",
+        "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+        "fn wired(const shape: Shape) -> str => name_of(shape)\n",
+    );
+    let omitted = written(&format!(
+        "{source}fn made(const n: i64) -> str => wired(chosen<i64>(n))\n"
+    ));
+    assert_eq!(
+        registers(&omitted, "Tagged_hgl<::hgraph::Int>"),
+        1,
+        "{omitted}"
+    );
+    let given = written(&format!(
+        "{source}fn made(const n: i64) -> str => wired(chosen<i64>(n, Round(name: \"r\", radius: 1.0)))\n"
+    ));
+    assert_eq!(registers(&given, "Tagged_hgl"), 0, "{given}");
+    assert_eq!(registers(&given, "Round_hgl>"), 1, "{given}");
+}
+
+/// UNIT-14, TST-1, TIME-9a.1: a library wires a value whose struct it cannot
+/// name. The application, or the test, that declares the struct registers it.
+#[test]
+fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
+    let emitted = emit(&[
+        (
+            "lib.hgl",
+            concat!(
+                "module lib\n",
+                "export abstract struct Shape { name: str }\n",
+                "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+                "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
+                "test own {\n",
+                "    struct Local : Shape { size: i64 }\n",
+                "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
+                "}\n",
+            ),
+        ),
+        (
+            "app.hgl",
+            concat!(
+                "application app\n",
+                "use lib::{Shape, wired}\n",
+                "struct Trade : Shape { size: i64 }\n",
+                "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
+                "eval sent()\n",
+            ),
+        ),
+    ]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let library = unit_of(&emitted, "mod-lib");
+    assert!(library.contains("::hglrt::given_constant<"), "{library}");
+    assert_eq!(registers(library, "Trade_hgl"), 0, "{library}");
+    let application = unit_of(&emitted, "mod-app");
+    assert_eq!(registers(application, "Trade_hgl"), 1, "{application}");
+    let tests: usize = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| registers(&file.text, "Local"))
+        .sum();
+    assert_eq!(tests, 1);
+}
+
 /// TIME-9a, EXPR-34.9: what the target does not write of a plain abstract
 /// connection is reported where it is, and blocks its callers alone.
 #[test]
@@ -461,24 +705,17 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "    if round == null { return 0.0 }\n",
             "    return round.radius\n",
             "}\n",
-            "fn returned(shape: Shape) -> Round? => shape as Round\n",
-            "fn mapped(book: dict<str, Shape>) -> dict<str, f64> => map(radius, book)\n",
-            // MAP-10: a map with no result is a statement of its own.
-            "fn seen(shape: Shape) { when { return } }\n",
-            "fn mapped_sink(book: dict<str, Shape>) { map(seen, book) }\n",
+            "fn step(total: f64, shape: Shape) -> f64 => radius(shape)\n",
+            "fn summed(shapes: list<Shape>) -> f64 => reduce(step, shapes, 0.0)\n",
             "test independent { assert true }\n",
         ),
     )]);
     let form = "this use of a connection that has a plain abstract struct in it yet";
     assert_eq!(
         emitted.reported,
-        [
-            "m.hgl:9:40 the hgraph target does not write a cast of a plain connection anywhere \
-             but in a `let` or a null test yet"
-                .to_string(),
-            format!("m.hgl:10:56 the hgraph target does not write {form}"),
-            format!("m.hgl:12:42 the hgraph target does not write {form}"),
-        ]
+        [format!(
+            "m.hgl:10:42 the hgraph target does not write {form}"
+        )]
     );
     assert_eq!(emitted.blocked("independent"), None);
 }
@@ -852,4 +1089,82 @@ fn written(program: &str) -> String {
         .iter()
         .map(|file| file.text.as_str())
         .collect()
+}
+
+/// EXPR-34.3,9: a generic graph's cast to a type that is no struct is written
+/// with that type's own form, for which the runtime gives a null.
+#[test]
+fn a_graph_cast_to_no_struct_is_written() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "fn probe<S>(x: Round) -> S? => x as S\n",
+        "fn number(x: Round) -> i64? => probe<i64>(x)\n",
+    ));
+    assert!(
+        unit.contains("::hglrt::graph_cast<::hgraph::TS<::hgraph::Int>>("),
+        "{unit}"
+    );
+    assert!(unit.contains("::hglrt::cast_port<::hgraph::TS<"), "{unit}");
+}
+
+/// EXPR-34.3,9, TYPE-14: S and the result S? can both be i64?.
+#[test]
+fn a_nullable_cast_target_survives_result_flattening() {
+    let unit = written(
+        "module m
+const fn hit<S>(x: i64) -> bool => (x as S) != null
+test t { assert !hit<i64?>(7) }
+",
+    );
+    let nullable = "::std::optional<::hgraph::Int>";
+    assert!(
+        unit.contains(&format!("::hglrt::as_struct<{nullable}, {nullable}>")),
+        "{unit}"
+    );
+}
+
+/// MAP-2, TYPE-14, FN-11, hgl-compiler#1564: a fixed-size `map` gives a whole
+/// tuple, struct or fixed list to a value function's `T?` as the connection it
+/// is, as a call written out does, so the helper waits for its parts. A node
+/// would see which parts are valid, which hgraph's one endpoint of a `T?` does
+/// not keep (TYPE-9, #1605), so one given there is reported.
+#[test]
+fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
+    let program = |callback: &str| {
+        format!(
+            "module m\n\
+             struct Quote {{ bid: i64 }}\n\
+             {callback}\n\
+             fn pairs(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_or, xs, pair)\n\
+             fn quotes(xs: list<i64, 2>, quote: Quote) -> list<i64, 2> => map(quote_or, xs, quote)\n\
+             fn rows(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(row_or, xs, row)\n\
+             fn split(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(pair_or, xs, pairs)\n"
+        )
+    };
+    let value = program(
+        "const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a\n\
+         const fn quote_or(a: i64, quote: Quote?) -> i64 => a\n\
+         const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
+    );
+    let written = emit(&[("m.hgl", &value)]);
+    assert!(written.reported.is_empty(), "{:?}", written.reported);
+
+    let node = program(
+        "fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 { when { return a } }\n\
+         fn quote_or(a: i64, quote: Quote?) -> i64 { when { return a } }\n\
+         const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
+    );
+    let refused = emit(&[("m.hgl", &node)]);
+    for expected in [
+        "a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected",
+        "a connection of `Quote` where `Quote?` is expected",
+    ] {
+        assert!(
+            refused.reported.iter().any(|line| line.contains(expected)),
+            "no `{expected}` in {:?}",
+            refused.reported
+        );
+    }
 }

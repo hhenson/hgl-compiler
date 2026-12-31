@@ -257,6 +257,7 @@ mod tests {
             path: PathBuf::new(),
         };
         Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: vec![
                 program("calls"),
                 program("tests/analyser/analyser_declarations.rs"),

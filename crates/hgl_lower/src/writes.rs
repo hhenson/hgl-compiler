@@ -1,12 +1,10 @@
-//! Count a node's actions on its keyed result along evaluation paths, and
-//! check which observations of `out` let those actions be combined into
-//! one net change (TIME-7, END-5). Part of lowering.
+//! Count a node's actions on its result along evaluation paths: one that
+//! can make two holds them, and publishes their net change (TIME-7, END-5).
+//! Part of lowering.
 
-use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
-};
+use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, Stmt};
 
-/// How many keyed output actions (writes or `invalidate(out)`) a path can make
+/// How many output actions (writes or `invalidate(out)`) a path can make
 /// before it finishes or reaches the next statement. We only need to
 /// distinguish zero, one and many.
 #[derive(Clone, Copy)]
@@ -268,7 +266,14 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
                 .as_ref()
                 .map_or(Writes::NONE, |v| expression_writes(v, out)),
             Stmt::AssignPlace { place, value, .. } => {
-                expression_writes(place, out).followed_by(expression_writes(value, out))
+                let evaluated =
+                    expression_writes(place, out).followed_by(expression_writes(value, out));
+                // `out[key] = value` (GEN-20).
+                if place.place_root().local_read() == Some(out) {
+                    evaluated.followed_by(Writes::ONE)
+                } else {
+                    evaluated
+                }
             }
             Stmt::For { sequence, body, .. } => expression_writes(sequence, out)
                 .followed_by(loop_writes(statement_writes(body, out))),
@@ -305,51 +310,22 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
     })
 }
 
-/// Whether an evaluation can combine more than one action on `out` into
-/// one net change (TIME-7, END-5). The iterator gives the selected handlers'
-/// bodies and runtime condition conjuncts in order. A failed conjunct skips
-/// the rest of its handler, and a return ends the path through the evaluation.
-/// Both conditions and bodies are checked for actions and observations of `out`.
+/// Whether an evaluation can make more than one action on `out`, which it then
+/// combines into one net change (TIME-7, END-5). The iterator gives the
+/// selected handlers' bodies and runtime condition conjuncts in order. A failed
+/// conjunct skips the rest of its handler, and a return ends the path through
+/// the evaluation. A read of `out` counts nothing and sees the writes held so
+/// far, and so does a native that borrows it: no `var` parameter is an
+/// `endpoint<T>` (FN-15), so none writes it (TIME-9).
 pub fn stages_writes<'a>(
     selected: impl IntoIterator<Item = (&'a [Stmt], impl IntoIterator<Item = &'a Expr>)>,
     out: usize,
 ) -> bool {
-    let mut eligible = true;
     let mut writes = Writes::NONE;
     for (body, conditions) in selected {
-        let mut check = |node| match node {
-            Node::Expression(Expr {
-                kind:
-                    ExprKind::Endpoint {
-                        operation,
-                        inputs: Some(inputs),
-                    },
-                ..
-            }) if inputs.contains(&out) => {
-                eligible &= matches!(
-                    operation,
-                    // `last_modified(out)` is read before any handler runs
-                    // (TIME-9).
-                    EndpointOperation::Valid
-                        | EndpointOperation::AllValid
-                        | EndpointOperation::LastModified
-                        | EndpointOperation::Invalidate
-                );
-            }
-            Node::Expression(Expr {
-                kind:
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local),
-                ..
-            }) if *local == out => eligible = false,
-            _ => {}
-        };
-        walk_statement_nodes(body, &mut check);
         let condition_writes: Vec<_> = conditions
             .into_iter()
-            .map(|condition| {
-                condition.walk_nodes(&mut check);
-                expression_writes(condition, out)
-            })
+            .map(|condition| expression_writes(condition, out))
             .collect();
         let when = condition_writes
             .into_iter()
@@ -359,5 +335,5 @@ pub fn stages_writes<'a>(
         // A wake or validity guard can skip the entire handler.
         writes = writes.followed_by(when.alternative(Writes::NONE));
     }
-    eligible && writes.maximum >= 2
+    writes.maximum >= 2
 }

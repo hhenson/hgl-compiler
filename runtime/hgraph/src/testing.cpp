@@ -31,6 +31,28 @@ thread_local detail::DeadlineStatement* detail::deadline_statement = nullptr;
 
 // ---- Assertions --------------------------------------------------------------
 
+namespace {
+// TST-10, ERR-16: only escape after comparing the original codes. Either
+// the expected code or the description of the actual failure can hold U+0000.
+std::string assertion_text(std::string message) {
+    if (!message.contains('\0')) {
+        return message;
+    }
+    std::string text;
+    for (char byte : message) {
+        if (byte == '\0') {
+            text += "\\u{0}";
+        } else {
+            text += byte;
+        }
+    }
+    return text;
+}
+} // namespace
+
+AssertionFailed::AssertionFailed(std::string message)
+    : std::runtime_error(assertion_text(std::move(message))) {}
+
 void check(bool holds) {
     if (!holds) {
         throw AssertionFailed("the assertion does not hold");

@@ -74,6 +74,10 @@ pub use types::{
 /// runs without end.
 pub const INSTANCES: usize = 4096;
 
+/// The most a type may weigh once arguments stand for its parameters
+/// (GEN-13). A type weighs one for itself and for each type inside it.
+pub const WEIGHT: usize = 10_000;
+
 /// The time limit of an integration test that writes none: one minute.
 /// TST-17: an integration test "is time-bound: it runs within a time
 /// limit by the host clock, the duration `@timeout(5s)` gives on the line
@@ -671,6 +675,10 @@ pub mod codes {
         /// (EXPR-9, GEN-5g, #4062, #4064).
         pub const OPERATOR_SEQUENCE_READING: &str = "operator.sequence_reading";
 
+        /// Brackets are read as a set or a dictionary, which braces write
+        /// (EXPR-9). A warning until brackets are always a list (#4062, #4064).
+        pub const SEQUENCE_BRACES_EXPECTED: &str = "sequence.braces_expected";
+
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
@@ -779,11 +787,12 @@ pub mod codes {
         pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 30] = [
+        pub const ALL: [&str; 31] = [
             TRACE_TOLERANCE_UNSUPPORTED,
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
+            SEQUENCE_BRACES_EXPECTED,
             SCHEMAS_FORM,
             REQUIREMENT_CALLEE,
             CHOICE_LIMIT,

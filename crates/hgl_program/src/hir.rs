@@ -302,6 +302,26 @@ impl DefaultExpr {
         pending
     }
 
+    /// TST-1: true where evaluating the default may select a candidate, itself
+    /// or in what it calls. A literal, a member of an enum, a module constant
+    /// and a collection of those select none.
+    pub fn may_select(&self) -> bool {
+        let mut selects = false;
+        self.value.walk(&mut |value| {
+            selects |= !matches!(
+                value.kind,
+                ExprKind::Literal(_)
+                    | ExprKind::EnumMember { .. }
+                    | ExprKind::Constant { .. }
+                    | ExprKind::Widen(_)
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Sequence(_)
+                    | ExprKind::Pairs(_)
+            );
+        });
+        selects
+    }
+
     /// Treat the expression as a body for specialization and analysis of its locals.
     pub fn into_body(self) -> Body {
         Body {
@@ -451,10 +471,21 @@ pub struct Local {
     /// (EXPR-3: "Initialization fixes a binding's value/connection
     /// category").
     pub category: ValueCategory,
-    /// ERR-14: where the temporal input is declared whose endpoint this
-    /// `let` holds, `let x = a`. A use of the name is a use of that input,
-    /// so no statement declares the local and no expression reads it.
-    pub holds: Option<Location>,
+    /// ERR-14: the endpoint this `let` holds, where it holds one.
+    pub holds: Option<Held>,
+}
+
+/// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
+/// that reads an operand of a call again finds it here (GEN-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// The whole temporal input declared here, `let x = a`. A use of the name
+    /// is a use of that input, so no statement declares the local and no
+    /// expression reads it.
+    Input(Location),
+    /// A child of an input, `let x = a[0]`. The local's type is the endpoint
+    /// of the child, and an [`ExprKind::BoundChild`] reads it.
+    Child,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.
@@ -467,8 +498,8 @@ impl std::fmt::Debug for Local {
             .field("kind", &self.kind)
             .field("ty", &self.ty)
             .field("category", &self.category);
-        if let Some(input) = &self.holds {
-            shown.field("holds", input);
+        if let Some(held) = &self.holds {
+            shown.field("holds", held);
         }
         shown.finish()
     }
@@ -1251,7 +1282,8 @@ pub enum ExprKind {
     },
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1), or a typed value boxed whole as `any`
-    /// (TYPE-8, GEN-5k). The source writes nothing for it.
+    /// (TYPE-8, GEN-5k), or a nullable whose present payload is boxed
+    /// for `any?` (TYPE-14). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -2135,6 +2167,10 @@ pub struct AnonymousFunction {
     pub pack_captures: Vec<(usize, PackKey)>,
     /// The concrete arguments of the enclosing specialization, if any.
     pub specialization: AnonymousSpecialization,
+    /// FN-17: a caller gave it to the instance whose body names it. Its body
+    /// is specialized for where it is written, and the instance changes none
+    /// of it.
+    pub given: bool,
 }
 
 /// The enclosing call inputs that can determine an anonymous body's code.
@@ -2568,6 +2604,8 @@ impl Publication {
 pub struct TextCall {
     /// The compile-time pattern of `format`.
     pub pattern: String,
+    /// FMT-9: the call needs a cycle because no explicit clock supplies its engine time.
+    pub needs_cycle: bool,
     /// Selected FMT-5 conversions, indexed by arguments for `format`.
     pub conversions: Box<[Option<Expr>]>,
 }
@@ -2604,6 +2642,23 @@ pub struct PackInput {
     pub key: PackKey,
     /// The type of the entry after ordinary argument fitting.
     pub ty: Type,
+    /// FN-17: the function given whole as the entry, known at the call.
+    /// `None` for a runtime value. `Arc` shares one copy of its body.
+    pub function: Option<std::sync::Arc<Callee>>,
+}
+
+impl PackInput {
+    /// What a read of this entry of `pack` is: the function given whole,
+    /// which is known at the call (FN-17), or the entry's runtime value.
+    pub fn read(&self, pack: LocalId) -> ExprKind {
+        match &self.function {
+            Some(function) => ExprKind::StaticCallable(function.clone()),
+            None => ExprKind::PackEntry {
+                pack,
+                key: self.key.clone(),
+            },
+        }
+    }
 }
 
 /// The value of a literal.
