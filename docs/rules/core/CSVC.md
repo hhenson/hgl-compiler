@@ -64,6 +64,7 @@ hgraph: done
 
 - `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
 - A nullable struct can hold a required request key or either ID (TYPE-9, TYPE-14, #2854).
+- An atomic struct can hold a nullable service ID. The native channel fixture checks present and null request IDs beside a nullable integer (TYPE-9, TYPE-14, SVC-30, #2867).
 
 hgl-rust: partial
 

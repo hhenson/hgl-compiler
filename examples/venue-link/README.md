@@ -91,6 +91,12 @@ in `on_input` and offers changes as a
 wait and name different symbols arrive in one cycle. A second price of one
 symbol waits for a later cycle, so none is missed.
 
+For a request/reply link, the
+[request key example](../../crates/hgl_cli/tests/fixtures/demo.channels/keys.hgl)
+sends both IDs to C++ and receives a whole reply with an optional last request
+ID. The [provider](../../crates/hgl_cli/tests/fixtures/demo.channels/keys.cpp)
+answers each request in a batch by its own key.
+
 ## Run it
 
 Run these from the example directory, with no source directory given: a
