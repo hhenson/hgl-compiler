@@ -211,13 +211,15 @@ impl ConstantValue {
     /// differ in how they compare two `f64`: `floats`.
     fn compared(&self, other: &ConstantValue, floats: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
         use ConstantValue as V;
-        // EXPR-9, UNIT-13, GEN-7a: identical writes in source order
-        // have the same effect in every instance. A difference proves
-        // nothing yet, since a later write may replace an earlier one.
+        // EXPR-9, UNIT-13, GEN-7a: a pending set can match in any
+        // order. A mismatch may disappear when members coincide.
         if self.pending_local_entries() || other.pending_local_entries() {
-            let ((V::Set(left, here), V::Set(right, there))
-            | (V::Dict(left, here), V::Dict(right, there))) = (self, other)
-            else {
+            if let (V::Set(left, _), V::Set(right, _)) = (self, other) {
+                return unordered(left, right, floats).filter(|same| *same);
+            }
+            // Only dictionary writes can replace earlier values.
+            // Matching writes in source order have the same effect.
+            let (V::Dict(left, here), V::Dict(right, there)) = (self, other) else {
                 return None;
             };
             if left.len() != right.len() {

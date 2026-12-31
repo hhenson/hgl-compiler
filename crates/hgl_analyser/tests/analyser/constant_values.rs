@@ -3518,17 +3518,36 @@ const fn single(v: Book<D>) -> Book<{1: DATA}> => v
 
 /// EXPR-9, TYPE-1: the same pairs in opposite write orders produce
 /// different dictionaries. Neither member repeats the other.
-/// UNIT-13, GEN-7a: the same writes give one type on both sides of keep.
+/// UNIT-13, GEN-7a, GEN-8c: make and take agree on the same writes.
 #[test]
 fn a_set_distinguishes_the_last_writes_of_symbolic_dictionaries() {
     expect(
         "const fn f(x: i64) -> dict<i64, i64> => {x: 7, x: 9}
 const fn g(x: i64) -> dict<i64, i64> => {x: 9, x: 7}
 struct Book<const V: dict<i64, i64>> { n: i64 }
-const fn keep<const M: i64>(v: Book<f(M)>) -> Book<f(M)> => v
+const fn make<const V: dict<i64, i64>>() -> Book<V> => Book<V>(n: 1)
+const fn take<const V: dict<i64, i64>>(v: Book<V>) -> i64 => v.n
+const fn keep<const M: i64>() -> i64 => take<f(M)>(make<f(M)>())
 const fn count_books<const S: set<dict<i64, i64>>>() -> i64 => len(S)
 const fn both<const M: i64>() -> i64 => count_books<{f(M), g(M)}>()
-const fn used() -> i64 => both<1>()
+const fn used() -> i64 => both<1>() + keep<1>()
+",
+        &[],
+    );
+}
+
+/// EXPR-9, UNIT-13, GEN-7a, GEN-8c: member order cannot change a set,
+/// whether the instance makes the two members coincide or keeps both.
+#[test]
+fn pending_sets_match_in_either_order() {
+    expect(
+        "const fn a(x: i64) -> set<i64> => {x, 1}
+const fn b(x: i64) -> set<i64> => {1, x}
+struct Bag<const S: set<i64>> { n: i64 }
+const fn make<const S: set<i64>>() -> Bag<S> => Bag<S>(n: 1)
+const fn take<const S: set<i64>>(v: Bag<S>) -> i64 => v.n
+const fn keep<const M: i64>() -> i64 => take<a(M)>(make<b(M)>())
+const fn used() -> i64 => keep<1>() + keep<2>()
 ",
         &[],
     );
@@ -3615,35 +3634,60 @@ fn computed_braces_are_checked_in_each_instance() {
         ),
         &[],
     );
-    expect(
-        &format!(
-            "{shared}const fn a() -> i64 => called<1>()\n\
-             const fn b() -> i64 => inside<1>()\n\
-             const fn c() -> i64 => keyed<1>()\n\
-             const fn d() -> i64 => either<1, 1>()\n\
-             const fn e() -> i64 => either<0, 3>()\n\
-             const fn f() -> i64 => half<1>()\n\
-             const fn g() -> i64 => unread<1>()\n\
-             const fn h() -> i64 => bag<pair(1)>()\n\
-             const fn i() -> i64 => bag<{{double(1), 2}}>()\n\
-             const fn j() -> i64 => size<ignore(pair(1))>()\n\
-             const P: set<i64> = pair(1)\n\
-             const fn l() -> i64 => size<ignore({{1, 1}})>()\n"
+    // EXPR-9: pair's ordinary parameter can coincide with 1 in each position.
+    for declaration in [
+        "const fn h() -> i64 => bag<pair(1)>()",
+        "const fn j() -> i64 => size<ignore(pair(1))>()",
+        "const P: set<i64> = pair(1)",
+    ] {
+        expect(&format!("{shared}{declaration}\n"), &[]);
+    }
+    // Check each rejection on its own so an error in one declaration cannot
+    // hide the report of another generic instance or constant initializer.
+    let mut mismatches = Vec::new();
+    let mut reports = Vec::new();
+    for (declaration, code) in [
+        ("const fn a() -> i64 => called<1>()", "set.duplicate_member"),
+        ("const fn b() -> i64 => inside<1>()", "set.duplicate_member"),
+        ("const fn c() -> i64 => keyed<1>()", "dict.duplicate_key"),
+        (
+            "const fn d() -> i64 => either<1, 1>()",
+            "set.duplicate_member",
         ),
-        &[
-            "15 set.duplicate_member",
-            "16 set.duplicate_member",
-            "17 dict.duplicate_key",
-            "18 set.duplicate_member",
-            "19 set.duplicate_member",
-            "20 set.duplicate_member",
-            // GEN-7l, EXPR-2, EXPR-9: even the unused argument of ignore
-            // evaluates {M, 1}. Its two constants coincide in unread<1>.
-            "21 set.duplicate_member",
-            // EXPR-9: pair(1) on lines 22, 24 and 25 reads a parameter.
-            "23 set.duplicate_member",
-            "26 constant.failure",
-        ],
+        (
+            "const fn e() -> i64 => either<0, 3>()",
+            "set.duplicate_member",
+        ),
+        ("const fn f() -> i64 => half<1>()", "set.duplicate_member"),
+        // GEN-7l, EXPR-2, EXPR-9: ignore still evaluates {M, 1}.
+        ("const fn g() -> i64 => unread<1>()", "set.duplicate_member"),
+        (
+            "const fn i() -> i64 => bag<{double(1), 2}>()",
+            "set.duplicate_member",
+        ),
+        // ERR-9: the written constants repeat even though ignore discards the set.
+        (
+            "const fn l() -> i64 => size<ignore({1, 1})>()",
+            "constant.failure",
+        ),
+    ] {
+        let source = format!("module m\n{shared}{declaration}\n");
+        let checked = common::check_broken(&[("m.hgl", &source)]);
+        let actual = found(&checked);
+        let expected = [format!("15 {code}")];
+        if checked.front_end_errors != 0 || actual != expected {
+            mismatches.push(format!(
+                "{declaration}\n  expected {expected:?}, found {actual:?}, {} front-end errors",
+                checked.front_end_errors
+            ));
+            reports.push(format!("{declaration}\n{}", checked.report));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{}\n\n{}",
+        mismatches.join("\n"),
+        reports.join("\n")
     );
 }
 
@@ -3786,16 +3830,21 @@ fn a_call_cannot_hide_a_nested_zone_lookup() {
 #[test]
 fn failed_calls_in_required_positions() {
     // LEX-9 reserves `part`, so name the tuple slice `prefix`.
-    expect(
-        concat!(
-            "const fn div(n: i64) -> i64 => 1 // n\n",
-            "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
-            "const fn prefix(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
-            "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
-            "const fn step(s: str) -> str => s[::div(0)]\n",
-        ),
-        &["3 constant.failure", "4 constant.failure"],
+    let checked = module(concat!(
+        "const fn div(n: i64) -> i64 => 1 // n\n",
+        "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
+        "const fn prefix(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
+        "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
+        "const fn step(s: str) -> str => s[::div(0)]\n",
+    ));
+    assert_eq!(
+        found(&checked),
+        ["3 constant.failure", "4 constant.failure"]
     );
+    for finding in &checked.findings {
+        assert_eq!(finding.rule, "ERR-9");
+        assert_eq!(finding.primary, "div(0)");
+    }
 }
 
 /// GEN-8, TYPE-5, UNIT-13: the field key names no module constant.

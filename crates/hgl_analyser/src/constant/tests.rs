@@ -79,6 +79,49 @@ fn a_dictionary_with_octets_settles_and_can_be_read() {
     );
 }
 
+/// EXPR-9, UNIT-13: a pending set has no write order. Its size can
+/// still change, so comparison with a singleton waits for substitution.
+#[test]
+fn pending_sets_can_match_before_their_size_is_known() {
+    use ConstantValue::{Int, Parameter};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "M x 1").unwrap();
+    let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+    let member = Parameter {
+        name: "M".into(),
+        at: at(0),
+    };
+    let set = |x, one| {
+        Keyed::Member.collection(
+            vec![member.clone(), Int(1)],
+            vec![
+                EntryOrigin {
+                    at: at(x),
+                    local: true,
+                },
+                at(one).into(),
+            ],
+            None,
+        )
+    };
+    let left = set(2, 4);
+    let right = set(4, 2);
+    assert_eq!(left.same(&right), Some(true));
+    assert_eq!(left.equals(&right), Some(true));
+    let single = ConstantValue::set(vec![Int(1)], Vec::new());
+    assert_eq!(left.same(&single), None);
+    assert_eq!(single.equals(&left), None);
+    assert_eq!(
+        left.substituted(&|_| Some(Int(1))).same(&single),
+        Some(true)
+    );
+    assert_eq!(
+        left.substituted(&|_| Some(Int(2))).same(&single),
+        Some(false)
+    );
+}
+
 /// EXPR-9, TYPE-1, UNIT-13: compare the writes in source order,
 /// independently of where each sequence starts.
 #[test]
