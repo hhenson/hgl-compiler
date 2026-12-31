@@ -134,7 +134,14 @@ const fn reading_kind<...Ts>(values: ...Ts) -> str {
     return "point"
 }
 
+# GEN-3, GEN-7c, GEN-10a. The closing reading follows the opening one.
+const fn next_position<...Ts, const Start: i64 = 0>(readings: tuple<...Ts>) -> i64
+    requires any k in arg_keys(Ts) { k == Start + 1 } => Start + 1
+
+const fn closing_position<...Us{2}>(pair: tuple<...Us>) -> i64 => next_position(pair)
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert closing_position((2.0, 5.0)) == 1
     assert reading_kind(2.0) == "point"
     assert reading_kind(2.0, 5.0) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"

@@ -212,7 +212,8 @@ impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 
 For one or two readings, `reading_kind` uses the second key to distinguish
 an interval from a point. A single reading skips the arm that needs two
-types for `ReadingBounds`.
+types for `ReadingBounds`. For a pair, `closing_position` can ask for the
+position after the opening reading because both positions exist.
 
 ```hgl
 # CTRL-16, GEN-10c. Only an interval needs opening and closing types.
@@ -227,7 +228,14 @@ const fn reading_kind<...Ts>(values: ...Ts) -> str {
     return "point"
 }
 
+# GEN-3, GEN-7c, GEN-10a. The closing reading follows the opening one.
+const fn next_position<...Ts, const Start: i64 = 0>(readings: tuple<...Ts>) -> i64
+    requires any k in arg_keys(Ts) { k == Start + 1 } => Start + 1
+
+const fn closing_position<...Us{2}>(pair: tuple<...Us>) -> i64 => next_position(pair)
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert closing_position((2.0, 5.0)) == 1
     assert reading_kind(2.0) == "point"
     assert reading_kind(2.0, 5.0) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"

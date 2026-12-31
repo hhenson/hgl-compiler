@@ -658,6 +658,27 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-3, GEN-17b: a computed operand such as `M + 1` uses the
+    /// callee's arguments both when bounding pack lengths and on each pass.
+    pub(super) fn requirement_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        generics: &[GenericParameter],
+        given: &[(Location, &Argument)],
+    ) -> Option<ConstantValue> {
+        if !node
+            .generic_reads(self.env.program)
+            .any(|at| generics.iter().any(|parameter| parameter.at == at))
+        {
+            return self.source_constant(node, expected).ok();
+        }
+        let parameter = |at| given_value_type(generics, given, at);
+        self.in_constant_scope(node.view(), &parameter, given, |scope| {
+            crate::constant::read((node.owner, node.used), expected, scope).ok()
+        })
+    }
+
     /// A constant argument is read in its own file.
     pub(super) fn source_constant(
         &self,
