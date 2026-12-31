@@ -134,7 +134,7 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
         | Type::Dict { .. } => {
             // TYPE-9: a struct or tuple schema is a bundle even when
             // the emitter names it through a C++ alias.
-            emitter.temporal_schema_of(ty).is_some()
+            !super::keyed::keyed_by_set(ty) && emitter.temporal_schema_of(ty).is_some()
         }
         _ => match shape(ty) {
             Some(Shape::Growing(element) | Shape::Fixed(element, _)) => supported(emitter, element),

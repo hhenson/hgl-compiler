@@ -105,7 +105,7 @@ impl Emitter<'_> {
                 preserved = true;
             }
             // MAP-9: hgraph gives the key on one endpoint. A key that has
-            // parts is taken as an atomic, and given on by its parts.
+            // parts or members is taken as an atomic, and given on by them.
             if matches!(input.source, MapSource::Key)
                 && let Some(whole) = super::keyed::whole_key(self.program, ty)
             {

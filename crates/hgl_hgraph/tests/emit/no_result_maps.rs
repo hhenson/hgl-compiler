@@ -146,3 +146,21 @@ fn a_split_set_is_the_dictionary_of_its_members() {
         assert_eq!(text.matches(written).count(), count, "{written}\n{text}");
     }
 }
+
+/// MAP-2, MAP-9, TYPE-1: a set of sets is split alike, each member the key of
+/// its child, which takes the key whole and reads it by its members.
+#[test]
+fn a_set_of_sets_is_split_by_its_sets() {
+    let text = unit(
+        "fn both(key: set<i64>, members: set<i64>) -> i64 { when { return len(key) + len(members) } }\n\
+         fn sizes(groups: set<set<i64>>) -> dict<set<i64>, i64> => map(both, groups)\n\
+         test sets {\n    eval sizes([])\n}\n",
+    );
+    for written in [
+        "::hglrt::map_members<::hgraph::TSD<::hglrt::set<::hgraph::Int>, ::hgraph::TSS<::hgraph::Int>>>(wiring_, ",
+        "::hgraph::Port<::hgraph::TS<::hglrt::set<::hgraph::Int>>> ",
+        "::hglrt::whole_parts<::hgraph::TSS<::hgraph::Int>>(wiring_, ",
+    ] {
+        assert!(text.contains(written), "{written}\n{text}");
+    }
+}

@@ -326,6 +326,68 @@ TEST_CASE("a split set reads as the dictionary of its members, each ticking as i
           });
 }
 
+// ---- A set of sets, split ---------------------------------------------------
+
+using Groups = hglrt::set<Members>;
+using OwnGroups = hglrt::dict<Members, Members>;
+using OwnGroupsDelta = hglrt::dict_delta<Members, Members>;
+using OwnGroupsSchema = hgraph::TSD<Members, hgraph::TSS<i64>>;
+
+/// `fn write_groups(command: i64) -> set<set<i64>>`, each whole: 1 `[[1, 2]]`,
+/// 2 `[[1, 2], [3]]`, 3 `[[3]]`.
+struct WriteGroups {
+    static constexpr auto name = "test::write_groups";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<hgraph::TSS<Members>> out) {
+        Groups groups;
+        if (command.value() < 3) {
+            groups.insert(Members{2, 1});
+        }
+        if (command.value() > 1) {
+            groups.insert(Members{3});
+        }
+        hglrt::publish(out, groups);
+    }
+};
+
+struct ReadOwnGroups {
+    static constexpr auto name = "test::read_own_groups";
+    static inline std::vector<Seen<OwnGroups, OwnGroupsDelta>> seen;
+
+    static void eval(hgraph::In<"groups", OwnGroupsSchema, hgraph::InputValidity::Unchecked> groups,
+                     hgraph::DateTime now) {
+        seen.push_back(seen_of(now, groups));
+    }
+};
+
+TEST_CASE("a split set of sets has each of its sets as the entry of its own key (MAP-2, TYPE-1)") {
+    ReadOwnGroups::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto groups = hgraph::wire<WriteGroups>(wiring, replayed(wiring, Dense<i64>{1, 2, 3}));
+        const auto split = hglrt::map_members<OwnGroupsSchema>(wiring, groups.erased());
+        hgraph::wire<ReadOwnGroups>(wiring, hgraph::Port<OwnGroupsSchema>{wiring, split});
+    });
+    const Members pair{1, 2};
+    const Members three{3};
+    OwnGroups first;
+    first.emplace(pair, pair);
+    OwnGroups both = first;
+    both.emplace(three, three);
+    OwnGroups last;
+    last.emplace(three, three);
+    OwnGroupsDelta enters;
+    enters.updated.emplace(pair, MembersDelta{{1, 2}, {}});
+    OwnGroupsDelta joins;
+    joins.updated.emplace(three, MembersDelta{{3}, {}});
+    OwnGroupsDelta leaves;
+    leaves.removed.insert(pair);
+    CHECK(ReadOwnGroups::seen == std::vector<Seen<OwnGroups, OwnGroupsDelta>>{
+                                     {start, true, true, first, enters},
+                                     {start + 1us, true, true, both, joins},
+                                     {start + 2us, true, true, last, leaves},
+                                 });
+}
+
 // ---- A dictionary whose values are nullable ---------------------------------
 
 using OptionalBook = hglrt::dict<str, std::optional<i64>>;

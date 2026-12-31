@@ -2,7 +2,7 @@ module demo.map_over_sets
 
 # A map that splits a set: each child reads the member under its own key
 # (MAP-1, MAP-2, hgl-compiler#4519).
-# eval-run: compiler, 17 tests: Hgraph dictionary of its members that a split set is wired as #4519
+# eval-run: compiler, 19 tests: Hgraph dictionary of its members that a split set is wired as #4519
 
 fn price(id: str) -> f64 { when { return convert<f64>(len(id)) } }
 
@@ -196,4 +196,25 @@ test a_map_in_a_map {
         {"x": {"A": 1.0}},
         delta<dict<str, dict<str, f64>>>(updated: {"x": delta<dict<str, f64>>(updated: {"BB": 2.0})}),
     ]
+}
+
+# MAP-2, MAP-9, TYPE-1: a set whose members are sets, each the key of its child.
+fn themselves(groups: set<set<i64>>) -> dict<set<i64>, set<i64>> =>
+    map(fn(members: set<i64>) => members, groups)
+test members_that_are_sets {
+    assert eval themselves(groups: [{{1, 2},}, {{2, 1}, {3,}}, {{3,},}]) == [
+        {{1, 2}: {1, 2}},
+        delta<dict<set<i64>, set<i64>>>(updated: {{3,}: delta<set<i64>>(added: {3,})}),
+        delta<dict<set<i64>, set<i64>>>(removed: {{1, 2},}),
+    ]
+}
+
+fn counted(key: set<i64>, size: i64) -> i64 { when { return len(key) * 10 + size } }
+fn by_group(sizes: dict<set<i64>, i64>) -> dict<set<i64>, i64> => map(counted, sizes)
+fn of_group(sizes: dict<set<i64>, i64>, group: set<i64>) -> i64 => sizes[group]
+test a_set_is_a_key {
+    assert eval by_group(sizes: [{{1, 2}: 7}, delta<dict<set<i64>, i64>>(updated: {{3,}: 1})]) == [
+        {{1, 2}: 27}, delta<dict<set<i64>, i64>>(updated: {{3,}: 11}),
+    ]
+    assert eval of_group(sizes: [{{1, 2}: 7}], group: [{1,}, {1, 2}]) == [_, 7]
 }

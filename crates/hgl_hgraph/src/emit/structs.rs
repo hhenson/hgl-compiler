@@ -61,7 +61,7 @@ use super::Emitter;
 use super::endpoints::{declared_child, optional_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
-use super::keyed::{id, keyable};
+use super::keyed::{id, keyable, keyed_by_set};
 use super::names;
 use super::natives::is_native_value;
 use super::nodes::{Kind, Role};
@@ -583,6 +583,9 @@ pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
 /// (TYPE-9, TYPE-11; endpoints.h, `whole` and `publisher`). Asked of the dispatch
 /// point, and checked against what the library takes.
 fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    if keyed_by_set(ty) {
+        return None;
+    }
     let schema = emitter.temporal_schema_of(ty)?;
     let program = emitter.program;
     let mine = matches!(
