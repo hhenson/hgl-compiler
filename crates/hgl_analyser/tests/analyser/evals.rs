@@ -2283,8 +2283,8 @@ fn independent_runs_can_use_different_trace_styles() {
     let checked = module(
         "test styles {
     assert eval pass([7]) == eval pass([0s: 7])
-    let timed = eval pass([0s: 7])
-    assert timed == { eval pass([7]) }
+    let timed_run = eval pass([0s: 7])
+    assert timed_run == { eval pass([7]) }
     assert eval pass([7]) == { [0s: 7] }
 }",
     );

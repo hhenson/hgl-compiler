@@ -1724,7 +1724,7 @@ export const fn law<const known: bool = associative(f)>(f: const fn(i64, i64) ->
 
 /// SDOC-3, SDOC-7: an entry that no table row shows keeps its text, its
 /// links and its fence, in a service, whose `path` no declaration writes
-/// (SVC-3), and in an application's comment.
+/// (SVC-3). An application has no parameters, so its example is prose.
 #[test]
 fn an_entry_without_a_table_row_keeps_its_example() {
     let root = tempdir().unwrap();
@@ -1750,10 +1750,24 @@ fn an_entry_without_a_table_row_keeps_its_example() {
     .unwrap();
     fs::write(
         source.join("app.hgl"),
-        format!(
-            "/** Runs.\n\n{args}*/\napplication sample.app\n\nuse sample::{{feed_path}}\n\n\
-             fn idle() {{ when {{}} }}\n\nrun idle()\n"
-        ),
+        r#"/** Runs.
+
+The `feed_path`, see [guide][ref].
+
+~~~hgl no-run
+let x: i64 = 1
+~~~
+
+[Ref]: https://example.com/guide
+*/
+application sample.app
+
+use sample::{feed_path}
+
+fn idle() { when {} }
+
+run idle()
+"#,
     )
     .unwrap();
     let site = write_site(root.path(), &source, &[]);
@@ -1768,12 +1782,14 @@ fn an_entry_without_a_table_row_keeps_its_example() {
             .0
     };
     let application = read("mod-sample.app.html");
-    for text in [article("tick"), article("one"), &application] {
+    for text in [article("tick"), article("one")] {
         assert_eq!(
             text.matches("<dt><code>path</code></dt>").count(),
             1,
             "{text}"
         );
+    }
+    for text in [article("tick"), article("one"), &application] {
         assert!(
             text.contains("decl-feed_path\"><code>feed_path</code></a>"),
             "{text}"

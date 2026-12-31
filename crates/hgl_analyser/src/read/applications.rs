@@ -4,8 +4,8 @@ use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{
-    CollectionMode, CoreName, Head, InputRole, IterationKind, NameKey, Operand, Policy, Predicate,
-    Primitive, Term,
+    CollectionMode, CoreName, Head, IterationKind, NameKey, Operand, Policy, Predicate, Primitive,
+    Role as InputRole, Term,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
@@ -2231,10 +2231,10 @@ impl Reader<'_> {
         if place.is_some() {
             self.warn_brackets(node, expected);
         }
-        // GEN-8c: what a constant may be computed by may stand in its place
-        // where a call gives the argument (owner's answer O1, #2233).
+        // GEN-8c, UNIT-13: a value function can compute a generic argument
+        // in a struct type as well as at a call (GEN-14a).
         let read = match read {
-            Err(Fault::NotConstant) if self.argument_of_a_call(node) => {
+            Err(Fault::NotConstant) if self.holds(node) == Holds::GenericArguments => {
                 let used = (self.owner, node);
                 self.constant_scope(|scope| crate::constant::computed(used, expected, scope))
             }
