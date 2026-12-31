@@ -118,6 +118,9 @@ pub(crate) struct Scope<'s> {
     pub(crate) arguments: &'s [(Location, &'s Argument)],
     /// The resolved type packs of this instance, by declaration (GEN-17).
     pub(crate) type_packs: &'s [(Location, &'s TypePackArgument)],
+    /// The parameters of a `T?` that are read as a T where one is expected:
+    /// those of a call's own that it gives no null (ERR-12).
+    pub(crate) present: &'s [Location],
     /// The constants of modules followed so far.
     pub(crate) constants: &'s Constants,
 }
@@ -1244,7 +1247,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             ),
             None => Err(Fault::Reported),
         },
-        WrittenForm::Name | WrittenForm::NamedType => name(at, scope),
+        WrittenForm::Name | WrittenForm::NamedType => {
+            name(at, scope).map(|read| present_payload(read, expected, scope))
+        }
         // TYPE-7: "Where a position expects the enum's type, `.member`
         // names one too."
         WrittenForm::ImpliedMember => {
@@ -1305,6 +1310,19 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => Err(Fault::NotConstant),
     }
+}
+
+/// ERR-12: `read`, a name, where `expected` is its own place: a `T?` that
+/// holds a value is read as its T. A box takes the whole `T?` (TYPE-8).
+fn present_payload(mut read: Typed, expected: Option<&Type>, scope: &Scope) -> Typed {
+    if expected.is_some_and(|ty| !unknown(ty) && !ty.is_any_box())
+        && let ConstantValue::Parameter { at, .. } = &read.value
+        && scope.present.contains(at)
+        && let Some(Type::Nullable(payload)) = &read.ty
+    {
+        read.ty = Some((**payload).clone());
+    }
+    read
 }
 
 /// Opposite Boolean literal branches preserve the guard or its negation.
@@ -2174,6 +2192,7 @@ fn constant_expression(
         parameter: &|_| None,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants: scope.constants,
     };
     let Some(expression) = expression else {
@@ -2311,6 +2330,7 @@ pub(crate) fn written_type(
                         parameter: &|_| None,
                         arguments: &[],
                         type_packs: &[],
+                        present: &[],
                         constants,
                     };
                     let value = read((owner, size.used), Some(&Type::Scalar(Scalar::I64)), &scope)

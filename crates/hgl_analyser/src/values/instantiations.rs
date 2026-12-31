@@ -32,7 +32,9 @@ use super::Env;
 use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
-use super::inference::{Misfit, defaulted_argument, generic_value_place, mentions, unsaid};
+use super::inference::{
+    Misfit, defaulted_argument, generic_value_place, known_arguments, mentions, unsaid,
+};
 use super::operands::{DeclarationOperands, generic_default};
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
@@ -824,8 +826,10 @@ impl<'r> Requested<'r> {
                     return Ok(None);
                 };
                 let resolved = generic_value_place(declared, &own, asked);
+                let given = known_arguments(&public.generics, asked, None);
+                let scope = (public.generics.as_slice(), given.as_slice());
                 if let Some(Err(Misfit::Type(described))) =
-                    typer.unfit_default(&default, &resolved, declared)
+                    typer.unfit_default(&default, &resolved, declared, scope)
                 {
                     let unfit = Unfit::Mismatch {
                         generic: index,
@@ -1467,8 +1471,10 @@ fn fill_defaults(
             return Some((read.constant, true));
         }
         let expected = generic_value_place(declared, &own, found);
+        let given = known_arguments(&cand_sig.generics, found, None);
+        let scope = (cand_sig.generics.as_slice(), given.as_slice());
         if !matches!(
-            typer.unfit_default(&default, &expected, declared),
+            typer.unfit_default(&default, &expected, declared, scope),
             Some(Ok(_) | Err(Misfit::Repeats(_)))
         ) {
             return None;

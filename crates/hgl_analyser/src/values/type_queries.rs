@@ -1174,6 +1174,7 @@ fn evaluate_deferred_declared(
         parameter: &parameter,
         arguments: &arguments,
         type_packs: &[],
+        present: &[],
         constants: &constants,
     };
     let read = crate::constant::typed((node.owner, node.used), expected, &scope);

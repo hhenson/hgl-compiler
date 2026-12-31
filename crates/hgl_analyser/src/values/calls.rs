@@ -40,8 +40,8 @@ use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
 use super::unification::{
-    TupleSplit, atomic_result_input, bare_parameter, expanded_pack, tuple_pack_cardinality,
-    tuple_split, type_pack, whole_parameter,
+    TupleSplit, atomic_result_input, bare_parameter, expanded_pack, mentions_any,
+    tuple_pack_cardinality, tuple_split, type_pack, whole_parameter,
 };
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
@@ -1579,7 +1579,7 @@ impl<'a> Typer<'a> {
                         && mentions(result, &[generics[*index].at])
                 })
         });
-        let ty = bind_result(result, &map).map_or(Type::Unknown, |result| {
+        let mut ty = bind_result(result, &map).map_or(Type::Unknown, |result| {
             placed(
                 self.env.program.resolve_instance_type(
                     pack_types.project(result, &map).unwrap_or(Type::Unknown),
@@ -1649,6 +1649,9 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         self.finished_call(&mut kind, call.evaluating, read.read.checked);
+        if !call.evaluating && self.results.diagnostics.len() == read.reported {
+            (kind, ty) = self.settle_where_written(call, read.late, (kind, ty));
+        }
         // FN-17c, ERR-9: a rejected null-only callback leaves no payload
         // for the caller to check. Avoid a second mismatch on the `_?`.
         if matches!(&ty, Type::Nullable(inner) if **inner == Type::Unknown)
@@ -1667,6 +1670,130 @@ impl<'a> Typer<'a> {
             return (kind, Type::Unknown);
         }
         (kind, ty)
+    }
+
+    /// GEN-7a (D1), GEN-10b: whether a call in a generic graph that keeps
+    /// arguments for their place, the `[]` of `f([], 1)`, waits for nothing an
+    /// instance gives: its packs, its other arguments and all that `node`, the
+    /// call as written, reads are known there. It names no generic parameter
+    /// then, is judged where it is written (condition 4), and a `requires` no
+    /// instance can meet rejects the declaration.
+    fn settles_where_written(
+        &self,
+        (signature, node): (&Signature, &SourceUse),
+        (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        (resolved, packs): (&[Argument], &[hir::TypePackArgument]),
+        late: bool,
+    ) -> bool {
+        let enclosing = self.env.generic_locations();
+        if contextual.is_empty()
+            || enclosing.is_empty()
+            || !self.modes.graph()
+            || self.modes.defer_parts()
+            || !self.env.instance().is_empty()
+        {
+            return false;
+        }
+        let known = |ty: &Type| whole(ty) && !mentions(ty, &enclosing);
+        // The call's place may yet say what a parameter of the result is.
+        let awaits_place = late
+            && signature.result.as_ref().is_some_and(|result| {
+                signature
+                    .generics
+                    .iter()
+                    .zip(resolved)
+                    .any(|(generic, argument)| {
+                        matches!(argument, Argument::Type(Type::Unknown))
+                            && mentions(result, &[generic.at])
+                    })
+            });
+        let pack_count = signature.generics.iter().filter(|g| is_pack(g)).count();
+        !awaits_place
+            && pack_count > 0
+            && packs.len() == pack_count
+            && packs.iter().all(|pack| {
+                !pack.infer_from_arguments
+                    && pack.forwarded_from.is_none()
+                    && pack.types.iter().all(known)
+            })
+            && !resolved
+                .iter()
+                .any(|argument| mentions_any(argument, &enclosing))
+            // FN-17: a capture has a slot beyond the written arguments.
+            && arguments
+                .iter()
+                .filter(|argument| written_input(signature, argument))
+                .enumerate()
+                .all(|(position, argument)| {
+                    contextual.iter().any(|kept| kept.position == position)
+                        || known(&argument.value.ty)
+                            && self.category(&argument.value) != ValueCategory::Unsettled
+                })
+            && self.reads_only_known(node, &enclosing)
+    }
+
+    /// GEN-7a.4: whether `node` reads nothing that an instance gives: none of
+    /// the `enclosing` generic parameters, no local whose type names one or is
+    /// still to settle, and no function the enclosing declaration is given,
+    /// whose target and laws are its instance's (FN-17, GEN-18b): no other
+    /// local has a function type (FN-17, conditions 4 and 7). A local
+    /// that `node` declares is of what `node` itself reads.
+    fn reads_only_known(&self, node: &SourceUse, enclosing: &[Location]) -> bool {
+        let program = self.env.program;
+        let mut known = true;
+        node.visit(|part| {
+            if let Some(Binding::Local { at, .. }) = program.binding_of(part.owner, part.used)
+                && !super::requirements::contains_location(node.at(), *at)
+            {
+                known &= self.flow.declared().get(at).is_some_and(|&local| {
+                    let local = &self.flow.locals()[local];
+                    local.category != ValueCategory::Unsettled
+                        && whole(&local.ty)
+                        && !matches!(local.ty, Type::Function(_))
+                        && !mentions(&local.ty, enclosing)
+                });
+            }
+            known
+        });
+        known
+    }
+
+    /// GEN-7a (D1), GEN-10b, EXPR-9: settles the call `kind`, of type `ty`, as
+    /// a graph's instance would, where [`Typer::settles_where_written`]. Gives
+    /// it with its type, or unread where it rejects (ERR-9). One that cannot
+    /// settle here stays as it is, for the instances.
+    fn settle_where_written(
+        &mut self,
+        call: FunctionCall<'_, 'a>,
+        late: bool,
+        (kind, ty): (ExprKind, Type),
+    ) -> (ExprKind, Type) {
+        let settles = matches!(&kind, ExprKind::Call {
+            callee: Callee::Function { generics, type_packs, contextual, .. },
+            arguments,
+            ..
+        } if self.settles_where_written(
+            (call.signature, call.list),
+            (arguments, contextual),
+            (generics, type_packs),
+            late,
+        ));
+        if !settles {
+            return (kind, ty);
+        }
+        let reported = self.results.diagnostics.len();
+        let path = self.flow.settled_path();
+        let mut settled = Expr::unsettled(kind.clone(), ty.clone(), call.list.at());
+        let changed = self.settle_function_call(&mut settled);
+        self.flow.leave_settled(path);
+        let rejected = self.results.diagnostics.as_slice()[reported..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error);
+        match kind {
+            ExprKind::Call { arguments, .. } if rejected => (unread_call_kind(arguments), ty),
+            _ if changed => (settled.kind, settled.ty),
+            kind => (kind, ty),
+        }
     }
 
     /// The answers to the callee's `requires` with what the call resolved,
