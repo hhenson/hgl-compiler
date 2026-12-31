@@ -480,7 +480,9 @@ fn split_readers(
     map: &wire::KeyedMap,
     stopping: bool,
 ) -> BTreeSet<usize> {
-    if map.positional {
+    // MAP-7: positions need the original list in stop. Only dictionaries
+    // use the separate route for split reference designations.
+    if map.positional && !stopping {
         return BTreeSet::new();
     }
     let mut demand = DemandGraph::for_body(body);

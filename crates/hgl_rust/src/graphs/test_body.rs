@@ -15,7 +15,7 @@ use hgl_lower::statement::statement_at;
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed};
-use crate::composites::Shape;
+use crate::composites::{PATH, Shape, nullable_scalar};
 use crate::names;
 use crate::nodes::Code;
 use crate::program::place;
@@ -228,6 +228,11 @@ impl Writer<'_> {
             let input = self.given(given, plan.at, &mut wired, depth + 1, start);
             self.inputs.push(input);
         }
+        let result = match &plan.record {
+            None => "()".to_owned(),
+            Some(record) => self.recorded(&record.ty, plan.at),
+        };
+        let recorded = plan.record.as_ref().map(|record| &record.ty);
         match &plan.call {
             Ok(run) => {
                 for step in &run.steps {
@@ -235,28 +240,38 @@ impl Writer<'_> {
                 }
                 // CEVAL-1: the result is recorded. A target with none is a
                 // sink (TST-8).
-                if plan.record.is_some() {
-                    let mut result = self.operand(&run.result, plan.at);
+                if let Some(ty) = recorded {
+                    let mut connection = self.operand(&run.result, plan.at);
                     // TST-16. Exits wake followers but make no trace cell.
-                    if let Some(record) = &plan.record
-                        && let Some(window) = Window::of(self.lowered.program, &record.ty)
-                    {
+                    if let Some(window) = Window::of(self.lowered.program, ty) {
                         let kind = if window.timed() { "time" } else { "count" };
-                        result =
-                            format!("{{ let window = {result}; wiring.{kind}_arrivals(window) }}");
-                        let _ = writeln!(wired, "{}let arrivals = {result};", indent(depth + 1));
-                        result = "arrivals".into();
+                        connection = format!(
+                            "{{ let window = {connection}; wiring.{kind}_arrivals(window) }}"
+                        );
+                        let _ =
+                            writeln!(wired, "{}let arrivals = {connection};", indent(depth + 1));
+                        connection = "arrivals".into();
                     }
-                    let _ = writeln!(wired, "{}wiring.result({result});", indent(depth + 1));
+                    let pad = indent(depth + 1);
+                    if Shape::of(self.lowered.program, ty).is_some() {
+                        let apart = super::structs::given_apart(
+                            self.lowered,
+                            self.names,
+                            self.module,
+                            (&connection, ty, plan.at),
+                        );
+                        let parts = self.piece.expression(apart);
+                        let _ = writeln!(
+                            wired,
+                            "{pad}let parts = {parts};\n{pad}<{result}>::record(wiring, parts);"
+                        );
+                    } else {
+                        let _ = writeln!(wired, "{pad}wiring.result({connection});");
+                    }
                 }
             }
             Err(unwritten) => self.refuse(unwritten),
         }
-        let result = match &plan.record {
-            None => "()".to_owned(),
-            Some(record) => self.recorded(&record.ty, plan.at),
-        };
-        let recorded = plan.record.as_ref().map(|record| &record.ty);
         let call = if expected.is_none() && !plan.bounds.configured() {
             format!("test.eval::<{result}>({statement}")
         } else {
@@ -269,7 +284,15 @@ impl Writer<'_> {
                         Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
                             self.expected_entries(cells, ty, start)
                         }
-                        _ => self.cells(cells, start, TraceUse::Expected),
+                        Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
+                            self.expected_parts(cells, ty, start)
+                        }
+                        _ => self.cells(
+                            cells,
+                            start,
+                            TraceUse::Expected,
+                            matches!(recorded, Some(Type::Nullable(_))),
+                        ),
                     };
                     format!(
                         "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
@@ -392,12 +415,15 @@ impl Writer<'_> {
             Type::RollingWindow { value, .. } if window.is_some() => value.as_ref(),
             ty => ty,
         };
-        let ty = self.scalar(ty, replayed.at);
+        let nullable = nullable_scalar(ty);
+        let ty = nullable
+            .as_deref()
+            .unwrap_or_else(|| self.scalar(ty, replayed.at));
         let Trace::Cells(cells) = &replayed.trace else {
             self.decline(replayed.at, "a trace that is not written out");
             return String::new();
         };
-        let cells = self.cells(cells, start, TraceUse::Replay);
+        let cells = self.cells(cells, start, TraceUse::Replay, nullable.is_some());
         if let Some(window) = window {
             return window.replay(&cells);
         }
@@ -406,7 +432,7 @@ impl Writer<'_> {
 
     /// The time and the value of each publication of a trace. A `_` is none, and
     /// the place of a cell is its time (TST-6), unless it has one (TST-7).
-    fn cells(&mut self, cells: &[Cell], start: i64, usage: TraceUse) -> String {
+    fn cells(&mut self, cells: &[Cell], start: i64, usage: TraceUse, nullable: bool) -> String {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
@@ -415,6 +441,11 @@ impl Writer<'_> {
             let Some(time) = self.cell_time(cell, place, start, usage) else {
                 continue;
             };
+            if nullable {
+                let value = self.nullable_cell(published);
+                written.push(format!("({time}, {value})"));
+                continue;
+            }
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
             }
@@ -439,6 +470,19 @@ impl Writer<'_> {
             written.push(format!("({time}, {value})"));
         }
         written.join(", ")
+    }
+
+    /// TYPE-14, TST-5. A null is a publication in either spelling.
+    fn nullable_cell(&mut self, value: &Expr) -> String {
+        let Some(plain) = simple::nullable_payload(value) else {
+            return "None".into();
+        };
+        let data = self.held_literal(&plain);
+        if matches!(plain.ty, Type::Nullable(_)) {
+            data
+        } else {
+            format!("Some({data})")
+        }
     }
 
     /// TST-5, TYPE-16. The cells of a trace of the set or the dictionary `ty` that
@@ -554,6 +598,13 @@ impl Writer<'_> {
     /// The Rust of the type of a result that is recorded, one whose text the test
     /// host writes.
     fn recorded(&mut self, ty: &Type, at: Location) -> String {
+        if let Some(optional) = nullable_scalar(ty) {
+            return optional;
+        }
+        if let Some(shape) = Shape::of(self.lowered.program, ty).filter(Shape::is_kept) {
+            let name = self.describe(ty);
+            return format!("{PATH}::PartsRecord<{}, {name}>", shape.places());
+        }
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
         }

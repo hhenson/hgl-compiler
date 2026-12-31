@@ -219,15 +219,9 @@ fn trial_request(
         ),
         _ => Judged::default(),
     };
-    // GEN-3, ERR-9: a failed requirement ends this role's
-    // trial before any instance-specific body checks. GEN-8a.3: where an
-    // argument stays open, a `requires` is not judged and could exclude the
-    // request, so its keys are checked only where there is none.
-    let mut closed = judged.closed;
-    if closed.is_empty() && callee_decl.requirement(program).is_none() {
-        closed.push(Closed::written(signature, &arguments));
-    }
-    for given in closed {
+    // GEN-8a.3, ERR-9: only admitted, closed arguments can expose a
+    // body key fault, even when the declaration has no requires clause.
+    for given in judged.closed {
         if typer.results.diagnostics.as_slice()[before..]
             .iter()
             .any(|report| report.severity == Severity::Error)

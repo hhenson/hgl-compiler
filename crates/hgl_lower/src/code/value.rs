@@ -41,8 +41,6 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
-    /// EXPR-7. What a typed read of an element of a list evaluates.
-    pub element: Option<Box<Element>>,
     /// TIME-1, TIME-9. The part of an input, or the entry of the result, that a
     /// typed value reads or asks.
     pub part: Option<Box<Part>>,
@@ -112,6 +110,8 @@ pub enum ValueKind {
     Call(Box<Call>),
     /// FMT-2. A renderer or the reason its pattern could not be bound.
     Format(Result<Box<Format>, super::FormatFailure>),
+    /// EXPR-7, TYPE-11. Read one element of a list or window.
+    Element(Box<Element>),
     /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
 }
@@ -188,12 +188,7 @@ impl Value {
                 .arguments
                 .iter()
                 .any(|argument| argument.value.leaves()),
-            K::Typed(_) => {
-                let element = self.element.as_ref();
-                // The other plans are left out: the C++ target asks this too, and its text
-                // does not depend on them.
-                element.is_some_and(|of| of.list.leaves() || of.index.leaves())
-            }
+            K::Element(of) => of.list.leaves() || of.index.leaves(),
             _ => false,
         }
     }
@@ -382,15 +377,11 @@ impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
         self.lower(expr).unwrap_or_else(|| {
-            // Not in `typed`, which ends a default that calls itself (UNIT-8).
-            let element = self.element(expr).map(Box::new);
-            // An element of a window has its plan, and needs no second one.
             let mut value = Value {
-                element,
                 result_op: self.result_op(expr),
                 ..self.typed(expr)
             };
-            if self.reads.plans_parts() && value.element.is_none() {
+            if self.reads.plans_parts() {
                 value.part = self.part(expr).map(Box::new);
                 value.member = self.member(expr).map(Box::new);
                 value.compare = self.compare(expr).map(Box::new);
@@ -462,6 +453,7 @@ impl Values<'_> {
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
                 of.changes
             }
+            K::Element(of) => of.list.changes || of.index.changes,
             K::And(a, b) | K::Or(a, b) => a.changes || b.changes,
             K::If(arms, _) => {
                 arms.cond.changes
@@ -484,7 +476,6 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
-            element: None,
             part: None,
             member: None,
             compare: None,
@@ -562,6 +553,7 @@ impl Values<'_> {
                 declaration,
                 member,
             } => K::Literal(Constant::Member(*module, *declaration, *member)),
+            ExprKind::Index { .. } => K::Element(Box::new(self.element(expr)?)),
             ExprKind::Local(local) => K::Read(*local),
             ExprKind::Narrowed(local) => K::Proved(*local),
             ExprKind::Endpoint { operation, inputs } if question(*operation) => {

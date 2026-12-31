@@ -615,7 +615,11 @@ pub(in crate::values) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
         ty,
         Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
     );
+    // EXPR-9, TYPE-5: neither brackets nor braces construct a scalar.
+    // TYPE-8 still permits boxing the literal as `any`.
+    let scalar = matches!(ty, Type::Scalar(kind) if *kind != Scalar::Any);
     match node.view().aggregate() {
+        Some(Aggregate::Sequence | Aggregate::Braces) if scalar => false,
         Some(Aggregate::Sequence) => match ty {
             Type::Dict { .. } | Type::Set(_) => {
                 // EXPR-9: the parser keeps entries uniform. Empty
@@ -626,7 +630,6 @@ pub(in crate::values) fn form_admits(node: &SourceUse, ty: &Type) -> bool {
                     .is_none_or(|entry| entry.pair() == matches!(ty, Type::Dict { .. }))
             }
             Type::Tuple(_) => false,
-            Type::Scalar(scalar) if *scalar != Scalar::Any => false,
             _ => true,
         },
         Some(Aggregate::Braces) if !node.view().keyed() => {
