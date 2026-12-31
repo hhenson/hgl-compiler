@@ -408,7 +408,6 @@ std::optional<MemberMove> members_moved(const hgraph::TSSInputView& view) {
     MemberMove move;
     for (std::size_t slot = 0; slot < capacity; ++slot) {
         if (was_held(slot)) {
-            move.held = true;
             const auto member = members.at_slot(slot);
             if (!view.contains(member)) {
                 move.removed.emplace_back(member);

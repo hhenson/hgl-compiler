@@ -227,6 +227,24 @@ auto delta_taken(const P& child, taking mode) {
     }
 }
 
+/// `has_update` of the position `child`, of the form `C`, in a list the reader
+/// was given (`mode` is not `kept`): a valid one with a delta there
+/// (`position_has_delta`), but for one that the reader held in the list it left
+/// and whose delta names no change (CTRL-13.1, TYPE-16c).
+template <class C, class P>
+bool has_update_taking(const P& child, taking mode) {
+    if (!fn_valid(child) || !position_has_delta<C>(child, mode)) {
+        return false;
+    }
+    if constexpr (requires { endpoint_read<C>::names_change(child, mode); }) {
+        return endpoint_read<C>::names_change(child, mode) || !child_left_a_value(child);
+    } else if constexpr (requires { endpoint_read<C>::names_change(child); }) {
+        return endpoint_read<C>::names_change(child) || !child_left_a_value(child);
+    } else {
+        return true;
+    }
+}
+
 /// A position whose delta can take its last value without clearing it: a list
 /// keeps what each such position held before the cycle (`position_values`).
 template <class S>
@@ -353,7 +371,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result, a temporal
     /// `if` or a projection that moves, which a list's reader learns from the
     /// designation it also observes (`fn_delta_value` below). Each position that
-    /// holds a value is updated, a row of a list of lists as a whole. A reader
+    /// holds a value is updated, a row of a list of lists as a whole, but for one
+    /// that names no change to what the reader held (`has_update_taking`). A reader
     /// that held another list (`switched`) lost each position that it held there
     /// and that has no value here (CTRL-13.2). One that held none (`bound`) lost
     /// nothing. The removals of the list it was given are that list's. A reader
@@ -366,7 +385,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         if (mode != detail::taking::kept) {
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto child = view[index];
-                if (fn_valid(child) && detail::position_has_delta<C>(child, mode)) {
+                if (detail::has_update_taking<C>(child, mode)) {
                     change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child, mode));
                 }
             }
@@ -428,6 +447,22 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         return change;
+    }
+
+    /// TYPE-16c: whether `delta` has an update, a removal or a size.
+    template <class E>
+    static bool names_change(const E& endpoint, detail::taking mode = detail::taking::kept) {
+        if (mode == detail::taking::kept) {
+            const auto& view = detail::viewed(endpoint);
+            for (const auto& [index, element] : view.modified_items()) {
+                static_cast<void>(element);
+                if (detail::has_update(view[index])) {
+                    return true;
+                }
+            }
+        }
+        const delta_type change = delta(endpoint, mode);
+        return !change.updated.empty() || !change.removed.empty() || change.size_modified.has_value();
     }
 
   private:

@@ -365,8 +365,6 @@ namespace keyed_detail {
 struct MemberMove {
     std::vector<hgraph::Value> added;
     std::vector<hgraph::Value> removed;
-    /// Whether the reader held a member before the cycle.
-    bool held{false};
 };
 
 /// CTRL-13.3, TIME-10: the change from the members that the reader of `view`
@@ -402,26 +400,23 @@ struct endpoint_read<hgraph::TSS<K>> {
         for (const auto& member : view.added()) {
             change.added.insert(keyed_detail::key_of<K>(member));
         }
-        // TYPE-16: a member is on one side alone. hgraph can list one that comes
-        // back after a clear on both.
         for (const auto& member : view.removed()) {
-            if (K key = keyed_detail::key_of<K>(member); !change.added.contains(key)) {
-                change.removed.insert(std::move(key));
-            }
+            change.removed.insert(keyed_detail::key_of<K>(member));
         }
         return change;
     }
 
-    /// CTRL-13.1, TYPE-16c: whether the reader moved to a set with the members
-    /// it held. The delta of what holds the set then has no update for it.
+    /// CTRL-13.1, TYPE-16c: false where the reader moved to a set with the
+    /// members it held. A set that it did not move from can publish an empty
+    /// change.
     template <class E>
-    static bool moved_unchanged(const E& endpoint) {
+    static bool names_change(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
         if constexpr (requires { keyed_detail::members_moved(view); }) {
             const auto move = keyed_detail::members_moved(view);
-            return move.has_value() && move->held && move->added.empty() && move->removed.empty();
+            return !move.has_value() || !move->added.empty() || !move->removed.empty();
         } else {
-            return false;
+            return true;
         }
     }
 };
@@ -486,6 +481,20 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             }
         });
         return change;
+    }
+
+    /// TYPE-16c: whether `delta` has an update or a removal.
+    template <class E>
+    static bool names_change(const E& endpoint) {
+        for (const auto& [key, child] : detail::viewed(endpoint).modified_items()) {
+            static_cast<void>(key);
+            if (detail::has_update(child)) {
+                return true;
+            }
+        }
+        bool lost = false;
+        keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView&) { lost = true; });
+        return lost;
     }
 
     /// END-7: an empty dictionary is valid, and one with an entry that holds a

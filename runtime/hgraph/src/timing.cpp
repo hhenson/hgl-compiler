@@ -738,6 +738,14 @@ bool detail::entry_was_held(const hgraph::TSDataView& dictionary, std::size_t sl
     return entries.slot_removed(slot) ? lost_entry(entries, slot, now) : part_held_before(entries.at_slot(slot), now);
 }
 
+bool detail::left_a_value(const hgraph::TSInputView& child) {
+    if (const auto before = child.sampled_move().prior; before.valid()) {
+        return held_before(before, child.evaluation_time());
+    }
+    // TIME-10: the parts of one followed through a reference move by themselves.
+    return part_was_held(child);
+}
+
 detail::Before detail::before_cycle(const hgraph::TSInputView& parent, std::size_t index) {
     const auto now = parent.evaluation_time();
     const auto child = parent.indexed_child_at(index);

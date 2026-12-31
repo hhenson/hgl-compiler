@@ -1,6 +1,6 @@
 module review.moved_members
 
-# eval-run: compiler, 6 tests: the members that hgraph's links say a set's reader held before it moved #3021
+# eval-run: compiler, 10 tests: the members that hgraph's links say a set's reader held before it moved #3021
 # CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c: a move to another set adds what the
 # reader did not hold and removes what it holds no more. Two sets with the same
 # members give a tick that names no change.
@@ -87,4 +87,78 @@ test an_equal_row_has_no_update {
     assert eval by_rows(side: [true, false], a: [{"r": {1, 2}}], b: [{"r": {1, 2}}, _, {"r": {3,}}]) ==
         [false, true, false]
     assert eval by_rows(side: [true, false], a: [{"r": {1, 2}}], b: [{"r": {1, 3}}]) == [false, false]
+}
+
+# TYPE-16c: two sets with no member are values too. One that the reader did not
+# hold before is an update, though its delta names no member.
+test an_empty_row_is_an_update_only_as_it_comes {
+    assert eval by_rows(side: [true, false], a: [{"r": {,}}], b: [{"r": {,}}, _, {"r": {3,}}]) ==
+        [false, true, false]
+    assert eval by_rows(side: [true, false], a: [{"q": {1,}}], b: [{"q": {1,}, "r": {,}}]) == [false, false]
+}
+
+# CTRL-13.1, TYPE-16c: the same of a row that holds the set, at any depth.
+struct Team {
+    names: set<i64>
+}
+fn no_team_changed(teams: dict<str, Team>) -> bool {
+    when modified(teams) {
+        for name, team in delta_value(teams).updated { return false }
+        return true
+    }
+}
+fn by_teams(side: bool, a: dict<str, Team>, b: dict<str, Team>) -> bool =>
+    no_team_changed(if side { a } else { b })
+fn no_group_changed(groups: dict<str, dict<str, set<i64>>>) -> bool {
+    when modified(groups) {
+        for name, group in delta_value(groups).updated { return false }
+        return true
+    }
+}
+fn by_groups(side: bool, a: dict<str, dict<str, set<i64>>>, b: dict<str, dict<str, set<i64>>>) -> bool =>
+    no_group_changed(if side { a } else { b })
+
+test a_row_that_holds_an_equal_set_has_no_update {
+    assert eval by_teams(side: [true, false], a: [{"r": Team(names: {1, 2})}],
+        b: [{"r": Team(names: {1, 2})}, _, {"r": Team(names: {3,})}]) == [false, true, false]
+    assert eval by_teams(side: [true, false], a: [{"r": Team(names: {1, 2})}],
+        b: [{"r": Team(names: {1, 3})}]) == [false, false]
+    assert eval by_groups(side: [true, false], a: [{"r": {"k": {1, 2}}}],
+        b: [{"r": {"k": {1, 2}}}, _, {"r": {"k": {3,}}}]) == [false, true, false]
+}
+
+test a_row_that_comes_with_nothing_in_it_is_an_update {
+    assert eval by_groups(side: [true, false], a: [{"r": {"k": {1, 2}}}],
+        b: [{"r": {"k": {1, 2}}, "s": {:}}]) == [false, false]
+}
+
+# CTRL-13.1, TIME-10: the same of a position of a fixed list. The set in it still ticks.
+fn no_place_changed(places: list<set<i64>, 1>) -> bool {
+    when modified(places) {
+        for index, place in delta_value(places).updated { return false }
+        return true
+    }
+}
+fn by_places(side: bool, a: list<set<i64>, 1>, b: list<set<i64>, 1>) -> bool =>
+    no_place_changed(if side { a } else { b })
+fn pick_places(side: bool, ref a: list<set<i64>, 1>, ref b: list<set<i64>, 1>) -> ref list<set<i64>, 1> {
+    when modified(side) {
+        if side { return a }
+        return b
+    }
+}
+fn by_place_reference(side: bool, a: list<set<i64>, 1>, b: list<set<i64>, 1>) -> bool =>
+    no_place_changed(pick_places(side, a, b))
+fn in_place(side: bool, a: list<set<i64>, 1>, b: list<set<i64>, 1>) -> tuple<bool, bool> {
+    let places = if side { a } else { b }
+    return quiet_sides(places[0])
+}
+
+test an_equal_place_has_no_update {
+    assert eval by_places(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) == [false, true, false]
+    assert eval by_places(side: [true, false], a: [[{1, 2}]], b: [[{1, 3}]]) == [false, false]
+    assert eval by_place_reference(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) ==
+        [false, true, false]
+    assert eval in_place(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) ==
+        [(false, true), (true, true), (false, false)]
 }

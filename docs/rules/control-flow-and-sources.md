@@ -457,8 +457,10 @@ hgraph: partial
   `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
 - A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
-  change, and an entry or a field that is such a set has no update (`members_moved` in `map_entries.cpp`; #3021;
-  CTRL-13.1, CTRL-13.3, TIME-10). Tests: `review.moved_members`.
+  change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
+  One that the reader did not hold before has one, also where its delta is empty (`members_moved` in
+  `map_entries.cpp`, `left_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
+  `review.moved_members`.
 - Left: a sample of the set that the reader has already gives each member as added, as at a first selection
   (`demo.branch_samples`): hgraph's link does not tell the two apart (CTRL-13.3).
 - Left: a sample of the growing list that the reader has already gives its size though it did not change, and

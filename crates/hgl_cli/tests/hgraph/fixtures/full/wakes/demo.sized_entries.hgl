@@ -96,6 +96,20 @@ fn closing(step: i64) -> dict<str, Sides> {
             out = delta<dict<str, Sides>>(removed: {"b",})
             out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
         }
+        # the loss alone, then the key beside an update, and a key with a value
+        if step == 3 {
+            out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(
+                bid: delta<list<i64>>(size_modified: 2),
+                ask: delta<list<i64>>(removed: {0,}),
+            )})
+        }
+        if step == 4 {
+            out = delta<dict<str, Sides>>(
+                updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 11}))},
+                removed: {"b",},
+            )
+        }
+        if step == 5 { out = delta<dict<str, Sides>>(removed: {"b",}) }
     }
 }
 fn closing_wake(step: i64) -> bool => book_wake(closing(step))
@@ -366,35 +380,16 @@ fn lost_side(book: dict<str, Sides>) -> str {
         return "none"
     }
 }
-fn emptying(step: i64) -> dict<str, Sides> {
-    inject out
-    when {
-        if step == 0 { out = {"a": Sides(bid: [], ask: [10]), "b": Sides(bid: [], ask: [7])} }
-        if step == 1 {
-            out = delta<dict<str, Sides>>(updated: {"b": delta<Sides>(
-                bid: delta<list<i64>>(size_modified: 2),
-                ask: delta<list<i64>>(removed: {0,}),
-            )})
-        }
-        if step == 2 {
-            out = delta<dict<str, Sides>>(
-                updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 11}))},
-                removed: {"b",},
-            )
-        }
-        if step == 3 { out = delta<dict<str, Sides>>(removed: {"b",}) }
-    }
-}
 fn passed_on(book: dict<str, Sides>) -> dict<str, Sides> { when modified(book) { return delta_value(book) } }
-fn lost_direct(step: i64) -> str => lost_side(emptying(step))
-fn lost_in_a_copy(step: i64) -> str => lost_side(passed_on(emptying(step)))
+fn lost_direct(step: i64) -> str => lost_side(closing(step))
+fn lost_in_a_copy(step: i64) -> str => lost_side(passed_on(closing(step)))
 test a_key_is_removed_as_its_last_value_leaves {
-    assert eval lost_direct(step: [0, 1, 2]) == ["none", "b", "none"]
-    assert eval lost_direct(step: [0, 3]) == ["none", "b"]
+    assert eval lost_direct(step: [0, 3, 4]) == ["none", "b", "none"]
+    assert eval lost_direct(step: [0, 5]) == ["none", "b"]
 }
 test a_copy_drops_the_key_with_its_last_value {
-    assert eval lost_in_a_copy(step: [0, 1, 2]) == ["none", "b", "none"]
-    assert eval lost_in_a_copy(step: [0, 3]) == ["none", "b"]
+    assert eval lost_in_a_copy(step: [0, 3, 4]) == ["none", "b", "none"]
+    assert eval lost_in_a_copy(step: [0, 5]) == ["none", "b"]
 }
 
 # CTRL-13.2, CTRL-13.6: the same measure where the reader moves. A key with only
