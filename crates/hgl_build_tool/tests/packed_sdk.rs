@@ -214,6 +214,39 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
     assert!(log.contains("broken example"), "{log}");
 }
 
+/// A stop addressed to the job leader alone must reach the waiting SDK.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_direct_stop_reaches_the_sdk() {
+    let tree = tempfile::tempdir().unwrap();
+    let (mut link, input) = Link::new();
+    let scripts = [
+        r#"trap 'echo stopped; exit 0' TERM
+           echo "$PPID $$" >&0
+           read -r hold"#,
+        "exit 0",
+        r#"printf '%s\n' "$DOC_PASS" > "$6""#,
+    ];
+    let mut child = gate_with(input, tree.path(), 2, scripts, "");
+    let pids = link.line(&mut child);
+    let (parent, sdk) = pids.split_once(' ').unwrap();
+    // With a supervisor the parent is the leader. A directly launched
+    // SDK is itself the leader, with the gate as its parent.
+    let leader = if parent == child.id().to_string() {
+        sdk
+    } else {
+        parent
+    };
+    let pid = Pid::from_raw(leader.parse().unwrap()).unwrap();
+    kill_process(pid, Signal::TERM).unwrap();
+    link.ended(&mut child);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("stopped"),
+        "{output:?}"
+    );
+}
+
 #[test]
 fn packed_compile_preserves_signal_status() {
     let status = Command::new(packed_tool())

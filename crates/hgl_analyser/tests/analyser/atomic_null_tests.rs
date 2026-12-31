@@ -158,6 +158,59 @@ fn scalar(x: i64?) -> i64 => optional<i64>(x)
     assert_eq!(reads, [vec![], vec!["i64".to_owned()]]);
 }
 
+/// EXPR-34, TYPE-9, TYPE-14, GEN-7d, FN-12: a hook reads the payload
+/// of an optional atomic struct input and can prove its concrete type.
+#[test]
+fn a_hook_proves_the_struct_of_a_bounded_atomic_input() {
+    let checked = module(
+        "abstract struct Shape { id: str }
+struct Round : Shape { radius: f64 }
+fn omitted<T>(x: atomic<T>?) -> f64 requires T is Shape {
+    when valid(x) {
+        if x is Round { return x.radius }
+        return 0.0
+    }
+}
+fn nullable<T>(x: atomic<T?>?) -> f64 requires T is Shape {
+    when valid(x) {
+        if x is Round { return x.radius }
+        return 0.0
+    }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// TYPE-18, ERR-12, FN-12, GEN-7: replay of a query in a hook sees
+/// the same payload as the direct query, including its null proof.
+#[test]
+fn a_deferred_query_in_a_hook_captures_the_payload() {
+    let checked = module(
+        "struct Round { radius: f64 }
+struct Stamp<const Kind: Type> { id: i64 }
+operator tag_of<K, X, R>(key: K, val: X) -> R
+impl const fn tag_of<K, X>(key: K, val: X) -> X => val
+impl const fn tag_of(key: i64, val: Round) -> i64 => 42
+operator only_int_stamp<S>(s: S) -> i64
+impl const fn only_int_stamp(s: Stamp<i64>) -> i64 => s.id
+fn hook_query<T, K>(const key: K, x: atomic<T?>?) -> i64
+    requires T in {Round} && K in {i64}
+{
+    when valid(x) {
+        if x != null {
+            let direct: Stamp<Round> = Stamp<type(x)>(id: 1)
+            let deferred = Stamp<type(tag_of(key, x))>(id: 2)
+            return direct.id + only_int_stamp(deferred)
+        }
+        return 0
+    }
+}
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// ERR-12, TYPE-14, TYPE-18, GEN-7d: a direct query sees the guarded
 /// type and an instance-dependent query captures the same local type.
 #[test]
