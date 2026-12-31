@@ -765,13 +765,59 @@ struct KeepWeights {
     static void eval(hgraph::In<"weight", hgraph::TS<i64>> weight) { weights.push_back(weight.value()); }
 };
 
-/// `a[i]` and `b[i]` in one child, each with a sink. `Shared` reads as the
-/// compiler writes it. The other is the control: the SDK alone wires the
-/// selecting node, and tells the two inputs apart by their slots.
+/// `fn mark(x: i64) -> i64 { when modified(x) { return x } }`.
+struct MarkElement {
+    static constexpr auto name = "test::mark_element";
+
+    static void eval(hgraph::In<"x", hgraph::TS<i64>> x, hgraph::Out<hgraph::TS<i64>> out) {
+        if (hglrt::fn_modified(x)) {
+            out.set(static_cast<i64>(x.value()));
+        }
+    }
+};
+
+/// `fn pick(second: i64, ref a: i64, ref b: i64) -> ref i64`: designates `b`
+/// where `second` is 1, and `a` otherwise. The same one again is no tick.
+struct PickElement {
+    using Given = hgraph::REF<hgraph::TS<i64>>;
+    static constexpr auto name = "test::pick_element";
+
+    static void eval(hgraph::In<"second", hgraph::TS<i64>> second,
+                     hgraph::In<"a", Given, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> a,
+                     hgraph::In<"b", Given, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> b,
+                     hgraph::Out<Given> out) {
+        const hgraph::TimeSeriesReference chosen =
+            second.value() == 1 ? hglrt::designation(b) : hglrt::designation(a);
+        if (out.valid() && out.value().template checked_as<hgraph::TimeSeriesReference>() == chosen) {
+            return;
+        }
+        out.set(chosen);
+    }
+};
+
+using ElementTrace = std::vector<std::pair<datetime, i64>>;
+ElementTrace element_trace;
+
+/// The reader that switches: each value it is given, with its cycle.
+struct KeepElement {
+    static constexpr auto name = "test::keep_element";
+
+    static void eval(hgraph::In<"x", hgraph::TS<i64>> x, hgraph::DateTime now) {
+        if (hglrt::fn_modified(x)) {
+            element_trace.emplace_back(now, x.value());
+        }
+    }
+};
+
+/// `live_element_alias` of `demo.shared_calls` by hand: a reader of
+/// `pick(second, mark(a[i]), mark(b[i]))`. `Shared` reads an element as the
+/// compiler writes it. The other is the control, the wiring before #4372: the
+/// SDK alone wires the selecting node, and tells `a` and `b` apart by their
+/// slots. The two differ in nothing else.
 template <bool Shared>
 struct CapturedElements {
-    static void compose(hgraph::Wiring& wiring, hgraph::Port<Pair> a, hgraph::Port<Pair> b,
-                        hgraph::Port<hgraph::TS<i64>> i) {
+    static void compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> second, hgraph::Port<Pair> a,
+                        hgraph::Port<Pair> b, hgraph::Port<hgraph::TS<i64>> i) {
         const auto read = [&](const hgraph::Port<Pair>& list) {
             if constexpr (Shared) {
                 return hglrt::element_port(list, i);
@@ -780,30 +826,36 @@ struct CapturedElements {
                     .template as<hgraph::TS<i64>>();
             }
         };
-        hglrt::shared_node<CountSink>(wiring, read(a), i64{0});
-        hglrt::shared_node<CountSink>(wiring, read(b), i64{0});
+        const auto left = hglrt::shared_node<MarkElement>(wiring, read(a));
+        const auto right = hglrt::shared_node<MarkElement>(wiring, read(b));
+        const auto picked = hglrt::shared_node<PickElement>(wiring, second, hglrt::designated(wiring, left),
+                                                            hglrt::designated(wiring, right));
+        hgraph::wire<KeepElement>(wiring, picked.template as<hgraph::TS<i64>>());
     }
 };
 
+/// What the reader saw where one list is given as both `a` and `b`.
 template <bool Shared>
-int element_visits() {
-    CountSink::visits = {};
+ElementTrace aliased_elements() {
+    element_trace.clear();
     errors.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto pair = assembled(wiring, {replayed(wiring, Dense<i64>{7, std::nullopt, 8}).erased(),
                                              replayed(wiring, Dense<i64>{7, std::nullopt, 9}).erased()});
+        const auto second = replayed(wiring, Dense<i64>{0, 1});
         const auto index = replayed(wiring, Dense<i64>{0});
-        const auto boundary = hglrt::capture<CapturedElements<Shared>>(wiring, pair, pair, index);
+        const auto boundary = hglrt::capture<CapturedElements<Shared>>(wiring, second, pair, pair, index);
         hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
     });
     CHECK(errors.empty());
-    return CountSink::visits[0];
+    return element_trace;
 }
 
-TEST_CASE("aliased fixed lists share the element at one live index (EXPR-7, FN-3, TIME-10)") {
-    // Two selecting nodes give two readers of the one element, each woken twice.
-    CHECK(element_visits<false>() == 4);
-    CHECK(element_visits<true>() == 2);
+TEST_CASE("a reader that switches between equal reads at a live index keeps the held value "
+          "(EXPR-7, FN-3, TIME-10)") {
+    // The control gives the held 7 again in the second cycle, as the reader switches.
+    CHECK(aliased_elements<false>() == ElementTrace{{start, 7}, {start + 1us, 7}, {start + 2us, 8}});
+    CHECK(aliased_elements<true>() == ElementTrace{{start, 7}, {start + 2us, 8}});
 }
 
 TEST_CASE("a capture reads each position of a list assembled in the graph (ERR-7, EXPR-9)") {
