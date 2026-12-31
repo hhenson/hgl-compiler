@@ -532,7 +532,9 @@ impl<'a> Typer<'a> {
                 .test_required_call(read?, node, faults, without)
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
-            typer.borrow().source_constant(node, ty).ok()
+            typer
+                .borrow()
+                .requirement_constant(node, ty, parameters, &map)
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             let typer = typer.borrow();
