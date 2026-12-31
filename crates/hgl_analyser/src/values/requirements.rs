@@ -45,8 +45,10 @@ mod stated_types;
 mod type_pass;
 mod type_tests;
 mod unmatched;
+use super::equal_types::combinations;
 use crate::body::OwnerId;
 use crate::body::Use;
+pub(super) use crate::substitution::strip_null_where_resolved;
 use applied::{
     applied_packs, arguments_by_slot, open_parameters, packed_struct, struct_applications,
 };
@@ -69,9 +71,7 @@ pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
-pub(super) use solving::{
-    PredicateReads, strip_null, strip_null_where_resolved, trial_arguments, unjudged_candidate,
-};
+pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
     matching_requirement,
@@ -83,7 +83,7 @@ pub(crate) use unmatched::warn_unmatched;
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
-use finite::{FiniteDomains, combinations};
+use finite::FiniteDomains;
 pub(in crate::values) use instances::unmet_reported;
 use instances::{
     ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
@@ -564,6 +564,16 @@ impl<'a> Typer<'a> {
     /// SOURCE-2 and GEN-7: the known type bound on a yield time's
     /// parameter, where its declaration states a finite set of types.
     pub(super) fn yield_time_types(&self, parameter: Location) -> Option<Vec<Type>> {
+        // GEN-3b.5: use the combinations checked at body entry. Another
+        // parameter's finite choices can rule out a candidate here.
+        if self.flow.nothing_left() {
+            return None;
+        }
+        let left = self.flow.types_left(parameter);
+        if !left.is_empty() {
+            return Some(left);
+        }
+        // A disjunction can still bound the time in every alternative.
         let condition = self.env.declaration.written_condition(self.env.program)?;
         let own: Vec<Location> = self.env.generic_locations();
         let mut types = self.type_bound(&condition, parameter, &own)?;

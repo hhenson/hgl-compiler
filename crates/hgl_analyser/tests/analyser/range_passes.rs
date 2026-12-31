@@ -224,9 +224,14 @@ fn a_loop_of_too_many_passes_tells_the_limit() {
         "    }\n",
         "    return sum\n",
         "}\n",
-        "fn last(xs: list<f64, 4096>) -> f64 {\n",
+        // CTRL-16, EXPR-17: the list element cannot select an arm.
+        // Requesting separate passes here would lose the index error.
+        "fn last(xs: list<f64, 4096>, names: list<str, 1>) -> f64 {\n",
         "    var sum = xs[0]\n",
-        "    for i in 0..<4097 { sum = sum + xs[i] }\n",
+        "    for i in 0..<4097 {\n",
+        "        let ys = [for n in names: if i == 0 && n == \"bid\" { xs[0] } else { xs[1] }]\n",
+        "        sum = sum + xs[i]\n",
+        "    }\n",
         "    return sum\n",
         "}\n",
     ));

@@ -355,6 +355,18 @@ fn a_yield_time_parameter_can_stand_on_the_right_of_equality() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// SOURCE-2, GEN-3b.5: neither choice of U admits T = i64.
+#[test]
+fn a_related_finite_parameter_can_narrow_a_yield_time() {
+    let checked = module(
+        r#"fn later<T, U>(const t: T, const u: U) -> i64 requires U in {str, bool} && T in {duration, i64} && (T != i64 || U == duration) {
+    yield t: 7
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// SOURCE-2, GEN-3b.5: the second alternative still admits i64 when
 /// U is duration. A partial trial cannot discard that candidate.
 #[test]

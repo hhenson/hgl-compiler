@@ -17,7 +17,7 @@
 use hgl_diagnostics::{Category, Location};
 
 use super::constants::{INTEGER, RangePasses, integer, is_range};
-use super::forms::{atomic_payload, indexed_payload};
+use super::forms::{atomic_payload, indexed_payload, iterates};
 use super::operands::{SourceOperands, SourceUse, ungrouped};
 use super::read_results::Reports;
 use super::{BOOL, Typer};
@@ -221,12 +221,17 @@ impl Typer<'_> {
                 continue;
             };
             let at = Location::new(self.env.file, binder.span);
-            if part
-                .iteration_domain()
-                .is_some_and(|domain| is_range(&domain))
-            {
+            let Some(domain) = part.iteration_domain() else {
+                continue;
+            };
+            if is_range(&domain) {
                 names.push(at);
-            } else {
+            } else if self.known_type(&domain).is_none_or(|ty| {
+                let ty = atomic_payload(indexed_payload(&ty));
+                !iterates(ty) && !matches!(ty, Type::Tuple(_))
+            }) {
+                // CTRL-16: a known collection needs no field passes.
+                // Keep ordinary range index checks even past the pass limit.
                 fields.push(at);
             }
         }
