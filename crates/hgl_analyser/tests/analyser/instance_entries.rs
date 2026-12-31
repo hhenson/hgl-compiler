@@ -809,6 +809,67 @@ instantiate choose<F>, choose<G>
     );
 }
 
+/// TYPE-14, EXPR-5: a constant declared nullable is no value of a required
+/// slot, also where the type applies a struct and the constant it is read
+/// from would fit.
+#[test]
+fn a_nullable_constant_of_an_applied_struct_keeps_its_declared_type() {
+    let shared = "\
+struct Box<T> { v: T }
+const F: Box<i64> = Box<i64>(v: 1)
+const M: Box<i64>? = F
+const K: Box<i64>? = M
+struct Hold<const V: Box<i64>> { x: i64 }
+const fn take<const V: Box<i64>>() -> i64 => V.v
+const fn maybe<const V: Box<i64>?>() -> i64 => 1
+const fn good(x: Hold<F>) -> i64 => take<F>() + maybe<F>() + maybe<M>()
+";
+    assert_eq!(findings(shared), [] as [&str; 0]);
+    for nullable in ["M", "K"] {
+        assert_eq!(
+            findings(&format!(
+                "{shared}const fn bad() -> i64 => take<{nullable}>()\n"
+            )),
+            ["9:31 type/type.mismatch"]
+        );
+        assert_eq!(
+            findings(&format!(
+                "{shared}const fn bad(x: Hold<{nullable}>) -> i64 => x.x\n"
+            )),
+            ["9:22 type/type.mismatch"]
+        );
+    }
+}
+
+/// GEN-8, EXPR-5: a struct applied inside a type that a request writes is
+/// checked at its own argument, once for each time it is written.
+#[test]
+fn a_request_checks_the_structs_its_types_apply() {
+    let shared = "\
+struct S { w: i64 }
+struct Other { w: i64 }
+const F: S = S(w: 1)
+const G: Other = Other(w: 1)
+struct Hold<const V: S> { x: i64 }
+const fn wrap<T>() -> i64 => 1
+const fn two<T, U>() -> i64 => 1
+instantiate wrap<Hold<F>>
+";
+    assert_eq!(findings(shared), [] as [&str; 0]);
+    assert_eq!(
+        findings(&format!("{shared}instantiate wrap<Hold<G>>\n")),
+        ["9:23 type/type.mismatch"]
+    );
+    assert_eq!(
+        findings(&format!("{shared}instantiate wrap<list<Hold<G>>>\n")),
+        ["9:28 type/type.mismatch"]
+    );
+    assert_eq!(
+        findings(&format!("{shared}instantiate two<Hold<G>, Hold<G>>\n")),
+        ["9:22 type/type.mismatch", "9:31 type/type.mismatch"]
+    );
+}
+
 /// GEN-8, GEN-10c: fixed values after a pack and repeated arguments
 /// each have their own type check and diagnostic span.
 #[test]

@@ -3,9 +3,9 @@
 use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
-use crate::body::terms::{CollectionMode, Head, IterationKind, Predicate, Primitive, Term};
+use crate::body::terms::{CollectionMode, Head, IterationKind, Policy, Predicate, Primitive, Term};
 use crate::body::walk;
-use crate::body::{Slot, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
@@ -25,16 +25,23 @@ fn needs_signature(read: &Typed, expected: Option<&Type>) -> bool {
         return false;
     };
     match &read.value {
-        ConstantValue::Named { .. } => {
-            // TYPE-14: reject a nullable alias in a required slot while
-            // we still have the alias's declared type.
-            (!matches!(actual, Type::Nullable(_)) || matches!(expected, Type::Nullable(_)))
-                && crate::constant::struct_place(actual)
-                && crate::constant::struct_place(expected)
+        ConstantValue::Named { .. } => awaits_parents(actual, expected),
+        ConstantValue::Parameter { .. } => {
+            awaits_parents(actual, expected) || unresolved_set(actual, expected)
         }
-        ConstantValue::Parameter { .. } => unresolved_set(actual, expected),
         _ => false,
     }
+}
+
+/// TYPE-3, GEN-8: whether one whole struct is given where another is
+/// expected, which only the parents in the full signatures can judge. A
+/// struct inside a list or another collection is invariant, and is none.
+fn awaits_parents(actual: &Type, expected: &Type) -> bool {
+    // TYPE-14: reject a nullable in a required slot while its declared
+    // type is still at hand.
+    (!matches!(actual, Type::Nullable(_)) || matches!(expected, Type::Nullable(_)))
+        && crate::constant::struct_place(actual)
+        && crate::constant::struct_place(expected)
 }
 
 /// GEN-7a: `unforwarded` has already ruled out incompatible shapes.
@@ -61,6 +68,50 @@ fn bare_value(
         return None;
     };
     Some(value.value.clone())
+}
+
+/// GEN-10b: the size that `ty` has wherever `pattern` names one of `own` as
+/// a list's size, with the position of that parameter. The caller compares
+/// the two types with these in place.
+fn sizes_taken(pattern: &Type, ty: &Type, own: &[Location], found: &mut Vec<(usize, Constant)>) {
+    match (pattern, ty) {
+        (
+            Type::List { element, size },
+            Type::List {
+                element: other,
+                size: given,
+            },
+        ) => {
+            if let (Some(size), Some(given)) = (size, given)
+                && let ConstantValue::Parameter { at, .. } = &size.value
+                && let Some(index) = own.iter().position(|place| place == at)
+                && matches!(given.value, ConstantValue::Int(_))
+                && !found.iter().any(|(taken, _)| *taken == index)
+            {
+                found.push((index, given.clone()));
+            }
+            sizes_taken(element, other, own, found);
+        }
+        (Type::Nullable(left), Type::Nullable(right)) | (Type::Set(left), Type::Set(right)) => {
+            sizes_taken(left, right, own, found);
+        }
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: other_key,
+                value: other_value,
+            },
+        ) => {
+            sizes_taken(key, other_key, own, found);
+            sizes_taken(value, other_value, own, found);
+        }
+        (Type::Tuple(left), Type::Tuple(right)) => {
+            for (left, right) in left.iter().zip(right) {
+                sizes_taken(left, right, own, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `1 argument`, `2 arguments`.
@@ -2076,6 +2127,13 @@ impl Reader<'_> {
             read => read,
         };
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
+        let read = read.map(|read| {
+            if place.is_some() {
+                read.keeping_nullable_alias(expected)
+            } else {
+                read
+            }
+        });
         let forwarded = expected
             .filter(|_| place.is_some())
             .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));
@@ -2158,8 +2216,9 @@ impl Reader<'_> {
     /// this declaration, passed on as `read`, is no value of `expected`:
     /// that of its mark, or one its `requires` states (GEN-13b). A slot
     /// of a type this pass does not read alone, a signature read before
-    /// the `requires`, and what the `requires` says of a type are for the
-    /// typing pass (`values/requirements/forwarded.rs`).
+    /// the `requires`, what the `requires` says of a type, and whether one
+    /// struct inherits from another (TYPE-3) are for the typing pass
+    /// (`values/requirements/forwarded.rs`).
     fn misforwarded(&self, read: &Typed, expected: &Type) -> Option<Type> {
         let ConstantValue::Parameter { at, .. } = &read.value else {
             return None;
@@ -2167,12 +2226,15 @@ impl Reader<'_> {
         let generic = self.generics.iter().find(|generic| generic.at == *at)?;
         let stated = generic.stated_types.as_deref().unwrap_or_default();
         let own: Vec<Location> = self.generics.iter().map(|generic| generic.at).collect();
-        unforwarded(read.ty(), stated, expected, &own).cloned()
+        unforwarded(read.ty(), stated, expected, &own)
+            .filter(|ty| !awaits_parents(ty, expected))
+            .cloned()
     }
 
     /// GEN-3c: a bare type has only value parameters. Collect the two
-    /// possible directions of each positive equality, leaving negations
-    /// and disjunctions for the ordinary requirement check.
+    /// possible directions of each positive equality, and what a positive
+    /// `any` over a struct's fields binds ([`Self::field_offers`]), leaving
+    /// negations and disjunctions for the ordinary requirement check.
     fn bare_equalities(
         &self,
         target: Id,
@@ -2194,13 +2256,34 @@ impl Reader<'_> {
             present: &[],
             constants: &self.constants,
         };
+        // GEN-10b: with no sibling conjunct, the first field that fits an
+        // `any` decides it.
+        let alone = pending.first().copied();
         while let Some(node) = pending.pop() {
-            let Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(predicate)),
-                inputs,
-            } = body.term(walk::ungrouped(body, node).term)
-            else {
-                continue;
+            let (predicate, inputs) = match body.term(walk::ungrouped(body, node).term) {
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Predicate(predicate)),
+                    inputs,
+                } => (predicate, inputs),
+                Term::Iterate {
+                    collect: CollectionMode::Any,
+                    domain,
+                    binders,
+                    body: test,
+                    ..
+                } => {
+                    if let Some(name) = binders.first().and_then(|binder| binder.name.as_ref()) {
+                        let bound = Location::new(own[0].file, name.span);
+                        offers.extend(self.field_offers(
+                            (owner, body),
+                            (*domain, bound, *test),
+                            own,
+                            alone == Some(node),
+                        ));
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             let [left, right] = inputs.as_slice() else {
                 continue;
@@ -2223,6 +2306,161 @@ impl Reader<'_> {
             }
         }
         offers
+    }
+
+    /// GEN-10b, GEN-2d.2: the list sizes that a positive
+    /// `any T in field_types(Row) { T == list<i64, N> }` binds for a bare
+    /// struct. The quantifier is given as what it ranges over, where its
+    /// name is bound and its body; `own` are the struct's parameters.
+    ///
+    /// The fields that fit have to agree, unless `first` says that the `any`
+    /// is the whole `requires`, where the first of them decides. Nothing is
+    /// offered where this pass cannot tell: a `Row` with parameters or
+    /// parents, a field whose type it does not read and that may fit, and
+    /// fields that disagree beside another conjunct (GEN-3c, condition 3).
+    fn field_offers(
+        &self,
+        (owner, body): (OwnerId, &OwnerBody),
+        (domain, bound, test): (Use, Location, Use),
+        own: &[Location],
+        first: bool,
+    ) -> Vec<(usize, Constant)> {
+        let Some(pattern) = self.field_pattern((owner, body), (bound, test)) else {
+            return Vec::new();
+        };
+        let Some(id) = self.viewed_struct((owner, body), domain) else {
+            return Vec::new();
+        };
+        let Some((row_owner, row)) = self.body_of(id) else {
+            return Vec::new();
+        };
+        let inherits = (row.roots.iter()).any(|(slot, _)| matches!(slot, Slot::Base(_)));
+        if inherits || !row.declaration.generics.is_empty() {
+            return Vec::new();
+        }
+        let unit = &self.program.modules[id.0];
+        let file = unit.files[unit.declarations[id.1].file].file;
+        let members = row.declaration.members.iter();
+        let mut found: Option<Vec<(usize, Constant)>> = None;
+        for field in members.filter(|member| member.policy == Policy::Field) {
+            let Some(written) = written_type(row, field.annotation) else {
+                return Vec::new();
+            };
+            let read = crate::constant::written_type(
+                (row_owner, row, written),
+                self.program,
+                file,
+                &self.constants,
+            );
+            let Some(ty) = read else {
+                // A declared type is none of the built-in forms, whatever
+                // its arguments are.
+                if walk::form(row, written) == WrittenForm::NamedType
+                    && !matches!(pattern, Type::Named { .. } | Type::Parameter { .. })
+                {
+                    continue;
+                }
+                return Vec::new();
+            };
+            let mut sizes = Vec::new();
+            sizes_taken(&pattern, &ty, own, &mut sizes);
+            let given: Vec<(Location, Argument)> = sizes
+                .iter()
+                .map(|(index, size)| (own[*index], Argument::Constant(size.clone())))
+                .collect();
+            let map: Vec<(Location, &Argument)> =
+                given.iter().map(|(at, size)| (*at, size)).collect();
+            // A parameter named twice, `list<list<i64, N>, N>`, took its
+            // first size, and is held to the other here.
+            match crate::declared::same_type(&substitute_within(&pattern, &map), &ty) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return Vec::new(),
+            }
+            match &found {
+                None => found = Some(sizes),
+                Some(taken) if *taken == sizes => {}
+                Some(_) => return Vec::new(),
+            }
+            if first {
+                break;
+            }
+        }
+        found.unwrap_or_default()
+    }
+
+    /// GEN-10b: the type that `test`, the body of a quantifier, equates with
+    /// the name bound at `bound`: the `list<i64, N>` of `T == list<i64, N>`.
+    fn field_pattern(
+        &self,
+        (owner, body): (OwnerId, &OwnerBody),
+        (bound, test): (Location, Use),
+    ) -> Option<Type> {
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::Equal)),
+            inputs,
+        } = body.term(walk::ungrouped(body, test).term)
+        else {
+            return None;
+        };
+        let [left, right] = inputs.as_slice() else {
+            return None;
+        };
+        let (left, right) = (
+            walk::ungrouped(body, left.value),
+            walk::ungrouped(body, right.value),
+        );
+        let named = |used: Use| {
+            matches!(
+                self.program.binding_of(owner, used),
+                Some(Binding::Local { at, .. }) if *at == bound
+            )
+        };
+        let other = match (named(left), named(right)) {
+            (true, false) => right,
+            (false, true) => left,
+            _ => return None,
+        };
+        crate::constant::written_type(
+            (owner, body, other),
+            self.program,
+            bound.file,
+            &self.constants,
+        )
+    }
+
+    /// GEN-10: the struct whose fields `domain`, written as
+    /// `field_types(Row)`, ranges over.
+    fn viewed_struct(&self, (owner, body): (OwnerId, &OwnerBody), domain: Use) -> Option<Id> {
+        let Term::Apply {
+            head: Head::Callable(view),
+            inputs,
+        } = body.term(walk::ungrouped(body, domain).term)
+        else {
+            return None;
+        };
+        // UNIT-10: a name the program binds is that declaration's call.
+        if walk::text(body, *view) != crate::FIELD_TYPES
+            || self.program.binding_of(owner, *view).is_some()
+        {
+            return None;
+        }
+        let [subject] = inputs.as_slice() else {
+            return None;
+        };
+        let subject = walk::ungrouped(body, subject.value);
+        let Binding::Declarations {
+            module,
+            declarations,
+        } = self.program.binding_of(owner, subject)?
+        else {
+            return None;
+        };
+        let unit = &self.program.modules[*module];
+        declarations
+            .iter()
+            .find(|&&index| unit.declarations[index].kind == DeclarationKind::Struct)
+            .map(|&index| (*module, index))
     }
 
     /// The default of every generic parameter of `declaration` of

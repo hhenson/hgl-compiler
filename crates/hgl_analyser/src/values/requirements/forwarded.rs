@@ -163,7 +163,14 @@ impl Typer<'_> {
         if matches!(value, ConstantValue::Null) {
             return (!matches!(expected, Type::Nullable(_))).then_some(Fault::Mismatch(None));
         }
-        let actual = self.value_type_from_signature(value)?;
+        let mut actual = self.value_type_from_signature(value)?;
+        // TYPE-14: `const M: Box<i64>? = F` is held as `F`, and is a value of
+        // its own declared type all the same.
+        if matches!(value, ConstantValue::Named { nullable: true, .. })
+            && !matches!(actual, Type::Nullable(_))
+        {
+            actual = Type::Nullable(Box::new(actual));
+        }
         ((structure || crate::constant::struct_place(&actual)) && !self.admits(expected, &actual))
             .then(|| Fault::Mismatch(Some(Box::new(actual))))
     }

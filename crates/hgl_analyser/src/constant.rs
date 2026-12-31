@@ -293,6 +293,9 @@ pub(crate) struct Typed {
     /// in an element of a list or a tuple too: EXPR-6 skips an evaluation, and
     /// no check of a type.
     mistyped: bool,
+    /// TYPE-14: true for a constant declared with a nullable type that is not
+    /// read yet, `const M: Box<i64>? = F`. Its value goes by the name `F`.
+    nullable_alias: bool,
 }
 
 /// How a constant read with no type expected may still take its
@@ -459,7 +462,23 @@ impl Typed {
             failed: false,
             invalid_operands: false,
             mistyped: false,
+            nullable_alias: false,
         }
+    }
+
+    /// TYPE-14, GEN-8: record on the name that this constant goes by that it
+    /// was declared nullable, for the check of a required slot once the types
+    /// are read. A slot known to take null, or a box, needs no such record.
+    pub(crate) fn keeping_nullable_alias(mut self, expected: Option<&Type>) -> Self {
+        let takes_null = expected
+            .is_some_and(|ty| matches!(ty, Type::Nullable(_)) || *ty == Type::Scalar(Scalar::Any));
+        if self.nullable_alias
+            && !takes_null
+            && let ConstantValue::Named { nullable, .. } = &mut self.value
+        {
+            *nullable = true;
+        }
+        self
     }
 
     fn scalar(value: ConstantValue, scalar: Scalar) -> Typed {
@@ -2247,7 +2266,15 @@ fn constant_expression(
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
-            Ok(value) => Ok(Typed::of(value, ty)),
+            // TYPE-14: a type that applies a struct is not read yet. That it
+            // is nullable is told by its form.
+            Ok(value) => Ok(Typed {
+                nullable_alias: ty.is_none()
+                    && written.is_some_and(|written| {
+                        walk::form(body, written) == WrittenForm::NullableType
+                    }),
+                ..Typed::of(value, ty)
+            }),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
@@ -3585,6 +3612,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         failed,
         invalid_operands,
         mistyped: left.mistyped || right.mistyped,
+        nullable_alias: false,
     }
 }
 
