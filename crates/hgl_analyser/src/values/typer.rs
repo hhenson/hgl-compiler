@@ -152,6 +152,15 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
+    /// GEN-7, TIME-1: each child read of the generic body that is checked
+    /// when it runs, by where it is, with whether `all_valid` of its parent
+    /// admits it. An instance reads the operands of a call again with no
+    /// guards in place ([`Typer::checked_again`]).
+    pub(super) checked_reads: HashMap<Location, bool>,
+    /// GEN-7, ERR-12: each read of a held child that a test of the generic
+    /// body proves is not null, by where it is, with the type it has there
+    /// ([`Typer::proved_again`]).
+    pub(super) proved_reads: HashMap<Location, Type>,
     /// GEN-5: the most specific candidates that the last requirement answered
     /// admits, where the reader asks for them: with no one of them selected,
     /// they tell a failed selection from a type with no candidate.
@@ -275,6 +284,8 @@ impl<'a> Typer<'a> {
             pack_connections: HashSet::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
+            checked_reads: HashMap::new(),
+            proved_reads: HashMap::new(),
             admitted: None,
             rereads,
             expressing: 0,

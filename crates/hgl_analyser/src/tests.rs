@@ -1346,6 +1346,15 @@ pub(crate) fn analyse_with_core<R: Send + 'static>(
     reset: fn(),
     measure: fn() -> R,
 ) -> (Diagnostics, R) {
+    read_with_core(body, reset, move |_, diagnostics| (diagnostics, measure()))
+}
+
+/// [`analyse_with_core`] whose `read` is given the program as well.
+pub(crate) fn read_with_core<R: Send + 'static>(
+    body: &str,
+    reset: fn(),
+    read: impl FnOnce(&Program, Diagnostics) -> R + Send + 'static,
+) -> R {
     let source = format!("module m\n{body}");
     let limits = Limits {
         nesting: 512,
@@ -1390,8 +1399,8 @@ pub(crate) fn analyse_with_core<R: Send + 'static>(
                 })
                 .collect();
             reset();
-            analyse(&parsed, &mut diagnostics);
-            (diagnostics, measure())
+            let program = analyse(&parsed, &mut diagnostics);
+            read(&program, diagnostics)
         })
         .unwrap()
         .join()
