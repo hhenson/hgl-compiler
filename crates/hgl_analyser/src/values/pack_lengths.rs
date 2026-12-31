@@ -61,12 +61,6 @@ pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
         let named = |part: &Type| matches!(part, Type::Named { .. }) && mentions(part, &[pack]);
         ty.any_part(&named, &|_| false)
     };
-    let named = |condition: &SourceUse| {
-        walk::references(condition.body(), condition.used).any(|name| {
-            matches!(program.binding_of(condition.owner, name),
-                Some(Binding::Local { at, .. }) if *at == pack)
-        })
-    };
     matches!(
         declaration.kind,
         DeclarationKind::Function(_) | DeclarationKind::Mesh | DeclarationKind::Dispatch
@@ -74,8 +68,34 @@ pub(super) fn only_bounded(program: &Program, pack: Location) -> bool {
         && !signature.result.as_ref().is_some_and(applied)
         && !declaration
             .written_condition(program)
-            .as_ref()
-            .is_some_and(named)
+            .is_some_and(|condition| names_pack(program, &condition, pack))
+}
+
+/// GEN-17: the member of the type pack that `pack` declares by its site and
+/// name, at the key `value` written as `text`: `Ps["x"]`, `Ps[k]`.
+pub(super) fn pack_member_at(
+    (pack, name): (Location, &str),
+    text: &str,
+    value: ConstantValue,
+) -> Type {
+    Type::PackMember {
+        pack,
+        name: name.to_owned(),
+        key: Constant {
+            text: text.to_owned(),
+            value,
+        },
+        by_position: false,
+        sequence: None,
+    }
+}
+
+/// Whether `condition` names the pack declared at `pack`.
+pub(super) fn names_pack(program: &Program, condition: &SourceUse, pack: Location) -> bool {
+    walk::references(condition.body(), condition.used).any(|name| {
+        matches!(program.binding_of(condition.owner, name),
+            Some(Binding::Local { at, .. }) if *at == pack)
+    })
 }
 
 /// Whether `pack` has a type wherever `node` holds, or, with `positive`
