@@ -132,7 +132,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
-        named_tuple: bool,
+        check_written: bool,
         read_written: impl FnOnce(&mut Self) -> ExprKind,
     ) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
@@ -175,7 +175,7 @@ impl<'a> Typer<'a> {
             .or(expected)
             .cloned()
             .unwrap_or(Type::Unknown);
-        if computed || named_tuple {
+        if computed || check_written {
             // GEN-7: keep the written arguments, but reread the spread
             // and the call after the enclosing instance supplies its keys.
             let mut kind = read_written(self);

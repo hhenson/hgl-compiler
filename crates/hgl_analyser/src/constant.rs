@@ -4854,8 +4854,10 @@ fn constructed<'m>(
 /// become concrete after substitution. Keep a direct read by name
 /// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
 pub(crate) fn fold_instance_operation(value: ConstantValue, program: &Program) -> ConstantValue {
-    if !matches!(value, ConstantValue::Unary(..) | ConstantValue::Binary(..))
-        || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+    if !matches!(
+        value,
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
+    ) || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
     {
         return value;
     }

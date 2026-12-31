@@ -1443,6 +1443,15 @@ impl InstanceWalk<'_> {
                         .any(|earlier| earlier.primary == call.at);
                     if let Some(report) =
                         argument_fails(program, call, map, declared, &self.module_constants)
+                            .or_else(|| {
+                                super::sizes::forwarded_size(
+                                    program,
+                                    call.callee,
+                                    call.at,
+                                    &generics,
+                                    &applied,
+                                )
+                            })
                             .filter(|_| !rejected_there)
                     {
                         for &root in from {

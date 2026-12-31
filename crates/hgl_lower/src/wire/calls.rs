@@ -308,8 +308,10 @@ impl Builder<'_, '_> {
             } else if parameter.constant {
                 Ok(self.ordinary(value))
             } else if leaves_out(program, &parameter.ty, value) {
-                let ty = parameter.ty.clone();
-                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
+                // UNIT-8, TYPE-14: the caller's instance has settled the
+                // omission mark. Leave the slot for the ordinary default
+                // pass, in declaration order, just as if it were absent.
+                continue;
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {

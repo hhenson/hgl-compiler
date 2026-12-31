@@ -1644,3 +1644,88 @@ fn braces_in_the_selected_arm_of_an_if_are_judged() {
         assert_eq!(uses(other), [""; 0], "{other}");
     }
 }
+
+/// ERR-9, EXPR-1, EXPR-6: grouping and a sibling that waits for the
+/// caller do not hide a failure. A conditional right operand can wait.
+#[test]
+fn a_required_operand_fails_even_beside_a_const_input() {
+    let reports = found(
+        r#"const fn settings_of(const s: Settings) -> i64 => s.width
+const fn take(const n: i64) -> i64 => n
+const fn truth(const b: bool) -> bool => b
+const fn a() -> i64 => settings_of(({width: 4 // 0}))
+const fn b(const c: i64) -> i64 => take((4 // 0) + c)
+const fn d(const c: i64) -> i64 => take(c + (4 // 0))
+const fn e(const c: bool) -> bool => truth(c && (4 // 0 == 1))
+"#,
+    );
+    assert_eq!(
+        reports,
+        [
+            "27 type/constant.failure",
+            "28 type/constant.failure",
+            "29 type/constant.failure"
+        ]
+    );
+}
+
+/// FN-1, GEN-16b, ERR-2: required value calls and result constructors
+/// preserve the distinction between fixed and varying arguments.
+#[test]
+fn required_calls_and_result_tags_of_constants_are_constant() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator step<T>(x: T) -> T
+const fn keep<T>(const a: T) -> T => a
+const fn relay<T>(const a: T) -> T requires step(T) -> T => keep(step(a))
+const fn tagged(const x: result<i64, error>) -> bool => true
+const fn tag() -> bool => tagged(ok(1))
+const fn varying<T>(a: T) -> T requires step(T) -> T => keep(step(a)) #! type/argument.constant FN-1
+const fn dynamic(x: i64) -> bool => tagged(ok(x)) #! type/argument.constant FN-1
+"#,
+    )]);
+}
+
+/// GEN-2d, UNIT-8: a field default reads the supplied or defaulted value.
+#[test]
+fn field_defaults_see_dependent_and_defaulted_parameters() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Boxed<T, const X: T> { v: T = X }
+const B: Boxed<i64, 3> = Boxed<i64, 3>()
+struct Fixed<const X: i64 = 3> { v: i64 = X }
+const F: Fixed = Fixed()
+"#,
+    )]);
+}
+
+/// GEN-3, GEN-7l: a required equality decides an if inside a generic argument.
+#[test]
+fn an_equality_chooses_the_size() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn pick(n: i64) -> i64 => if n == 1 { 2 } else { 3 }
+const fn placed<const N: i64>(xs: list<i64, N>) -> list<i64, N> => xs
+const fn relay<const N: i64>(xs: list<i64, 2>) -> list<i64, 2> requires N == 1 => placed<pick(N)>(xs)
+"#,
+    )]);
+}
+
+/// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
+#[test]
+fn a_struct_comparison_decides_a_negative_size() {
+    let problems = found(
+        r#"const fn chosen(x: Settings) -> i64 => if x == x { -1 } else { 1 }
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {
+    let xs = wide<chosen(X)>()
+    return true
+}
+const fn trigger() -> bool => build_it<settings>()
+"#,
+    );
+    assert_eq!(problems, ["30 type/list.size"]);
+}

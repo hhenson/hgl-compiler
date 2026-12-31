@@ -926,7 +926,16 @@ impl Emitter<'_> {
     /// ERR-17.3-5. Enter the operation only when it is evaluated. Core
     /// inherits the external call, including across nested core calls.
     pub(super) fn located_call(&mut self, at: Location, call: String) -> String {
-        if self.position.is_none() || self.program.core() == Some(self.module) {
+        // ERR-17.3, FN-17: core may emit a helper for a user callback.
+        // Only operations written in core inherit the caller's location.
+        if self.position.is_none()
+            || self.program.core().is_some_and(|core| {
+                self.program.modules[core]
+                    .files
+                    .iter()
+                    .any(|file| file.file == at.file)
+            })
+        {
             return call;
         }
         let Some(line) = self.line_directive(at) else {

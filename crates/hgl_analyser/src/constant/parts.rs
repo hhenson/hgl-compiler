@@ -501,7 +501,13 @@ pub(super) fn read_out(
         }
         ConstantValue::Unary(operator, of) => return ConstantValue::Unary(*operator, boxed(of)),
         ConstantValue::Binary(operator, left, right) => {
-            let read = ConstantValue::Binary(*operator, boxed(left), boxed(right));
+            let (left, right) = (boxed(left), boxed(right));
+            if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
+                && let Some(equal) = named_equality(&left, &right, program, constants)
+            {
+                return ConstantValue::Bool(equal == (*operator == BinaryOperator::Equal));
+            }
+            let read = ConstantValue::Binary(*operator, left, right);
             // TYPE-8, OPS-2: reading an operand drops its mark.
             return match value.required_boxes() {
                 Some(_) => read.with_required_boxes(),
@@ -545,6 +551,66 @@ pub(super) fn read_out(
         Some(read) => read.value,
         None => value,
     }
+}
+
+/// OPS-2, OPS-12, GEN-7l: after substitution a guard may compare two
+/// named structs. Compare known fields, since even a field compared
+/// with itself can be unequal (NUM-5). Leave user comparisons alone.
+fn named_equality(
+    left: &ConstantValue,
+    right: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<bool> {
+    if !matches!(
+        (left, right),
+        (ConstantValue::Named { .. }, ConstantValue::Named { .. })
+    ) {
+        return None;
+    }
+    let ty = super::given_type(program, left)?;
+    if ty != super::given_type(program, right)? {
+        return None;
+    }
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let Detail::Struct(structure) = &program.modules[module].details[declaration] else {
+        return None;
+    };
+    let core = program.core()?;
+    for name in ["eq_", "ne_", "compare_"] {
+        for &declaration in program.modules[core].scope.get(name).into_iter().flatten() {
+            let operator = crate::program::OperatorRef {
+                module: core,
+                declaration,
+            };
+            if crate::test_candidates::operator_candidates(program, operator, false)
+                .any(|(module, _, _)| module != core)
+            {
+                return None;
+            }
+        }
+    }
+    let mut equal = true;
+    for member in &structure.members {
+        let field = |of: &ConstantValue| {
+            let read = ConstantValue::Field(
+                Box::new(of.clone()),
+                member.name.clone(),
+                ProjectionType::default(),
+            );
+            let part = read_from_its_name(&read, program, constants)?;
+            (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
+        };
+        equal &= field(left)?.equals(&field(right)?)?;
+    }
+    Some(equal)
 }
 
 /// What the read `value` of a part of a constant held by its name comes to.

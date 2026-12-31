@@ -520,7 +520,8 @@ pub(super) fn structure_only(
         return false;
     }
     let name = &program.modules[module].declarations[declaration].name;
-    match ty {
+    // TYPE-14: the omission mark is no part of the structure.
+    match omission_removed(program, ty) {
         Type::Dict { .. } => matches!(name.as_str(), "len" | "keys" | "has"),
         Type::List { .. } => name == "len",
         _ => false,

@@ -213,7 +213,24 @@ pub(crate) fn fails_in_part(
         }
         _ => {}
     }
-    let at = parts::constructor(at.own());
+    // EXPR-1, ERR-9: grouping preserves the context of a constructor.
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    // EXPR-6: an unknown operand can prevent evaluation of the whole
+    // expression. Only inspect operands that must be evaluated.
+    if let Ok((left, right, op)) = super::operands(at) {
+        let hint = super::operand_hint(op, expected);
+        if fails_in_part((left.owner, left.used), hint, scope, waiting) {
+            return true;
+        }
+        if let Some(skip) = super::skipping(op)
+            && !matches!(computed((left.owner, left.used), hint, scope),
+                Ok(Typed { value: ConstantValue::Bool(b), .. }) if b != skip)
+        {
+            return false;
+        }
+        return fails_in_part((right.owner, right.used), hint, scope, waiting);
+    }
+    let at = parts::constructor(at);
     if let Term::Select {
         subject: None,
         arms,

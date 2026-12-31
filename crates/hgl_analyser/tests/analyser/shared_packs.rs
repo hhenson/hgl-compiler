@@ -2745,3 +2745,15 @@ test differing { assert f(1, a: "s") == 1 }
         "local:type/pack.shared_capture",
     );
 }
+
+/// FN-19, GEN-32: the tuple and the spread forward the same pack.
+#[test]
+fn forwarding_a_tuple_and_its_named_pack() {
+    accepts(
+        r#"module m
+const fn need<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> bool => true
+const fn forward<...Us>(rest: tuple<...Us>, named: ...{Us}) -> bool => need(rest, ...named)
+const fn probe() -> bool => forward((1, true), a: 1, b: true)
+"#,
+    );
+}

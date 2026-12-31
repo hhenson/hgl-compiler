@@ -887,6 +887,8 @@ impl<'a> Typer<'a> {
             // A function given by its name; one written in place can read
             // what is around it.
             ExprKind::StaticCallable(callee) => self.calls_a_value_function(callee),
+            // ERR-2, UNIT-13: ok and err construct a result.
+            ExprKind::Tagged { payload, .. } => constant(payload),
             ExprKind::Construct { arguments, .. } => {
                 arguments.iter().all(|argument| constant(&argument.value))
             }
@@ -938,10 +940,13 @@ impl<'a> Typer<'a> {
 
     /// Whether `callee` is a value function or a value candidate.
     fn calls_a_value_function(&self, callee: &Callee) -> bool {
-        callee.declaration().is_some_and(|(module, declaration)| {
-            let declared = &self.env.program.modules[module].declarations[declaration];
-            declared.kind.role() == Some(Role::Value)
-        })
+        // GEN-16b: outside graph composition only value candidates
+        // answer a requirement. FN-1 checks fixed arguments here.
+        matches!(callee, Callee::Required { .. })
+            || callee.declaration().is_some_and(|(module, declaration)| {
+                let declared = &self.env.program.modules[module].declarations[declaration];
+                declared.kind.role() == Some(Role::Value)
+            })
     }
 
     /// True when `value` is a constant expression (FN-1): "of literals,

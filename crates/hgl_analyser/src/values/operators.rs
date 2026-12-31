@@ -246,10 +246,15 @@ impl<'a> Typer<'a> {
             expected,
         );
         let unit = &self.env.program.modules[operator.module];
-        let (result, named_tuple) =
+        use super::arguments::SpreadCheck;
+        let (result, check) =
             self.spread_receiver(list, unit, operator.declaration, Some(operator));
-        if let Some(call) =
-            self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
+        if let Some(call) = self.defer_pack_call_with(
+            list,
+            result,
+            expected,
+            check != SpreadCheck::Names,
+            |typer| {
                 typer
                     .call_operator_with(
                         name,
@@ -257,15 +262,15 @@ impl<'a> Typer<'a> {
                         operator,
                         expected,
                         generics,
-                        if named_tuple {
+                        if check == SpreadCheck::Tuple {
                             OperatorRead::Source
                         } else {
                             OperatorRead::BeforeSpread
                         },
                     )
                     .0
-            })
-        {
+            },
+        ) {
             self.report_spread_call(name, list, operator, expected, generics);
             return call;
         }

@@ -2930,7 +2930,7 @@ impl<'a> Typer<'a> {
             || (value_candidate
                 || constant && self.category(&given.value) == hir::ValueCategory::Value)
                 && place.parameter().is_some()
-                && (fixed_list_for_parameter(ty, given.ty())
+                && (fixed_list_for_parameter(ty, self.omission_removed(given.ty()))
                     || value_candidate && self.lifted_fixed_list(ty, &given.value))
             // TYPE-11, FN-12: an unsized `list<T>` parameter of a
             // value candidate accepts a window's connection in
@@ -4979,13 +4979,15 @@ fn candidate_bindings(
             let ty = arg.ty();
             let special =
                 |part: &Type| matches!(part, Type::Atomic(_) | Type::RollingWindow { .. });
-            if !ty.any_part(&special, &|_| false)
+            // TYPE-14: a struct field can make the outer mark one of
+            // omission even when no window appears in the type arguments.
+            let present = typer.omission_removed(ty);
+            if (present == ty && !ty.any_part(&special, &|_| false))
                 || !(typer.composes(&arg.value) || super::fit::is_callback_operand(&arg.value))
             {
                 return None;
             }
-            let ty = typer.omission_removed(ty);
-            Some(super::held::held_type(typer.env.program, ty))
+            Some(super::held::held_type(typer.env.program, present))
         })
         .collect();
     for (index, parameter) in signature.parameters.iter().enumerate() {

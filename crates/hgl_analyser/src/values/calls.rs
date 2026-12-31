@@ -345,22 +345,29 @@ impl<'a> Typer<'a> {
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
         let unit = &self.env.program.modules[module];
-        let (result, named_tuple) = self.spread_receiver(list, unit, declaration, None);
+        use super::arguments::SpreadCheck;
+        let (result, check) = self.spread_receiver(list, unit, declaration, None);
         let reported = self.results.diagnostics.len();
         let keys = self.deferred_key_mark();
-        let call = self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
-            let evaluating = typer.modes.take_eval();
-            typer
-                .call_function_with(
-                    name,
-                    list,
-                    (module, declaration),
-                    expected,
-                    given,
-                    (evaluating, false),
-                )
-                .0
-        })?;
+        let call = self.defer_pack_call_with(
+            list,
+            result,
+            expected,
+            check != SpreadCheck::Names,
+            |typer| {
+                let evaluating = typer.modes.take_eval();
+                typer
+                    .call_function_with(
+                        name,
+                        list,
+                        (module, declaration),
+                        expected,
+                        given,
+                        (evaluating, false),
+                    )
+                    .0
+            },
+        )?;
         if self.results.diagnostics.len() == reported {
             self.check_unreached_parameters(name, list, (module, declaration));
         }
@@ -448,15 +455,16 @@ impl<'a> Typer<'a> {
         (evaluating, reads_activity, argued): (bool, bool, &mut Vec<Option<Argument>>),
     ) -> (ExprKind, Type) {
         let program = self.env.program;
-        let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
-        else {
+        let unit = &program.modules[module];
+        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
             return self.unread_call(list);
         };
         if self.declined_expansion((module, declaration), given) {
             return self.unread_call(list);
         }
-        let computed = self.deferred_computed_spread(list);
-        let callee = &program.modules[module].declarations[declaration];
+        let braces_only = dependent_slot(unit, signature).is_some();
+        let computed = self.pending_spread(list, braces_only);
+        let callee = &unit.declarations[declaration];
         let call = FunctionCall {
             name,
             list,
@@ -487,7 +495,6 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.name.as_str())
             .collect();
         let reported = self.results.diagnostics.len();
-        let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
         values.extend(self.dependent_written_values(given, signature, &sources));
         // FN-8d, EXPR-2: a generic value rejected in the braces of a call
