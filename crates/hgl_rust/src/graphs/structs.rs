@@ -31,7 +31,7 @@ use hgl_lower::simple::{self, Leaf, Leaves, Simple};
 use hgl_lower::types::{ancestors, field_of, fields_of};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
-use hgl_lower::wire::{Operand, Parts, Position, ReadKind, Selector, StructOp, Wired};
+use hgl_lower::wire::{Operand, Parts, Position, Selector, StructOp, Wired};
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
@@ -229,19 +229,17 @@ impl Writer<'_> {
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
             Wired::View { .. } => return Err(TAKEN),
+            Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
-            Wired::Read { of, reads, .. } => match reads.as_slice() {
-                [read] if read.kind == ReadKind::Present => match struct_of(&read.input) {
-                    Some(ty) => {
-                        let of = self.taken(of, at);
-                        let silent = self.silent_struct(ty, at);
-                        return Ok(format!("{of}.or_silent(|| {silent})"));
-                    }
-                    None => return Err("a read of a connection"),
-                },
-                _ => return Err("a read of a connection"),
-            },
+            Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload) => {
+                let Some(ty) = struct_of(parent) else {
+                    return Err("a read of a connection");
+                };
+                let of = self.taken(of, at);
+                let silent = self.silent_struct(ty, at);
+                return Ok(format!("{of}.or_silent(|| {silent})"));
+            }
             Wired::Child { parent, of, by, .. } => match &**by {
                 Selector::Member {
                     save_parent: false,

@@ -822,7 +822,9 @@ impl Family for Windows {
                         }
                         emitter.observation_view(locals, *local)?
                     }
-                    ExprKind::ChildEndpointOf(child) => emitter.read_endpoint_view(scope, child)?,
+                    ExprKind::ChildEndpointOf(child) => {
+                        emitter.asked_endpoint_view(scope, child)?
+                    }
                     _ => return Some(emitter.missing(value.at, "this `removed_value`")),
                 };
                 scope.acted = true;

@@ -105,6 +105,9 @@ pub(super) struct Scope<'b> {
     /// The `let`s of a graph that hold a cast of a plain connection: each is a
     /// connection or none, and no connection of a nullable (EXPR-34.9).
     pub(super) casts: std::collections::BTreeSet<LocalId>,
+    /// The bindings of a hook that hold a child on the way to which stands a
+    /// nullable: a use that reads the value says so (`endpoints`, TIME-9).
+    pub(super) null_bound: std::collections::BTreeSet<LocalId>,
 }
 
 impl<'b> Scope<'b> {
@@ -192,6 +195,7 @@ impl<'b> Scope<'b> {
             captured_fields: std::collections::BTreeMap::new(),
             shown: Vec::new(),
             casts: std::collections::BTreeSet::new(),
+            null_bound: std::collections::BTreeSet::new(),
             demands: Default::default(),
         }
     }

@@ -4,9 +4,11 @@
 //! unwrapped a payload (TYPE-9, TYPE-11).
 
 use hgl_analyser::LayoutChecks;
-use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Value};
+use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Raise, Value};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;
+
+use crate::types::has_members;
 
 /// Where a path starts, before checking a local's role (TIME-1, END-8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,11 @@ pub enum Selector<'a> {
     Field(usize),
     /// Original tuple position, list index or dictionary key.
     Index(&'a Expr),
+    /// TYPE-9, TIME-9: from a `V?` to its V, whose children are the nullable's
+    /// own. A read of a value through it raises on a null as told here, and
+    /// not at all where a test has proved there is none (ERR-12). An endpoint
+    /// operation on the child reads no value, and asks nothing.
+    Payload(Option<Raise>),
 }
 
 /// One projection with its original operands and source site (EXPR-2, ERR-14).
@@ -55,6 +62,22 @@ pub struct Path<'a> {
     pub steps: Vec<Step<'a>>,
 }
 
+impl<'a> Path<'a> {
+    /// The steps that name a place: a nullable has the places of its V.
+    pub fn places(self) -> impl Iterator<Item = Step<'a>> {
+        self.steps
+            .into_iter()
+            .filter(|step| !matches!(step.selector, Selector::Payload(_)))
+    }
+
+    /// Whether the path goes through a nullable with children (TYPE-9).
+    pub fn through_nullable(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step.selector, Selector::Payload(_)))
+    }
+}
+
 /// EXPR-2, IDX-2: a named `getitem_` key written before its container
 /// is evaluated before the parent's selectors, including at a binding.
 pub fn key_before_parent(base: &Expr, index: &Expr) -> bool {
@@ -66,6 +89,19 @@ pub fn path(mut value: &Expr) -> Option<Path<'_>> {
     let mut steps = Vec::new();
     let root = loop {
         let (base, selector) = match &value.kind {
+            // TYPE-9: only a nullable with children is passed through.
+            ExprKind::NullRead {
+                value: base, raise, ..
+            } if has_members(&value.ty) => (base, Selector::Payload(Some(*raise))),
+            // ERR-12: a proved binding is read as its V.
+            ExprKind::Narrowed(local) if !steps.is_empty() && has_members(&value.ty) => {
+                steps.push(Step {
+                    base: value,
+                    selector: Selector::Payload(None),
+                    at: value.at,
+                });
+                break Root::Local(*local);
+            }
             ExprKind::Field { base, member } => (base, Selector::Field(*member)),
             ExprKind::Index { base, index } => (base, Selector::Index(index)),
             ExprKind::BoundChild(local) => break Root::Bound(*local),
@@ -105,6 +141,8 @@ pub enum Read<'a> {
     Position(&'a Expr),
     /// Dictionary key (END-8).
     Key(&'a Expr),
+    /// The V of a nullable ([`Selector::Payload`]).
+    Payload(Option<Raise>),
 }
 
 fn literal(index: &Expr) -> Option<i64> {
@@ -118,6 +156,7 @@ impl<'a> Step<'a> {
     /// The selection supported by the base expression's type (TIME-1).
     pub fn read(self) -> Option<Read<'a>> {
         Some(match (&self.base.ty, self.selector) {
+            (_, Selector::Payload(raise)) => Read::Payload(raise),
             (
                 Type::Named {
                     kind: NamedKind::Struct,
@@ -133,7 +172,8 @@ impl<'a> Step<'a> {
     }
 
     /// An invalidation step (END-11). Even a tuple position keeps its
-    /// expression here. A dictionary entry has no such position.
+    /// expression here. A dictionary entry has no such position. A nullable's
+    /// V has none of its own ([`Path::places`]).
     pub fn part(self) -> Option<Selector<'a>> {
         match self.selector {
             Selector::Field(_) => Some(self.selector),
@@ -148,15 +188,11 @@ impl<'a> Step<'a> {
 /// Fields and literal tuple positions from a local to a written part
 /// (TIME-7, END-11). A list position needs its own admission check.
 pub fn constant_path(place: &Expr) -> Option<Vec<usize>> {
-    let Path {
-        root: Root::Local(_),
-        steps,
-    } = path(place)?
-    else {
+    let path = path(place)?;
+    let Root::Local(_) = path.root else {
         return None;
     };
-    steps
-        .into_iter()
+    path.places()
         .map(|step| match step.selector {
             Selector::Field(member) => Some(member),
             Selector::Index(index) if matches!(step.base.ty, Type::Tuple(_)) => {
@@ -197,6 +233,7 @@ pub fn declared(
     };
     for step in steps {
         ty = match (ty, step.selector) {
+            (Type::Nullable(held), Selector::Payload(_)) => *held,
             (Type::Atomic(_) | Type::RollingWindow { .. }, _) => return Some(Declared::Payload),
             (parent, Selector::Field(member)) => program.field_types(&parent)?.get(member)?.clone(),
             (Type::List { element, .. }, Selector::Index(_)) => *element,

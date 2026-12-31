@@ -81,6 +81,19 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
     }
 }
 
+/// TYPE-9: true of a struct and a tuple, whose nullable keeps a child for each
+/// field or position.
+pub fn has_members(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Tuple(_)
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+    )
+}
+
 /// True for an input of `ty` that can keep a lifted function from being
 /// called while it is valid (FN-11, core's LIFT-11): it is a struct, a
 /// tuple, a fixed list or a window, which FN-12 requires `all_valid` of,
@@ -114,6 +127,8 @@ pub fn read_with_children(program: &Program, ty: &Type) -> bool {
         | Type::RollingWindow { .. }
         | Type::Set(_)
         | Type::Dict { .. } => true,
+        // TYPE-9: a `V?` has V's children.
+        Type::Nullable(payload) => has_members(payload) && read_with_children(program, payload),
         _ => false,
     }
 }

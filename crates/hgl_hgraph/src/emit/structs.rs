@@ -625,7 +625,8 @@ pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
 /// The form of a part of a struct or a tuple, a field or a position, of
 /// type `ty`: hgraph's schema of it, where it is one whose value the
 /// library reads and publishes whole or part by part (structs.h): a
-/// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, a
+/// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, or `null_or`
+/// of V's form where V has parts, a
 /// struct's, a tuple's or an atomic struct's of this family, and a list's,
 /// a window's, a set's or a dictionary's, read and published through its own form
 /// (TYPE-9, TYPE-11; endpoints.h, `whole` and `publisher`). Asked of the dispatch
@@ -649,6 +650,7 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     ) || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { .. }));
     let whole = cpp_type(program, ty).map(|written| format!("::hgraph::TS<{written}>"));
     let nullable = match ty {
+        Type::Nullable(_) if super::nullables::with_parts(emitter, ty) => Some(schema.clone()),
         Type::Nullable(inner) => cpp_type(program, inner)
             .map(|written| format!("::hgraph::TS<::hgraph::Optional<{written}>>")),
         _ => None,
@@ -796,9 +798,8 @@ impl Family for Structs {
                 // `NativeTSB` where each is as its mapping has it, and
                 // otherwise, an optional field or an atomic one, at any
                 // depth, `NominalTSB` of each field's own form.
-                if held_form(program, ty) {
-                    // hgraph's held form of the struct (RFC 0046): its
-                    // name, with these fields' forms.
+                let parted = super::nullables::holds_with_parts(program, ty);
+                if parted || held_form(program, ty) {
                     let ns = runtime::NAMESPACE;
                     let origin = if super::composites::changes_whole(ty) {
                         let delta = cpp_type(program, &Type::delta(ty.clone()))?;
@@ -808,6 +809,15 @@ impl Family for Structs {
                     };
                     // A struct with no field has no part to separate.
                     let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
+                    // TYPE-9: hgraph's held form projects the ordinary bundle,
+                    // whose `Optional` of a struct is no mark and struct.
+                    if parted {
+                        return Some(format!(
+                            "::hgraph::NominalTSB<::{ns}::parted<{origin}{parts}>{parts}>"
+                        ));
+                    }
+                    // hgraph's held form of the struct (RFC 0046): its
+                    // name, with these fields' forms.
                     let parents = held_parents(emitter, ty)?;
                     Some(format!(
                         "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {parents}{parts}>{parts}>"
@@ -1104,10 +1114,7 @@ impl Family for Structs {
             return true;
         }
         let ty = child_type(emitter, scope, place);
-        if super::nullables::refuses_tuple_delta(emitter, &ty, &value.ty, value.at)
-            || super::losses::refuses_lost_field(emitter, &ty, value)
-            || super::windows::refuses_whole(emitter, value)
-        {
+        if super::windows::refuses_whole(emitter, value) {
             return true;
         }
         let written = emitter.expression(scope, value);

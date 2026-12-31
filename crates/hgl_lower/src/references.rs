@@ -2067,6 +2067,17 @@ impl<'a> RefUseAnalysis<'a> {
                     self.read_result(&input.from, run, locals, demand);
                 }
             }
+            // ERR-12, TIME-9: demand on the V of a nullable is demand on it.
+            Wired::Child { of, by, .. } if matches!(**by, wire::Selector::Payload) => {
+                if let Ok(op) = of
+                    && let Some(node) = self.operand_node(op, run, locals, demand)
+                {
+                    match target {
+                        Some(dst) => demand.both_edge(node, dst),
+                        None => demand.observe(node),
+                    }
+                }
+            }
             Wired::Child { parent, of, by } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
@@ -2091,15 +2102,15 @@ impl<'a> RefUseAnalysis<'a> {
                     wire::Selector::Followed { key, .. } | wire::Selector::Entry { key, .. } => {
                         self.read_result(key, run, locals, demand);
                     }
-                    wire::Selector::Member { .. } => {}
+                    wire::Selector::Member { .. } | wire::Selector::Payload => {}
                 }
             }
             Wired::Read { of, other, reads } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
                 {
-                    // ERR-12, TIME-9: follow demand through a projection
-                    // of the present payload.
+                    // ERR-12: follow demand through a projection of the
+                    // present payload.
                     if let ([read], Some(dst)) = (reads.as_slice(), target)
                         && read.kind == wire::ReadKind::Present
                     {

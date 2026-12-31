@@ -924,12 +924,12 @@ TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it s
     CHECK_FALSE(GivenPair::of(none, PairDelta{}));
     CHECK(GivenPair::of(none, PairDelta{{std::nullopt, 2}}));
     // A nullable tuple is null, or a tuple with a position given.
-    using GivenNullable = hglrt::gives_value<hgraph::TS<hgraph::Optional<std::tuple<i64, i64>>>>;
+    using GivenNullable = hglrt::gives_value<hglrt::null_or<PairTS>>;
     CHECK(GivenNullable::of(none, std::optional<std::tuple<i64, i64>>{}));
     CHECK_FALSE(GivenNullable::of(none, PairDelta{}));
     CHECK(GivenNullable::of(none, PairDelta{{1, std::nullopt}}));
     // So is a nullable struct, whose delta may be wrapped (TYPE-16g).
-    using GivenOptional = hglrt::gives_value<hgraph::TS<hgraph::Optional<t::Quote>>>;
+    using GivenOptional = hglrt::gives_value<hglrt::null_or<QuoteTS>>;
     using OptionalDelta = hglrt::delta_t<std::optional<t::Quote>>;
     CHECK(GivenOptional::of(none, OptionalDelta{}));
     CHECK_FALSE(GivenOptional::of(none, t::d_::Quote{}));

@@ -130,7 +130,7 @@ std::optional<V> hole() {
 template <class C, class V>
 std::optional<schema_value_t<C>> part(const V& child) {
     if constexpr (nullable_schema<C>::value) {
-        if (!child.valid()) {
+        if (!fn_valid(child)) {
             return schema_value_t<C>{};
         }
     }
@@ -155,7 +155,7 @@ struct whole<hgraph::TSL<C, N>> {
             out.reserve(view.size());
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto element = view[index];
-                std::optional<V> read = element.valid() ? whole<C>::read(element) : detail::hole<V>();
+                std::optional<V> read = fn_valid(element) ? whole<C>::read(element) : detail::hole<V>();
                 if (!read.has_value()) {
                     return std::nullopt;
                 }

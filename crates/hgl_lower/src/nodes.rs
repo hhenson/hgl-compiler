@@ -228,7 +228,9 @@ pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
                 .find(|(held, _)| held == local)
                 .map_or(*local, |&(_, root)| root),
         ),
-        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base, bound),
+        ExprKind::Index { base, .. }
+        | ExprKind::Field { base, .. }
+        | ExprKind::NullRead { value: base, .. } => child_root(base, bound),
         _ => None,
     }
 }

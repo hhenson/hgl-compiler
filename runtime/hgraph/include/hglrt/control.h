@@ -434,13 +434,11 @@ auto switch_(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<K>>& selector
 namespace detail {
 // GEN-39e.4: a child can return the selector itself. The source still
 // holds a polymorphic bundle, so the owned terminal must read its leaf
-// before publishing it in the concrete layout (also through TYPE-14).
+// before publishing it in the concrete layout.
 template <class S>
 inline constexpr bool reads_leaf = false;
 template <native_struct T>
 inline constexpr bool reads_leaf<hgraph::TS<T>> = true;
-template <native_struct T>
-inline constexpr bool reads_leaf<hgraph::TS<hgraph::Optional<T>>> = true;
 
 /// Publishes a child's result from a node of its own, for a result that passes
 /// a boundary input through, or a view of one, where hgraph needs a terminal of

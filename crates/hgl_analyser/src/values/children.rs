@@ -21,6 +21,7 @@
 
 use super::children;
 use super::constants::INTEGER;
+use super::endpoints::EndpointShapes as _;
 use super::modes::Initializer;
 use super::modes::Modes;
 use super::{SourceUse, Written};
@@ -47,8 +48,8 @@ use super::{BOOL, Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
-    EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId, PackEndpointSelection,
-    PackKey, ValueCategory,
+    BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId,
+    PackEndpointSelection, PackKey, ValueCategory,
 };
 
 use crate::program::{LocalKind, Program};
@@ -103,6 +104,27 @@ pub(super) fn collection(ty: &Type) -> bool {
     )
 }
 
+/// The type whose children `ty` has: of a `V?` of a composite V, the V (TYPE-9:
+/// it "has V's temporal form, and may hold a null in place of a V"), and of any
+/// other the type itself. A child of one is an endpoint of the nullable's own
+/// (TIME-9), which a null leaves invalid.
+pub(super) fn of_nullable(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(payload) if collection(payload) => payload,
+        _ => ty,
+    }
+}
+
+/// What the null read or the proof that `value` is stands on: the nullable that
+/// a child of its V is named through (TIME-9), and `value` itself otherwise.
+fn through_null(mut value: &Expr) -> &Expr {
+    while let ExprKind::NullRead { value: inner, .. } | ExprKind::PresentChild(inner) = &value.kind
+    {
+        value = inner;
+    }
+    value
+}
+
 /// GEN-7: only the instance can tell whether this type has a child.
 fn dependent_child_type(ty: &Type) -> bool {
     matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
@@ -145,10 +167,11 @@ enum DeferredRead {
 /// struct, a tuple or a fixed list whole, `return quote`, requires
 /// `all_valid` of it ... A dictionary and an unsized list hold what they
 /// hold: a read of one whole requires its `valid` and no more." An
-/// `atomic<V>` holds whole values, and has no child (TYPE-9).
+/// `atomic<V>` holds whole values, and has no child (TYPE-9). A `V?` of such a
+/// V is asked the same: a published null is all valid (TIME-9).
 pub(super) fn read_whole_all_valid(ty: &Type) -> bool {
     matches!(
-        ty,
+        of_nullable(ty),
         Type::Tuple(_)
             | Type::List { size: Some(_), .. }
             | Type::Named {
@@ -290,8 +313,14 @@ impl<'a> Typer<'a> {
     /// A dependent field can provisionally start at a generic input.
     fn projection_steps(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         match &value.kind {
-            // A `T?` is no collection, though a test against null has
-            // refined the read to its T (ERR-12): it publishes whole.
+            // TIME-9: a child of a `V?` is reached through the null read of
+            // the nullable, which is of a value and reads none here, or
+            // through what a test against null has proved (ERR-12).
+            ExprKind::NullRead { .. } | ExprKind::PresentChild(_)
+                if collection(&value.ty) && !self.reads_atomic(value) =>
+            {
+                self.projection_steps(through_null(value), dependent)
+            }
             ExprKind::Local(_) | ExprKind::Narrowed(_) => {
                 // ERR-14: a whole-input alias is a plain local. Start
                 // its fields and indices at the original input too.
@@ -305,7 +334,7 @@ impl<'a> Typer<'a> {
                     Some(_) => self.packed_input_type(origin.input, None)?,
                     None => &self.flow.locals()[origin.input].ty,
                 };
-                (collection(ty) || (dependent && dependent_child_type(ty)))
+                (collection(of_nullable(ty)) || (dependent && dependent_child_type(ty)))
                     .then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
@@ -432,8 +461,13 @@ impl<'a> Typer<'a> {
     /// holds.
     pub(super) fn own_place(&self, value: &Expr) -> bool {
         match &value.kind {
+            // TYPE-9: a `V?` result has the places of its V.
+            ExprKind::NullRead { value: inner, .. } => {
+                collection(&value.ty) && !self.reads_atomic(inner) && self.own_place(inner)
+            }
             ExprKind::Local(local) => {
-                Some(*local) == self.flow.out() && collection(&self.flow.locals()[*local].ty)
+                Some(*local) == self.flow.out()
+                    && collection(of_nullable(&self.flow.locals()[*local].ty))
             }
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
                 collection(&base.ty)
@@ -466,7 +500,7 @@ impl<'a> Typer<'a> {
             }
             _ => return None,
         };
-        (collection(ty) || (dependent && dependent_child_type(ty))).then(|| {
+        (collection(of_nullable(ty)) || (dependent && dependent_child_type(ty))).then(|| {
             (
                 ChildOrigin {
                     input,
@@ -594,14 +628,14 @@ impl<'a> Typer<'a> {
     /// True where `value` reads a child that is an atomic, bare or
     /// optional (TYPE-9, TIME-9).
     fn reads_atomic(&self, value: &Expr) -> bool {
-        self.child_type(value)
+        self.child_type(through_null(value))
             .is_some_and(|ty| is_atomic_field(&ty))
     }
 
     /// True where `value` reads a child that is a window, whose read is
     /// typed as a list (TYPE-11).
     fn reads_window(&self, value: &Expr) -> bool {
-        self.child_type(value)
+        self.child_type(through_null(value))
             .is_some_and(|ty| matches!(ty, Type::RollingWindow { .. }))
     }
 
@@ -702,7 +736,9 @@ impl<'a> Typer<'a> {
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local) == self.flow.out(),
-            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.rooted_at_out(base),
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::NullRead { value: base, .. } => self.rooted_at_out(base),
             _ => false,
         }
     }
@@ -807,6 +843,7 @@ impl<'a> Typer<'a> {
         let Some(parent) = self.following_read(node) else {
             return false;
         };
+        let ty = of_nullable(ty);
         match parent
             .projection()
             .or_else(|| self.index_call(parent).map(|_| CoreName::GetItem))
@@ -895,6 +932,30 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         })
+    }
+
+    /// ERR-12: whether `node` is an operand of `==` or `!=` with a written null
+    /// for the other. The comparison asks whether a null is held, and reads no
+    /// part of a V, so a partly valid `V?` is compared too (TIME-9).
+    pub(super) fn tested_for_null(&self, node: Written<'_>) -> bool {
+        let Some((parent, _)) = node.body().parents.parent(node.used.term) else {
+            return false;
+        };
+        let parent = node.to(parent);
+        let equality = matches!(
+            parent.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(
+                    BinaryOperator::Equal | BinaryOperator::NotEqual
+                )),
+                ..
+            }
+        );
+        equality
+            && [Operand::Left, Operand::Right]
+                .into_iter()
+                .filter_map(|side| parent.operand(side))
+                .any(Written::null)
     }
 
     /// The value `node` reads a part of: the base of a dot or of brackets,
@@ -1037,11 +1098,17 @@ impl<'a> Typer<'a> {
         match self.child_of(&value) {
             None => value,
             Some(Child::Runtime) => {
-                let admitted = self.admitted_by_parent(&value);
+                // TIME-1: a nullable read whole is asked `all_valid` of its own,
+                // which its parent's does not give, a null of its own aside.
+                let whole = matches!(value.ty, Type::Nullable(_))
+                    && requires_whole_admission(self, &value.ty)
+                    && !self.tested_for_null(node);
+                let admitted = !whole && self.admitted_by_parent(&value);
                 self.checked_child(value, admitted)
             }
             Some(Child::Named(path)) => {
-                let whole = requires_whole_admission(self, &value.ty);
+                let whole =
+                    requires_whole_admission(self, &value.ty) && !self.tested_for_null(node);
                 // FN-14: asked before a direct call is given the child,
                 // which reads it whether or not the body does.
                 if !whole && self.may_be_absent(&path, &value) {
@@ -1251,7 +1318,7 @@ impl<'a> Typer<'a> {
     /// The length of the fixed list or tuple `ty`, as a sum of what the
     /// instance gives it.
     fn dependent_length(&self, ty: &Type) -> Option<Length> {
-        match ty {
+        match of_nullable(ty) {
             Type::List {
                 size: Some(size), ..
             } => Length::of(&size.value),
@@ -1279,7 +1346,7 @@ impl<'a> Typer<'a> {
 
     /// The type of the child that `step` names in a collection of type `ty`.
     fn stepped_type(&self, ty: &Type, step: &Step) -> Option<Type> {
-        match (ty, step) {
+        match (of_nullable(ty), step) {
             (Type::Tuple(elements), Step::Position(at) | Step::DependentPosition(at)) => {
                 super::pack_lengths::tuple_element(self.env.program, elements, *at)
             }
@@ -1301,10 +1368,10 @@ impl<'a> Typer<'a> {
             (Type::List { element: child, .. } | Type::Dict { value: child, .. }, _) => {
                 Some(child.as_ref().clone())
             }
-            (_, Step::Field(member)) => self
+            (of, Step::Field(member)) => self
                 .env
                 .program
-                .field_types(ty)
+                .field_types(of)
                 .and_then(|fields| fields.get(*member).cloned()),
             _ => None,
         }
@@ -1328,7 +1395,7 @@ impl<'a> Typer<'a> {
         let mut steps = Vec::new();
         let mut shaped = true;
         for written in path {
-            let step = match (&of, written) {
+            let step = match (of.as_ref().map(of_nullable), written) {
                 (Some(ty), _) if !collection(ty) => {
                     if matches!(ty, Type::Nullable(_)) {
                         return None;
@@ -1659,29 +1726,10 @@ impl<'a> Typer<'a> {
         } else {
             &child.ty
         };
-        if !collection(ty)
-            && !matches!(
-                ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
-            )
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    child.at,
-                    format!(
-                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
-                         dictionary) or a window, and `{}` is neither",
-                        ty
-                    ),
-                    "TIME-9",
-                )
-                .with_note(
-                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
-                     is a `rolling_window`",
-                ),
-            );
+        if !ty.all_valid_shape() {
+            self.results
+                .diagnostics
+                .emit(super::endpoints::invalid_all_valid_shape(ty, child.at));
         }
     }
 

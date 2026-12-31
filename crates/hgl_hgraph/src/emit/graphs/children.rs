@@ -106,6 +106,19 @@ impl Printer<'_> {
         }
         let ns = runtime::NAMESPACE;
         let (key, node, label, key_at, source) = match by {
+            // TYPE-9, TIME-9: V's own endpoints, which no node stands before.
+            Selector::Payload => {
+                // EXPR-34.9: a `let` that holds a cast is the connection
+                // itself where a null test proves it.
+                if let Some(cast) = super::super::given::held_cast(scope, of) {
+                    return format!("{cast}.value()");
+                }
+                if !super::super::nullables::with_parts(emitter, parent) {
+                    return emitter.missing_reason(at, &WIRE_CHILD);
+                }
+                let port = self.projection_parent(emitter, scope, of);
+                return format!("::{ns}::held_port({port})");
+            }
             Selector::Member {
                 index,
                 ty,

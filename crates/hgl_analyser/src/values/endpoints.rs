@@ -8,6 +8,7 @@ use super::SourceUse;
 use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
+use super::written::Written;
 use crate::body::{Slot, TokenSite};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -47,9 +48,13 @@ impl<'a> Typer<'a> {
     /// under manual admission, as a `when` under `valid([])` does: no
     /// header stands over it, so each payload read is dominated by a
     /// guard".
-    pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
-        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
-        self.input_read(local, at, whole);
+    ///
+    /// ERR-12: a comparison with null reads no whole value, and needs the
+    /// input's validity alone (`tested_for_null`).
+    pub(super) fn payload_read(&mut self, local: LocalId, node: Written<'_>) {
+        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty)
+            && !self.tested_for_null(node);
+        self.input_read(local, node.at(), whole);
     }
 
     /// END-3: a delta read needs the input's validity, but reads no
@@ -1008,11 +1013,12 @@ impl Type {
         !matches!(super::held::struct_with_a_window(program, self), Ok(None))
     }
 
-    /// TIME-9: `all_valid` takes a window or a type with children. An unknown
-    /// or parameterised type can be checked where the instance supplies it.
+    /// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
+    /// one (TYPE-9). An unknown or parameterised type can be checked where the
+    /// instance supplies it.
     pub fn all_valid_shape(&self) -> bool {
         matches!(
-            self,
+            children::of_nullable(self),
             Type::List { .. }
                 | Type::Tuple(_)
                 | Type::Dict { .. }
@@ -1027,7 +1033,7 @@ impl Type {
     }
 }
 
-fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
+pub(super) fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
     error(
         Category::Phase,
         codes::ENDPOINT_ARGUMENT,
