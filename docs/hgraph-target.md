@@ -1,11 +1,12 @@
 # The hgraph target
 
-**Status: built, in part.** The compiler's target writes C++ against
+**Status: built, in part.** The compiler's default target writes C++ against
 [hgraph](https://github.com/hhenson/hgraph)'s graph, node, type and runtime
 layers. A case it does not run yet is listed with its reason
-(`crates/hgl_hgraph/ci/unsupported_cases.toml`). A runtime in
-Rust ([hgl-runtime](https://github.com/hhenson/hgl-runtime)) follows later,
-with this target as its reference for behaviour and for speed.
+(`crates/hgl_hgraph/ci/unsupported_cases.toml`). A second target,
+[hgl-rust](design/hgl-rust/README.md), is experimental. Its runtime in Rust is
+`runtime/rust` in this repository, and this target is its reference for
+behaviour and for speed.
 
 ## Decisions taken
 
@@ -13,8 +14,8 @@ with this target as its reference for behaviour and for speed.
 | --- | --- | --- |
 | Transcribe the target to C++ on hgraph's own C++ API | Owner | One unknown at a time: statically typed emission on the engine that works, a new engine afterwards |
 | Nothing from either engine's standard library | Owner | Operators are HGL's: core's HGL sources compiled, and core's 155 native declarations written in C++ here. Nothing under hgraph's `include/hgraph/lib/` is used, its test helpers included |
-| The integration point is hgraph's graph, node, type and runtime layers, with its structural nodes (`map_`, `switch_`, `reduce`, nested graphs, capture) | Owner | Generated code needs `libhgraph_runtime` and `libhgraph_wiring` only |
-| What hgraph lacks is added to hgraph, from a specified issue | Owner | No adaptation layer is designed. Where a behaviour differs from the specification, the difference is raised on hgraph, and a workaround here is temporary and names its issue |
+| The integration point is hgraph's graph, node, type and runtime layers, with its structural nodes (`map_`, `switch_`, `reduce`, nested graphs, capture) | Owner | Of hgraph's libraries, generated code needs `libhgraph_runtime` and `libhgraph_wiring` only. It also links `libhglrt` (next row) |
+| What hgraph lacks is added to hgraph, from a specified issue | Owner | What generated code calls and hgraph does not have is in `libhglrt`, the runtime library in `runtime/hgraph` ([its headers](architecture/hgraph.md#the-c-runtime-library)): core's natives, HGL's value forms, checked reads and the hosts among them. It is no second engine: the graph, the nodes and the cycle are hgraph's. Where a behaviour differs from the specification, the difference is raised on hgraph, and a workaround here is temporary and names its issue |
 | GCC 15 or later on Linux x86-64, with no `manylinux` build; Apple clang 21 or later on macOS arm64; Windows is not supported for now (2026-12-06) | Owner | C++23 and each platform's standard library are assumed: Linux builds with GCC 15 or later and libstdc++, macOS with Apple clang 21 or later and the system's libc++. What one of them lacks is written once in `libhglrt` and used on every platform, not chosen by platform: Apple's libc++ has no `<generator>`, so a source's body is an `hglrt::generator` |
 
 A trial transcription of four programs (scalar, keyed children, a struct with
@@ -73,7 +74,7 @@ value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 | Module | A declaration header, a types header where needed, and translation units grouped by source file. Generic instances go with their declarations. A mixed application and test build puts test definitions in separate `test-mod-` units |
 | Value function, each concrete instance | A function. `var` parameters are references; a `let` or a parameter is a `const` reference; a copy is made where the copy rule says and nowhere else |
 | Scalars | hgraph's `Int`, `Float`, `Bool`, `Str`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `ZoneId`, `ZonedTime` and `Tenor`, and `hglrt::bytes`. Tenor literals keep their calendar or business-day form. A `bytes` is one block of memory or several, which its copies share, and is known by its octets alone (TYPE-1) |
-| Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own |
+| Struct | A generated struct with HGL's equality. As a temporal value, a nominal bundle whose whole value is the struct. A struct that holds itself through a nullable field with a null default (TYPE-6) holds the field's payload indirectly, `hglrt::recursive<T>`, which names the struct without needing it complete, and has no delta or temporal bundle of its own. One that does so through an `atomic<Node?>` or an `atomic<list<Node>>` field has both: the field is one endpoint of the whole value |
 | Enum, tuple, optional, list, fixed list, result | `enum class`, `std::tuple`, `std::optional` (`hglrt::recursive` for a recursive struct's payload), `std::vector`, `std::array`, `std::expected` |
 | Set, dictionary | `hglrt::set`, `hglrt::dict`: hash containers, as no order of iteration is promised (CTRL-12), equal whatever the order (OPS-2). A key is told apart by `==` of its type. As a temporal value, hgraph's `TSS` and `TSD`, published through hgraph's own whole write and delta write, with TIME-7's ticks and hgraph's ordering |
 | Abstract struct | A class that holds any struct that inherits from it, read through a function of each field's name |
