@@ -1547,12 +1547,14 @@ fn default_value(program: &Program, value: &Expr, expected: &Type) -> Option<Con
     // TYPE-8, TYPE-14: a non-null argument can enter any without a Widen
     // node. Apply the same boxing and optional lift as a written argument.
     if expected.is_any_box() {
-        let payload = match &value.kind {
-            ExprKind::Widen(inner) => inner.as_ref(),
+        let (payload, destination) = match &value.kind {
+            // GEN-5k: Widen already boxed the whole payload. At any?
+            // the box stays present even when its nullable payload is null.
+            ExprKind::Widen(inner) => (inner.as_ref(), non_null(expected)),
             ExprKind::Literal(crate::hir::Value::Null) if matches!(expected, Type::Nullable(_)) => {
                 return Some(ConstantValue::Null);
             }
-            _ => value,
+            _ => (value, expected),
         };
         let ty = if payload.ty.is_any_box() {
             // A scalar read through a box may retain only its literal.
@@ -1564,7 +1566,7 @@ fn default_value(program: &Program, value: &Expr, expected: &Type) -> Option<Con
             payload.ty.clone()
         };
         let held = default_value(program, payload, &ty)?;
-        return fit(Typed::of(held, Some(ty)), Some(expected), program).ok();
+        return fit(Typed::of(held, Some(ty)), Some(destination), program).ok();
     }
     let part = |value: &Expr, ty: &Type| default_value(program, value, ty);
     let expected = non_null(expected);
@@ -2316,6 +2318,45 @@ mod tests {
         }
         assert_eq!(keys.len(), 3);
         assert_eq!(keys[0], keys[1]);
+    }
+
+    /// GEN-2d, GEN-5k, TYPE-8, TYPE-14: lifting an existing box to any?
+    /// preserves both its presence and the nullable type inside it.
+    #[test]
+    fn optional_defaults_keep_whole_nullable_boxes() {
+        for initial in ["null", "7"] {
+            let program = crate::tests::analyse_callback(&format!(
+                "module m\n\
+                 const NUMBER: i64? = {initial}\n\
+                 const BOX: any = NUMBER\n\
+                 const fn maybe_number() -> i64? => {initial}\n\
+                 const fn whole_number() -> any => maybe_number()\n\
+                 const fn tag<const x: any? = whole_number()>() -> any? => x\n\
+                 const fn omitted() -> any? => tag()\n\
+                 const fn written() -> any? => tag<BOX>()\n",
+            ));
+            let module = &program.modules[0];
+            let key = |name: &str| {
+                let body = module.bodies[module.scope[name][0]].as_ref().unwrap();
+                let mut key = None;
+                walk_statements(&body.statements, &mut |value| {
+                    if let ExprKind::Call { callee, .. } = &value.kind {
+                        let arguments = instance_generics(&program, callee);
+                        let GenericArgument::Constant(given) = &arguments[0] else {
+                            panic!()
+                        };
+                        assert!(
+                            matches!(&given.value, ConstantValue::Boxed(ty, _, false)
+                            if matches!(ty.as_ref(), Type::Nullable(_))),
+                            "{initial}: {given:?}"
+                        );
+                        key = Some(GenericArg::of(&program, &arguments[0]));
+                    }
+                });
+                key.unwrap()
+            };
+            assert_eq!(key("omitted"), key("written"), "{initial}");
+        }
     }
 
     /// GEN-2d, TYPE-14, EXPR-9: evaluation keeps the nullable type on

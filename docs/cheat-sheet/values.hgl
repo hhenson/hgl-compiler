@@ -78,6 +78,16 @@ test composite_generic_defaults {
     assert default_bid() == 3
 }
 
+# GEN-2d, GEN-5k, TYPE-8, TYPE-14: a present box can hold a null.
+const fn maybe_number() -> i64? => null
+const fn whole_number() -> any => maybe_number()
+const fn tag_present<const x: any? = whole_number()>() -> bool => x != null
+
+test a_boxed_null_in_a_default {
+    assert tag_present()
+    assert !tag_present<null>()
+}
+
 struct WeekRow { marks: list<i64, 5> }
 
 # GEN-10b: the field that fits binds the size before its default.
