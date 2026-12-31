@@ -143,6 +143,11 @@ TEST_CASE("the call the compiler writes finds that an adaptor of HGL serves its 
                       doctest::Contains("`max_burst` is more than zero, and this is 0"));
 }
 
+TEST_CASE("a burst limit in an empty loop is checked without opening a channel (SVC-16)") {
+    CHECK_NOTHROW(channels::check_burst("", 1));
+    CHECK_THROWS_WITH(channels::check_burst("", 0), doctest::Contains("`max_burst` is more than zero"));
+}
+
 // ---- The status --------------------------------------------------------------------------
 
 Ran statuses(const Dense<i64>& settings) {

@@ -8,7 +8,6 @@ mod ring;
 mod tests;
 mod timed;
 
-use crate::types::Value;
 use crate::{FOREVER, NEVER, Time};
 pub use endpoint::{CountWindow, TimeWindow};
 use ring::Ring;
@@ -22,14 +21,14 @@ enum Bounds {
 /// A window of ordinary values. The bounds are the resolved constants
 /// of TYPE-11. Times and durations are in microseconds (CRUN-3).
 #[derive(Clone)]
-pub struct Window<T: Value> {
+pub struct Window<T> {
     bounds: Bounds,
     ring: Ring<(Time, T)>,
     now: Time,
     modified: Option<Time>,
 }
 
-impl<T: Value> Window<T> {
+impl<T> Window<T> {
     /// Keep the last `max` arrivals. Requires `1 <= min <= max`.
     pub fn by_count(max: usize, min: usize) -> Self {
         assert!((1..=max).contains(&min));
