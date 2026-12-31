@@ -442,7 +442,9 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
             ExprKind::Local(id) => env[*id]
                 .clone()
                 .unwrap_or_else(|| panic!("local {id} read before initialization")),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 for stmt in statements {
                     eval_stmt(stmt, env);
                 }
@@ -511,7 +513,10 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
                 env[*local] = Some(eval_expr(value, env));
             }
             Stmt::Expr(expr) => {
-                let ExprKind::Block { statements, value } = &expr.kind else {
+                let ExprKind::Block {
+                    statements, value, ..
+                } = &expr.kind
+                else {
                     panic!("unexpected statement expression: {expr:?}");
                 };
                 for inner in statements {
