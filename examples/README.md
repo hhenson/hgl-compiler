@@ -37,8 +37,20 @@ check that the code shown is the code in its sources
 
 - [Generic statistics](generic-stats/): one running summary for `i64`,
   `f64` and a user struct `Money`. Operator candidates, named operator
-  requirements, a generic struct and node, a `const` generic list size
-  with `requires`, and a compile-time rejection.
+  requirements, a generic struct and node, a currency held in a type, and
+  a compile-time rejection.
+
+- [Audit records](audit-records/): which fields of a record changed, and
+  rows of mixed types. Loops over a struct's fields, type packs, named
+  packs, and `any`.
+
+- [Trades and quotes](trades-and-quotes/): one function for every kind of
+  trade. Abstract parents, a `dispatch`, the most specific candidate, a
+  struct's own equality, and a native signature.
+
+- [Sized batches](sized-batches/): batches whose size is part of their type.
+  `const` generic sizes with `requires`, sizes tied by a formula, nullable
+  batches, and callbacks.
 
 - [Order side replay](order-side-replay/): replay a buy or sell signal
   with a contextual enum argument and a module alias.
