@@ -1004,7 +1004,7 @@ fn late_graph_uncalled_callback() {
         ),
         (tag, positional, "1", "return ap(gid<1>, chosen)", &NONE),
         (
-            "const fn gid<const N: i64>(x: U) -> U => x\n",
+            "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
             positional,
             "1",
             "return ap(gid<1>, chosen)",

@@ -264,6 +264,9 @@ impl Typer<'_> {
             member_fault,
             TrialFacts {
                 laws,
+                // GEN-16, GEN-17b: project direct member operands just
+                // as for a candidate's requirements.
+                supplied_packs: true,
                 stated: &stated,
                 ..TrialFacts::default()
             },
