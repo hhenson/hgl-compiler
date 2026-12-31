@@ -131,6 +131,8 @@ hgraph: partial
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
+- An eval can replay a recording selected by an `if` and bound to a local
+  (CTRL-10, CEVAL-2, #4763). Tests: `demo.delta_results`.
 - Missing native replay or recording support is reported under CEVAL-1. The
   test with the unsupported input is omitted (TST-14).
 - A dictionary, a list, a fixed list or a tuple that holds a window names its

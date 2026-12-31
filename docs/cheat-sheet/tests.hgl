@@ -212,6 +212,9 @@ test a_trace_chosen_by_an_if {
     let seen = eval doubled(value: [7, _])
     let other = eval doubled(value: [8, _])
     assert (if first { seen } else { other }) == [14, _]
+    # TST-5, CEVAL-2: replay the selected recording.
+    let picked = if first { seen } else { other }
+    assert eval doubled(value: picked) == [28, _]
 }
 
 test trace_storage {

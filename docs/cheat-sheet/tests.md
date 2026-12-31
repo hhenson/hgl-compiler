@@ -22,6 +22,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
 | `assert (if first { seen } else { other }) == [14, _]` | On hgraph, compare the selected recording. The comparison is exact by default | [TST-4][tst], [CTRL-10][ctrl] |
+| `let picked = if first { seen } else { other }`<br>`assert eval doubled(value: picked) == [28, _]` | On hgraph, replay the selected recording through `doubled`. With `first` true, the recorded 14 produces 28 | [TST-5][tst], [CTRL-10][ctrl], [CEVAL-2][ceval] |
 | `let counted = eval level_count(levels: quotes)` | `type.mismatch` where `quotes` is a trace of `atomic<list<i64>>` and `levels` a `list<i64>?` | [TYPE-9][types], [TYPE-14][types] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `assert raises({ "value.missing_key" }) { assert true }` | The code must be a string literal. A block gives `test.raises_code` | [TST-10][tst] |
@@ -70,3 +71,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [c718]: https://github.com/hhenson/hgl_core/issues/718
+[ceval]: https://github.com/hhenson/hgl_core/blob/main/spec/testing-and-eval.md
