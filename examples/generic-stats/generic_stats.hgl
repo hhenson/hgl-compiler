@@ -44,6 +44,23 @@ export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T)
     }
 }
 
+# GEN-5b, FN-15. Advance a local counter in place. A graph can only
+# lift the candidate that leaves its input alone.
+operator advance<T>(count: T) -> i64
+impl const fn advance(var count: i64) -> i64 {
+    count += 1
+    return count
+}
+impl const fn advance<T>(count: T) -> i64 => 0
+fn advance_input(count: i64) -> i64 => advance(count)
+
+test advancing_counts {
+    var count = 5
+    assert advance(count) == 6
+    assert count == 6
+    assert eval advance_input(count: [5, 7]) == [0, 0]
+}
+
 test money_uses_its_own_operator_candidates {
     let small = Money(currency: "GBP", minor: 150)
     let large = Money(currency: "GBP", minor: 250)
@@ -67,10 +84,13 @@ test summary_runs_for_numbers {
     ]
 }
 
+fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
+
 test summary_runs_for_money {
     let a = Money(currency: "GBP", minor: 150)
     let b = Money(currency: "GBP", minor: 100)
     let c = Money(currency: "GBP", minor: 250)
+    assert eval is_one_pound(value: [a, b, c]) == [false, true, false]
     assert eval summary<Money>(value: [a, b, c]) == [
         Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),

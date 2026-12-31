@@ -617,6 +617,7 @@ test lifted {
             ),
         );
     }
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     let near = root.join("local");
     let before = (files(&near), files(&far));
     {
@@ -640,6 +641,7 @@ test lifted {
     let header = far.join("native/hgraph/far.hpp");
     let right = fs::read_to_string(&header).unwrap();
     fs::write(&header, right.replace("format 1:", "format 99:")).unwrap();
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     let (passed, said) = tested(&root);
     assert!(
         !passed
@@ -651,6 +653,7 @@ test lifted {
     );
 
     fs::remove_file(header).unwrap();
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     fs::remove_file(root.join("local/native/hgraph/local.cpp")).unwrap();
     let (passed, said) = tested(&root);
     assert!(!passed, "{said}");
@@ -1010,6 +1013,15 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         assert!(passed, "{said}");
     };
     passes();
+
+    // LIB-16: changing the owner alone invalidates the previous success.
+    write(
+        &root,
+        "hgl.toml",
+        &format!("{both}[library]\nname = 'pricing'\n"),
+    );
+    let (passed, said) = tested(&root);
+    assert!(!passed && said.contains("module.owner"), "{said}");
 
     write(&root, "hgl.toml", moved);
     let (passed, said) = tested(&root);

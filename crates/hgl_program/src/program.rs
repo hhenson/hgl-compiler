@@ -156,6 +156,13 @@ impl<T> Drop for Saved<'_, T> {
 }
 
 impl Program {
+    /// GEN-17: whether the operator being read is given the entry of `pack` at
+    /// `key` ([`Program::given_entries`]).
+    pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
+        let given = self.given_entries.borrow();
+        (given.iter()).any(|(of, at)| *of == pack && at.same(key) == Some(true))
+    }
+
     /// Keeps what is read while the result lives apart from the program: a
     /// reading writes these tables through a shared reference, and a reading
     /// made only to be observed (CORE-11) leaves nothing in them that a
@@ -182,6 +189,8 @@ impl Program {
             selected_const_demands,
             // The allowance below puts this back.
             witness_paths: _,
+            // Emptied where the operator's use has been read.
+            given_entries: _,
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
@@ -466,6 +475,10 @@ pub struct Program {
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted (`Program::obligations`).
     pub deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    /// GEN-7b, GEN-17: the pack and the key of each entry that the operator
+    /// being read is given. An instance that reads the operator has them, so
+    /// what an `each` over the pack states holds of them in that reading.
+    pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses:
@@ -1307,11 +1320,42 @@ pub struct ModuleFile {
     /// The names its `use` lines bind. They bind in this file only
     /// (UNIT-2).
     pub imports: Vec<Import>,
+    /// UNIT-2: first binding and first alias, indexed into the written list.
+    pub(crate) import_indices: HashMap<String, (usize, Option<usize>)>,
     /// The module or application path from the file header (UNIT-14).
     pub(crate) path_at: Location,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub header: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// UNIT-2: binding candidates read by the resolver through the file index.
+    pub(crate) static IMPORT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ModuleFile {
+    fn indexed_candidate(&self, index: usize) -> &Import {
+        #[cfg(test)]
+        IMPORT_CANDIDATES.set(IMPORT_CANDIDATES.get() + 1);
+        &self.imports[index]
+    }
+
+    /// UNIT-2: keep the first occurrence even when duplicates are diagnosed.
+    pub(crate) fn import(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)
+            .map(|&(index, _)| self.indexed_candidate(index))
+    }
+
+    /// A qualified name searches only module aliases (UNIT-2).
+    pub(crate) fn alias(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)?
+            .1
+            .map(|index| self.indexed_candidate(index))
+    }
 }
 
 /// One name bound by a `use` line.

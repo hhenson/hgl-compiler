@@ -35,6 +35,13 @@ use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 pub(super) type CapturedLocalType =
     for<'read, 'env> fn(&'read Typer<'env>, LocalId) -> Cow<'read, Type>;
 
+/// True where `node` holds a `type(...)` query (TYPE-18).
+pub(super) fn holds_type_query(node: &SourceUse) -> bool {
+    let mut queries = Vec::new();
+    outermost_type_queries(node, &mut queries);
+    !queries.is_empty()
+}
+
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
 pub(crate) fn outermost_type_queries(node: &SourceUse, found: &mut Vec<SourceUse>) {

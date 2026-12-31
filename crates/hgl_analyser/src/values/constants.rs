@@ -266,6 +266,25 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
+    /// the supplied arguments in place, before selecting a branch.
+    pub(super) fn computed_default_part(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        given: &[(Location, &Argument)],
+    ) -> Result<Typed, Fault> {
+        self.value_scope(node.view(), |used, scope| {
+            // A recursive call may bind the same parameter as the caller.
+            let arguments: Vec<_> = given.iter().chain(scope.arguments).copied().collect();
+            let scope = Scope {
+                arguments: &arguments,
+                ..*scope
+            };
+            crate::constant::computed_default(used, expected, &scope)
+        })
+    }
+
     /// EXPR-9: warns of each set and dictionary that the constant `node`
     /// writes in brackets, read as a value of `expected`.
     pub(super) fn warn_constant_brackets(&mut self, node: Written<'_>, expected: Option<&Type>) {
@@ -637,6 +656,27 @@ impl<'a> Typer<'a> {
                 .map_err(|_| Fault::Mismatch(found)),
             read => read,
         }
+    }
+
+    /// GEN-3, GEN-17b: a computed operand such as `M + 1` uses the
+    /// callee's arguments both when bounding pack lengths and on each pass.
+    pub(super) fn requirement_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        generics: &[GenericParameter],
+        given: &[(Location, &Argument)],
+    ) -> Option<ConstantValue> {
+        if !node
+            .generic_reads(self.env.program)
+            .any(|at| generics.iter().any(|parameter| parameter.at == at))
+        {
+            return self.source_constant(node, expected).ok();
+        }
+        let parameter = |at| given_value_type(generics, given, at);
+        self.in_constant_scope(node.view(), &parameter, given, |scope| {
+            crate::constant::read((node.owner, node.used), expected, scope).ok()
+        })
     }
 
     /// A constant argument is read in its own file.

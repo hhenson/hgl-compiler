@@ -167,6 +167,39 @@ struct ComparedParent {
     at: Location,
 }
 
+/// OPS-2, OPS-14: propagate declared candidates back through structural
+/// equalities in the same view. Only a parent with a declared candidate
+/// starts propagation, so a cycle of core defaults alone stays empty.
+fn resolve_parent_equalities(parents: &[ComparedParent], orders: &mut [PartOrders]) {
+    if orders.iter().all(|order| order.indirect.is_empty()) {
+        return;
+    }
+    let mut waiting: Vec<_> = parents
+        .iter()
+        .zip(orders.iter())
+        .filter_map(|(parent, order)| (!order.declared.is_empty()).then_some(parent))
+        .collect();
+    while let Some(active) = waiting.pop() {
+        for (parent, order) in parents.iter().zip(orders.iter_mut()) {
+            if parent.scope != active.scope || order.indirect.is_empty() {
+                continue;
+            }
+            let was_empty = order.declared.is_empty();
+            order.indirect.retain(|(part, dependencies)| {
+                if dependencies.contains(&active.parent) {
+                    order.declared.push(part.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            if was_empty && !order.declared.is_empty() {
+                waiting.push(parent);
+            }
+        }
+    }
+}
+
 /// A call that a use of a generic binding makes of its adaptor, which no
 /// source writes: "each use instantiates it for its generic arguments"
 /// (SVC-3b item 5).
@@ -454,13 +487,14 @@ impl Monomorphised {
         if !grown && self.orders.len() == parents.len() {
             return false;
         }
-        let orders: Vec<_> = parents
+        let mut orders: Vec<_> = parents
             .iter()
             .map(|compared| {
                 let view = (compared.scope, compared.at);
                 part_orders(program, &compared.parent, view, &structs.found)
             })
             .collect();
+        resolve_parent_equalities(&parents, &mut orders);
         drop(parents);
         let changed = orders != self.orders;
         self.orders = orders;
@@ -491,7 +525,10 @@ impl Monomorphised {
         let (plan, at) = self.comparisons.borrow()[index];
         let scope = self.parents.borrow()[plan].scope;
         let mut found = Vec::new();
-        for part in &self.orders[plan].declared {
+        let orders = &self.orders[plan];
+        // An indirect equality can itself register a previously unseen parent.
+        let indirect = orders.indirect.iter().map(|(part, _)| part);
+        for part in orders.declared.iter().chain(indirect) {
             let calls = match &part.by {
                 PartOrdering::Compared(call) => {
                     let mut call = (**call).clone();

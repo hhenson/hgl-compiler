@@ -205,7 +205,22 @@ impl Writer<'_> {
             }
         }
         let returns = matches!(branch.body.gives.as_slice(), [Output::Returned(_)]);
-        text.push_str(&self.statements(&branch.body.body, depth + 1, returns));
+        let (wiring, body) = branch.split_wiring();
+        if let Some(discarded) = &branch.discarded {
+            // FN-3, CTRL-6: keep the default's wiring failure, while
+            // confining its return to the closure that wires it.
+            let left = match &discarded.result {
+                Some(ty) => format!("return {};", self.silent(ty, selection.at)),
+                None => "return;".to_owned(),
+            };
+            let abort = std::mem::replace(&mut self.abort, left);
+            let _ = writeln!(text, "{tab}let _ = (|| {{");
+            text.push_str(&self.statements(wiring, depth + 2, discarded.result.is_some()));
+            let _ = writeln!(text, "{tab}}})();");
+            self.abort = abort;
+            text.push_str(&self.checked(depth + 1));
+        }
+        text.push_str(&self.statements(body, depth + 1, returns));
         if !returns {
             let given = match branch.sources.as_slice() {
                 [source] => self.operand(source, selection.at),
@@ -237,16 +252,20 @@ impl Writer<'_> {
         // ERR-17, CTRL-5: the copy of what follows a selection is wired after the
         // work of all its branches, as the source has it.
         if let Some(follows) = block.shared.and_then(|mark| self.follows(mark)) {
-            let _ = writeln!(body, "{tab}    wiring.continues({follows});");
+            let _ = writeln!(
+                body,
+                "{tab}    if !wiring.continues({follows}) {{ {} }}",
+                self.abort
+            );
         }
         body.push_str(&self.statements(&block.body, depth + 1, ends && block.from.is_none()));
         let Some(from) = &block.from else {
             return format!("{tab}{{\n{body}{tab}}}\n");
         };
-        let from = self.operand(from, block.at);
+        let from = self.scope_tail(from, block.at, block.gives.as_ref());
         body.push_str(&self.noted(depth + 1));
         let made = format!("{{\n{body}{tab}    {from}\n{tab}}}");
-        self.placed(block.gives.as_ref(), false, &made, depth, ends)
+        self.scope_result(block.gives.as_ref(), made, depth, ends)
     }
 
     /// How many selections, the innermost first, the block marked `mark` follows
@@ -261,7 +280,10 @@ impl Writer<'_> {
     /// CTRL-14: a `var` of a connection that each path gives its value later.
     pub(super) fn reserved(&mut self, local: usize, at: Location, depth: usize) -> String {
         let ty = self.types[local].clone();
-        let ty = self.wire_type(&ty, at);
+        let mut ty = self.wire_type(&ty, at);
+        if self.boxed.contains(&local) {
+            ty = format!("::std::boxed::Box<{ty}>");
+        }
         format!("{}let mut {}: {ty};\n", indent(depth), self.locals[local])
     }
 }

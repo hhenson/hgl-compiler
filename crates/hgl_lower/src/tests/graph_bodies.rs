@@ -248,3 +248,63 @@ fn nested(key: bool, other: bool) -> i64 {
     assert!(graph(&lower(2), "nested").unwrap().is_err());
     assert!(graph(&lower(3), "nested").unwrap().is_ok());
 }
+
+/// CTRL-5, CTRL-6, FN-3: a covered return wires once and leaves the
+/// stateful call in the parent, even after many such switches (#4814).
+#[test]
+fn covered_returns_leave_one_parent_continuation() {
+    let switch = "    switch b {\n        case true: {}\n        case false: {}\n        default: return x\n    }\n";
+    let source = format!(
+        "module m\nfn held(x: i64) -> i64 {{ when {{ return x }} }}\nfn pick(b: bool, x: i64) -> i64 {{\n{}    return held(x)\n}}\n",
+        switch.repeat(20)
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
+    let body = &graph(&lowered, "pick")
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .graph
+        .body;
+    assert_eq!(body.len(), 21);
+    for statement in &body[..20] {
+        let Some(Step::Selection(selection)) = statement.steps.last() else {
+            panic!("expected a temporal switch");
+        };
+        assert!(selection.gives.is_empty());
+        assert!(selection.branches.last().unwrap().discarded.is_some());
+    }
+    assert!(
+        body[20].steps.iter().any(
+            |step| matches!(step, Step::Wire(wire) if matches!(wire.what, Wired::Call { .. }))
+        )
+    );
+}
+
+/// CTRL-5, FN-9: copies inside the wired default count even when its
+/// exit cannot reach the continuation (#4814).
+#[test]
+fn covered_defaults_charge_their_own_nested_copies() {
+    for (arm, tail) in [("return x", ""), ("{}", "return x")] {
+        let source = format!(
+            "module m
+fn pick(b: bool, c: bool, x: i64) -> i64 {{
+    switch b {{
+        case true: {arm}
+        case false: {arm}
+        default:
+            if b {{ if c {{ return x }} }}
+            return x
+    }}
+    {tail}
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let lower = |budget| crate::lower(&program, LIMITS, budget, &mut Diagnostics::new());
+        let lowered = lower(0);
+        let error = graph(&lowered, "pick").unwrap().as_ref().unwrap_err();
+        assert_eq!(error.reason, &reasons::CONTINUATION_LIMIT);
+        assert!(graph(&lower(1), "pick").unwrap().is_ok());
+    }
+}

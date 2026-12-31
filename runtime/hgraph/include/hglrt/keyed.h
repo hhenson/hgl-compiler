@@ -157,10 +157,14 @@ struct keyed_form<S> {
 /// struct's: a value published whole, whose delta is itself (TYPE-16).
 template <class T>
 struct keyed_form<hgraph::TS<T>> {
-    using type = T;
+    // TYPE-6, TYPE-9: keep the HGL value in dictionaries and their deltas.
+    // Only hgraph's map builder needs the scalar's storage representation.
+    using type = schema_value_t<hgraph::TS<T>>;
 
-    static hgraph::Value whole(const T& value) { return hgraph::Value{value}; }
-    static hgraph::Value change(const T& value) { return hgraph::Value{value}; }
+    static hgraph::Value whole(const type& value) {
+        return hgraph::Value{schema_value<hgraph::TS<T>>::pack(value)};
+    }
+    static hgraph::Value change(const type& value) { return whole(value); }
 };
 
 /// An atomic of a nullable composite's form, `TS<std::optional<T>>`
@@ -361,7 +365,7 @@ struct keyed_form<S> {
 };
 
 namespace keyed_detail {
-/// What a set's reader gained and lost by a move to another set in the cycle.
+/// What a set's reader gained and lost by a sample in the cycle.
 struct MemberMove {
     std::vector<hgraph::Value> added;
     std::vector<hgraph::Value> removed;
@@ -369,15 +373,15 @@ struct MemberMove {
 
 /// CTRL-13.3, TIME-10: the change from the members that the reader of `view`
 /// held before the cycle to those it holds now, whatever either set did in the
-/// cycle, a clear of the one left behind included. None where hgraph names no
-/// set before this one: the reader did not move, or it had none, or it samples
-/// the set that it has already.
+/// cycle, a clear of the one left behind included. A sample of the set that it has
+/// already gives what that set changed. None where nothing is sampled, and where
+/// the reader had no set.
 std::optional<MemberMove> members_moved(const hgraph::TSSInputView& view);
 } // namespace keyed_detail
 
 /// A set's endpoint (END-3, TYPE-16): its delta is "`added` and `removed`,
 /// each a `set<K>`", what hgraph's set added and removed in the cycle, or what
-/// a move to another set changed for the reader (CTRL-13.3).
+/// a sample changed for the reader (CTRL-13.3).
 template <class K>
 struct endpoint_read<hgraph::TSS<K>> {
     using delta_type = set_delta<K>;
@@ -406,9 +410,8 @@ struct endpoint_read<hgraph::TSS<K>> {
         return change;
     }
 
-    /// CTRL-13.1, TYPE-16c: false where the reader moved to a set with the
-    /// members it held. A set that it did not move from can publish an empty
-    /// change.
+    /// CTRL-13.1, TYPE-16c: false where the reader samples a set with the
+    /// members it held. A set that is not sampled can publish an empty change.
     template <class E>
     static bool names_change(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
@@ -422,9 +425,9 @@ struct endpoint_read<hgraph::TSS<K>> {
 };
 
 namespace keyed_detail {
-/// TIME-7, TIME-10: the keys that had a value in the dictionary `view` followed
-/// before this cycle's switch and have none in the one it follows now, whether
-/// or not the key is there (SET-1).
+/// TIME-7, TIME-10: the keys that had a value for the reader of `view` before this
+/// cycle's sample and have none now, whether or not the key is there (SET-1). The
+/// dictionary may be another one, or the one that it had already (CTRL-13.2).
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view);
 
 /// Give `take` each key of the dictionary `view`, whose entries have the form

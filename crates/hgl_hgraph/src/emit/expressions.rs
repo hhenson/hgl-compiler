@@ -94,6 +94,7 @@ impl Emitter<'_> {
         let boolean = Type::Scalar(Scalar::Bool);
         match &value.kind {
             K::Typed(expr) => self.typed_value(scope, expr),
+            K::Format(plan) => self.format_call(scope, plan, at),
             K::Call(call) => {
                 let written = self.call(scope, call, at);
                 scope.acted = true;
@@ -494,13 +495,7 @@ impl Emitter<'_> {
             return written;
         }
         match &value.kind {
-            // FMT-3: lowering leaves formatted text as it is written.
-            ExprKind::Call {
-                callee,
-                arguments,
-                text,
-                ..
-            } => self.format_call(scope, callee, arguments, text.as_deref(), value),
+            ExprKind::Call { .. } => self.missing_reason(value.at, &reasons::VALUE_CALL),
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
@@ -956,7 +951,16 @@ impl Emitter<'_> {
     /// ERR-17.3-5. Enter the operation only when it is evaluated. Core
     /// inherits the external call, including across nested core calls.
     pub(super) fn located_call(&mut self, at: Location, call: String) -> String {
-        if self.position.is_none() || self.program.core() == Some(self.module) {
+        // ERR-17.3, FN-17: core may emit a helper for a user callback.
+        // Only operations written in core inherit the caller's location.
+        if self.position.is_none()
+            || self.program.core().is_some_and(|core| {
+                self.program.modules[core]
+                    .files
+                    .iter()
+                    .any(|file| file.file == at.file)
+            })
+        {
             return call;
         }
         let Some(line) = self.line_directive(at) else {

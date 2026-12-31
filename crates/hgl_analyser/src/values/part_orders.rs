@@ -66,6 +66,9 @@ pub enum PartOrdering {
 pub(crate) struct PartOrders {
     /// What it declares for each type reached.
     pub(crate) declared: Vec<PartOrder>,
+    /// Structural equalities whose only calls are core's default equality
+    /// of these parents. Request them even before their orders are known.
+    pub(crate) indirect: Vec<(PartOrder, Vec<Type>)>,
     /// The report, at the comparison, of each type reached that candidates
     /// take with no one of them selected (GEN-5).
     pub(crate) faults: Vec<Diagnostic>,
@@ -301,9 +304,7 @@ impl Walk<'_> {
                 }
             } else {
                 self.unselected(ty);
-                if self.declares_equality(ty) {
-                    self.keep(ty, PartOrdering::Equal);
-                }
+                self.equality(ty);
             }
         }
     }
@@ -335,18 +336,27 @@ impl Walk<'_> {
         }
     }
 
-    /// True where `==` of two values of `ty` is, or reaches, one the program
-    /// declares (OPS-2).
-    fn declares_equality(&self, ty: &Type) -> bool {
+    /// OPS-2: keep a declared equality immediately. A comparison through
+    /// an abstract part depends on the candidates of its held fields.
+    fn equality(&mut self, ty: &Type) {
         scoped(self.program, self.below, self.scope, |typer| {
             typer.note_equality(ty.clone());
         });
         match part_equality(self.program, ty, self.scope) {
-            PartEquality::Declared(_) => true,
+            PartEquality::Declared(_) => self.keep(ty, PartOrdering::Equal),
             PartEquality::Structural => {
-                !part_calls(self.program, ty, self.scope, self.at).is_empty()
+                let parts = part_calls(self.program, ty, self.scope, self.at);
+                if parts.declared {
+                    self.keep(ty, PartOrdering::Equal);
+                } else if !parts.parents.is_empty() {
+                    let order = PartOrder {
+                        ty: ty.clone(),
+                        by: PartOrdering::Equal,
+                    };
+                    self.found.indirect.push((order, parts.parents));
+                }
             }
-            PartEquality::Plain | PartEquality::Unselected => false,
+            PartEquality::Plain | PartEquality::Unselected => {}
         }
     }
 }

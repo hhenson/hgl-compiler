@@ -135,7 +135,7 @@ impl<'a> Typer<'a> {
         list: &SourceUse,
         result: Option<&Type>,
         expected: Option<&Type>,
-        named_tuple: bool,
+        check_written: bool,
         read_written: impl FnOnce(&mut Self) -> ExprKind,
     ) -> Option<(ExprKind, Type)> {
         let mut spreads = spread_operands(list).peekable();
@@ -179,7 +179,7 @@ impl<'a> Typer<'a> {
             .cloned()
             .unwrap_or(Type::Unknown);
         // The call below keeps the arguments it reads, or drops them.
-        let keeps = computed || named_tuple;
+        let keeps = computed || check_written;
         let connects = self.spread_connects(list) || !keeps && self.written_connects(list);
         self.record_pack_connection(list.at(), connects);
         if keeps {
@@ -648,7 +648,7 @@ impl<'a> Typer<'a> {
     fn check_pack_conditions(&mut self, mut entry: SourceUse) {
         while entry.conditional() {
             if let Some(condition) = entry.guard()
-                && self.reads_runtime_binding(&condition, None)
+                && self.reads_runtime_binding(&condition, &[])
             {
                 self.results.diagnostics.emit(error(
                     Category::Type,

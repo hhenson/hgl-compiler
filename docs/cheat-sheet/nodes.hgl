@@ -75,6 +75,25 @@ fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }
 }
 
+# GEN-19b, TIME-9. The written call names the child that the dot reads.
+fn packed_bid<...As>(items: ...{As}) -> i64 {
+    when valid(getattr_(items["q"], "bid")) && valid([]) { return items["q"].bid }
+}
+
+fn quoted_bid(q: Quote) -> i64 => packed_bid(q: q)
+
+# TIME-1. A child at a live index is checked when the program runs.
+fn lot_at<...As>(at: i64, items: ...As) -> i64 {
+    when valid(at) { return items[0][at] }
+}
+
+fn listed_lot(at: i64, lots: list<i64>) -> i64 => lot_at(at, lots)
+
+test reads_a_pack_entrys_child {
+    assert eval quoted_bid(q: [Quote(bid: 1)]) == [1]
+    assert eval listed_lot(at: [1], lots: [[4, 5]]) == [5]
+}
+
 # GEN-8c, GEN-19b, TIME-9. The fitted name selects the guarded child.
 fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote} {
     when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }
@@ -95,6 +114,12 @@ test a_partial_entry {
 }
 
 struct Wrap<T> { item: T }
+
+# GEN-19b, TIME-9. Only the name awaits the instance.
+fn wrapped_bid<const f: str>(w: Wrap<Quote>) -> i64 {
+    when valid(getattr_(w, f).bid) && valid([]) { return getattr_(w, f).bid }
+}
+fn wrapped_bid_of(w: Wrap<Quote>) -> i64 => wrapped_bid<"item">(w)
 
 # ERR-14, TIME-9. A valid child makes the containing endpoint valid.
 fn guarded_parent<T>(w: Wrap<T>) -> i64 requires T == Quote {
@@ -127,6 +152,7 @@ fn named_bid_of(q: Quote) -> i64 => named_bid<Quote, "bid">(q)
 fn guarded_parent_of(w: Wrap<Quote>) -> i64 => guarded_parent<Quote>(w)
 
 test guarded_bid {
+    assert eval wrapped_bid_of(w: [Wrap<Quote>(item: Quote(bid: 7))]) == [7]
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval named_bid_of(q: [Quote(bid: 7)]) == [7]
@@ -428,4 +454,15 @@ fn opened(row: list<f64>, price: f64) -> list<f64> {
 test an_entry_given_another_connection {
     assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
     assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
+}
+
+# TIME-3, EXPR-6. On the first tick the output has no value yet.
+fn ordered(n: i64) -> i64 {
+    inject out
+    when 12 // n > 0 && valid(out) { return 1 }
+    when { return 7 }
+}
+
+test output_guard_order {
+    assert raises("numeric.division_by_zero") { eval ordered([0]) }
 }
