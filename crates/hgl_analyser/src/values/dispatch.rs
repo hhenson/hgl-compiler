@@ -507,6 +507,7 @@ struct Cover<'a> {
     scope: Option<TestCandidateScope>,
     structs: Vec<Type>,
     seen_types: HashSet<String>,
+    uses: Option<Vec<ForwardingInstance>>,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -915,6 +916,7 @@ impl<'a> Cover<'a> {
             scope,
             structs: Vec::new(),
             seen_types: HashSet::new(),
+            uses: Some(Vec::new()),
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -971,6 +973,23 @@ impl<'a> Cover<'a> {
                 if let Some(Some(body)) = module.bodies.get(i) {
                     cover.applications(body);
                 }
+                if let Some(Some(constant)) = module.constants.get(i) {
+                    constant.value.walk(&mut |expr| cover.expression(expr));
+                }
+            }
+            // GEN-8: an explicit request uses its specialization without a call.
+            if let Some(uses) = &mut cover.uses {
+                for request in &module.instantiation_requests {
+                    uses.push(
+                        Call::body(DispatchTarget {
+                            declaration: request.target,
+                            generics: request.generics.clone(),
+                            type_packs: request.type_packs.clone(),
+                            requirements: request.requirements.clone(),
+                        })
+                        .instance,
+                    );
+                }
             }
             if view.0 == m
                 && let Some(test) = view.1
@@ -999,6 +1018,16 @@ impl<'a> Cover<'a> {
     fn expression(&mut self, expr: &Expr) {
         self.record(&expr.ty);
         if let Some(callee) = called_or_referenced(expr) {
+            if let Some(uses) = &mut self.uses
+                && (!callee.generics().is_empty() || !callee.type_packs().is_empty())
+                && let Some(instance) = ForwardingInstance::resolved(self.program, expr)
+                && !self.program.modules[instance.declaration.0].declarations
+                    [instance.declaration.1]
+                    .kind
+                    .chooses_per_program()
+            {
+                uses.push(instance);
+            }
             for argument in callee.generics() {
                 if let Argument::Type(ty) = argument {
                     self.record(ty);
@@ -1010,6 +1039,61 @@ impl<'a> Cover<'a> {
                 }
             }
         }
+    }
+
+    // GEN-39d.1, TST-1: follow type uses separately from dispatch calls.
+    // Two named tests can share an instance cache and candidate scope.
+    // Start only from the expressions and requests visible in this view.
+    fn specialized_types(&mut self) {
+        let mut seen = HashMap::<Id, HashSet<InstanceKey>>::new();
+        while let Some(mut call) = self.uses.as_mut().and_then(Vec::pop) {
+            let id = call.declaration;
+            call.test_candidates = self.scope;
+            if call.constants.outgrown
+                || crate::instance_set::bounded_instance_key(
+                    id,
+                    &call.generics,
+                    &call.type_packs,
+                    &call.requirements,
+                )
+                .is_none()
+            {
+                self.type_limit = Some(id);
+                return;
+            }
+            let inputs = call.inputs();
+            let key = self
+                .program
+                .instance_key(id, &call.generics, &call.requirements, inputs);
+            let keys = seen.entry(id).or_default();
+            if !key.is_whole() || !keys.insert(key) {
+                continue;
+            }
+            // GEN-13d: stop a recursive call that changes its arguments.
+            if keys.len() > crate::INSTANCES {
+                self.type_limit = Some(id);
+                return;
+            }
+            if let Some(made) =
+                self.program
+                    .make_instance(id, &call.generics, &call.requirements, inputs)
+            {
+                self.instance_types(&self.program.instance(made));
+            }
+        }
+    }
+
+    fn instance_types(&mut self, instance: &crate::instance_set::Instance) {
+        for parameter in &instance.signature().parameters {
+            self.record(&parameter.ty);
+        }
+        if let Some(result) = &instance.signature().result {
+            self.record(result);
+        }
+        for (_, ty) in &instance.checked.branch_types {
+            self.record(ty);
+        }
+        self.applications(instance.body());
     }
 
     // GEN-39d.1: a closed application can introduce further applications
@@ -1188,13 +1272,7 @@ impl<'a> Cover<'a> {
                 return Ok(());
             };
             instance = program.instance(made);
-            for parameter in &instance.signature().parameters {
-                self.record(&parameter.ty);
-            }
-            if let Some(result) = &instance.signature().result {
-                self.record(result);
-            }
-            self.applications(instance.body());
+            self.instance_types(&instance);
             let sites = instance.checked.parameter_sites.as_slice();
             let request = Request {
                 declaration: id,
@@ -1502,6 +1580,8 @@ fn check_view(
     if let Some(body) = body {
         cover.applications(body);
     }
+    cover.specialized_types();
+    cover.uses = None;
     // A specialized body can introduce another application of a generic
     // struct. Only publish choices once every root has seen all of them.
     loop {

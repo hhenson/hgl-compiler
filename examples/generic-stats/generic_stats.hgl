@@ -609,7 +609,19 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
 
+# GEN-19b, TIME-9. An invoice has two Money fields.
+struct Invoice {
+    net: Money
+    tax: Money
+}
+fn invoice_minor<const name: str>(bill: Invoice) -> i64 {
+    when valid(getattr_(bill, name).minor) && valid([]) { return getattr_(bill, name).minor }
+}
+fn tax_minor(bill: Invoice) -> i64 => invoice_minor<"tax">(bill)
+
 test publishes_the_named_field {
+    let bill = Invoice(net: Money(currency: "GBP", minor: 750), tax: Money(currency: "GBP", minor: 150))
+    assert eval tax_minor(bill: [bill]) == [150]
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]
 }
 

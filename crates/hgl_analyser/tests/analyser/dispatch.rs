@@ -1087,3 +1087,84 @@ test sum {{ assert eval both(x: [Leaf()]) == [2] }}
         assert_eq!(checked.findings[0].primary, "both");
     }
 }
+
+/// GEN-39d.1, TST-1: a specialization belongs to the test that uses it.
+#[test]
+fn hidden_application() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base { id: str }
+struct Plain : Base {}
+struct Boxed<T> : Base { item: T }
+dispatch label(what: atomic<Base>) -> str
+impl fn label(what: atomic<Plain>) -> str => "plain"
+const fn wrap<T>(id: str, item: T) -> Base => Boxed(id: id, item: item)
+fn show(what: atomic<Base>) -> str => label(what)
+test plain_only {
+    assert eval show(what: [Plain(id: "x")]) == ["plain"]
+}
+test misses_boxed {
+    let hidden: Base = wrap("x", 42)
+    assert eval show(what: [hidden]) == ["plain"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("Boxed<i64>"), "{message}");
+}
+
+/// GEN-39c.3, GEN-5n, GEN-12b: sharing breaks a component tie.
+#[test]
+fn repeated_variable_selector() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Instrument {}
+struct Pair<A, B> : Instrument {
+    first: A
+    second: B
+}
+dispatch same_legs(what: atomic<Instrument>) -> bool
+impl fn same_legs<T>(what: atomic<Pair<T, T>>) -> bool => true
+impl fn same_legs<A, B>(what: atomic<Pair<A, B>>) -> bool => false
+fn check_pair(what: atomic<Pair<i64, i64>>) -> bool => same_legs(what)
+test repeated {
+    assert eval check_pair(what: [Pair(first: 1, second: 2)]) == [true]
+}
+"#,
+    )]);
+    let choices = &checked.program.dispatch_tables[0].choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].1.generics.len(), 1);
+}
+
+/// GEN-39d.1, GEN-8: uses in a module count even outside the entry graph.
+#[test]
+fn module_specializations() {
+    for site in [
+        "instantiate wrap<i64>",
+        "operator pack<T>(x: T) -> Base\nimpl const fn pack<T>(x: T) -> Base => Boxed(item: x)\nconst fn unused() -> Base => pack(42)",
+        "const hidden: Base = wrap(42)",
+        "const fn unused() -> Base => wrap(42)",
+        "const fn relay<T>(x: T) -> Base => wrap(x)\nconst fn unused() -> Base => relay(42)",
+    ] {
+        marked(&[(
+            "m.hgl",
+            &format!(
+                r#"module m
+abstract struct Base {{}}
+struct Plain : Base {{}}
+struct Boxed<T> : Base {{ item: T }}
+dispatch label(what: atomic<Base>) -> str
+impl fn label(what: atomic<Plain>) -> str => "plain"
+const fn wrap<T>(item: T) -> Base => Boxed(item: item)
+{site}
+test uncovered {{
+    assert eval label(what: [Plain()]) == ["plain"] #! operator/impl.missing GEN-39d
+}}
+"#
+            ),
+        )]);
+    }
+}
