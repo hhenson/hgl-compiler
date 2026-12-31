@@ -1,0 +1,49 @@
+module layout.lists
+
+use order.intake::{Order, Rejected, Accepted, intake, amended, cancelled, replaced_by, limits_of, sides_of, venues_of, days_of}
+
+const fn heading() -> str => format("{:<6} {:>9} {:>9} {:>9} {:>6} {:>11} {:>10}\n", "", "bid", "ask", "average", "position", "exposure", "order")
+
+# Items without a label stand together, if they fit on one line.
+const fn together(quote: Quote, position: i64) -> i64 {
+    return largest_of_three(exposure_of(quote, position), exposure_of(previous(quote), position), limit_of(quote.instrument))
+}
+
+# These do not fit on one line, so each has its own.
+const fn apart(quote: Quote, position: i64) -> i64 {
+    return largest_of_four(exposure_of(quote, position), exposure_of(previous(quote), position), limit_of(quote.venue), default_limit(quote))
+}
+
+# With a comma after the last item a list stays broken. Without it, it joins.
+const fn commas() -> list<i64> {
+    let kept = [1, 2,]
+    let joined = [
+        1,
+        2
+    ]
+    let values = ({kept,}, (joined,))
+    return kept
+}
+
+# No comma is added where the grammar has none, or where it would decide
+# what is read (GEN-14).
+const fn no_comma(d: i64) -> i64
+    requires converts_without_loss_of_precision(FirstOperandOfTheConversion<i64>, SecondOperandOfTheConversion<i64>)
+{
+    return first_of_the_two_values_that_are_given(first_long_name<second_long_name, third_long_name>(fourth_long_name + d))
+}
+
+const VENUES: dict<str, i64> = {"XNAS": 1, "XNYS": 2, "XLON": 3, "XPAR": 4, "XAMS": 5, "XETR": 6, "XTKS": 7, "XHKG": 8, "XASX": 9}
+
+enum Status { pending, working, partially_filled, filled, cancelled, rejected, expired, suspended, replaced, unknown_to_venue }
+
+test intake_takes_orders {
+    eval intake(orders: [Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5), Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "MSFT", quantity: 100, limit: 1.0), Order(id: "a4", instrument: "TSLA", quantity: 100, limit: 2.5)])
+    let doubled = [for order in orders_of_the_day_by_venue("XNAS"): Order(id: order.id, instrument: order.instrument, quantity: 2 * order.quantity)]
+    let kept = filtered(orders, fn(order) {
+        let limit = limits[order.instrument]
+        return order.quantity < limit
+    }, 10)
+}
+# eval-run: compiler, 1 test: the layout of an `eval`, which is parsed and not run

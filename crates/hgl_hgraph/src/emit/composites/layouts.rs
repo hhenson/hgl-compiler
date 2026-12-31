@@ -1476,8 +1476,10 @@ impl Emitter<'_> {
             &specialized,
             &parameters[..read.generics.len()],
         ));
+        // Before the definitions: the delta of a struct with an `atomic<Node?>`
+        // field names the nullable of a `Node` (TYPE-16).
         if self_holding {
-            traits.push_str(&format!(
+            layout.parents.push_str(&format!(
                 "{specialized}struct {ns}::nullable_of<{qualified}>\n{{\n{INDENT}using type = ::{ns}::recursive<{qualified}>;\n}};\n",
                 ns = runtime::NAMESPACE,
             ));
