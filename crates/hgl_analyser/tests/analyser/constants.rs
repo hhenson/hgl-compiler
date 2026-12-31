@@ -1392,3 +1392,91 @@ const fn e(x: Flag<(1 !={rel: 0.1} 2)>) -> Flag<true> => x
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
+
+/// UNIT-13, EXPR-2, ERR-9. An unused list with an uncomputed string
+/// still permits the reader to find an independent failure in the body.
+#[test]
+fn an_uncomputed_element_does_not_hide_a_call_failure() {
+    let checked = common::module(
+        r#"const fn supplied(xs: list<str>, n: i64) -> i64 => 1 // n
+const fn defaulted(n: i64, xs: list<str> = ["x" * 2]) -> i64 => 1 // n
+const fn local(n: i64) -> i64 {
+    let xs = ["x" * 2]
+    return 1 // n
+}
+const A: i64 = supplied(["x" * 2], 0)
+const B: i64 = defaulted(0)
+const C: i64 = local(0)
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:16 type/constant.failure UNIT-13",
+            "m.hgl:9:16 type/constant.failure UNIT-13",
+            "m.hgl:10:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NUM-3, UNIT-13, ERR-9. Evaluate the policy itself before applying it.
+#[test]
+fn computed_and_failing_zero_policies() {
+    let checked = common::module(
+        "const fn policy() -> ZeroPolicy => .fail\n\
+         const POLICIES: list<ZeroPolicy> = [.fail]\n\
+         const A: f64 = 1.0 /{zero: policy()} 0.0\n\
+         const B: f64 = 1.0 /{zero: POLICIES[1]} 2.0\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:16 type/constant.failure UNIT-13",
+            "m.hgl:5:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// OPS-1, ERR-9. A negative count fails even without the inner text.
+#[test]
+fn repetition_checks_the_count_before_materializing_the_text() {
+    let checked = common::module(
+        "const A: str = (\"x\" * 2) * -1\n\
+         const B: str = -1 * (2 * \"x\")\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:16 type/constant.failure UNIT-13",
+            "m.hgl:3:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-6, EXPR-20, ERR-9. Only plain connectives skip the right side.
+#[test]
+fn configured_connectives_evaluate_both_operands() {
+    let checked = common::module(
+        "impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool => lhs && rhs\n\
+         impl const fn or_{lenient: bool}(lhs: bool, rhs: bool) -> bool => lhs || rhs\n\
+         const A: bool = false &&{lenient: true} (1.0 /{zero: .fail} 0.0 > 0.0)\n\
+         const B: bool = true ||{lenient: true} (1.0 /{zero: .fail} 0.0 > 0.0)\n\
+         const C: bool = false && (1.0 /{zero: .fail} 0.0 > 0.0)\n\
+         const D: bool = true || (1.0 /{zero: .fail} 0.0 > 0.0)\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:17 type/constant.failure UNIT-13",
+            "m.hgl:5:17 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}

@@ -986,6 +986,27 @@ pub(crate) fn fit(
     }
 }
 
+/// `read` as the value of a constant declared as an `expected`. TYPE-3: a
+/// struct's parents are not known yet, so one given where another struct is
+/// expected keeps its value. Typing tells whether it inherits from that, and
+/// whether a `T?` is read as a `T` there (ERR-12).
+fn fit_or_inherit(
+    read: Typed,
+    expected: Option<&Type>,
+    program: &Program,
+) -> Result<ConstantValue, Fault> {
+    match (&read.ty, expected) {
+        (Some(ty), Some(expected))
+            if struct_place(ty)
+                && struct_place(expected)
+                && !matches!(read.value, ConstantValue::Null) =>
+        {
+            Ok(read.value)
+        }
+        _ => fit(read, expected, program),
+    }
+}
+
 /// The set or the dictionary of `parts`, each given the type `of` now. Two
 /// that were read as different constants can be the same one in it: `1` and
 /// `1.0` are one `f64` (EXPR-5, EXPR-9).
@@ -2236,7 +2257,7 @@ fn constant_expression(
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
-        Ok(read) => match fit(read, ty.as_ref(), program) {
+        Ok(read) => match fit_or_inherit(read, ty.as_ref(), program) {
             // A dictionary that is not worked out is held by its name
             // (UNIT-13): its entries are of its type.
             Ok(value)
@@ -3294,6 +3315,10 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     let (left_node, right_node, operator) = operands(at)?;
     let mut left = left;
     let mut right = value(right_node, operand_hint(operator, expected), scope)?;
+    // EXPR-20: configured connectives are calls and evaluate both operands.
+    if configured(at) {
+        return configuration::configured_binary(at, scope, operator, left, right);
+    }
     // EXPR-6: "Boolean connectives short-circuit left to right": the
     // right operand of `false &&` and of `true ||` is not evaluated, so
     // a failure of its evaluation is none, and the connective is the
@@ -3307,9 +3332,6 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     if skipped && right.failed {
         right.value = left.value.clone();
         right.failed = false;
-    }
-    if configured(at) {
-        return configuration::configured_binary(at, scope, operator, left, right);
     }
     // TYPE-14: "It does not make null an admitted value of unqualified
     // T": core's operators take no `T?` operand, a `const A: i64? = 1`
@@ -3520,7 +3542,14 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         BinaryOperator::Or => matches!(left.value, ConstantValue::Bool(false)),
         _ => true,
     };
-    let failed = left.failed
+    // OPS-1: the count alone can invalidate repetition, even if the
+    // reader has not materialized the string (for example, another product).
+    let negative = |read: &Typed| matches!(read.value, ConstantValue::Int(n) if n < 0);
+    let negative_repetition = operator == BinaryOperator::Multiply
+        && ty == Some(Type::Scalar(Scalar::Str))
+        && (negative(&left) || negative(&right));
+    let failed = negative_repetition
+        || left.failed
         || (evaluates_right && right.failed)
         || (matches!(value, ConstantValue::Unevaluated)
             && fails(operator, &left.value, &right.value));

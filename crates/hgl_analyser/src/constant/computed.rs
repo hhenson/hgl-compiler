@@ -609,7 +609,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         match given {
             Some(used) => {
                 let read = held(at.to(used), Some(&ty), scope)?;
-                if read.failed || !worked_out(&read.value) {
+                if read.failed || unavailable(&read, at.to(used), scope) {
                     return Ok(passed_on(&read, &result));
                 }
                 locals.push((declared, read));
@@ -641,6 +641,17 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     read
 }
 
+/// EXPR-2, LEX-12: stop at an unavailable value or a nested run-time
+/// offset lookup. Other uncomputed elements can stay in their container
+/// while the body evaluates an independent expression (ERR-9).
+fn unavailable(read: &Typed, at: At, scope: &Scope) -> bool {
+    matches!(read.value, ConstantValue::Unevaluated)
+        || (!worked_out(&read.value)
+            && scope
+                .constants
+                .reads_left_out(scope.program, (at.owner, at.used)))
+}
+
 /// What a call gives where an argument of it, `read`, fails or has no value.
 fn passed_on(read: &Typed, result: &Type) -> Typed {
     Typed {
@@ -668,7 +679,7 @@ fn evaluated(
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
         let read = defaulted(root.to(default), &ty, &inside)?;
-        if read.failed || !worked_out(&read.value) {
+        if read.failed || unavailable(&read, root.to(default), &inside) {
             return Ok(passed_on(&read, result));
         }
         locals.push((declared, read));
@@ -897,7 +908,7 @@ fn statements(
                 if read.failed {
                     return Ok(End::Fails);
                 }
-                if !worked_out(&read.value) {
+                if unavailable(&read, at.to(initial), scope) {
                     return Err(Fault::NotConstant);
                 }
                 let declared = Location::new(scope.file, name.span);

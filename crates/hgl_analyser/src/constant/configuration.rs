@@ -7,18 +7,25 @@ use super::{
     operand, operator_token, rules, value, walk,
 };
 
+/// NUM-3: distinguish a failed option expression from an unknown member.
+enum Policy {
+    Known(String),
+    Failed,
+    Unknown,
+}
+
 /// NUM-3, NUM-12: the explicit zero policy of a Core division.
 /// Enum numbering runs before the signatures of operators are read.
-fn zero_policy(at: At, scope: &Scope) -> Option<String> {
+fn zero_policy(at: At, scope: &Scope) -> Result<Policy, Fault> {
     let Term::Apply { inputs, .. } = at.term() else {
-        return None;
+        return Ok(Policy::Unknown);
     };
     // The configuration stands between the two operands (EXPR-10).
     let [_, option, _] = inputs.as_slice() else {
-        return None;
+        return Ok(Policy::Unknown);
     };
     if !matches!(&option.role, Role::Configuration(label) if label.text.as_ref() == "zero") {
-        return None;
+        return Ok(Policy::Unknown);
     }
     // TYPE-7, EXPR-1: both spellings project the same member, even
     // through parentheses. The base, if written, must bind to Core's
@@ -37,20 +44,28 @@ fn zero_policy(at: At, scope: &Scope) -> Option<String> {
     ) {
         if let Some(base) = operand(policy, Operand::Base) {
             let base = policy.to(walk::ungrouped(policy.body, base.value));
-            if !core_policy(names_enum(base, scope)?) {
-                return None;
+            if !names_enum(base, scope).is_some_and(core_policy) {
+                return Ok(Policy::Unknown);
             }
         }
-        let key = operand(policy, Operand::Key)?;
+        let key = operand(policy, Operand::Key).ok_or(Fault::Reported)?;
         if let Term::Atom(Literal::Member(name)) = policy.to(key.value).term() {
-            return Some(name.to_string());
+            return Ok(Policy::Known(name.to_string()));
         }
     }
     // UNIT-13: a named policy selects the same operation as its member.
-    let ConstantValue::Member(member) = value(policy, None, scope).ok()?.value else {
-        return None;
-    };
-    core_policy(member.of?.declared).then_some(member.name)
+    // Preserve NotConstant so the caller retries with function bodies
+    // available. An option that itself fails is a failure here (ERR-9).
+    let read = value(policy, None, scope)?;
+    if read.failed {
+        return Ok(Policy::Failed);
+    }
+    if let ConstantValue::Member(member) = read.value
+        && member.of.is_some_and(|of| core_policy(of.declared))
+    {
+        return Ok(Policy::Known(member.name));
+    }
+    Ok(Policy::Unknown)
 }
 
 /// NUM-3, NUM-9, NUM-12: apply a known zero policy before falling back
@@ -82,8 +97,18 @@ pub(super) fn configured_binary(
     };
     let float = ty == Type::Scalar(Scalar::F64);
     let zero = matches!(right.value, V::Int(0) | V::Duration(0) | V::Float(0.0));
-    match zero_policy(at, scope).as_deref() {
-        Some("error") => {
+    let policy = match zero_policy(at, scope)? {
+        Policy::Known(name) => name,
+        Policy::Unknown => return unknown(),
+        Policy::Failed => {
+            return Ok(Typed {
+                failed: true,
+                ..Typed::unevaluated(Some(ty))
+            });
+        }
+    };
+    match policy.as_str() {
+        "error" => {
             // ERR-9: only a zero divisor becomes result data. Keep any
             // operand failure and checked overflow, including MIN // -1.
             let mut read = Typed::unevaluated(Some(Type::Result {
@@ -94,11 +119,19 @@ pub(super) fn configured_binary(
             read.failed = failed || (!zero && fold_binary(operator, left, right).failed);
             Ok(read)
         }
-        Some("fail") if float && zero => Ok(Typed {
-            failed: true,
-            ..Typed::unevaluated(Some(ty))
-        }),
-        Some("nan")
+        "fail" if float && zero => {
+            // LEX-12: a division that needs the run's zone provider fails
+            // at execution, even when its divisor is already known.
+            let deferred = !super::worked_out(&left.value)
+                && scope
+                    .constants
+                    .reads_left_out(scope.program, (at.owner, at.used));
+            Ok(Typed {
+                failed: failed || !deferred,
+                ..Typed::unevaluated(Some(ty))
+            })
+        }
+        "nan"
             if float && zero && matches!(left.value, V::Float(_) | V::Int(_) | V::Duration(_)) =>
         {
             Ok(Typed {
@@ -106,17 +139,17 @@ pub(super) fn configured_binary(
                 ..Typed::scalar(V::Float(f64::NAN), Scalar::F64)
             })
         }
-        Some("nan" | "ieee") if !float && numeric(&left) && numeric(&right) => {
+        "nan" | "ieee" if !float && numeric(&left) && numeric(&right) => {
             let symbol = operator_token(at).ok_or(Fault::Reported)?;
             Err(Fault::IntegerZeroPolicy(Location::new(
                 scope.file,
                 symbol.span,
             )))
         }
-        Some("ieee") if float => Ok(fold_binary(operator, left, right)),
-        Some("fail") if !float => Ok(fold_binary(operator, left, right)),
+        "ieee" if float => Ok(fold_binary(operator, left, right)),
+        "fail" if !float => Ok(fold_binary(operator, left, right)),
         // A symbolic divisor could still be zero after substitution.
-        Some("fail" | "nan")
+        "fail" | "nan"
             if float
                 && !zero
                 && matches!(right.value, V::Int(_) | V::Float(_) | V::Duration(_)) =>

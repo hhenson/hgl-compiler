@@ -1203,3 +1203,160 @@ fn required_operator_arguments_keep_zone_dependencies() {
         );
     }
 }
+
+/// GEN-4, GEN-6a: an option and a label of a call are the operator's, and
+/// the candidate they leave is asked for the literal (LEX-12).
+#[test]
+fn an_option_and_a_label_select_by_the_names_of_the_operator() {
+    let used = "const fn pick<const n: i64>() -> i64 => n\n\
+                const fn use_it() -> i64 => pick<H>()\n";
+    let option = |call: &str| {
+        format!(
+            "operator op<T>{{mode: T}}(x: f64) -> i64\n\
+             impl const fn op{{mode: i64}}(x: i64) -> i64 => 1\n\
+             impl const fn op{{mode: str}}(x: f64) -> i64 => {AT}.hour\n\
+             const H: i64 = {call}\n{used}"
+        )
+    };
+    // The second candidate has the operator's `x` under another name, and an
+    // `x` of its own in another place.
+    let label = |call: &str| {
+        format!(
+            "operator step<A, B>(x: A, y: B) -> i64\n\
+             impl const fn step(prev: i64, x: i64) -> i64 => 1\n\
+             impl const fn step(prev: str, x: i64) -> i64 => {AT}.hour\n\
+             const H: i64 = {call}\n{used}"
+        )
+    };
+    for source in [
+        option("op{mode: \"a\"}(1)"),
+        label("step(\"a\", 1)"),
+        label("step(x: \"a\", y: 1)"),
+        label("step(y: 1, x: \"a\")"),
+        label("step(\"a\", y: 1)"),
+    ] {
+        says_to_write_the_offset(&source, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+    }
+    // Only the candidate that is not selected reads it.
+    for source in [
+        option("op{mode: 1}(1)"),
+        label("step(1, 1)"),
+        label("step(x: 1, y: 1)"),
+        label("step(y: 1, x: 1)"),
+    ] {
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+    }
+}
+
+/// GEN-6f.3, GEN-6g, FN-18: a candidate with an option that the call does not
+/// give, and that has no default, takes no part in the selection.
+#[test]
+fn a_candidate_that_misses_an_option_is_not_selected() {
+    let source = |public: &str, first: (&str, &str), second: (&str, &str)| {
+        format!(
+            "operator op{public}(x: i64) -> i64\n\
+             impl const fn op{{{}}}(x: i64) -> i64 => {}\n\
+             impl const fn op{{{}}}(x: i64) -> i64 => {}\n\
+             const H: i64 = op{{mode: 1}}(1)\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             const fn use_it() -> i64 => pick<H>()\n",
+            first.0, first.1, second.0, second.1
+        )
+    };
+    let hour = format!("{AT}.hour");
+    for (public, first, second, first_runs) in [
+        // Only the second can run.
+        ("<T>{mode: T}", "mode: i64, extra: bool", "mode: f64", false),
+        (
+            "<T, E>{mode: T, extra: E = \"a\"}",
+            "mode: i64, extra: bool",
+            "mode: f64, extra: str",
+            false,
+        ),
+        // The first can, and is the more specific.
+        ("<T>{mode: T}", "mode: i64", "mode: f64", true),
+        (
+            "<T>{mode: T}",
+            "mode: i64, extra: bool = true",
+            "mode: f64",
+            true,
+        ),
+        // UNIT-8: a `T?` has the default `null`.
+        ("<T>{mode: T}", "mode: i64, extra: bool?", "mode: f64", true),
+        (
+            "<T>{mode: T, extra: bool = true}",
+            "mode: i64, extra: bool",
+            "mode: f64, extra: bool",
+            true,
+        ),
+    ] {
+        let read_first = source(public, (first, &hour), (second, "1"));
+        let read_second = source(public, (first, "1"), (second, &hour));
+        let (reads, skips) = match first_runs {
+            true => (read_first, read_second),
+            false => (read_second, read_first),
+        };
+        says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+        let checked = checked(&skips);
+        assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
+    } // GEN-6g.3: `list<i64>` does not admit the default. That both are lists
+    // does not say it does, so the second candidate is still read.
+    let lists = source(
+        "<T, E>{mode: T, extra: E = XS}",
+        ("mode: i64, extra: list<i64>", "1"),
+        ("mode: f64, extra: list<str>", &hour),
+    );
+    says_to_write_the_offset(
+        &format!("{lists}const XS: list<str> = [\"a\"]\n"),
+        "m.hgl:7:34 type/generic.argument_constant GEN-8",
+    );
+}
+
+/// EXPR-6, GEN-2d.8: the side that a default skips may be a call.
+#[test]
+fn a_default_may_skip_a_call_that_reads_the_literal() {
+    let late = "const fn late(at: zoned_datetime) -> bool => true\n";
+    for value in [
+        format!("true || late({AT})"),
+        format!("false && late({AT})"),
+        format!("true || !late({AT})"),
+    ] {
+        let source = format!(
+            "{}const fn given() -> bool => n<false>()\nconst fn left() -> bool => n()\n",
+            defaulted(late, &value)
+        );
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+    }
+    // One that is read, and one that is no `bool`.
+    let text = "const fn late(at: zoned_datetime) -> str => \"a\"\n";
+    for (declared, value) in [
+        (late, format!("false || late({AT})")),
+        (late, format!("true && late({AT})")),
+        (text, format!("true || late({AT})")),
+    ] {
+        says_to_write_the_offset(
+            &defaulted(declared, &value),
+            "m.hgl:3:29 type/generic.argument_constant GEN-8",
+        );
+    }
+}
+
+/// LEX-12, NUM-3, ERR-9. A known zero divisor does not bring the
+/// numerator's run-time zone lookup forward to the declaration.
+#[test]
+fn configured_division_waits_for_the_offset() {
+    let source = "const fn width(xs: list<zoned_datetime>) -> i64 => 2\n\
+                  const N: i64 = width([@2026-09-03T09:30[Europe/London]])\n\
+                  const D: f64 = N /{zero: .fail} 0.0\n";
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        ["m.hgl:4:16 type/constant.failure UNIT-13"],
+        "{}",
+        with.report
+    );
+}
