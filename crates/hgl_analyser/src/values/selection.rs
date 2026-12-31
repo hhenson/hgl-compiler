@@ -1153,6 +1153,9 @@ fn compare_patterns(
     // values, not two ways to take one argument: neither is preferred.
     if occurrences.other_types.get() {
         Specific::Neither
+    } else if order == Specific::Same {
+        // GEN-39c.3, GEN-5n, GEN-12b: only sharing can break a shape tie.
+        sharing(&occurrences.variables.borrow())
     } else {
         order
     }

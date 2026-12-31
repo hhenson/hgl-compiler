@@ -6,6 +6,7 @@
 #include <optional>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -101,6 +102,13 @@ using RowDelta = hglrt::delta_t<Row>;
 using RowsSchema = hgraph::TSD<str, hgraph::TSL<hgraph::TS<i64>>>;
 using Rows = hglrt::dict<str, Row>;
 using RowsDelta = hglrt::endpoint_read<RowsSchema>::delta_type;
+
+// TYPE-6, TYPE-9, TYPE-16: opaque scalar storage must not appear in a
+// dictionary's HGL value or its delta. A list stands in for a whole chain
+// here so its ordinary delta, like a chain's, differs from its atomic one.
+using OpaqueBook = hgraph::TSD<str, hgraph::TS<hglrt::configured<Row>>>;
+static_assert(std::is_same_v<hglrt::schema_value_t<OpaqueBook>, Rows>);
+static_assert(std::is_same_v<hglrt::endpoint_read<OpaqueBook>::delta_type, hglrt::dict_delta<str, Row, Row>>);
 
 /// Each entry publishes as a list does (TYPE-16), not as hgraph's delta of one.
 struct WriteRows {
