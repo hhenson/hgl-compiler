@@ -264,36 +264,44 @@ pub struct DispatchTarget {
     pub requirements: Vec<crate::hir::Answer>,
 }
 
+/// GEN-39c,e, GEN-40: count full equality checks for one dispatch type.
+/// Each invocation names its own thread-local counter and all its fields.
 #[cfg(feature = "test_hooks")]
-thread_local! {
-    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+#[macro_export]
+macro_rules! count_dispatch_comparisons {
+    ($ty:ident, $counter:ident, $($field:ident),+ $(,)?) => {
+        std::thread_local! {
+            static $counter: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        impl $ty {
+            /// Take the number of full comparisons on this test thread.
+            pub fn take_comparisons() -> usize {
+                $counter.replace(0)
+            }
+        }
+
+        impl PartialEq for $ty {
+            fn eq(&self, other: &Self) -> bool {
+                $counter.set($counter.get() + 1);
+                // Destructuring without `..` makes a new field a compile error
+                // until the comparison includes it. Both tuples borrow the fields.
+                let Self { $($field),+ } = self;
+                ($($field,)+) == ($(&other.$field,)+)
+            }
+        }
+    };
 }
 
 #[cfg(feature = "test_hooks")]
-impl DispatchTarget {
-    /// GEN-39c,e: take the number of full comparisons on this test thread.
-    pub fn take_comparisons() -> usize {
-        COMPARISONS.replace(0)
-    }
-}
-
-#[cfg(feature = "test_hooks")]
-impl PartialEq for DispatchTarget {
-    fn eq(&self, other: &Self) -> bool {
-        COMPARISONS.set(COMPARISONS.get() + 1);
-        // Destructure every field so a new field also requires a comparison.
-        let Self {
-            declaration,
-            generics,
-            type_packs,
-            requirements,
-        } = self;
-        *declaration == other.declaration
-            && *generics == other.generics
-            && *type_packs == other.type_packs
-            && *requirements == other.requirements
-    }
-}
+count_dispatch_comparisons!(
+    DispatchTarget,
+    TARGET_COMPARISONS,
+    declaration,
+    generics,
+    type_packs,
+    requirements,
+);
 
 /// GEN-39c/d, GEN-40: one choice table per program and application of a
 /// dispatch or a mesh. A struct takes its entry in `choices`, and anything

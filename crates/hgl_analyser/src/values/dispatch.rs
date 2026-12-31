@@ -166,27 +166,7 @@ pub struct DispatchArm {
 }
 
 #[cfg(feature = "test_hooks")]
-thread_local! {
-    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(feature = "test_hooks")]
-impl DispatchArm {
-    /// GEN-39c,e: take the number of full comparisons on this test thread.
-    pub fn take_comparisons() -> usize {
-        COMPARISONS.replace(0)
-    }
-}
-
-#[cfg(feature = "test_hooks")]
-impl PartialEq for DispatchArm {
-    fn eq(&self, other: &Self) -> bool {
-        COMPARISONS.set(COMPARISONS.get() + 1);
-        // Destructure every field so a new field also requires a comparison.
-        let Self { callee, parameters } = self;
-        *callee == other.callee && *parameters == other.parameters
-    }
-}
+hgl_program::count_dispatch_comparisons!(DispatchArm, ARM_COMPARISONS, callee, parameters);
 
 impl DispatchArm {
     fn of(program: &Program, callee: &Callee, target: &DispatchTarget) -> Option<Self> {
