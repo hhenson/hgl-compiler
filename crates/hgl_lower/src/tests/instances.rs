@@ -476,7 +476,8 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
         "m.hgl",
         concat!(
             "module m\n",
-            // A public `any` leaves the candidate's own `T` open (GEN-6b.2).
+            // The type that the request gives the public `T` is the candidate's
+            // own `T` too (GEN-6b.3).
             "operator choose_member<R, T>(value: T) -> R\n",
             "impl const fn choose_member<T>(value: T) -> T => value\n",
             "operator inspect_any<R>(value: any) -> i64\n",

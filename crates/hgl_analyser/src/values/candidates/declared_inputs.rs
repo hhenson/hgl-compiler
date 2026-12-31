@@ -1,225 +1,238 @@
-//! Whether a candidate takes each parameter as the type its operator gives it
-//! (GEN-6b). Part of [`super`]; the signature pass asks before bodies are typed.
+//! Whether a candidate of an ordinary operator takes each parameter as the
+//! type its operator gives it (GEN-6b). Part of [`super`]; the signature pass
+//! asks before bodies are typed. `success` binds the operator's generic
+//! parameters, and this compares the inputs with what they make of them.
 
-use super::success::{captured_types, captured_weight};
+use super::success::Input;
 use super::*;
-use crate::declared::{result_types_differ, same_type, substitute_with_packs};
-use crate::types::{FunctionType, Parameter};
-use crate::values::unification::tuple_pack_bindings;
+use crate::declared::{result_types_differ, same_type};
 
-/// The most sets of bindings that are tried for one candidate. Only a generic
-/// parameter that several inputs read differently has more than one choice.
-const READINGS: usize = 64;
-
-/// How a candidate's parameters differ from its operator's.
-pub(in crate::values) enum InputMismatch<'a> {
-    /// The candidate has no parameter in this one's place.
-    Missing(&'a Parameter),
-    /// The candidate writes another type than the operator gives.
-    Type {
-        parameter: &'a Parameter,
-        given: &'a Parameter,
-        /// Boxed, as a `Type` is much larger than the references beside it.
-        expected: Box<Type>,
-    },
+/// The generic parameters of a candidate, as its comparison with its operator
+/// reads them.
+pub(in crate::values) struct InputScope<'a> {
+    /// Those that are a type or a value of their own, and no other.
+    pub(in crate::values) fixed: &'a [Location],
+    /// Those that a `requires` makes equal to something, with what that is.
+    pub(in crate::values) replacements: &'a [(Location, Argument)],
 }
 
-/// GEN-6b.1: the first parameter that `candidate` does not take as `public`
-/// gives it, the operator's generic parameters bound to what the candidate is
-/// for. `equated` are the candidate's generic parameters that its `requires`
-/// makes equal to something: they are no type of their own.
+/// GEN-6b.1: the first input that a candidate takes as another type than its
+/// operator gives it, with the type that the operator gives.
 pub(in crate::values) fn input_mismatch<'a>(
-    public: &'a Signature,
-    candidate: &'a Signature,
-    role: Role,
-    equated: &[Location],
-) -> Option<InputMismatch<'a>> {
-    let mut inputs = Vec::new();
-    for (parameter, slot) in public
-        .parameters
-        .iter()
-        .zip(public.candidate_parameters(candidate))
-    {
-        let Some(slot) = slot else {
-            // FN-18: `impl.configuration` reports a configuration left out.
-            if parameter.configuration {
-                continue;
-            }
-            return Some(InputMismatch::Missing(parameter));
-        };
-        let given = &candidate.parameters[slot];
-        // GEN-22 reports a fixed parameter in a pack's place, and TYPE-12 a
-        // `signal` that is no temporal input. A type pack is a sequence, of
-        // which the candidate's own pack can be any part (GEN-10).
-        if parameter.pack.is_some() && parameter.pack != given.pack
-            || matches!(given.ty, Type::Signal) && (role == Role::Value || given.configuration)
-            || type_pack(parameter, &public.generics).is_some()
-        {
-            continue;
-        }
-        inputs.push((parameter, given));
-    }
-    // A generic parameter of the candidate is a type of its own. So is a size
-    // of the operator that no input decides, as a list without one leaves it.
-    let own: Vec<_> = candidate
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .filter(|at| !equated.contains(at))
-        .chain(
-            public
-                .generics
-                .iter()
-                .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-                .map(|generic| generic.at),
-        )
-        .collect();
-    let mut first = None;
-    for bindings in readings(public, &inputs) {
-        let problem = check(public, candidate, &inputs, bindings, &own)?;
-        first.get_or_insert(problem);
-    }
-    first
-}
-
-/// The sets of bindings that the inputs give the operator's generic
-/// parameters. Inputs can read one parameter differently and still agree:
-/// a `T` and a `T?` that are both `i64?` read `i64?` and `i64` (TYPE-14).
-fn readings(public: &Signature, inputs: &[(&Parameter, &Parameter)]) -> Vec<Vec<Option<Argument>>> {
-    let mut choices: Vec<Vec<Argument>> = vec![Vec::new(); public.generics.len()];
-    // GEN-6b.4: an `any` can stand for whatever type the other inputs bind,
-    // so it is read last.
-    let (boxed, typed): (Vec<_>, Vec<_>) =
-        inputs.iter().partition(|(_, given)| takes_any(&given.ty));
-    for (parameter, given) in typed.into_iter().chain(boxed) {
-        let mut reading = vec![None; public.generics.len()];
-        infer(&parameter.ty, &given.ty, &public.generics, &mut reading);
-        for (known, next) in choices.iter_mut().zip(reading) {
-            if let Some(next) = next
-                && !known.contains(&next)
-            {
-                known.push(next);
-            }
-        }
-    }
-    let mut sets = vec![Vec::new()];
-    for known in choices {
-        let options: Vec<_> = if known.is_empty() {
-            vec![None]
-        } else {
-            known.into_iter().map(Some).collect()
-        };
-        // The first set keeps the first reading of each parameter.
-        sets = sets
-            .iter()
-            .flat_map(|set: &Vec<Option<Argument>>| {
-                options.iter().map(move |option| {
-                    let mut next = set.clone();
-                    next.push(option.clone());
-                    next
-                })
-            })
-            .take(READINGS)
-            .collect();
-    }
-    sets
-}
-
-/// The first input that does not have its operator's type under `bindings`.
-fn check<'a>(
     public: &Signature,
     candidate: &Signature,
-    inputs: &[(&'a Parameter, &'a Parameter)],
-    mut bindings: Vec<Option<Argument>>,
-    own: &[Location],
-) -> Option<InputMismatch<'a>> {
-    let captured = tuple_pack_bindings(&public.generics, &mut bindings, &candidate.generics);
-    let bound: Vec<_> = public
-        .generics
-        .iter()
-        .zip(&bindings)
-        .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
-        .collect();
+    inputs: &[Input<'a>],
+    parameters: &ParameterTypes<'_>,
+    scope: &InputScope<'_>,
+) -> Option<(Input<'a>, Type)> {
+    // A pack that no input captures whole: `tuple<...Us, ...Vs>` can be split
+    // in more than one place.
     let packs: Vec<_> = public
         .generics
         .iter()
-        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect();
-    inputs.iter().find_map(|&(parameter, given)| {
-        let expected = substitute_with_packs(
-            &parameter.ty,
-            &bound,
-            // GEN-17: a member of a reflected pack is any type here.
-            &|_, _: &str, _: &Constant| Some(Type::Unknown),
-            &|at| captured_types(public, &captured, at),
-            captured_weight(&captured),
-        );
-        let fits = parameter.pack == given.pack
-            && (takes(&expected, &given.ty, own)
-                // A pack that no tuple of the candidate captures stays open.
-                || !matches!(expected, Type::Function(_)) && mentions(&expected, &packs));
-        (!fits).then_some(InputMismatch::Type {
-            parameter,
-            given,
-            expected: Box::new(expected),
+        .enumerate()
+        .filter(|(index, generic)| {
+            matches!(generic.kind, GenericKind::Pack { .. }) && !parameters.captures(*index)
         })
+        .map(|(_, generic)| generic.at)
+        .collect();
+    let comparison = Comparison {
+        fixed: scope.fixed,
+        packs: &packs,
+    };
+    let equal: Vec<_> = scope
+        .replacements
+        .iter()
+        .map(|(at, argument)| (*at, argument))
+        .collect();
+    inputs.iter().find_map(|input| {
+        // A type pack is a sequence, of which the candidate's own pack can be
+        // any part (GEN-10).
+        if type_pack(input.parameter, &public.generics).is_some() {
+            return None;
+        }
+        let expected = parameters.operator_input(public, candidate, inputs, &input.parameter.ty);
+        let fits = comparison.takes(
+            &substitute_within(&expected, &equal),
+            &substitute_within(&input.given.ty, &equal),
+        );
+        (!fits).then_some((*input, expected))
     })
 }
 
-/// Whether `ty` is an `any` or an `any?`.
-fn takes_any(ty: &Type) -> bool {
-    matches!(not_null(Some(ty)), Some(Type::Scalar(Scalar::Any)))
+/// Compares the type an operator gives with the one a candidate writes.
+struct Comparison<'a> {
+    /// See [`InputScope::fixed`].
+    fixed: &'a [Location],
+    /// The operator's type packs whose sequence is not known.
+    packs: &'a [Location],
 }
 
-/// GEN-6b.4: a parameter declared nullable may be taken as required, and one
-/// of any type as `any`. No other type is the operator's.
-fn takes(expected: &Type, given: &Type, own: &[Location]) -> bool {
-    match (expected, given) {
-        // An `any?` takes whatever an `any` does, and a null beside.
-        _ if takes_any(given) => true,
-        (Type::Nullable(inner), given) if !matches!(given, Type::Nullable(_)) => {
-            same(inner, given, own) || same(expected, given, own)
+impl Comparison<'_> {
+    /// GEN-6b.4: a parameter declared nullable may be taken as required, and
+    /// one of another type as `any`. No other type is the operator's: an
+    /// `any?` is not, unless the operator gives one.
+    fn takes(&self, expected: &Type, given: &Type) -> bool {
+        match (expected, given) {
+            (_, Type::Scalar(Scalar::Any)) => true,
+            (Type::Nullable(inner), given) if !matches!(given, Type::Nullable(_)) => {
+                self.same(inner, given) || self.same(expected, given)
+            }
+            _ => self.same(expected, given),
         }
-        _ => same(expected, given, own),
+    }
+
+    /// Whether two types are one, as far as both are known.
+    fn same(&self, expected: &Type, given: &Type) -> bool {
+        match (expected, given) {
+            (Type::Function(expected), Type::Function(given)) => {
+                return self.same_function(expected, given);
+            }
+            // GEN-17: one member of one pack, however its key is written.
+            (
+                Type::PackMember { pack, key, .. },
+                Type::PackMember {
+                    pack: other,
+                    key: other_key,
+                    ..
+                },
+            ) => return pack == other && key.value.same(&other_key.value) != Some(false),
+            _ if !mentions(expected, self.packs) => return self.known_same(expected, given),
+            _ => {}
+        }
+        // Only the sequence of an unresolved pack is open. Whatever holds it
+        // is compared as any other type is.
+        match (expected, given) {
+            (Type::Tuple(expected), Type::Tuple(given)) => same_sequence(
+                expected,
+                given,
+                |ty| self.unresolved(ty),
+                |a, b| self.same(a, b),
+            ),
+            (
+                Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                },
+                Type::Named {
+                    module: other_module,
+                    declaration: other_declaration,
+                    arguments: others,
+                    ..
+                },
+            ) => {
+                (module, declaration) == (other_module, other_declaration)
+                    && same_sequence(
+                        arguments,
+                        others,
+                        |argument| matches!(argument, Argument::Type(ty) if self.unresolved(ty)),
+                        |a, b| match (a, b) {
+                            (Argument::Type(a), Argument::Type(b)) => self.same(a, b),
+                            (Argument::Constant(a), Argument::Constant(b)) => {
+                                a.value.same(&b.value) != Some(false)
+                            }
+                            _ => a == b,
+                        },
+                    )
+            }
+            (
+                Type::List { element, size },
+                Type::List {
+                    element: other,
+                    size: other_size,
+                },
+            ) => self.same(element, other) && self.same_extent(size.as_ref(), other_size.as_ref()),
+            (Type::Nullable(a), Type::Nullable(b))
+            | (Type::Set(a), Type::Set(b))
+            | (Type::Atomic(a), Type::Atomic(b))
+            | (Type::Delta(a), Type::Delta(b))
+            | (Type::Endpoint(a), Type::Endpoint(b)) => self.same(a, b),
+            (
+                Type::Dict { key, value },
+                Type::Dict {
+                    key: other_key,
+                    value: other,
+                },
+            ) => self.same(key, other_key) && self.same(value, other),
+            (
+                Type::Result { value, error },
+                Type::Result {
+                    value: other,
+                    error: other_error,
+                },
+            ) => self.same(value, other) && self.same(error, other_error),
+            _ => self.known_same(expected, given),
+        }
+    }
+
+    /// `same_type` compares list extents (TYPE-10), and the other tells a
+    /// parameter in `fixed` from every other type.
+    fn known_same(&self, expected: &Type, given: &Type) -> bool {
+        same_type(expected, given) != Some(false)
+            && !result_types_differ(expected, given, self.fixed)
+    }
+
+    /// TYPE-10: the extents of two lists, whose elements are compared apart.
+    fn same_extent(&self, expected: Option<&Constant>, given: Option<&Constant>) -> bool {
+        self.known_same(
+            &Type::list(Type::Unknown, expected.cloned()),
+            &Type::list(Type::Unknown, given.cloned()),
+        )
+    }
+
+    /// Whether `ty` stands for the sequence of an unresolved pack.
+    fn unresolved(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+            if self.packs.contains(at))
+    }
+
+    /// FN-17: the inputs and the result of a function type. Its `const` is a
+    /// modifier, which GEN-6c compares.
+    fn same_function(&self, expected: &FunctionType, given: &FunctionType) -> bool {
+        let (wanted, written) = (
+            expected.ordinary_parameters().count(),
+            given.ordinary_parameters().count(),
+        );
+        // GEN-17: a reflected pack stands for the inputs after the fixed ones.
+        let inputs = if expected.named_pack.is_some() {
+            wanted <= written
+        } else {
+            wanted == written && given.named_pack.is_none()
+        };
+        inputs
+            && expected
+                .ordinary_parameters()
+                .zip(given.ordinary_parameters())
+                .all(|(expected, given)| self.same(expected.ty(), given.ty()))
+            && match (&expected.result, &given.result) {
+                (Some(expected), Some(given)) => self.same(expected, given),
+                // GEN-6d.2: a result parameter that admits none.
+                (Some(_), None) => expected.result_admits_none,
+                (None, None) => true,
+                (None, Some(_)) => false,
+            }
     }
 }
 
-/// Whether two types are one, as far as both are known.
-fn same(expected: &Type, given: &Type, own: &[Location]) -> bool {
-    match (expected, given) {
-        (Type::Function(expected), Type::Function(given)) => same_function(expected, given, own),
-        // `same_type` compares list extents (TYPE-10), and the other tells a
-        // generic parameter in `own` from every other type.
-        _ => {
-            same_type(expected, given) != Some(false) && !result_types_differ(expected, given, own)
-        }
-    }
-}
-
-/// FN-17: the inputs and the result of a function type. Its `const` is a
-/// modifier, which GEN-6c compares.
-fn same_function(expected: &FunctionType, given: &FunctionType, own: &[Location]) -> bool {
-    let (wanted, written) = (
-        expected.ordinary_parameters().count(),
-        given.ordinary_parameters().count(),
-    );
-    // GEN-17: a reflected pack stands for the inputs after the fixed ones.
-    let inputs = if expected.named_pack.is_some() {
-        wanted <= written
-    } else {
-        wanted == written && given.named_pack.is_none()
+/// Compares two sequences place by place. From the first `open` place of
+/// `expected` to the last, any number of places can stand.
+fn same_sequence<T>(
+    expected: &[T],
+    given: &[T],
+    open: impl Fn(&T) -> bool,
+    same: impl Fn(&T, &T) -> bool,
+) -> bool {
+    let all = |expected: &[T], given: &[T]| expected.iter().zip(given).all(|(a, b)| same(a, b));
+    let (Some(first), Some(last)) = (
+        expected.iter().position(&open),
+        expected.iter().rposition(&open),
+    ) else {
+        return expected.len() == given.len() && all(expected, given);
     };
-    inputs
-        && expected
-            .ordinary_parameters()
-            .zip(given.ordinary_parameters())
-            .all(|(expected, given)| same(expected.ty(), given.ty(), own))
-        && match (&expected.result, &given.result) {
-            (Some(expected), Some(given)) => same(expected, given, own),
-            // GEN-6d.2: a result parameter that admits none.
-            (Some(_), None) => expected.result_admits_none,
-            (None, None) => true,
-            (None, Some(_)) => false,
-        }
+    let after = &expected[last + 1..];
+    given.len() >= first + after.len()
+        && all(&expected[..first], given)
+        && all(after, &given[given.len() - after.len()..])
 }

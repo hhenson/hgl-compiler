@@ -3,7 +3,10 @@
 //! index read that no read selects (GEN-19). The signature pass runs these
 //! before bodies are typed.
 
-use super::candidates::{InputMismatch, input_mismatch, parameter_types, payload_fits};
+use super::candidates::{
+    Input, InputScope, ParameterTypes, Unpaired, input_mismatch, operator_types, parameter_types,
+    payload_fits,
+};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
@@ -19,8 +22,8 @@ use crate::declared::{
 };
 use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Scalar,
-    Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
+    Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -100,21 +103,18 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 diagnostics.emit(problem);
                 continue;
             }
-            // A dispatch and a mesh compare the types in `bound_inputs`.
-            if choice.is_none()
-                && let Some(problem) =
-                    other_input(program, (candidate, signature), (declared, public), role)
-            {
-                diagnostics.emit(problem);
-                continue;
-            }
-            let mut parameters = match parameter_types(public, signature, role, parents.as_ref()) {
-                Ok(parameters) => parameters,
-                Err(at) => {
-                    if let Some(choice) = choice {
-                        diagnostics.emit(
-                            choice.parameter_error(at, "inconsistent bindings for the parameters"),
-                        );
+            let bound = bound_parameters(
+                choice,
+                (candidate, signature),
+                (declared, public),
+                role,
+                parents.as_ref(),
+            );
+            let (mut parameters, inputs) = match bound {
+                Ok(bound) => bound,
+                Err(problem) => {
+                    if let Some(problem) = problem {
+                        diagnostics.emit(*problem);
                     }
                     continue;
                 }
@@ -136,14 +136,23 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 continue;
             }
             let expected = parameters.projected_result(public, signature);
-            let (fixed, replacements) = result_constraints(
+            let constraints = result_constraints(
                 program,
                 (readers(index), candidate, signature),
                 (readers(operator.module), declared, public),
                 (&bindings, &parameters.captured),
             );
-            if let Some(message) = result_error(&expected, &signature.result, &fixed, &replacements)
-            {
+            if let Some(problem) = other_input(
+                (declared, public),
+                signature,
+                &inputs,
+                &parameters,
+                &constraints,
+            ) {
+                diagnostics.emit(problem);
+                continue;
+            }
+            if let Some(message) = result_error(&expected, &signature.result, &constraints) {
                 diagnostics.emit(other_result(program, candidate, declared, message));
             } else if let Some(choice) = choice
                 && let Some(problem) = dispatch::replaces_block(
@@ -270,7 +279,7 @@ fn violates_requirement(
     operator: OperatorRef,
     public: &Signature,
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
-    parameters: &super::candidates::ParameterTypes,
+    parameters: &ParameterTypes,
     constants: &Constants,
 ) -> bool {
     let mut arguments = parameters.arguments.clone();
@@ -534,70 +543,106 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
         })
 }
 
-/// GEN-6b, GEN-23: the first parameter that a candidate of an operator leaves
-/// out or takes as another type than its operator gives it.
-fn other_input(
-    program: &Program,
-    (candidate, signature): (&Declaration, &Signature),
-    (declared, public): (&Declaration, &Signature),
+/// What the inputs of a candidate bind of its operator's generic parameters.
+/// The inputs come with them for an ordinary operator, whose types
+/// [`other_input`] compares; a dispatch and a mesh have their own comparison
+/// in `bound_inputs`. An error without a diagnostic has been reported.
+fn bound_parameters<'a>(
+    choice: Option<dispatch::Choice>,
+    (candidate, signature): (&Declaration, &'a Signature),
+    (declared, public): (&Declaration, &'a Signature),
     role: Role,
-) -> Option<Diagnostic> {
-    let equated = equated_generics(program, candidate);
-    let (at, message, related) = match input_mismatch(public, signature, role, &equated)? {
-        InputMismatch::Missing(parameter) => (
-            candidate.at,
-            format!(
-                "this candidate must take the operator's parameter `{}: {}`",
-                parameter.name, parameter.ty
+    parents: Option<&(Location, Vec<Type>)>,
+) -> Result<(ParameterTypes<'a>, Vec<Input<'a>>), Option<Box<Diagnostic>>> {
+    if let Some(choice) = choice {
+        return parameter_types(public, signature, role, parents)
+            .map(|parameters| (parameters, Vec::new()))
+            .map_err(|at| {
+                let message = "inconsistent bindings for the parameters";
+                Some(Box::new(choice.parameter_error(at, message)))
+            });
+    }
+    operator_types(public, signature, role).map_err(|unpaired| {
+        let (at, message, parameter) = match unpaired {
+            // FN-18: `impl.configuration` reports a configuration left out.
+            Unpaired::Missing(parameter) if !parameter.configuration => (
+                candidate.at,
+                format!(
+                    "this candidate must take the operator's parameter `{}: {}`",
+                    parameter.name, parameter.ty
+                ),
+                parameter,
             ),
-            parameter.at,
-        ),
-        InputMismatch::Type {
-            parameter,
-            given,
-            expected,
-        } => (
-            given.at,
-            format!(
-                "parameter `{}: {}` must have the type `{expected}` of the operator's `{}`",
-                given.name, given.ty, parameter.name
+            // GEN-22 reports a fixed parameter in a pack's place.
+            Unpaired::Pack(Input { parameter, given }) if parameter.pack.is_none() => (
+                given.at,
+                format!(
+                    "parameter `{}` must be no pack, as the operator's `{}` is none",
+                    given.name, parameter.name
+                ),
+                parameter,
             ),
-            parameter.at,
-        ),
-    };
-    Some(
-        error(
-            Category::Operator,
-            codes::IMPL_PARAMETER,
-            at,
-            message,
-            "GEN-6",
-        )
-        .with_related(related, "the operator's parameter")
-        .with_related(declared.at, "the operator's declaration"),
-    )
+            _ => return None,
+        };
+        Some(Box::new(parameter_problem(
+            at, message, parameter, declared,
+        )))
+    })
 }
 
-/// GEN-3: the generic parameters that a candidate's `requires` makes equal to
-/// another type or value, `U == i64` or `U in {i64}`. Written in a parameter,
-/// such a `U` can be the operator's type.
-fn equated_generics(program: &Program, candidate: &Declaration) -> Vec<Location> {
-    let Some(condition) = candidate.written_condition(program) else {
-        return Vec::new();
-    };
-    let mut terms = Vec::new();
-    conjoined_terms(&condition, &|term| term.relation(), &mut terms);
-    terms
+/// GEN-6b, GEN-23: the first parameter that a candidate of an operator takes
+/// as another type than its operator gives it.
+fn other_input(
+    (declared, public): (&Declaration, &Signature),
+    signature: &Signature,
+    inputs: &[Input<'_>],
+    parameters: &ParameterTypes<'_>,
+    constraints: &Constraints,
+) -> Option<Diagnostic> {
+    // A pack of the candidate is a sequence of its own, and so is a size of
+    // the operator that no input decides, as a list without one leaves it.
+    let own_packs = signature.generics.iter().filter(|generic| {
+        matches!(generic.kind, GenericKind::Pack { .. }) && !constraints.open.contains(&generic.at)
+    });
+    let sizes = public
+        .generics
         .iter()
-        .filter(|term| match term.predicate() {
-            Some(Predicate::Equal) => true,
-            Some(Predicate::Membership) => term
-                .predicate_pair()
-                .is_some_and(|(_, set)| set.constraint_set() && set.parts().count() == 1),
-            _ => false,
-        })
-        .flat_map(|term| term.generic_reads(program))
-        .collect()
+        .filter(|generic| matches!(generic.kind, GenericKind::Value(_)));
+    let fixed: Vec<_> = constraints
+        .fixed
+        .iter()
+        .copied()
+        .chain(own_packs.chain(sizes).map(|generic| generic.at))
+        .collect();
+    let scope = InputScope {
+        fixed: &fixed,
+        replacements: &constraints.replacements,
+    };
+    let (Input { parameter, given }, expected) =
+        input_mismatch(public, signature, inputs, parameters, &scope)?;
+    let message = format!(
+        "parameter `{}: {}` must have the type `{expected}` of the operator's `{}`",
+        given.name, given.ty, parameter.name
+    );
+    Some(parameter_problem(given.at, message, parameter, declared))
+}
+
+/// GEN-23: a problem of a candidate's parameter, beside the operator's.
+fn parameter_problem(
+    at: Location,
+    message: String,
+    parameter: &Parameter,
+    declared: &Declaration,
+) -> Diagnostic {
+    error(
+        Category::Operator,
+        codes::IMPL_PARAMETER,
+        at,
+        message,
+        "GEN-6",
+    )
+    .with_related(parameter.at, "the operator's parameter")
+    .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-6d: compare both sides in the candidate's scope. A public B in
@@ -638,14 +683,25 @@ fn projected_equality(
     (known || slot(&other).is_some()).then_some((index, other))
 }
 
-/// GEN-3c, GEN-6d: apply singleton choices and equalities before comparing
-/// results. Two equated parameters retain a common symbolic identity.
+/// What the `requires` of a candidate and of its operator say of the
+/// candidate's generic parameters.
+struct Constraints {
+    /// Those that are a type or a value of their own.
+    fixed: Vec<Location>,
+    /// Those that the candidate's own condition limits in a way not read here.
+    open: Vec<Location>,
+    /// Those that are equal to something, with what that is.
+    replacements: Vec<(Location, Argument)>,
+}
+
+/// GEN-3c, GEN-6b, GEN-6d: apply singleton choices and equalities before
+/// comparing inputs and results. Two equated parameters retain a common symbolic identity.
 fn result_constraints(
     program: &Program,
     (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
     (owner, operator, contract): (&BareReaders, &Declaration, &Signature),
     (bindings, captured): (&[(Location, &Argument)], &[crate::hir::TypePackArgument]),
-) -> (Vec<Location>, Vec<(Location, Argument)>) {
+) -> Constraints {
     let mut links = petgraph::unionfind::UnionFind::<usize>::new(signature.generics.len());
     let mut assigned = Vec::new();
     let mut nonzero = Vec::new();
@@ -784,7 +840,11 @@ fn result_constraints(
             fixed.push(generic.at);
         }
     }
-    (fixed, replacements)
+    Constraints {
+        fixed,
+        open: own,
+        replacements,
+    }
 }
 
 /// UNIT-13: a constant that `==` finds equal to a different constant.
@@ -827,9 +887,13 @@ fn holds_float(generic: &GenericParameter) -> bool {
 fn result_error(
     expected: &Option<Type>,
     actual: &Option<Type>,
-    fixed: &[Location],
-    replacements: &[(Location, Argument)],
+    constraints: &Constraints,
 ) -> Option<String> {
+    let Constraints {
+        fixed,
+        replacements,
+        ..
+    } = constraints;
     let differs = |left: &Type, right: &Type| {
         if replacements.is_empty() {
             return mismatched_result(left, right, fixed);

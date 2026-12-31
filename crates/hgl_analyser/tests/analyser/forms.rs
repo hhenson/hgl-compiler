@@ -475,6 +475,26 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator total(values: ...i64) -> i64\nimpl const fn total(values: ...str) -> i64 => 1\n",
             "3:21",
         ),
+        // GEN-6b.4 names `any`, and an `any?` is another type.
+        (
+            "operator p(value: i64) -> i64\nimpl const fn p(value: any?) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-3: a condition makes the candidate's own type another one.
+        (
+            "operator p(value: i64) -> i64\nimpl const fn p<U>(value: U) -> i64 requires U == str => 1\n",
+            "3:20",
+        ),
+        // GEN-10: a pack that nothing decides leaves the tuple a tuple.
+        (
+            "operator p<...Ps>(x: tuple<...Ps>) -> i64\nimpl const fn p(x: str) -> i64 => 1\n",
+            "3:17",
+        ),
+        // GEN-17: the candidate's callback says what `Ps[0]` is.
+        (
+            "operator p<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\nimpl const fn p(f: const fn(i64) -> bool, x: str) -> i64 => 1\n",
+            "3:43",
+        ),
         // A parameter that the candidate leaves out.
         (
             "operator two(a: i64, b: i64) -> i64\nimpl const fn two(a: i64) -> i64 => a\n",
@@ -512,6 +532,11 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "impl const fn same<U, V>(a: U, b: V) -> i64 requires U == str && V == str => 1\n",
         "operator visit<R>(f: fn(i64) -> R, a: i64) -> R\n",
         "impl fn visit(f: fn(i64), a: i64) { f(a) }\n",
+        // A condition, and a callback, that give the operator's type.
+        "operator plain(value: i64) -> i64\n",
+        "impl const fn plain<U>(value: U) -> i64 requires U == i64 => 1\n",
+        "operator first<...Ps>(f: const fn(...{Ps}) -> bool, x: Ps[0]) -> i64\n",
+        "impl const fn first(f: const fn(i64) -> bool, x: i64) -> i64 => x\n",
         "operator single(values: ...i64) -> i64\n",
         "impl const fn single(values: ...i64{1}) -> i64 => values[0]\n",
         "operator bump<T>(value: T, by: i64) -> i64\n",
@@ -521,6 +546,53 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-6b.1, GEN-6b.4, TYPE-14: a `T?` taken as `i64` beside a `T` taken as
+/// `i64?` binds `T` to `i64?`, in either order and for any number of them.
+#[test]
+fn a_nullable_input_never_hides_the_type_of_another() {
+    for nullable_first in [true, false] {
+        let list = |write: &dyn Fn(usize) -> [String; 2]| {
+            (0..7)
+                .flat_map(|n| {
+                    let [nullable, plain] = write(n);
+                    if nullable_first {
+                        [nullable, plain]
+                    } else {
+                        [plain, nullable]
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let generics = (0..7)
+            .map(|n| format!("T{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let public = list(&|n| [format!("a{n}: T{n}?"), format!("b{n}: T{n}")]);
+        let given = list(&|n| [format!("a{n}: i64"), format!("b{n}: i64?")]);
+        let checked = module(&format!(
+            "operator many<{generics}>({public}) -> i64\nimpl const fn many({given}) -> i64 => 1\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-6b.4, GEN-6d: the result is judged with the types that the parameters
+/// bind together, an `any` beside an `i64` among them.
+#[test]
+fn an_any_beside_a_type_leaves_the_result_checked() {
+    let checked = module(concat!(
+        "operator p<T>(a: T, b: T) -> T\n",
+        "impl const fn p(a: any, b: i64) -> str => \"bad\"\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:36 operator/impl.result GEN-6"],
+        "{}",
+        checked.report
+    );
 }
 
 /// FN-15: an operator cannot declare var. That syntax has one

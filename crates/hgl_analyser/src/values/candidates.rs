@@ -35,7 +35,7 @@ pub(super) use at_instance::AtInstance;
 pub(crate) use at_instance::in_instance;
 mod binding;
 mod declared_inputs;
-pub(super) use declared_inputs::{InputMismatch, input_mismatch};
+pub(super) use declared_inputs::{InputScope, input_mismatch};
 mod defaults;
 pub(super) use defaults::{
     Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
@@ -60,8 +60,8 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    ParameterTypes, callback_result, guarantees_success, homogeneous_candidate_pack,
-    parameter_types, payload_fits, success_pattern,
+    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;

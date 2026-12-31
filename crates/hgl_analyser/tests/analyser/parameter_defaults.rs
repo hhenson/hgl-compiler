@@ -1864,7 +1864,7 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
 }
 
 /// GEN-6b.4, TYPE-8, EXPR-5: a candidate that widens a concrete operator
-/// aggregate parameter to `any` or `any?` keeps the operator's concrete
+/// aggregate parameter, nullable or not, to `any` keeps the operator's concrete
 /// aggregate context when specializing an inherited default, rather than
 /// rereading under `any` (which would erase `[]` to `Unknown` or re-infer
 /// `[1]` as `list<i64>`) (#3058).
@@ -1873,16 +1873,16 @@ fn boxing_candidate_keeps_concrete_operator_aggregate_default() {
     let checked = module(concat!(
         "operator box_empty(value: i64, by: list<i64> = []) -> i64\n",
         "impl const fn box_empty(value: i64, by: any) -> i64 => value\n",
-        "operator box_empty_opt(value: i64, by: list<i64> = []) -> i64\n",
-        "impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value\n",
+        "operator box_empty_opt(value: i64, by: list<i64>? = []) -> i64\n",
+        "impl const fn box_empty_opt(value: i64, by: any) -> i64 => value\n",
         "operator box_floats(value: i64, by: list<f64> = [1]) -> i64\n",
         "impl const fn box_floats(value: i64, by: any) -> i64 => value\n",
         "operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64\n",
-        "impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value\n",
+        "impl const fn box_floats_opt(value: i64, by: any) -> i64 => value\n",
         "operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64\n",
         "impl const fn box_gen_empty(value: i64, by: any) -> i64 => value\n",
         "operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64\n",
-        "impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10\n",
+        "impl const fn box_gen_floats(value: f64, by: any) -> i64 => 10\n",
         "const fn c_empty() -> i64 => box_empty(7)\n",
         "const fn c_empty_opt() -> i64 => box_empty_opt(7)\n",
         "const fn c_floats() -> i64 => box_floats(7)\n",

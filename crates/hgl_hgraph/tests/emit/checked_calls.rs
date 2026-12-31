@@ -137,8 +137,8 @@ fn g_pick_generic(x: f64, y: list<f64>) -> i64 => pick_generic(x, y)
     );
 }
 
-/// GEN-6b.4, TYPE-8, EXPR-5: a candidate taking `any` or `any?` preserves the
-/// operator's concrete aggregate type when emitting inherited defaults, rather
+/// GEN-6b.4, TYPE-8, EXPR-5: a candidate taking `any` preserves the
+/// operator's concrete aggregate type, nullable or not, when emitting inherited defaults, rather
 /// than erasing `[]` to `Unknown` or re-inferring `[1]` as `list<i64>` (#3058).
 #[test]
 fn a_boxing_candidate_keeps_its_operators_aggregate_default() {
@@ -147,16 +147,16 @@ fn a_boxing_candidate_keeps_its_operators_aggregate_default() {
         "module m
 operator box_empty(value: i64, by: list<i64> = []) -> i64
 impl const fn box_empty(value: i64, by: any) -> i64 => value
-operator box_empty_opt(value: i64, by: list<i64> = []) -> i64
-impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value
+operator box_empty_opt(value: i64, by: list<i64>? = []) -> i64
+impl const fn box_empty_opt(value: i64, by: any) -> i64 => value
 operator box_floats(value: i64, by: list<f64> = [1]) -> i64
 impl const fn box_floats(value: i64, by: any) -> i64 => value
 operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64
-impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value
+impl const fn box_floats_opt(value: i64, by: any) -> i64 => value
 operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64
 impl const fn box_gen_empty(value: i64, by: any) -> i64 => value
 operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64
-impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10
+impl const fn box_gen_floats(value: f64, by: any) -> i64 => 10
 const fn c_empty() -> i64 => box_empty(7)
 const fn c_empty_opt() -> i64 => box_empty_opt(7)
 const fn c_floats() -> i64 => box_floats(7)
