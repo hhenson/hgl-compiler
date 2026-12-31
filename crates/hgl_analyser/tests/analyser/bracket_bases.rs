@@ -138,8 +138,8 @@ fn a_type_bound_to_its_own_wrapper_makes_no_part_known() {
     );
 }
 
-/// GEN-3, GEN-7b.2, GEN-19: denying both exclusions lists two receivers.
-/// A missing member on either one still rejects at declaration.
+/// GEN-3b.5, GEN-7b.2, GEN-19: denying both exclusions lists two receivers.
+/// A missing member rejects only if its receiver survives the whole requirement.
 #[test]
 fn a_member_must_exist_on_both_remaining_types() {
     let checked = module(concat!(
@@ -148,6 +148,8 @@ fn a_member_must_exist_on_both_remaining_types() {
         "struct Other { size: i64 }\n",
         "const fn route<T>(x: T) -> str requires !(T != Depot && T != Port) => x.code\n",
         "const fn bad<T>(x: T) -> str requires !(T != Depot && T != Other) => x.code\n",
+        "const fn depot<T>(x: T) -> str requires !(T != Depot && T != Other) && T != Other => x.code\n",
+        "const fn port<T>(x: T) -> str requires T != Other && !(T != Other && T != Port) => x.code\n",
     ));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert!(

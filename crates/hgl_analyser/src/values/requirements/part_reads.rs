@@ -139,12 +139,17 @@ impl<'a> Typer<'a> {
                 has => typer.listed_says(has, part.of, &condition, &mut read_only),
             };
             said = said.both_say(self.term_says(&condition, true, part.of, part, &mut listed));
-            // GEN-19: even a known struct may be restricted to a type
-            // that lacks this member through another parameter.
-            if matches!(said, Said::Nothing | Said::Struct)
+            // GEN-3b.5, GEN-7b.2: a term can list a type that lacks the
+            // part but another term rules out. Conversely, a struct bound
+            // can hide a type fixed through another parameter (GEN-19).
+            if !settled
+                && matches!(said, Said::Nothing | Said::Struct | Said::Lacks)
                 && let Type::Parameter { at, .. } = part.of
             {
-                said = said.both_say(self.arms_say(&condition, *at, part, &mut listed));
+                let surviving = self.arms_say(&condition, *at, part, &mut listed);
+                if surviving != Said::Nothing {
+                    said = surviving;
+                }
             }
         }
         match said {
