@@ -1078,6 +1078,7 @@ mod tests {
             kind: crate::program::LocalKind::Let,
             ty: Type::TypeValue,
             category: hir::ValueCategory::Value,
+            holds: None,
         };
         results.record_direct_body(later, &[], &[local]);
         results.record_dropped(later);
