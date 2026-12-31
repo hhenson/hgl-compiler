@@ -104,6 +104,8 @@ const fn checked(x: i64) -> result<i64, error>
 => ok(x)
 const fn returned(x: i64) -> str? {
     let r = checked(x)
+    # ERR-3: prove the failure before reading its code.
+    if is_ok(r) { return null }
     return r.error.code
 }
 test result_code { assert returned(0) == "a\u{0}é" }

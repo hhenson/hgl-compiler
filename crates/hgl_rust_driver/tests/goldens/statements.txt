@@ -1,0 +1,29 @@
+target hgraph
+test demo.test_statements::dictionary_get_keeps_a_present_value
+passed
+test demo.test_statements::a_variable_is_assigned
+passed
+test demo.test_statements::a_part_is_assigned
+passed
+test demo.test_statements::a_compound_place_is_evaluated_once
+passed
+test demo.test_statements::a_condition_holds_assertions
+passed
+test demo.test_statements::each_branch_and_loop_runs
+passed
+test demo.test_statements::a_loop_holds_assertions
+passed
+test demo.test_statements::a_block_raises_at_its_statement
+passed
+test demo.test_statements::a_run_reads_locals
+eval 101
+cell 0 5
+cell 2 6
+ended
+eval 102
+cell 0 3
+ended
+eval 102
+cell 0 4
+ended
+passed

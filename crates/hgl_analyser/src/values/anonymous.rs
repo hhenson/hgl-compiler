@@ -769,8 +769,10 @@ fn inputs_first(
         // ERR-14: an enclosing `let` that holds a captured input, whose name
         // an instance may read here again.
         .chain((0..first).filter(|&local| {
-            let input = body.locals[local].holds;
-            input.is_some_and(|at| captures.iter().any(|&held| body.locals[held].at == at))
+            let Some(crate::hir::Held::Input(at)) = body.locals[local].holds else {
+                return false;
+            };
+            captures.iter().any(|&held| body.locals[held].at == at)
         }));
     body.locals = order
         .enumerate()
