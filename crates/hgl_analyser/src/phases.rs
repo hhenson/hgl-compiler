@@ -177,7 +177,8 @@ pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
 }
 
 /// Whether a local with the terms `around` it, innermost first, is read in a
-/// hook or in a statement of a source that can yield (SOURCE-1). One in the
+/// hook, in a statement of a source that can yield (SOURCE-1) or in the body
+/// of a `const fn` (FN-1). One in the
 /// initializer of a `state` or a `cache`, in what an `inject` configures, in
 /// the operand of a `type(...)` or in the signature is in neither.
 pub(crate) fn holds_a_value(
@@ -210,7 +211,10 @@ pub(crate) fn holds_a_value(
                 .declarations
                 .iter()
                 .zip(&module.sources)
-                .any(|(declaration, source)| *source && declaration.owner == Some(owner))
+                .any(|(declaration, source)| {
+                    declaration.owner == Some(owner)
+                        && (*source || declaration.kind.role() == Some(Role::Value))
+                })
         })
 }
 

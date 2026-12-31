@@ -361,6 +361,11 @@ hgl-rust: partial
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
+  A temporary part absent at both cycle and evaluation start reports no loss
+  and leaves its composite unchanged. An equal write or loss of a held part
+  still publishes. A whole write on a later
+  walk preserves that walk’s initial field history. A key recreated on a later
+  walk still reports losses of fields held before the cycle (CTRL-13, #4889).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507) and sees
   the updated list when it reads `out` in the same evaluation. An index that
