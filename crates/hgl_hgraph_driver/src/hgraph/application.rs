@@ -28,6 +28,7 @@ use std::fs;
 use std::io::{self, Read, Write as _};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -210,20 +211,62 @@ pub(super) fn debug_launch(
     )
 }
 
+/// The most a pipe holds: Linux lets a process enlarge one to this, and
+/// macOS has less.
+const PIPE_HOLDS: usize = 1 << 20;
+
+/// Whether a read of `pipe` would return at once, with bytes or with its
+/// end. Waits a moment for that.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn readable(pipe: &impl std::os::fd::AsFd) -> io::Result<bool> {
+    use nix::poll::{PollFd, PollFlags, poll};
+
+    let mut asked = [PollFd::new(pipe.as_fd(), PollFlags::POLLIN)];
+    Ok(poll(&mut asked, 20u8)? > 0)
+}
+
+/// The target builds on no other system: there a read waits for the end.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn readable<T>(_: &T) -> io::Result<bool> {
+    Ok(true)
+}
+
 /// Copies what the program writes, `from`, to `to` as it comes, until the
-/// program's end closes it. True where the last line it wrote has no line
-/// end. A failure to write is recorded for the command's status, and the
-/// rest is still read: the program does not fail, or wait on a full pipe,
-/// because nobody reads its output.
-fn pass_on_output(mut from: impl Read, mut to: impl FnMut(&[u8]) -> io::Result<()>) -> bool {
+/// pipe's end or, once the program `ended`, until what it left there is
+/// read: a process it started may hold the pipe open, and write to it, for
+/// longer. `ready` says whether a read would return at once. True where the
+/// last line copied has no line end. A failure to write is recorded for the
+/// command's status, and the rest is still read: the program does not fail,
+/// or wait on a full pipe, because nobody reads its output.
+fn pass_on_output<R: Read>(
+    mut from: R,
+    ended: &AtomicBool,
+    mut ready: impl FnMut(&R) -> io::Result<bool>,
+    mut to: impl FnMut(&[u8]) -> io::Result<()>,
+) -> bool {
     let mut buffer = [0; 8192];
     let mut line_begun = false;
+    let mut left = PIPE_HOLDS;
     loop {
-        match from.read(&mut buffer) {
+        // Asked before the pipe is: all the program wrote is there by then.
+        let ended = ended.load(Ordering::Acquire);
+        let read = match ready(&from) {
+            Ok(true) => from.read(&mut buffer),
+            Ok(false) if ended => return line_begun,
+            Ok(false) => continue,
+            Err(error) => Err(error),
+        };
+        match read {
             Ok(0) => return line_begun,
             Ok(count) => {
                 line_begun = buffer[count - 1] != b'\n';
                 stdout::record(to(&buffer[..count]));
+                if ended {
+                    left = left.saturating_sub(count);
+                    if left == 0 {
+                        return line_begun;
+                    }
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
@@ -285,9 +328,11 @@ pub(super) fn launch(
     };
     // A thread of its own reads the pipe while this one waits for the
     // executable, which would otherwise stop at a full pipe.
+    let ended = Arc::new(AtomicBool::new(false));
     let written = child.stdout.take().map(|output| {
+        let ended = Arc::clone(&ended);
         thread::spawn(move || {
-            pass_on_output(output, |part| {
+            pass_on_output(output, &ended, readable, |part| {
                 let mut to = stdout::lock();
                 to.write_all(part)?;
                 to.flush()
@@ -318,6 +363,7 @@ pub(super) fn launch(
         drop(state);
         thread::sleep(Duration::from_millis(20));
     };
+    ended.store(true, Ordering::Release);
     let status = match status {
         Ok(status) => status,
         Err(error) => {
@@ -534,10 +580,41 @@ mod tests {
         ];
         for (written, begun) in cases {
             let mut passed = Vec::new();
-            let line_begun = pass_on_output(written, |part| passed.write_all(part));
+            let ended = AtomicBool::new(false);
+            let line_begun =
+                pass_on_output(written, &ended, |_| Ok(true), |part| passed.write_all(part));
             assert_eq!(passed, written);
             assert_eq!(line_begun, begun, "{written:?}");
         }
+    }
+
+    /// A process that the program started may hold its standard output open
+    /// after it: what is in the pipe is passed on, and no end is waited for,
+    /// also where that process never stops writing.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_ended_programs_output_is_drained_and_not_waited_for() {
+        let ended = AtomicBool::new(true);
+        let (from, mut held) = io::pipe().unwrap();
+        held.write_all(b"one\ntwo").unwrap();
+        let mut passed = Vec::new();
+        assert!(pass_on_output(from, &ended, readable, |part| {
+            passed.write_all(part)
+        }));
+        assert_eq!(passed, b"one\ntwo");
+        drop(held);
+
+        let mut copied = 0;
+        pass_on_output(
+            io::repeat(b'x'),
+            &ended,
+            |_| Ok(true),
+            |part| {
+                copied += part.len();
+                Ok(())
+            },
+        );
+        assert_eq!(copied, PIPE_HOLDS);
     }
 
     #[test]

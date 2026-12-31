@@ -34,7 +34,7 @@ which.workspace = true
 same-file.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-nix = { version = "0.32", features = ["fs", "process", "signal"] }
+nix = { version = "0.32", features = ["fs", "poll", "process", "signal"] }
 
 [lints]
 workspace = true

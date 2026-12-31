@@ -4,6 +4,7 @@
 //! the generated types. What the program writes itself (OUT-1) comes out of
 //! `hgl run` on the stream it was written to (hgl-compiler#1896).
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use super::common::PROGRESS;
@@ -100,6 +101,19 @@ const OUTPUTS: [(&str, &[(u32, &str)]); 7] = [
     ),
 ];
 
+/// Writes `MODULE.ENTRY_app`, the application that evals `entry` of `module`.
+fn write_app(source: &Path, module: &str, entry: &str) {
+    write(
+        source,
+        &format!("{entry}_app.hgl"),
+        &format!(
+            "application {module}.{entry}_app\n\
+             use {module}::{{{entry}}}\n\
+             eval {entry}()\n"
+        ),
+    );
+}
+
 /// CRUN-8: each entry's application, `eval` and `run`, writes what core
 /// recorded of its result, with no `store.key_type` failure: a window's
 /// arrivals, including the first below a count minimum, and nothing for
@@ -116,15 +130,7 @@ fn application_output_matches_test_eval_on_the_sdk() {
     let source = root.join("src");
     write(&source, "entries.hgl", ENTRIES);
     for (entry, _) in OUTPUTS {
-        write(
-            &source,
-            &format!("{entry}_app.hgl"),
-            &format!(
-                "application probe.entries.{entry}_app\n\
-                 use probe.entries::{{{entry}}}\n\
-                 eval {entry}()\n"
-            ),
-        );
+        write_app(&source, "probe.entries", entry);
     }
     let kept = root.join("build");
     let tests = hgl_in(
@@ -236,15 +242,7 @@ fn a_programs_streams_are_those_of_hgl_run_on_the_sdk() {
     let source = root.join("src");
     write(&source, "streams.hgl", STREAMS);
     for entry in ["both", "unfinished", "failing"] {
-        write(
-            &source,
-            &format!("{entry}_app.hgl"),
-            &format!(
-                "application probe.streams.{entry}_app\n\
-                 use probe.streams::{{{entry}}}\n\
-                 eval {entry}()\n"
-            ),
-        );
+        write_app(&source, "probe.streams", entry);
     }
     let (source, kept) = (argument(&source), argument(&root.join("build")));
     // Its status and what it printed on each stream; one given as null, as
