@@ -147,8 +147,10 @@ pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image
 pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Empty | Lost */; }
 ```
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
-instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and one
-global, the number of the next layout, on which nothing that a program can see depends. Nothing holds an address across a call: a holder keeps a slot and a generation, a path, or an offset.
+instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
+globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and
+dictionaries (`table.rs`), and of `Sched`s (`sched.rs`). Nothing that a program can see depends on these numbers. Nothing holds an
+address across a call: a holder keeps a slot and a generation, a path, or an offset.
 **The unsafe core** (at most 1010 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
@@ -210,7 +212,7 @@ checks it by layout id. A nested graph's plan is assembled once per call site; i
 **As built (R1a.2, hgl-compiler#3025).**
 - **`Piece` is all that generated code implements.** The engine makes the views and calls it: a body sees no offset, no
   record and no frame. It returns `Result<(), Fault>`. Whether it ticked, the engine reads from its `Out` afterwards, so
-  a body cannot report it wrongly; `Flow` is the engine's own, and a `match` on it names every case (a `mesh` adds one).
+  a body cannot report it wrongly; `Flow` is the engine's own, and a `match` on it names every case (`Waits` came with `mesh`).
 - `wiring.node::<P>(consts, wires)` gives a typed `Wire<P::Out>`: a wrong connection does not compile, and a wire of
   another `Wiring` panics. A wire and an `In` say nothing of where the value lies. A list built of N connections is
   `Parts<T, N>`: N links in the record and no place of its own (TYPE-5).
@@ -534,6 +536,20 @@ text, and hash, order, parse where it has the ability. Everything else is generi
 composites, delta and apply, text, record and replay, the table entry, the fingerprint, constant evaluation (the
 candidates as data), the law tests, the memory report, and **one layout** (a fixed part and an aligned tail with
 relative offsets) for wire, recording, checkpoint and shared memory, read in place through a bounds-checked view.
+
+**As built: not yet one definition.** `Value` and its `TypeDef` (`types.rs`) give equality, hash, order, text and the
+layout. Beside them some features keep a list of types of their own, and a new scalar needs a line in each that it uses:
+
+| List | For |
+| --- | --- |
+| `given!(scalars: ..)`, `stored.rs` | What may lie in a frame, and move between the members of a mesh |
+| `Scalar`, `wiring/lifted.rs` | The identity of a node's configuration (FN-3) |
+| `BranchScalar` and `Selector`, `wiring/branch.rs` | What a branch gives, and what a `switch` selects by |
+| `recorded!`, `runtime/rust/test_host/src/lib.rs` | What a test records and compares |
+| The names in `crates/hgl_rust/src/program.rs` | What an instance of a generic function may be made for |
+
+So the row "a native value type" below is the aim, not what one costs today.
+
 | To add | The author writes | Compiler | Engine |
 | --- | --- | --- | --- |
 | A type in HGL (`struct`, `enum`, `impl const fn`) | HGL only | none | none |
@@ -736,8 +752,9 @@ the socket design's pool in the one layout; the proactor is Linux only; no rule 
   Merging along a path measured 6.4 against 36 ns a warm node; no figure of it is a target. The architect's note asks
   how much can be merged unseen (nodes that cannot fail, log, touch the store or call native code); only if that is
   too little does it go to the owner. The contract speaks of pieces from R1, so no answer rebuilds generated code.
-- **Threads in a graph** are later [D 3]; kept possible: no global state, `Send + Sync` values, every effect through `Cx`, members independent.
-- **`mesh` will come** [O C12]; it is not in version 1. Its members read each other in one cycle, so their ranks change while
+- **Threads in a graph** are later [D 3]; kept possible: no global state but the three counters (section 2), `Send + Sync` values, every effect through `Cx`, members independent.
+- **`mesh`** [O C12] was left out of version 1. The engine now has it wired by hand (`host/mesh.rs`; #3857, #3903, #3904),
+  and the target does not write it yet (#3905). Its members read each other in one cycle, so their ranks change while
   the program runs. `dynamic-children.md` section 5 says what stays as it is and what is added.
 - **Not designed:** users' observers (no rules in core), a window through a feedback, giving chunks back and slab compaction,
   a memory budget a run.

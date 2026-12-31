@@ -5,7 +5,7 @@
 //!
 //! GEN-7 checks a generic body in two places: where it is declared, for
 //! what holds whatever generic arguments it is given (D1 to D4), and in
-//! each instance, for what those arguments decide (I1 to I11), and
+//! each instance, for what those arguments decide (I1 to I14), and
 //! makes no check in both. An instance discharges what its declaration
 //! recorded and reads nothing else: it reads its body again with the
 //! concrete types and values in place only where an obligation needs a
@@ -32,6 +32,9 @@
 //!   reads (I3), a body bound to no result (I4), a constant index (I5),
 //!   a pass (I6), a constant a check reads (I8), and what it does with a
 //!   type parameter bound to `signal` (I9, I11).
+//!
+//! [`Entry`] has names for I1 to I6, I8, I9 and I11 alone: no obligation
+//! is recorded under the name of another entry.
 
 use easy_ext::ext;
 use std::sync::Arc;

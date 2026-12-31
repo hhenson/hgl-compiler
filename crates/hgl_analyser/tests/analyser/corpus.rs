@@ -1,10 +1,13 @@
 //! The analyser over the HGL of the pinned specification and core.
 //!
-//! The analyser reads modules, declarations, imports, names and written
-//! types so far, so this checks that much of each example: its
-//! declarations do not clash, its parts assemble, and its types are
-//! formed as the rules require. It says nothing yet of what an
-//! expression is.
+//! Each example module, and each module of core's conformance packs, is
+//! analysed whole, its typed bodies included, and nothing is run. What is
+//! reported must be what the text states, by an `# expect-error` or in its
+//! prose, or a warning listed in `tests/conformance_warnings.toml`. What
+//! the analyser does not do yet is listed with its reason:
+//! [`PENDING_MODULES`] and two declarations of `examples.function_parameters`
+//! for the examples, and the `[rejections]` of
+//! `crates/hgl_hgraph/ci/unsupported_cases.toml` for core's cases.
 
 use crate::common;
 

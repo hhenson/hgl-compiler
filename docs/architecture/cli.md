@@ -280,10 +280,10 @@ phase with no `total`, and `reused` is `null`.
 
 ## Build jobs
 
-`hgl build`, `hgl run` and `hgl test`, the commands that can build C++,
-take `-j N`, or `--jobs N`: N C++ compiles at once at most, where N is a
-whole number from 1. Another value is a command-line error, with status 2.
-`check`, `emit`, `prepare` and the other commands compile no C++ on any
+`hgl build`, `hgl run` and `hgl test`, the commands that can compile
+generated code, take `-j N`, or `--jobs N`: N compiles at once at most, of C++
+or of Rust as the target writes, where N is a whole number from 1. Another value is a command-line error, with status 2.
+`check`, `emit`, `prepare` and the other commands compile nothing on any
 target and do not take it. `test` with no `--target` takes it and builds
 nothing.
 
