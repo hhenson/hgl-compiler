@@ -788,3 +788,26 @@ fn a_structural_comparison_checks_the_equalities_of_its_parts() {
         ));
     }
 }
+
+/// GEN-7, GEN-16, OPS-2: a required comparison reaches the declared
+/// equality of a field only when the generic body uses the requirement.
+#[test]
+fn a_required_comparison_checks_the_equalities_of_its_parts() {
+    let held = include_str!("../../../../hgl_cli/tests/fixtures/m.part_equality.hgl");
+    let held = held.strip_prefix("module m\n").expect("the module");
+    let source = format!(
+        "{held}struct Pair<T> {{ held: Held<T> }}\n\
+         const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) => a == b\n\
+         const fn compares_it(pair: Pair<Money>) -> bool => same(pair, pair)\n"
+    );
+    let checked = module(&source);
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let fault = &checked.findings[0];
+    assert_eq!(fault.code, "operator/operator.no_candidate");
+    assert_eq!(fault.primary, "same(pair, pair)");
+    clean(&source.replace("Pair<Money>", "Pair<i64>"));
+    // GEN-16i: the unused requirement warns without calling the field's equality.
+    let unused = module(&source.replace("=> a == b", "=> true"));
+    assert_eq!(unused.findings.len(), 1, "{}", unused.report);
+    assert_eq!(unused.findings[0].code, "warning/requires.unused");
+}
