@@ -50,6 +50,7 @@ hgl-rust: partial
 - A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
 - A node reads a part of an input through its own view. One without a value fails
   with `value.unset_read` (#4543).
+- A node reads a set or a dictionary of scalars in place, whole or by key (#4599).
 - Left: a read of a whole struct, tuple or fixed list, or of a part that has parts.
 
 ## TIME-2
@@ -352,6 +353,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
+- A generated node writes one entry of a dictionary, a whole set or dictionary of
+  scalars, or a change of one, and invalidates it or an entry. A write after that
+  fails (#4599).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507). Reads of that
   result remain open.
@@ -567,7 +571,9 @@ hgl-rust: partial
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
-- General composite references and generated code remain open.
+- A generated graph selects an entry of a dictionary of scalars by key, and a tick
+  of another entry wakes no reader of it (#4599).
+- General composite references and other generated references remain open.
 
 ## TIME-11
 

@@ -6,7 +6,7 @@ use hgl_analyser::hir::EndpointOperation;
 use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
-use crate::code::{Change, Effect, StatementKind, Step, Value, ValueKind};
+use crate::code::{Change, Changes, Collection, Effect, StatementKind, Step, Value, ValueKind};
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
 use super::{LIMITS, PASSES, body, declaration, program, signature};
@@ -232,4 +232,113 @@ fn kept(x: i64) -> i64 {
         })
     ));
     assert!(statements("kept")[0].plan.is_none());
+}
+
+/// TIME-7, TYPE-16, END-6, END-8, END-11: a write, a read and an `invalidate` of an
+/// entry of `out`, a change and what an input published have plans beside the typed
+/// leaves. A property that is read of a change has none yet.
+#[test]
+fn a_collection_has_plans() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn kept(k: str, x: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out[k] = x
+        invalidate(out[k])
+        if x > 1 { invalidate(out) }
+        return delta<dict<str, i64>>(removed: {k,})
+    }
+}
+fn read(book: dict<str, i64>, k: str) -> i64 { when { return book[k] } }
+fn since(k: str) -> dict<str, bool> {
+    inject out
+    when { out[k] = last_modified(out[k]) == null }
+}
+fn passed(ids: set<str>) -> atomic<set<str>> { when { return delta_value(ids).added } }
+fn whole(k: str) -> set<str> { when { return {k,} } }
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let statements = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
+        &handlers[0].body.code.statements
+    };
+    let published = |name: &str| match &statements(name)[0].kind {
+        StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } => value,
+        other => panic!("{other:?}"),
+    };
+    let [write, clear, choice, change, ..] = statements("kept").as_slice() else {
+        panic!("four statements");
+    };
+    assert!(matches!(write.kind, StatementKind::Typed(_)));
+    let Some(StatementKind::Publish {
+        to,
+        change: Change::Whole(value),
+    }) = write.plan.as_deref()
+    else {
+        panic!("{write:?}");
+    };
+    let [Step::Key(key)] = to.path.as_slice() else {
+        panic!("{to:?}");
+    };
+    assert!(to.root.is_some());
+    assert_eq!((key.local(), value.local()), (Some(0), Some(1)));
+    let cleared = |plan: Option<&StatementKind>| {
+        let Some(StatementKind::Do { value, .. }) = plan else {
+            panic!("{plan:?}");
+        };
+        match value.collection.as_deref() {
+            Some(Collection::Invalidate(key)) => key.as_ref().and_then(Value::local),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(cleared(clear.plan.as_deref()), Some(0));
+    let StatementKind::If(choice) = &choice.kind else {
+        panic!("{choice:?}");
+    };
+    assert_eq!(cleared(choice.then.statements[0].plan.as_deref()), None);
+    let StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    } = &change.kind
+    else {
+        panic!("{change:?}");
+    };
+    let Some(Collection::Delta(properties)) = value.collection.as_deref() else {
+        panic!("{value:?}");
+    };
+    let [(Changes::Removed, keys)] = properties.as_slice() else {
+        panic!("{properties:?}");
+    };
+    assert!(matches!(
+        keys.collection.as_deref(),
+        Some(Collection::Set(members)) if members.len() == 1
+    ));
+
+    let part = published("read").part.as_ref().unwrap();
+    assert!(matches!(part.path.as_slice(), [Step::Key(key)] if key.local() == Some(1)));
+    let Some(StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    }) = statements("since")[0].plan.as_deref()
+    else {
+        panic!("a write of an entry");
+    };
+    let ValueKind::TestNull(asked, true, _) = &value.kind else {
+        panic!("{value:?}");
+    };
+    let part = asked.part.as_ref().unwrap();
+    assert_eq!(part.asks, Some(EndpointOperation::LastModified));
+    assert!(published("passed").collection.is_none());
+    assert!(matches!(
+        published("whole").collection.as_deref(),
+        Some(Collection::Set(_))
+    ));
 }

@@ -36,6 +36,8 @@ macro_rules! each {
     };
 }
 
+mod writes;
+
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
 /// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked
 /// where a dictionary is made.

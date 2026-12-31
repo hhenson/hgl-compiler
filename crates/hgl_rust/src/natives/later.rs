@@ -13,6 +13,8 @@ const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
 #[cfg(test)]
 const LENGTH: &str = "Written in value code (`nodes::lists`). A lifted call waits";
 #[cfg(test)]
+const HELD: &str = "Written in value code (`nodes::keyed`). A lifted call waits";
+#[cfg(test)]
 const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)";
 #[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
@@ -70,10 +72,10 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
     ("native const fn _store_put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
     ("native impl const fn len<T>(values: list<T>) -> i64", LENGTH),
-    ("native impl const fn len<T>(values: set<T>) -> i64", COLLECTIONS),
-    ("native impl const fn len<K, V>(values: dict<K, V>) -> i64", COLLECTIONS),
-    ("native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool", COLLECTIONS),
-    ("native impl const fn has<T>(store: set<T>, key: T) -> bool", COLLECTIONS),
+    ("native impl const fn len<T>(values: set<T>) -> i64", HELD),
+    ("native impl const fn len<K, V>(values: dict<K, V>) -> i64", HELD),
+    ("native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool", HELD),
+    ("native impl const fn has<T>(store: set<T>, key: T) -> bool", HELD),
     ("native impl const fn remove<K, V>(var values: dict<K, V>, key: K)", COLLECTIONS),
     ("native impl const fn remove<T>(var values: set<T>, key: T)", COLLECTIONS),
     ("export native const fn valid<T>(input: endpoint<T>) -> bool", ENDPOINTS),

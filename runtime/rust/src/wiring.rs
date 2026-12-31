@@ -19,6 +19,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::slice;
 
+use crate::collections::Collection;
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
@@ -839,16 +840,29 @@ impl Wiring {
     /// CEVAL-4, CEVAL-6. Observe the result through a dependent node, at
     /// the recorder's place in the schedule. Panics if the result has another type.
     pub fn record_result<T: Stored + Clone + Default>(&mut self) {
-        let Some(result) = self.result.take() else {
-            return;
-        };
+        if let Some(input) = self.observed::<T>() {
+            let recorded = self.node::<RecordResult<T>>((), (input,));
+            self.result(recorded);
+        }
+    }
+
+    /// The same for a set or a dictionary. What is recorded is its change and what
+    /// it holds after that, as an ordinary value (TST-5).
+    pub fn record_changes<T: Collection>(&mut self) {
+        if let Some(input) = self.observed::<T>() {
+            let recorded = self.node::<RecordChanges<T>>((), (input,));
+            self.result(recorded);
+        }
+    }
+
+    /// Takes the result, for a node that records it.
+    fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
+        let result = self.result.take()?;
         assert!(
             result.ty == TypeId::of::<T>(),
             "the result has another type"
         );
-        let input = self.wire(result.node);
-        let recorded = self.node::<RecordResult<T>>((), (input,));
-        self.result(recorded);
+        Some(self.wire(result.node))
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
@@ -914,6 +928,46 @@ impl<T: Stored + Clone + Default> Piece for RecordResult<T> {
     ) -> Result<(), crate::Fault> {
         if let Some(value) = input.value() {
             output.write(value.clone());
+        }
+        Ok(())
+    }
+}
+
+/// What a set or a dictionary published, observed as [`RecordResult`] observes a
+/// value.
+struct RecordChanges<T> {
+    of: PhantomData<fn(T) -> T>,
+}
+
+registered! {
+    [T: Stored] RecordChanges<T> { Self { of } }
+}
+
+impl<T: Collection> Piece for RecordChanges<T> {
+    const DESC: &'static crate::NodeDesc = &crate::NodeDesc {
+        name: "record",
+        at: crate::Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (T,);
+    type Out = T::Record;
+
+    fn init((): &()) -> Result<Self, crate::Fault> {
+        Ok(Self { of: PhantomData })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (input,): (crate::In<'_, T>,),
+        output: &mut crate::Out<'_, T::Record>,
+        _: &mut crate::Cx<'_>,
+    ) -> Result<(), crate::Fault> {
+        if let Some(record) = T::observe(input) {
+            output.write(record);
         }
         Ok(())
     }

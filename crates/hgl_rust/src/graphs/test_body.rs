@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::Cell;
+use hgl_analyser::hir::{Cell, Expr};
 use hgl_diagnostics::Location;
 use hgl_lower::runs::{
     Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
@@ -13,6 +13,7 @@ use hgl_lower::simple;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
+use crate::collections::Keyed;
 use crate::composites::Shape;
 use crate::names;
 use crate::program::place;
@@ -171,15 +172,19 @@ impl Writer<'_> {
             Err(unwritten) => self.refuse(unwritten),
         }
         let result = match &plan.record {
-            None => "()",
+            None => "()".to_owned(),
             Some(record) => self.recorded(&record.ty, plan.at),
         };
+        let recorded = plan.record.as_ref().map(|record| &record.ty);
         let call = if expected.is_none() && !plan.bounds.configured() {
             format!("test.eval::<{result}>({statement}")
         } else {
             let expected = match expected {
                 Some((cells, negated, left)) => {
-                    let cells = self.cells(cells, start, TraceUse::Expected);
+                    let cells = match recorded.and_then(|ty| Some((ty, Keyed::of(ty)?))) {
+                        Some(of) => self.keyed_cells(cells, of, start, TraceUse::Expected),
+                        None => self.cells(cells, start, TraceUse::Expected),
+                    };
                     format!(
                         "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left} }})"
                     )
@@ -278,6 +283,14 @@ impl Writer<'_> {
         {
             return self.atomic_replay(replayed, whole, start);
         }
+        if let Some(keyed) = Keyed::of(&replayed.ty) {
+            let Trace::Cells(cells) = &replayed.trace else {
+                self.decline(replayed.at, "a trace that is not written out");
+                return String::new();
+            };
+            let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start, TraceUse::Replay);
+            return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
+        }
         let ty = self.scalar(&replayed.ty, replayed.at);
         let cells = match &replayed.trace {
             Trace::Cells(cells) => self.cells(cells, start, TraceUse::Replay),
@@ -325,6 +338,70 @@ impl Writer<'_> {
         written.join(", ")
     }
 
+    /// TST-5, TYPE-16. The cells of a trace of the set or the dictionary `ty`: each is
+    /// a whole value or a change, to be published or to be compared with what was.
+    fn keyed_cells(
+        &mut self,
+        cells: &[Cell],
+        (ty, keyed): (&Type, Keyed),
+        start: i64,
+        usage: TraceUse,
+    ) -> String {
+        let mut written = Vec::new();
+        for (place, cell) in (0..).zip(cells) {
+            let Some(published) = &cell.value else {
+                continue;
+            };
+            let Some(time) = self.cell_time(cell, place, start, usage) else {
+                continue;
+            };
+            let Some(entries) = simple::entries(ty, published) else {
+                self.decline(published.at, "a cell of a trace that is no literal");
+                continue;
+            };
+            let given: Vec<_> = entries
+                .changed
+                .into_iter()
+                .map(|(key, value)| {
+                    let key = self.held_literal(key);
+                    match value {
+                        Some(value) => format!("({key}, {})", self.held_literal(value)),
+                        None => key,
+                    }
+                })
+                .collect();
+            let given = format!("vec![{}]", given.join(", "));
+            let whole = !cell.publication.is_delta();
+            let content = if whole {
+                given
+            } else {
+                let removed = entries.removed.into_iter();
+                let removed: Vec<_> = removed.map(|key| self.held_literal(key)).collect();
+                keyed.delta(&given, &format!("vec![{}]", removed.join(", ")))
+            };
+            let made = match (usage, whole) {
+                (TraceUse::Replay, true) => keyed.made("Edit::Whole"),
+                (TraceUse::Replay, false) => keyed.made("Edit::Delta"),
+                (TraceUse::Expected, true) => keyed.made("Record::whole"),
+                (TraceUse::Expected, false) => keyed.made("Record::delta"),
+            };
+            written.push(format!("({time}, {made}({content}))"));
+        }
+        written.join(", ")
+    }
+
+    /// A member, a key or a value in a cell, fitted to its type (EXPR-5).
+    fn held_literal(&mut self, held: &Expr) -> String {
+        if let Some(value) = simple::fitted_literal(held) {
+            return self.value(Some(value), held.at);
+        }
+        let text = simple::scalar_literal(held).and_then(super::scalar_literal);
+        text.unwrap_or_else(|| {
+            self.decline(held.at, "a cell of a trace that is no literal");
+            String::new()
+        })
+    }
+
     /// The time of `cell`, at `place` in its trace, in microseconds from the start.
     pub(super) fn cell_time(
         &mut self,
@@ -350,10 +427,14 @@ impl Writer<'_> {
 
     /// The Rust of the type of a result that is recorded, one whose text the test
     /// host writes.
-    fn recorded(&mut self, ty: &Type, at: Location) -> &'static str {
-        super::scalar_type(ty).unwrap_or_else(|| {
+    fn recorded(&mut self, ty: &Type, at: Location) -> String {
+        if let Some(keyed) = Keyed::of(ty) {
+            return keyed.value("Record");
+        }
+        let scalar = super::scalar_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));
             "()"
-        })
+        });
+        scalar.to_owned()
     }
 }

@@ -33,7 +33,8 @@
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
-//! Scalar records use nested text, including quotes on strings.
+//! Scalar records use nested text, including quotes on strings. That of a set or a
+//! dictionary has its change and what it holds.
 
 #![forbid(unsafe_code)]
 
@@ -67,8 +68,18 @@ const DEFAULT_BOUNDS: Bounds = Bounds {
 pub trait Recorded: Stored + PartialEq {
     /// The value as the language writes it.
     fn text(&self) -> String;
+
+    /// Puts the node after the result that observes it.
+    fn observe(wiring: &mut Wiring)
+    where
+        Self: Clone + Default,
+    {
+        wiring.record_result::<Self>();
+    }
 }
 
+use hgl_engine::Key;
+use hgl_engine::collections::{DictRecord, SetRecord};
 use hgl_engine::types::Str;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
@@ -105,6 +116,27 @@ impl Recorded for hgl_value_rules::compare::CmpResult {
             Self::Unordered => "CmpResult.unordered",
         }
         .to_owned()
+    }
+}
+
+// TST-5. The result is a set, and its record the change with the members held.
+impl<K: Key> Recorded for SetRecord<K> {
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring) {
+        wiring.record_changes::<hgl_engine::Set<K>>();
+    }
+}
+
+impl<K: Key, V: hgl_engine::types::Value + Stored + PartialEq> Recorded for DictRecord<K, V> {
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring) {
+        wiring.record_changes::<hgl_engine::Dict<K, V>>();
     }
 }
 
@@ -245,7 +277,7 @@ impl Running<'_> {
             if let Some(failure) = wiring.failure() {
                 return Err(single(failure));
             }
-            wiring.record_result::<T>();
+            T::observe(&mut wiring);
             simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
                     if self.recording {

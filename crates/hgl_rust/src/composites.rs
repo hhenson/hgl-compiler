@@ -20,6 +20,7 @@ use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 use hgl_lower::types::{fields_of, fixed_list_size};
 use hgl_lower::wire::shape::abstract_type;
 
+use crate::collections::Keyed;
 use crate::graphs::scalar_type;
 use crate::windows::Window;
 
@@ -199,8 +200,8 @@ pub(crate) fn together(parts: impl DoubleEndedIterator<Item = String>) -> String
     })
 }
 
-/// The Rust type of what one connection of `ty` carries: a scalar, a window of
-/// one, or the plain value of an `atomic` composite (TYPE-9). `None` for a type
+/// The Rust type of what one connection of `ty` carries: a scalar, a window, a set
+/// or a dictionary of some, or the plain value of an `atomic` composite (TYPE-9). `None` for a type
 /// that is not written, and for a composite, which is a connection for each part.
 pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     if let Some(scalar) = scalar_type(ty) {
@@ -208,6 +209,9 @@ pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
     }
     if let Type::Atomic(whole) = ty {
         return Shape::of(program, whole).map(|shape| shape.value());
+    }
+    if let Some(keyed) = Keyed::of(ty) {
+        return Some(keyed.endpoint());
     }
     Window::of(ty).map(|window| window.text())
 }

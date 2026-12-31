@@ -278,8 +278,8 @@ line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
-lines are those of the HGL source, and it writes cells of `i64` and `bool` results
-only. A test with a result of another type is `not run`.
+lines are those of the HGL source, and it writes cells of scalars, sets and
+dictionaries of scalars only. A test with a result of another type is `not run`.
 
 ### A trace on the hgl-rust target
 
