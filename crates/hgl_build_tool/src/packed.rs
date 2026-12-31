@@ -56,7 +56,11 @@ pub(crate) enum Suite {
     GateCore,
     /// Run the SDK cases named in gate.txt.
     GateSdk,
+    /// Run Core and the full SDK selection for the build flags.
     Full,
+    /// Run Core and the plain SDK cases outside the serial integration list.
+    FullParallel,
+    /// Run the serial SDK integration list.
     Integration,
 }
 
@@ -79,7 +83,12 @@ impl Job {
 
 fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
     let mut plan = Vec::new();
-    if !standalone && matches!(suite, Suite::Gate | Suite::GateCore | Suite::Full) {
+    if !standalone
+        && matches!(
+            suite,
+            Suite::Gate | Suite::GateCore | Suite::Full | Suite::FullParallel
+        )
+    {
         if report_enabled {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
@@ -96,6 +105,7 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         Suite::Gate | Suite::GateSdk => plan.push(Job::Harness("--gate")),
         Suite::GateCore => {}
         Suite::Full => plan.push(Job::Harness("--full")),
+        Suite::FullParallel => plan.push(Job::Harness("--full-parallel")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
     }
     plan
@@ -120,7 +130,7 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
     let report = programs::Report::from_env()?;
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
     children::watch()?;
-    // Full (nightly) bypasses sharing. Selective retries still share
+    // Full suites bypass sharing. Selective retries still share
     // objects, but cannot supply a complete inventory for comparison.
     let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk) && shares_objects();
     let survey = share && matches!(suite, Suite::GateCore | Suite::GateSdk) && !report.is_retry();
@@ -309,6 +319,7 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     );
     assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
+    assert_eq!(ids(Suite::FullParallel, true, true), ["sdk:full-parallel"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
 }
@@ -422,6 +433,44 @@ fn integration_waits_for_the_core_half_alone() {
                 "{prefix}sdk-integration has a larger {grant} than the Core half"
             );
         }
+    }
+}
+
+/// #5109: nightly and release need both halves of the plain SDK list.
+#[test]
+fn full_sdk_requires_the_serial_integration_list() {
+    let plan: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let release = plan["release"]["steps"].as_array().unwrap();
+    let steps = TesterSteps::read();
+    for prefix in ["", "macos-"] {
+        let serial_name = format!("{prefix}sdk-integration-full");
+        let parallel_name = format!("{prefix}sdk-full");
+        for (name, command) in [
+            (&parallel_name, " packed-sdk full-parallel"),
+            (&serial_name, " packed sdk integration"),
+        ] {
+            let step = steps.named(name);
+            assert_eq!(
+                step["on"].as_array().unwrap(),
+                &[toml::Value::from("nightly"), toml::Value::from("release")]
+            );
+            assert!(step["run"].as_str().unwrap().ends_with(command));
+            assert!(
+                release
+                    .iter()
+                    .any(|required| required.as_str() == Some(name.as_str()))
+            );
+        }
+        let serial = steps.named(&serial_name);
+        // The planner only accepts dependencies declared before their consumer.
+        let mut precedes_serial = steps.0.iter().take_while(|step| *step != serial);
+        assert!(precedes_serial.any(|step| step["name"].as_str() == Some(parallel_name.as_str())));
+        assert!(
+            serial["needs"]
+                .as_array()
+                .unwrap()
+                .contains(&toml::Value::from(format!("step:{parallel_name}")))
+        );
     }
 }
 

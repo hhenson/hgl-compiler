@@ -178,48 +178,73 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn record_fixtures_match_hgraph() {
-    macro_rules! fixture {
-        ($file:literal, $module:literal) => {
-            (
-                concat!($file, ".hgl"),
-                $module,
-                include_str!(concat!("../../tests/goldens/", $file, ".hgl")),
-                include_str!(concat!("../../tests/goldens/", $file, ".txt")),
-            )
-        };
-    }
     let fixtures = [
         // CTRL-2, CTRL-3, CTRL-6, CTRL-13, CTRL-15: with and without `else`, by a text,
         // one in another, back to a branch with state, a selector that repeats its value
         // and an input that has no value yet. The test `branches_on_the_sdk` of `hgl_cli`
         // holds hgraph to the same file.
-        fixture!("branches", "demo.branches"),
+        (
+            "branches.hgl",
+            "demo.branches",
+            include_str!("../../tests/goldens/branches.hgl"),
+            include_str!("../../tests/goldens/branches.txt"),
+        ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
         // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        fixture!("composites", "demo.fixed_parts"),
+        (
+            "composites.hgl",
+            "demo.fixed_parts",
+            include_str!("../../tests/goldens/composites.hgl"),
+            include_str!("../../tests/goldens/composites.txt"),
+        ),
         // TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
         // write of an entry that has parts, whole and by a part. The test
         // `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        fixture!("entries", "demo.entry_parts"),
+        (
+            "entries.hgl",
+            "demo.entry_parts",
+            include_str!("../../tests/goldens/entries.hgl"),
+            include_str!("../../tests/goldens/entries.txt"),
+        ),
         // FMT-2, FMT-4 to FMT-6, FN-6, EXPR-2: in a value function that a graph
         // lifts, lifted itself, in a written node and beside a `null`. The test
         // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        fixture!("format", "desk.text"),
+        (
+            "format.hgl",
+            "desk.text",
+            include_str!("../../tests/goldens/format.hgl"),
+            include_str!("../../tests/goldens/format.txt"),
+        ),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test
         // `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        fixture!("keyed", "demo.keyed_parts"),
+        (
+            "keyed.hgl",
+            "demo.keyed_parts",
+            include_str!("../../tests/goldens/keyed.hgl"),
+            include_str!("../../tests/goldens/keyed.txt"),
+        ),
         // FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
         // value function takes and gives, how two values are compared, and a constant that is
         // computed. The test `ordinary_values_on_the_sdk` of `hgl_cli` holds hgraph to the same
         // file.
-        fixture!("ordinary", "demo.ordinary_values"),
+        (
+            "ordinary.hgl",
+            "demo.ordinary_values",
+            include_str!("../../tests/goldens/ordinary.hgl"),
+            include_str!("../../tests/goldens/ordinary.txt"),
+        ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
         // The test `rolling_windows_on_the_sdk` of `hgl_cli` holds hgraph to the same
         // file.
-        fixture!("windows", "desk.windows"),
+        (
+            "windows.hgl",
+            "desk.windows",
+            include_str!("../../tests/goldens/windows.hgl"),
+            include_str!("../../tests/goldens/windows.txt"),
+        ),
     ];
     let directory = scratch();
     let files = fixtures.map(|(file, _, source, _)| (file, source));
