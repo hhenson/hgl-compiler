@@ -334,6 +334,12 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
 "
         );
         let program = program(&[("m.hgl", &source)]);
+        let y = body(&program, "m", "pick")
+            .locals
+            .iter()
+            .position(|local| local.name == "y")
+            .unwrap();
+        let expected = vec![Output::Var(y); expected_outputs];
         let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
         let body = &graph(&lowered, "pick")
             .unwrap()
@@ -344,11 +350,11 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
         let Some(Step::Selection(outer)) = body[2].steps.last() else {
             panic!("expected a temporal if");
         };
-        assert_eq!(outer.gives.len(), expected_outputs);
+        assert_eq!(outer.gives, expected);
         let Some(Step::Selection(inner)) = outer.branches[0].body.body[0].steps.last() else {
             panic!("expected a temporal switch");
         };
-        assert_eq!(inner.gives.len(), expected_outputs);
+        assert_eq!(inner.gives, expected);
         let default = inner.branches.last().unwrap();
         assert_eq!(default.body.body.len(), 2 + expected_outputs);
     }

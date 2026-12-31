@@ -2515,7 +2515,7 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.selected(
                         arms.iter().any(|arm| crate::graphs::may_return(arm)),
                         arms.iter()
-                            .flat_map(|arm| crate::graphs::assigned_outside(arm, None)),
+                            .flat_map(|arm| crate::graphs::escaping_writes(arm, None)),
                     );
                 }
             }
@@ -2765,7 +2765,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let arms = std::iter::once(&**then).chain(otherwise.as_deref());
                     demand.selected(
                         arms.clone().any(expression_returns),
-                        arms.flat_map(|arm| crate::graphs::assigned_outside(&[], Some(arm))),
+                        arms.flat_map(|arm| crate::graphs::escaping_writes(&[], Some(arm))),
                     );
                 }
             }
@@ -3673,6 +3673,42 @@ fn tagged(x: i64) -> result<i64, error> => fallible(checked, x)";
             } else {
                 assert_eq!(summary.observed_params.len(), 1);
             }
+        }
+    }
+
+    // CTRL-6, CTRL-14, FN-16: writes in a nested covered default leave
+    // the incoming designation available after either kind of temporal selection.
+    #[test]
+    fn a_nested_covered_default_preserves_the_returned_designation() {
+        for selection in [
+            "if a { INNER }",
+            "switch a { case true: { INNER } case false: {} }",
+        ] {
+            let selection = selection.replace(
+                "INNER",
+                "switch b { case true: {} case false: {} default: { y = -x } }",
+            );
+            let src = format!(
+                "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    var y = x
+    {selection}
+    return y
+}}
+"
+            );
+            let program = program(&[("m.hgl", &src)]);
+            let instances = Instances::default();
+            let expanded = instances.expansions.borrow();
+            let mut analysis = RefUseAnalysis::new(&program, &instances, &expanded);
+            let module = program.module_index("m").unwrap();
+            let decl = program.modules[module]
+                .declarations
+                .iter()
+                .position(|decl| decl.name == "pick")
+                .unwrap();
+            let summary = analysis.declared_summary(module, decl);
+            assert_eq!(summary.forwarded_params, BTreeSet::from([2]), "{src}");
         }
     }
 

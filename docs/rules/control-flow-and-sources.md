@@ -275,8 +275,9 @@ lowering: partial
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
   A covered default contributes no exit or assignment, including to an
   enclosing temporal selection. Its writes still wire within the default
-  (CTRL-14, #4988). An ordinary switch folded to a single default keeps that
-  body (#4814).
+  and leave the incoming designation available after the selection
+  (CTRL-14, FN-16, #4988). An ordinary switch folded to a single default
+  keeps that body (#4814).
 - An ordinary switch with no matching case and no default raises
   `switch.unmatched` in wiring, in a temporal arm that is never selected too
   (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
