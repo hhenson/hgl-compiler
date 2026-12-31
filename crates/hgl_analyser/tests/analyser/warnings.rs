@@ -182,12 +182,12 @@ fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary 
     }
     let checked = lines(&mixed);
     assert_eq!(checked.findings[0].primary, expression);
-    // TYPE-12: naming signal explicitly adds its own position error.
-    let explicit = mixed.replace("drop_one<0>", "drop_one<0, signal>").replace(
-        "type/type.not_ordinary TYPE-12",
-        "type/type.not_ordinary TYPE-12; type/signal.position TYPE-12",
-    );
-    lines(&explicit);
+    // GEN-1a, GEN-7o, TYPE-12: T is a whole temporal input either way.
+    // Only reading the payload fails, at the call making the instance.
+    let explicit = mixed.replace("drop_one<0>", "drop_one<0, signal>");
+    let checked = lines(&explicit);
+    assert_eq!(checked.findings[0].primary, expression);
+    assert_eq!(checked.findings[1].primary, "drop_one<0, signal>(t, n)");
 }
 
 /// GEN-7, ERR-10: without a generic label the scalar call needs no

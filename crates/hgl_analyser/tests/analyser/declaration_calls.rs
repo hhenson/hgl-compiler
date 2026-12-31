@@ -337,6 +337,24 @@ test bad_signal_traces_and_cells {
     );
 }
 
+/// GEN-1a, GEN-7o, TYPE-12: a written binding can supply the whole
+/// temporal input. A list containing that same type still rejects.
+#[test]
+fn explicit_signal_bindings_are_checked_at_their_uses() {
+    reports(
+        r#"fn whole<T>(x: T) -> i64 => 1
+fn good(tick: signal) -> i64 => whole<signal>(tick)
+"#,
+        &[],
+    );
+    reports(
+        r#"fn nested<T>(x: T, y: list<T>? = null) -> i64 => 1
+fn bad(tick: signal) -> i64 => nested<signal>(tick)
+"#,
+        &["type/signal.position"],
+    );
+}
+
 /// TST-5, UNIT-8.
 #[test]
 fn generic_omissions_are_checked_after_substitution() {
