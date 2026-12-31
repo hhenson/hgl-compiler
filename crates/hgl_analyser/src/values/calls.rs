@@ -5034,7 +5034,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// GEN-5h, GEN-5l: `Box(value: pick(n, "a", 0))` is a `Box<i64>` alone, and
+    /// GEN-5h, GEN-5l: `Box(value: pick(n, 0, "a"))` is a `Box<i64>` alone, and
     /// a `Box<f64>` where that is expected, with the `0` an `i64` in both. So
     /// R3 counts no literal, and no place widens it at R5: an `any` does, and
     /// what another argument prefers stands. Candidates that tie leave it the
@@ -5044,13 +5044,13 @@ pub(crate) mod tests {
         let header = concat!(
             "struct Box<A> {\n    value: A\n}\n",
             "struct Pair<A, B> {\n    first: A\n    second: B\n}\n",
-            "operator pick<X, P, R>(x: X, tag: P, step: i64) -> R\n",
-            "impl const fn pick<X>(x: X, tag: str, step: i64) -> i64 => step\n",
-            "impl const fn pick<X>(x: X, tag: str?, step: i64) -> X => x\n",
+            "operator pick<X, P, R>(x: X, step: i64, tag: P) -> R\n",
+            "impl const fn pick<X>(x: X, step: i64, tag: str) -> i64 => step\n",
+            "impl const fn pick<X>(x: X, step: i64, tag: str?) -> X => x\n",
             "operator side<B, C, R>(b: B, c: C) -> R\n",
         );
-        let boxed = "Box(value: pick(n, \"a\", 0))";
-        let paired = "Pair(first: pick(n, \"a\", 0), second: 1)";
+        let boxed = "Box(value: pick(n, 0, \"a\"))";
+        let paired = "Pair(first: pick(n, 0, \"a\"), second: 1)";
         for (argument, first, second) in [
             (boxed, "b: Box<f64>, c: f64", "b: any, c: f64"),
             (boxed, "b: Box<i64>, c: f64", "b: Box<f64>, c: f64"),
