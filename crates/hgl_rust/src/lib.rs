@@ -20,7 +20,9 @@
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
-//!   and published of a set or a dictionary in `nodes::keyed`.
+//!   and published of a set or a dictionary in `nodes::keyed`. `nodes::repr` has the
+//!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
+//!   those that hold others.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
@@ -41,6 +43,8 @@ mod graphs;
 mod names;
 mod natives;
 mod nodes;
+#[cfg(test)]
+mod ordinary_tests;
 mod program;
 pub mod runtime;
 #[cfg(test)]
