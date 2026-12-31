@@ -94,3 +94,58 @@ fn an_open_nullable_callback_needs_a_payload_type() {
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
+
+/// CTRL-5, CTRL-10, FN-17c (#4425): what follows a `return` is not reached,
+/// so it is no value of the branch and says nothing of the result's type.
+#[test]
+fn a_dead_tail_is_no_value_of_a_returned_branch() {
+    let source = "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n";
+    for (body, ty) in [
+        ("return if v > 0 { return 3\n0 }", "i64?"),
+        ("return if v > 0 { return 3\n\"dead\" }", "i64?"),
+        ("return if v > 0 { return 3\nnull }", "i64?"),
+        (
+            "return if v > 0 { if v > 1 { return 3 } else { return 4 }\n\"dead\" }",
+            "i64?",
+        ),
+        (
+            "return if v > 0 { switch v > 1 { case true: return 3\ncase false: return 4 }\n\"dead\" }",
+            "i64?",
+        ),
+        (
+            "return if v > 0 { return 3\n\"dead\" } else { null }",
+            "i64?",
+        ),
+        ("return if v > 0 { return 3\nnull } else { 4 }", "i64"),
+    ] {
+        let sample = |result: &str| {
+            module(&format!(
+                "{source}const fn sample(x: i64) -> {result} {{\n\
+                 let y = apply(fn(v) {{ {body} }}, x)\nreturn y\n}}"
+            ))
+        };
+        let checked = sample(ty);
+        assert!(checked.findings.is_empty(), "{body}: {}", checked.report);
+        let checked = sample("str");
+        assert_eq!(checked.findings.len(), 1, "{body}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/type.mismatch");
+        assert!(
+            checked.findings[0].message.contains(&format!("`{ty}`")),
+            "{body}: {}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-10, ERR-9 (#4425): a branch of statements alone has no value. That is
+/// one error, and the missing `else` beside it is no second one.
+#[test]
+fn a_returned_branch_with_no_value_is_reported_once() {
+    let checked = module(concat!(
+        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "const fn sample(x: i64) -> i64? =>\n",
+        "    apply(fn(v) { return if v > 0 { let y = v } }, x)\n",
+    ));
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+}

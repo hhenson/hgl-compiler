@@ -20,7 +20,7 @@ use super::Typer;
 use super::candidates::{Given, Selecting};
 use super::control::{Outcome, ValueUse};
 use super::env::{BodyKind, Env, InstanceInputs};
-use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
+use super::fit::{NullReturns, have_returned, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{
@@ -114,19 +114,21 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
 /// Gives each `return` of `body` the nullable `ty` they settle on: a null
 /// is of that type, and a value of its payload is widened to it (EXPR-5).
 fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
-    fn typed(value: &mut Expr, ty: &Type) {
+    fn typed(program: &Program, value: &mut Expr, ty: &Type) {
         match &mut value.kind {
-            // A branch that returns gives no value.
+            // A branch that returns gives no value, whatever follows the
+            // `return` (CTRL-5).
             ExprKind::Block { value: None, .. } => return,
+            ExprKind::Block { statements, .. } if have_returned(program, statements) => return,
             ExprKind::Block {
                 value: Some(tail), ..
-            } => typed(tail, ty),
+            } => typed(program, tail, ty),
             ExprKind::If {
                 then, otherwise, ..
             } => {
-                typed(then, ty);
+                typed(program, then, ty);
                 if let Some(otherwise) = otherwise {
-                    typed(otherwise, ty);
+                    typed(program, otherwise, ty);
                 }
             }
             _ => {}
@@ -138,8 +140,8 @@ fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
             value: Some(value), ..
         }) = node
         {
-            if null_alone(value).is_some() {
-                typed(value, ty);
+            if null_alone(program, value).is_some() {
+                typed(program, value, ty);
             } else {
                 widen_tail(program, value, ty);
             }
@@ -356,7 +358,7 @@ impl<'a> Typer<'a> {
                 bare.push(*at);
                 return;
             };
-            if nulls.record(value) {
+            if nulls.record(self.env.program, value) {
                 return;
             }
             let mut value = value.clone();
@@ -448,7 +450,8 @@ impl<'a> Typer<'a> {
             // A null written there is one of the `return`s that settle
             // the result ([`Typer::given_result`]).
             Outcome::Null
-                if value_use == ValueUse::Inferred && null_site(&value, false).is_some() =>
+                if value_use == ValueUse::Inferred
+                    && null_site(self.env.program, &value, false).is_some() =>
             {
                 self.flow.record_return();
                 Stmt::Return {
@@ -760,7 +763,7 @@ impl<'a> Typer<'a> {
         if self.env.anonymous.is_some()
             && !whole(result)
             && !whole(&value.ty)
-            && null_alone(value).is_none()
+            && null_alone(self.env.program, value).is_none()
             && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
         {
             self.report_missing_context(node, result, (&[], &[]), (reported, false));

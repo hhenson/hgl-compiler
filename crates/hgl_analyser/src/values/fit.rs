@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
+use super::control::covers_every_value;
 use super::forms::{Taken, received_type};
 use super::held::ordinary_place;
 use super::read_flow::StatedOf;
@@ -31,7 +32,7 @@ use crate::declared::{
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
-    ExprKind, IfInference, LocalId, UnaryOperator, Value, ValueCategory,
+    ExprKind, IfInference, LocalId, Stmt, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program, Role};
 use crate::{codes, error};
@@ -1581,27 +1582,89 @@ fn reads_delta(value: &Expr) -> bool {
     )
 }
 
+/// CTRL-5: true where every path through `statements` has returned, so that
+/// what follows them is not reached and is no value of their block.
+pub(super) fn have_returned(program: &Program, statements: &[Stmt]) -> bool {
+    (statements.iter()).any(|statement| returns(Some(program), statement))
+}
+
+/// CTRL-5, CTRL-6: true where every path through `statement` returns. With no
+/// `program` a `switch` whose cases all return is taken to cover its selector,
+/// which only an instance may be able to say (GEN-7).
+fn returns(program: Option<&Program>, statement: &Stmt) -> bool {
+    fn within(program: Option<&Program>, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Block { statements, value } => {
+                statements.iter().any(|inner| returns(program, inner))
+                    || value.as_deref().is_some_and(|tail| within(program, tail))
+            }
+            ExprKind::If {
+                then,
+                otherwise: Some(otherwise),
+                ..
+            } => within(program, then) && within(program, otherwise),
+            _ => false,
+        }
+    }
+    match statement {
+        Stmt::Return { .. } => true,
+        Stmt::Expr(value)
+        | Stmt::Declare {
+            value: Some(value), ..
+        }
+        | Stmt::Assign { value, .. }
+        | Stmt::AssignPlace { value, .. } => within(program, value),
+        Stmt::Switch {
+            selector,
+            cases,
+            default,
+            ..
+        } => {
+            let ends = |body: &[Stmt]| body.iter().any(|inner| returns(program, inner));
+            cases.iter().all(|case| ends(&case.body))
+                && match default {
+                    Some(default) => ends(default),
+                    None => program
+                        .is_none_or(|program| covers_every_value(program, selector, cases, true)),
+                }
+        }
+        _ => false,
+    }
+}
+
 /// FN-17c, CTRL-10: a nullable place with an unknown payload supplies
 /// no evidence for T. TYPE-14: point to the literal when one is written.
-pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
-    /// A returning branch contributes no value. Stop at any other value.
-    fn only_null(value: &Expr, implicit: bool, at: &mut Option<Location>) -> bool {
+pub(super) fn null_site(program: &Program, value: &Expr, implicit: bool) -> Option<Location> {
+    /// A returning branch contributes no value. Stop at any other value,
+    /// and at a branch that ends with none, which is reported (CTRL-10).
+    fn only_null(
+        program: &Program,
+        value: &Expr,
+        implicit: bool,
+        at: &mut Option<Location>,
+    ) -> bool {
         match &value.kind {
             ExprKind::Literal(Value::Null) => {
                 at.get_or_insert(value.at);
                 true
             }
-            ExprKind::Block { value, .. } => value
-                .as_deref()
-                .is_none_or(|tail| only_null(tail, implicit, at)),
+            // CTRL-5: a tail after a `return` is not the block's value.
+            ExprKind::Block { statements, .. } if have_returned(program, statements) => true,
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => only_null(program, tail, implicit, at),
+            ExprKind::Block {
+                statements,
+                value: None,
+            } => (statements.last()).is_some_and(|last| returns(None, last)),
             ExprKind::If {
                 then, otherwise, ..
             } => {
-                if !only_null(then, implicit, at) {
+                if !only_null(program, then, implicit, at) {
                     return false;
                 }
                 if let Some(otherwise) = otherwise {
-                    return only_null(otherwise, implicit, at);
+                    return only_null(program, otherwise, implicit, at);
                 }
                 if implicit {
                     at.get_or_insert(value.at);
@@ -1615,13 +1678,15 @@ pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
         return None;
     }
     let mut at = None;
-    only_null(value, implicit, &mut at).then_some(at).flatten()
+    only_null(program, value, implicit, &mut at)
+        .then_some(at)
+        .flatten()
 }
 
 /// CTRL-10: in an explicit `return if ...`, a returning branch gives
 /// no value and the missing else gives null on the false path.
-pub(super) fn null_alone(value: &Expr) -> Option<Location> {
-    null_site(value, true)
+pub(super) fn null_alone(program: &Program, value: &Expr) -> Option<Location> {
+    null_site(program, value, true)
 }
 
 /// FN-17c, TYPE-14: the null returns of one callback. The walk visits
@@ -1635,12 +1700,12 @@ pub(super) struct NullReturns {
 
 impl NullReturns {
     /// Record a return that gives only null and say whether it did.
-    pub(super) fn record(&mut self, value: &Expr) -> bool {
-        let Some(at) = null_alone(value) else {
+    pub(super) fn record(&mut self, program: &Program, value: &Expr) -> bool {
+        let Some(at) = null_alone(program, value) else {
             return false;
         };
         self.fallback.get_or_insert(at);
-        if let Some(literal) = null_site(value, false)
+        if let Some(literal) = null_site(program, value, false)
             && self.literal.is_none_or(|first| literal.span < first.span)
         {
             self.literal = Some(literal);

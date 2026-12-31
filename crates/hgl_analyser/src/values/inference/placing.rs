@@ -10,7 +10,7 @@ use super::{
 use crate::body::TokenSite;
 use crate::declared::{mentions, names_parameter};
 use crate::hir::{self, Expr, ExprKind};
-use crate::program::{DeclarationKind, Role};
+use crate::program::{DeclarationKind, Program, Role};
 use crate::substitution::Specialization;
 use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
@@ -29,7 +29,7 @@ use std::collections::HashSet;
 
 /// FN-17c: distinguish a null result from a missing context inside
 /// another expression in the callback, such as a tuple entry.
-fn null_result_at(value: &Expr, at: Location) -> bool {
+fn null_result_at(program: &Program, value: &Expr, at: Location) -> bool {
     let ExprKind::StaticCallable(callee) = &value.kind else {
         return false;
     };
@@ -42,7 +42,7 @@ fn null_result_at(value: &Expr, at: Location) -> bool {
             value: Some(value), ..
         }) = node
         {
-            nulls.record(value);
+            nulls.record(program, value);
         }
     });
     nulls.site() == Some(at)
@@ -163,7 +163,7 @@ impl<'a> Typer<'a> {
                         && let [fault] = &self.results.diagnostics.as_slice()[reported..]
                         && fault.code.as_str() == codes::NULL_CONTEXT
                         && let Some(argument) = &argument
-                        && null_result_at(&argument.value, fault.primary)
+                        && null_result_at(self.env.program, &argument.value, fault.primary)
                         && !missing_results.insert(*at)
                     {
                         self.results.drop_diagnostics(reported);

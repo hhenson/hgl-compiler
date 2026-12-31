@@ -697,6 +697,14 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TIME-1, FN-14: true where an anonymous function that reads `value`
+    /// needs the endpoint of the input it is of: the hook admits that child
+    /// alone, and its parent can hold others that are not valid.
+    pub(super) fn reads_child_alone(&self, value: &Expr) -> bool {
+        self.takes_nullable_form(value)
+            || self.reads_children() && matches!(self.child_of(value), Some(Child::Named(_)))
+    }
+
     /// True where `value` is `out` or a child of it, through fields and
     /// indices (TIME-7).
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
