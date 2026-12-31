@@ -2342,46 +2342,65 @@ instantiate named_first<i64>, named_last<i64>
     );
 }
 
-/// GEN-8a, GEN-8b, GEN-2d: an omitted or retained pack does not
-/// hide the default decided by the fixed arguments of a valid GEN-6 pack.
+/// GEN-8a, GEN-8b, GEN-2d: an open pack leaves the fixed divisor
+/// known. A mixed pack also fixes its length and its written entries.
 #[test]
 fn open_pack_keeps_the_fixed_bindings_for_defaults() {
-    let source = r#"operator bad_default<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
-impl const fn bad_default<const D: i64, U, const Bad: i64 = 1 // D>(x: U, rest: ...i64{1}) -> U => x
-instantiate bad_default<0, str>
-"#;
-    for request in ["<0, str>", "<0, str, _>"] {
-        let checked = module(&source.replace("<0, str>", request));
+    let check = |pack: &str, suffix: &str| {
+        let generic = if pack == "Us" { ", ...Us" } else { "" };
+        module(&format!(
+            r#"operator bad_default<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
+impl const fn bad_default<const D: i64, U, const Bad: i64 = 1 // D{generic}>(x: U, rest: ...{pack}) -> U => x
+instantiate bad_default<0, str{suffix}>
+"#
+        ))
+    };
+    for (pack, suffix) in [
+        ("i64{1}", ""),
+        ("i64{1}", ", _"),
+        ("Us", ""),
+        ("Us", ", _"),
+        ("i64{2}", ", i64, _"),
+        ("i64{2}", ", _, i64"),
+    ] {
+        let checked = check(pack, suffix);
         assert_eq!(
             checked.summary(),
             ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
-            "{}",
+            "{pack}{suffix}: {}",
             checked.report
         );
+    }
+    // GEN-6: an incompatible entry or width excludes this candidate.
+    for suffix in [", str, _", ", i64, _, i64"] {
+        let checked = check("i64{2}", suffix);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
     }
 }
 
-/// GEN-8b, GEN-2d: a mixed pack still fixes its length and known entries.
-/// Only matching candidates have to supply their independent defaults.
+/// GEN-6g, GEN-13, NUM-12: a concrete candidate takes public-only
+/// defaults but needs no standalone generic instance.
 #[test]
-fn a_mixed_pack_checks_defaults_of_matching_candidates() {
-    let source = r#"operator bad_default<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
-impl const fn bad_default<const D: i64, U, const Bad: i64 = 1 // D>(x: U, rest: ...i64{2}) -> U => x
-instantiate bad_default<0, str, i64, _>
-"#;
-    for suffix in ["i64, _", "_, i64"] {
-        let checked = module(&source.replace("i64, _", suffix));
-        assert_eq!(
-            checked.summary(),
-            ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
-            "{}",
-            checked.report
-        );
-    }
-    for suffix in ["str, _", "i64, _, i64"] {
-        let checked = module(&source.replace("i64, _", suffix));
-        assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    }
+fn concrete_candidates_check_public_defaults() {
+    let checked = module(
+        r#"operator fits<T, const b: T = 2>(x: T) -> T
+impl const fn fits(x: str) -> str => x
+operator initial<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn initial(x: i64) -> i64 => x
+instantiate fits<str>, initial<i64>
+instantiate fits<str, "ok">, initial<i64, 3>
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:13 type/type.mismatch GEN-13",
+            "m.hgl:6:24 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
 }
 
 /// GEN-13, EXPR-6: the written operand still needs a valid comparison
@@ -2418,14 +2437,25 @@ instantiate op<i64>
         requested_values(checked.modules()[0]),
         [vec![None, Some(3)]]
     );
-    let checked = module(
-        r#"operator sized<T, const x: T, const n: i64 = if true || 1 == x { 2 } else { 3 }>(v: T) -> list<T, n>
-impl const fn sized<T, const x: T, const n: i64 = 3>(v: T) -> list<T, n> => [for i in 0..<n: v]
+    // GEN-8d, EXPR-6: the output uses the comparison either directly
+    // or through a second public default despite both candidate overrides.
+    for (public, candidate) in [("", ""), (", const n: i64 = k", ", const n: i64 = 3")] {
+        let size = if public.is_empty() { "k" } else { "n" };
+        let checked = module(&format!(
+            r#"operator sized<T, const x: T, const k: i64 = if true || 1 == x {{ 2 }} else {{ 3 }}{public}>(v: T) -> list<T, {size}>
+impl const fn sized<T, const x: T, const k: i64 = 3{candidate}>(v: T) -> list<T, {size}> => [for i in 0..<{size}: v]
 instantiate sized<str, "a">
-"#,
-    );
-    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+instantiate sized<str, "a", 3>
+"#
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+        assert!(
+            checked.findings[0].at.starts_with("m.hgl:4:13"),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-8, GEN-13, NUM-12: both function and operator requests check

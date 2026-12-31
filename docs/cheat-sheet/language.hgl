@@ -111,6 +111,13 @@ impl const fn initial<T, const N: T>(x: T) -> T => N
 instantiate initial<i64>
 instantiate initial<i64, 3>
 
+# GEN-6g, GEN-13. The operator supplies the default even for a concrete implementation.
+operator fits<T, const b: T = 2>(x: T) -> T
+impl const fn fits(x: str) -> str => x
+# expect-error(type, "type.mismatch")
+instantiate fits<str>
+instantiate fits<str, "ok">
+
 # GEN-5k, ERR-15. Both optional arguments can be kept whole.
 operator combine<U, V, T>(r: U, v: V, a: T, b: T) -> T
 impl const fn combine<U, V, T>(r: U, v: V, a: T, b: T) -> T requires U == V => a

@@ -5,7 +5,7 @@
 
 use crate::body::terms::Predicate;
 use crate::constant::ConstantTypes;
-pub(in crate::values) use crate::constant_terms::{take_defaults, try_take_defaults};
+pub(in crate::values) use crate::constant_terms::take_defaults;
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::Declaration;

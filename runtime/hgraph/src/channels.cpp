@@ -39,8 +39,8 @@ constexpr const char* stop_phase = "stop";
     }
     if (!carried.context.has_value()) {
         std::string who = std::format("{} serving {}", names.adaptor, names.channel);
-        if (!names.path.empty()) {
-            who += std::format(" at \"{}\"", names.path);
+        if (names.path.has_value()) {
+            who += std::format(" at \"{}\"", *names.path);
         }
         carried.context = hgraph::ErrorContext{std::move(who), phase, now};
     }
@@ -132,8 +132,7 @@ void Instance::stop_where_due(Lock& held, const char* phase, datetime now) {
     }
 }
 
-void Instance::begin_cycle() {
-    const Lock held = locked();
+void Instance::begin_cycle(const Lock&) {
     in_cycle_ = true;
     reset_now_ = false;
     delivered_.reset();
@@ -338,10 +337,18 @@ void Adaptors::start(datetime now) {
 }
 
 void Adaptors::begin_cycle(datetime now) {
-    // A `stop` may offer other instances an arrival or a setting, which joins no
-    // cycle under way (CSVC-1): the cycle is fixed for all of them first.
-    for (const auto& instance : instances_) {
-        instance->begin_cycle();
+    // SVC-19, CSVC-1, CSVC-3: taking the last lock in bind order gives
+    // all queues one cutoff, even for offers from another thread. Release
+    // every lock before a stop callback can offer to another instance.
+    {
+        std::vector<Instance::Lock> locks;
+        locks.reserve(instances_.size());
+        for (const auto& instance : instances_) {
+            locks.push_back(instance->locked());
+        }
+        for (std::size_t i = 0; i < instances_.size(); ++i) {
+            instances_[i]->begin_cycle(locks[i]);
+        }
     }
     for (const auto& instance : instances_) {
         instance->stop_ended(now);

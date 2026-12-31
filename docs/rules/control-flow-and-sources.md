@@ -294,11 +294,11 @@ hgl-rust: partial
 
 ## CTRL-7
 
-analyser: partial
+analyser: done
 
 - A graph loop binds values from ordinary data and child connections from a fixed-size temporal list.
 - A loop over a connection whose members change rejects (CTRL-15): no loop makes a child for each member.
-- Left: struct fields (#373).
+- A graph expands struct fields into lexical blocks before lowering (CTRL-15).
 
 lowering: partial
 
@@ -311,8 +311,8 @@ hgraph: partial
 - A graph unrolls an ordinary collection or a fixed-list connection.
   Core mapping operators wire their function once, before the run, and start a
   child from that wiring at entry and re-entry, keeping it across updates (FN-3, MAP-7).
-- Left: Struct-field loops await #373. The
-  corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
+- Struct passes wire ordinary blocks and field projections.
+- Left: Core mapping forms are tracked in #370. The target reports a list size left unresolved
   by constant evaluation (#240).
 
 ## CTRL-8
@@ -556,7 +556,8 @@ analyser: partial
 - A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.
 - A sequence that settles to such a connection only in an instance is reported there (GEN-7).
 - CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
-- Left: graph statement iteration over structs and atomic structs (#373). A generic struct loop reports at the declaration too (GEN-7, #4359). A connection of a struct, an atomic list or a window keeps `type.mismatch`.
+- Graph statements visit parent fields first, then the declared fields. The name is constant and the optional second binding has the projected type and category, including over an atomic struct (EXPR-7). An input’s omission marker leaves its published layout intact (TYPE-14). Generic layouts expand in the instance, including when a temporal condition first gives a loop its struct type there (CTRL-13, GEN-7 I6). Tests in `graphs`, `field_types` and `graph_settlement`.
+- An atomic list or a window keeps `type.mismatch`.
 
 lowering: partial
 
@@ -572,7 +573,8 @@ hgraph: partial
 - Wires a fixed-list source once, including a call result, and visits its child
   ports in position order (`emit/each.rs`).
 - Emits wiring-time and temporal switches, and unrolls range and fixed-list connection loops.
-- Left: field traversal (#373). The loop size and branch return
+- Struct passes use ordinary field connections or projections of the atomic payload.
+- Left: the loop size and branch return
   restrictions are listed under CTRL-7 and CTRL-14.
 
 hgl-rust: partial
@@ -586,6 +588,7 @@ hgl-rust: partial
 analyser: partial
 
 - A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
+- When a graph loop's sequence type awaits an instance, a guard on the first name waits too. The instance checks the selected branch for each struct field and both branches for a runtime list element (GEN-7, `graph_settlement`).
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
@@ -656,9 +659,10 @@ hgraph: partial
 
 ## CTRL-17
 
-analyser: planned
+analyser: partial
 
-- `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
+- A graph field loop holds its receiver once. Rebinding the source changes subsequent written reads and leaves the pass bindings on the original receiver. Tests in `graphs` and `sheet.loops`.
+- Left: other iterables (#1453).
 
 lowering: partial
 
