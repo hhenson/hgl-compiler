@@ -64,7 +64,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `book: dict<str, atomic<Chain>>` | Each updated key carries a whole chain. An omitted link defaults to `null` | [TYPE-6][types], [TYPE-9][types], [TYPE-16][types] |
-| `struct Bids<T> { levels: atomic<list<T>> }` | Each update supplies the whole list, even when empty. The field is required | [TYPE-5][types], [TYPE-9][types] |
+| `struct BidLevels<T> { levels: atomic<list<T>> }` | Each update supplies the whole list, even when empty. The field is required | [TYPE-5][types], [TYPE-9][types] |
 | `next: atomic<Step?> = null` | A link to another step defaults to `null` | [TYPE-6][types], [TYPE-9][types] |
 | `parts: atomic<list<Desks<T>>> = []` | One update carries all child desks. A leaf defaults to an empty list | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
