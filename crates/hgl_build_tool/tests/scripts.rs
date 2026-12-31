@@ -10,6 +10,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/shell.rs"]
 mod shell;
 
@@ -103,8 +105,11 @@ mkdir -p "$HGL_NATIVE_LIBRARIES/key/runtime/lib"
 printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
 "#;
     let program = at("tree/target/debug/hgl");
-    std::fs::write(&program, hgl).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable::publish_executable(
+        &program,
+        hgl.as_bytes(),
+        std::fs::Permissions::from_mode(0o755),
+    );
     let tar = |arguments: &[&str]| {
         let status = Command::new("tar")
             .current_dir(root.path())
@@ -151,9 +156,11 @@ fn with_sdk_gives_the_packed_linker_where_there_is_one() {
     let script = pack.join("with-sdk");
     std::fs::copy(workspace().join("scripts/pack/with-sdk"), &script).unwrap();
     let program = |path: &Path, prints: &str| {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("#!/bin/sh\necho {prints}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        executable::publish_executable(
+            path,
+            format!("#!/bin/sh\necho {prints}\n").as_bytes(),
+            std::fs::Permissions::from_mode(0o755),
+        );
     };
     // The PATH that the command gets, and the log.
     let host = pack.join("host");
