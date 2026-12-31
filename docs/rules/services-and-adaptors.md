@@ -12,7 +12,7 @@ analyser: done
 
 parser: done
 
-- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
+- Parses `feed`, `subscribe`, `request`, `publish` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`). A trailing comma after an input reports `syntax.expected_token` at `)`.
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows within one line break. `adaptor` may follow `native` within one line break. In tests the declaration word and name share a line.
 
 analyser: done
@@ -112,6 +112,7 @@ analyser: partial
 
 - SVC-3a, GEN-7. A request passed as a callback rejects a timeout that becomes a connection when an instance selects a temporal implementation (#4264).
 - Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them, worked out as a constant is (OPS-1).
+- Item 4: checks a declared default even without clients, following value functions the constant reader can evaluate (UNIT-8).
 - Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, the difference of two instants, is not judged (OPS-1).
 
 hgraph: done
@@ -136,6 +137,7 @@ analyser: done
 hgraph: done
 
 - Gives an adaptor's body `keys` or `requests` as an input, and its instance what the body assigns. The entries of a client that is removed leave.
+- Items 3 and 5: a reply with an outstanding request ID and another client’s ID is dropped without failure.
 - Gives the body what is sent on a channel, and the channel what the body assigns.
 - Gives the body of one that serves a `publish` its dictionary (SVC-52).
 
@@ -293,7 +295,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers channel arrivals in arrival order in cycles starting after they become pending. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
+- Delivers channel arrivals in arrival order in cycles starting after they become pending. Native instances share one cycle boundary. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
 
 ## SVC-20
 
@@ -502,6 +504,7 @@ hgraph: partial
 
 - Construction rejects a selected call cycle containing a non-request, or a connection cycle left after the chosen feedbacks (RUN-4).
 - A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- With several split lists, the integer-keyed map hosts the clients. The adaptor runs before the map reads its feed, including for a sink. Only returned results pass through the list writer (MAP-6, TIME-2, `demo.map_no_result_services.hgl`).
 
 ## SVC-40
 
@@ -541,7 +544,7 @@ analyser: partial
 
 analyser: done
 
-- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name that `serves` writes, or a channel is called by, alone, or an alias that qualifies one (local `adaptor.hides_served`).
+- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name that `serves` writes, or a channel is called by, alone, or an alias that qualifies one (local `adaptor.hides_served`). An unqualified `burst` or `conflate` call is a receiving form (SVC-16), so it reserves neither name.
 
 ## SVC-44
 

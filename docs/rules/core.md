@@ -1725,6 +1725,10 @@ hgraph: partial
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - The joined length starts and stops children. A position that returns starts a new child.
 - A stopping child sees the current value of a longer split when the join shrinks (TIME-5). A nested list keeps its positions while all are invalid (TYPE-16). Tests in `demo.map_no_result.hgl` cover both. A dictionary in a split list sends key-only changes through `KeyTicks` (SET-1, `demo.map_boundaries.hgl`).
+- A direct scalar dictionary input in `stop` sees the current entry,
+  including a first arrival before gather. A continuing binding keeps
+  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- Left: checking first arrivals of composite entries in `stop`.
 
 hgl-rust: partial
 
@@ -2425,7 +2429,7 @@ hgraph: partial
 hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
-- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. Native instances share one cutoff for concurrent offers. All locks are released before a `stop` that begins with the cycle (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
@@ -2675,7 +2679,7 @@ hgl-rust: partial
 hgraph: done
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
-- The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
+- The runtime library's part: the failure names the adaptor, the channel, any supplied path (including `""`) and the phase.
 - `emit/channels.rs` writes what uses it.
 
 ## CSVC-31
