@@ -890,6 +890,9 @@ analyser: partial
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
+  Dictionary entries match by constant key in direct writes and explicit delta updates.
+  A dynamic key leaves the check to the run only where it can change whether the write supplies the place (EXPR-9, TIME-7).
+  Whole dictionary replacements are left to the run.
 
 lowering: done
 
@@ -912,6 +915,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct, tuple or fixed list assembled from parts ticks on a loss if it stays valid (END-3, TIME-3).
+  Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
