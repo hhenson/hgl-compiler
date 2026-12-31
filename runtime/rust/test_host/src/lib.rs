@@ -164,62 +164,44 @@ impl Recorded for hgl_value_rules::compare::CmpResult {
     }
 }
 
-// TST-5. The result is a set, and its record the change with the members held.
-impl<K: Key> Recorded for SetRecord<K> {
-    type Cell = SetEdit<K>;
+/// TST-5. The result is a collection, its record the change with what it holds, and a
+/// cell the same edit that a trace gives. How the two are compared is the engine's.
+macro_rules! recorded_collection {
+    ([$($of:tt)*] $collection:ty, $record:ty, $edit:ty) => {
+        impl<$($of)*> Recorded for $record {
+            type Cell = $edit;
 
-    fn text(&self) -> String {
-        self.to_text()
-    }
+            fn text(&self) -> String {
+                self.to_text()
+            }
 
-    fn observe(wiring: &mut Wiring, held: Held) {
-        wiring.record_changes::<hgl_engine::Set<K>>(held);
-    }
+            fn observe(wiring: &mut Wiring, held: Held) {
+                wiring.record_changes::<$collection>(held);
+            }
+        }
+
+        impl<$($of)*> Cell for $edit {
+            type Of = $record;
+
+            fn met_by(&self, seen: &Self::Of) -> bool {
+                seen.meets(self)
+            }
+
+            fn cell_text(&self) -> String {
+                self.to_text()
+            }
+
+            fn holds(&self) -> bool {
+                matches!(self, Self::Whole(_))
+            }
+        }
+    };
 }
-
-impl<K: Key> Cell for SetEdit<K> {
-    type Of = SetRecord<K>;
-
-    fn met_by(&self, seen: &SetRecord<K>) -> bool {
-        seen.meets(self)
-    }
-
-    fn cell_text(&self) -> String {
-        self.to_text()
-    }
-
-    fn holds(&self) -> bool {
-        matches!(self, Self::Whole(_))
-    }
-}
-
-impl<K: Key, V: hgl_engine::types::Value + Stored + PartialEq> Recorded for DictRecord<K, V> {
-    type Cell = DictEdit<K, V>;
-
-    fn text(&self) -> String {
-        self.to_text()
-    }
-
-    fn observe(wiring: &mut Wiring, held: Held) {
-        wiring.record_changes::<hgl_engine::Dict<K, V>>(held);
-    }
-}
-
-impl<K: Key, V: hgl_engine::types::Value + Stored + PartialEq> Cell for DictEdit<K, V> {
-    type Of = DictRecord<K, V>;
-
-    fn met_by(&self, seen: &DictRecord<K, V>) -> bool {
-        seen.meets(self)
-    }
-
-    fn cell_text(&self) -> String {
-        self.to_text()
-    }
-
-    fn holds(&self) -> bool {
-        matches!(self, Self::Whole(_))
-    }
-}
+recorded_collection!([K: Key] hgl_engine::Set<K>, SetRecord<K>, SetEdit<K>);
+recorded_collection!(
+    [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
+    hgl_engine::Dict<K, V>, DictRecord<K, V>, DictEdit<K, V>
+);
 
 impl Recorded for () {
     type Cell = Self;
