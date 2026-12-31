@@ -45,8 +45,6 @@
 // ends, with the status 3, and no test after it is run.
 #pragma once
 
-#include <string_view>
-
 namespace hglrt::testing {
 
 /// A test's body, as the compiler writes it.
@@ -55,9 +53,11 @@ using Body = void (*)();
 /// Registers the test `body` under `name`, `module.path::name` (TST-15),
 /// for `main` to run: the compiler writes one, at namespace scope, for each
 /// test of the module.
+/// The compiler passes a string literal. Keep standard library headers out
+/// of this unit, compiled once per test executable without a precompiled header.
 class Registration {
   public:
-    Registration(std::string_view name, Body body);
+    Registration(const char* name, Body body);
 };
 
 /// The `main` of an executable of tests: `argv` is the executable,
