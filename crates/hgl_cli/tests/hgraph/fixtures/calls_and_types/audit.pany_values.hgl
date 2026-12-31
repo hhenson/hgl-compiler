@@ -188,6 +188,25 @@ test issue_2073_programs {
     assert unless_set(true, 1) == null
 }
 
+# TYPE-8, TYPE-11, TYPE-16b: an empty change still belongs to its window type.
+test boxed_window_deltas {
+    let two = delta<list<rolling_window<i64, 2>>>()
+    let three = delta<list<rolling_window<i64, 3>>>()
+    let explicit = delta<list<rolling_window<i64, 2, 2>>>()
+    let early = delta<list<rolling_window<i64, 2, 1>>>()
+    assert type(two) != type(three)
+    assert !eq_any(two, three)
+    assert !eq_any(two, early)
+    assert eq_any(two, explicit)
+    let boxed: any = two
+    assert boxed == explicit
+    assert boxed != three
+    let keys: set<any> = {two, three}
+    let equivalent: set<any> = {three, explicit}
+    assert len(keys) == 2
+    assert keys == equivalent
+}
+
 test exact_type_and_equality {
     assert eq_any(1, 1) == true
     assert eq_any(1, 1.0) == false

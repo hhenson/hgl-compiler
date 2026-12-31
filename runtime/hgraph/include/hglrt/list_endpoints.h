@@ -883,6 +883,11 @@ struct publisher<hgraph::TSL<C, N>> {
             for (const auto& [index, element] : delta.updated) {
                 static_cast<void>(element);
                 detail::check_absolute_index(index, size, where);
+                // TYPE-16f.3,7, END-3: check the written bound before
+                // refusing a resize. Negative sizes are reductions.
+                if (delta.size_modified && *delta.size_modified >= 0) {
+                    detail::check_absolute_index(index, static_cast<std::size_t>(*delta.size_modified), where);
+                }
             }
             for (const i64 index : delta.removed) {
                 detail::check_absolute_index(index, size, where);

@@ -754,6 +754,15 @@ class any final {
         held_ = std::make_unique<model<stored_t>>(static_cast<stored_t>(std::forward<T>(value)));
     }
 
+    /// TYPE-8, TYPE-11, TYPE-16b: a window's sample list loses its bounds
+    /// in C++. The generated identity literal has static storage duration.
+    template <hgraph::fixed_string Identity, class T>
+    static any box_typed(T value) {
+        any boxed;
+        boxed.held_ = std::make_unique<model<T>>(std::move(value), Identity.sv());
+        return boxed;
+    }
+
     /// GEN-5k, TYPE-8: a nullable taken whole has its own exact type.
     /// Keep this explicit so widening to any? still preserves absence.
     template <class T>
@@ -822,7 +831,19 @@ class any final {
 
   private:
     struct holder {
-        holder() = default;
+        explicit holder(std::string_view identity) : identity_(identity) {}
+
+        std::string_view identity_;
+
+        std::size_t type_hash() const {
+            const auto seed = type().hash_code();
+            return identity_.empty() ? seed : detail::combined(seed, std::hash<std::string_view>{}(identity_));
+        }
+
+        bool same_type(const holder& other) const {
+            return type() == other.type() && identity_ == other.identity_;
+        }
+
         holder(const holder&) = delete;
         holder& operator=(const holder&) = delete;
         virtual ~holder() = default;
@@ -839,25 +860,26 @@ class any final {
 
     template <class T>
     struct model final : holder {
-        explicit model(T value) : value_(std::move(value)) {}
+        explicit model(T value, std::string_view identity = {})
+            : holder(identity), value_(std::move(value)) {}
 
         T value_;
 
         [[nodiscard]] const std::type_info& type() const noexcept override { return typeid(T); }
 
         std::size_t identity_hash() const override {
-            return detail::combined(typeid(T).hash_code(), detail::identity_hash(value_));
+            return detail::combined(type_hash(), detail::identity_hash(value_));
         }
 
         bool identical_to(const holder& other) const override {
             if constexpr (detail::can_equal<T>::value) {
-                return type() == other.type() && detail::identical(value_, static_cast<const model<T>&>(other).value_);
+                return same_type(other) && detail::identical(value_, static_cast<const model<T>&>(other).value_);
             }
             return false;
         }
 
         [[nodiscard]] bool equals(const holder& other) const override {
-            if (type() != other.type()) {
+            if (!same_type(other)) {
                 return false;
             }
             if constexpr (detail::can_equal<T>::value) {
@@ -869,7 +891,7 @@ class any final {
 
         [[nodiscard]] std::size_t hash() const override {
             if constexpr (detail::can_hash<T>::value) {
-                return detail::combined(typeid(T).hash_code(), ::hglrt::hash_of(value_));
+                return detail::combined(type_hash(), ::hglrt::hash_of(value_));
             } else {
                 fail_uncoded("the value held by `any` has no hash");
             }
@@ -884,7 +906,7 @@ class any final {
         }
 
         [[nodiscard]] std::unique_ptr<holder> clone() const override {
-            return std::make_unique<model<T>>(value_);
+            return std::make_unique<model<T>>(value_, identity_);
         }
 
         [[nodiscard]] bool holds_f64() const override { return detail::value_holds_f64(value_); }

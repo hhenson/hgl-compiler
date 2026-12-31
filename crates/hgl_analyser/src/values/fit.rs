@@ -283,7 +283,14 @@ impl<'a> Typer<'a> {
             self.results.defer_type_fit();
             return value;
         }
-        if boxes && matches!(&value.ty, Type::Nullable(t) if **t != any) {
+        // TYPE-8, TYPE-11, TYPE-16b: record the conversion while the
+        // delta still names the window whose arrivals it carries.
+        let window_delta = (boxes || optional_box(expected))
+            && matches!(value.ty, Type::Delta(_))
+            && value
+                .ty
+                .any_part(&|ty| matches!(ty, Type::RollingWindow { .. }), &|_| false);
+        if window_delta || (boxes && matches!(&value.ty, Type::Nullable(t) if **t != any)) {
             return Expr {
                 at: value.at,
                 kind: ExprKind::Widen(Box::new(value)),

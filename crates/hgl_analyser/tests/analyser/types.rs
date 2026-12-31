@@ -1526,6 +1526,7 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
         "    i: set<FloatCyclic>,\n",
         "    j: set<Box<f64>>,\n",
         "    k: set<f64?>,\n",
+        "    l: set<result<i64, f64>>,\n",
         ") {}\n",
         "fn good(\n",
         "    a: dict<str, f64>,\n",
@@ -1552,6 +1553,7 @@ fn unstable_float_keys_and_set_elements_are_rejected() {
             "m.hgl:21:12 type/key.unstable TYPE-1",
             "m.hgl:22:12 type/nullable.key TYPE-14",
             "m.hgl:22:12 type/key.unstable TYPE-1",
+            "m.hgl:23:12 type/key.unstable TYPE-1",
         ]
     );
 }
