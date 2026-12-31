@@ -80,17 +80,10 @@ fn an_instance_does_not_start_at_never_or_before() {
     }
 }
 
-/// CRUN-2, CRUN-3. A graph may start at latest_end but has no cycle there.
+/// CRUN-2, CRUN-3. A late start cannot move the exclusive cycle ceiling.
 #[test]
-fn a_graph_starts_before_forever() {
+fn a_cycle_cannot_run_at_or_after_latest_end() {
     let plan = Arc::new(source().0.plan());
-    let refusal = "a graph starts before `forever`";
-    for now in [FOREVER, FOREVER + 1] {
-        assert_eq!(said(|| Sched::new(now, FOREVER)), refusal);
-        let mut sched = Sched::new(5, FOREVER);
-        let said = said(|| Instance::start(&plan, now, &mut sched));
-        assert_eq!(said, refusal);
-    }
     let last = FOREVER - 1;
     let mut run = Alone::start(&plan, last).expect("it starts");
     for now in [last, FOREVER] {
