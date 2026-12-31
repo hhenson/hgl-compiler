@@ -58,16 +58,22 @@ impl Values<'_> {
     /// EXPR-7. Typed containers (including str and bytes) use the same
     /// operand plan once endpoint dispatch has ruled out a child.
     pub fn indexed(&self, base: &Expr, index: &Expr) -> Element {
-        let hold = if !self.reads.held_read(base, index) {
+        let list = self.apart(base);
+        let position = self.apart(index);
+        // EXPR-2, FN-15. Even a single call can write through a var
+        // parameter. Keep the list as it was before the index ran.
+        let hold = if list.changes || position.changes {
+            ElementHold::Own
+        } else if !list.fails || !position.fails {
             ElementHold::Inline
-        } else if self.reads.refers(base) && !crate::calls::changes(index) {
+        } else if self.reads.refers(base) {
             ElementHold::Borrow
         } else {
             ElementHold::Own
         };
         Element {
-            list: self.apart(base),
-            index: self.apart(index),
+            list,
+            index: position,
             site: index.at,
             hold,
             index_first: key_before_parent(base, index),

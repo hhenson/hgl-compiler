@@ -155,6 +155,34 @@ const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][
     assert_eq!(dump.matches("element Inline").count(), 2, "{dump}");
 }
 
+/// EXPR-2, EXPR-7, FN-15. A call in the index can replace the list
+/// through a var parameter without a statement block at the call site.
+#[test]
+fn an_index_that_writes_the_list_requires_a_snapshot() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn replace(var items: list<i64>, by: i64) -> i64 {
+    items = [by]
+    return by
+}
+const fn pick(var items: list<i64>) -> i64 => items[replace(items, 0)]
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let id = (module, declaration(&program.modules[module], "pick"));
+    let function = lowered.functions.get(id, None).unwrap();
+    let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+        panic!("expected a return");
+    };
+    let ValueKind::Element(of) = &value.kind else {
+        panic!("expected an element read");
+    };
+    assert!(of.index.changes);
+    assert_eq!(of.hold, crate::code::ElementHold::Own);
+}
+
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
 /// have the way to it beside the typed leaf, and a value put together its parts in
 /// the order written. A field left to its default has a scope of its own, so that

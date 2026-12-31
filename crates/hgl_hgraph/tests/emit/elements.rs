@@ -59,6 +59,35 @@ const fn pick(rows: list<list<i64>>, cols: list<i64>, i: i64) -> i64 => rows[i][
     );
 }
 
+/// EXPR-2, EXPR-7, FN-15. Read 7 from the original list even though
+/// evaluating the index replaces the list with [0].
+#[test]
+fn a_var_call_in_the_index_runs_after_the_list_copy() {
+    let unit = module(
+        r#"module m
+const fn replace(var items: list<i64>, by: i64) -> i64 {
+    items = [by]
+    return by
+}
+const fn pick() -> i64 {
+    var items: list<i64> = [7]
+    return items[replace(items, 0)]
+}
+"#,
+    );
+    super::in_order(
+        &unit,
+        &[
+            "const auto list_",
+            " = items_hgl;",
+            "const auto index_",
+            "m_::replace_hgl(items_hgl, 0)",
+            "return ::hglrt::item(list_",
+            ", index_",
+        ],
+    );
+}
+
 /// TYPE-9, TYPE-14, EXPR-7: the optional input publishes a whole
 /// collection. Lowering selects the same position as on a required input.
 #[test]
