@@ -38,6 +38,7 @@ mod options;
 mod pack_instances;
 mod pack_keys;
 mod pack_predicates;
+mod part_reads;
 mod rejections;
 mod solving;
 mod stated;
@@ -71,6 +72,7 @@ pub(in crate::values) use pack_instances::without_empty;
 use pack_keys::StatedPack;
 pub(in crate::values) use pack_keys::{declared_at, only_names};
 use pack_predicates::{MemberKey, PackPredicate};
+pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
     ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,

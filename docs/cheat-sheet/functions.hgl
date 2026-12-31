@@ -181,6 +181,22 @@ const fn increment_entry<U, const key: str, ...Ps>(
         || each k in arg_keys(Ps) { Ps[k] == i64 }
     => increment<Ps[key]>(value)
 
+# GEN-7b, GEN-10: what an `each` states of every type it states of an entry.
+operator filled_in<T>(cell: T) -> bool
+impl const fn filled_in(cell: str) -> bool => cell != ""
+impl const fn filled_in(cell: i64) -> bool => cell != 0
+
+const fn led_by_a_value<...Ts{1:*}>(row: tuple<...Ts>) -> bool
+    requires each T in types(Ts) { filled_in(T) -> bool } => filled_in(row[0])
+
+const fn first_two<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => args[0] + args[1]
+
+test an_operator_on_an_entry {
+    assert led_by_a_value(("east", 0))
+    assert first_two(2, 3, 4) == 5
+}
+
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
 operator tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
 impl const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool

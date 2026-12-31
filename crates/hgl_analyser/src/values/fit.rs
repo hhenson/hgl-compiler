@@ -587,7 +587,7 @@ impl<'a> Typer<'a> {
                         .flow
                         .stated_structs()
                         .iter()
-                        .any(|(of, _)| Self::stated_subject(of, part, None));
+                        .any(|(of, _)| self.stated_subject(of, part, None));
                     let finite = match part {
                         Type::Parameter { at, .. } if own.contains(at) => {
                             condition.as_ref().is_some_and(|condition| {
@@ -1137,14 +1137,15 @@ impl<'a> Typer<'a> {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });
         self.flow.stated_structs().iter().any(|(of, stated)| {
-            Self::stated_subject(of, ty, over)
+            self.stated_subject(of, ty, over)
                 && is_or_inherits(self.env.program, stated, expected) == Some(true)
         })
     }
 
     /// Match a retained struct fact to its subject, including a pack
-    /// element whose position is guaranteed by the minimum (GEN-10).
-    fn stated_subject(of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
+    /// element whose position is guaranteed by the minimum (GEN-10), or
+    /// that the operator being read is given (GEN-17).
+    fn stated_subject(&self, of: &StatedOf, ty: &Type, over: Option<&Type>) -> bool {
         match (of, over, ty) {
             (StatedOf::Type(of), None, Type::Parameter { .. } | Type::PackMember { .. }) => {
                 same_type(of, ty) == Some(true)
@@ -1154,6 +1155,13 @@ impl<'a> Typer<'a> {
                 Some(Type::Parameter { at: over, .. }),
                 Type::Parameter { .. } | Type::PackMember { .. },
             ) => at == over,
+            (
+                StatedOf::PackElements { pack, .. },
+                None,
+                Type::PackMember {
+                    pack: read, key, ..
+                },
+            ) if pack == read && self.env.program.gives_entry(*pack, &key.value) => true,
             (
                 StatedOf::PackElements {
                     pack,

@@ -341,6 +341,28 @@ test an_entry_of_an_atomic {
     assert raises("value.missing_key") { eval named_lots(lots: [lots], name: ["c"]) }
 }
 
+# GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
+const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
+
+struct Depot { code: str }
+const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+
+# GEN-7, GEN-20. Each listed type has a place at the index.
+const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
+    var next = xs
+    next[0] = lot
+    return next
+}
+
+test a_part_of_a_generic_value {
+    assert with_first([4, 5], 7) == [7, 5]
+    assert with_first((6, "a"), 7) == (7, "a")
+    assert first_lot([4, 5]) == 4
+    assert first_lot((6, "a")) == 6
+    assert code_of(Exchange(code: "X")) == "X"
+    assert code_of(Depot(code: "V")) == "V"
+}
+
 test a_position_of_an_atomic {
     impl const fn getitem_<C>(container: C, key: i64) -> i64 => 0
     const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)
