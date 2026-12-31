@@ -1,18 +1,26 @@
 # Reusing C++ gate results
 
-**Recommendation for #4756.** Keep both gates running. First measure in
-parallel with normal execution. Start with deterministic Core and SDK
-fixture test executables. Reuse a whole successful invocation only when
-all its inputs match. Keep the existing [object sharing](hgraph.md#the-build-driver)
-for partial matches. A changed test can share its executable with many
-unchanged tests. Counting those tests as saved builds would overstate the gain.
+**Recommendation for #4756.** Pilot reuse for a gate on a platform if
+**at least 50% of its native cases are untouched** across the last twenty
+landed groups. Compare each group with main immediately before it landed.
+Divide the total cases with identical emitted C++, runtime library and SDK
+by the total native cases selected across those groups. Count new cases
+and unverified matches as misses. Below 50%, keep the existing
+[object sharing](hgraph.md#the-build-driver) alone.
 
-## What can be counted
+The threshold is a planning estimate. Aim to save 10% of gate CPU after
+overheads. Suppose native work takes 60% of gate CPU, half of the untouched
+cases survive the full key and whole-executable checks, and lookup, storage
+and audit runs cost 5% of gate CPU. At equal cost per case, 50% untouched
+would save `0.60 × 0.50 × 0.50 − 0.05 = 0.10` of gate CPU. A single changed
+case can force a whole executable to run. Use measured CPU to decide
+whether to enable reuse.
 
-The twenty-landing comparison ending at the issue's main revision
-`304f2f49c` is **pending**. This snapshot has no previous main trees,
-per-landing emission manifests, runtime and SDK artifact identities or
-gate reports. Neither gate has a measured match rate or CPU saving yet.
+## Figures
+
+Measured by the operator, to follow.
+
+## Case inventory
 
 For the source tree at `3d018e870`, the **gate-core plan covers 1,458
 executable cases on macOS and 1,724 on Linux**. The difference is 266
@@ -81,12 +89,11 @@ while IFS= read -r suite; do
 done | xargs awk 'FNR == 1 { files++ } /^test / { tests++ } END { print files, tests }'
 ```
 
-### Twenty adjacent comparisons
+### Reading the comparison
 
-1. Take the last twenty successful main updates through the endpoint,
-   in order, each paired with main immediately before landing. Record
-   both revisions, pinned submodules, pack and report IDs. A train
-   landing supplies one pair. Use each revision's own compiler, sources,
+1. Each landed group supplies one pair, regardless of how many changes
+   it contains. Record both revisions, pinned submodules, pack and
+   report IDs. Use each revision's own compiler, sources,
    suite lists and test host. Partition by platform and gate as in
    [tests.toml](../../tests.toml).
 2. Enumerate fresh cases with the gate's selectors and results JSON
@@ -166,11 +173,14 @@ mismatched contents and unavailable records as misses.
 
 ### Finding a wrong skip
 
-First log predicted hits while building and running everything. Before
-enabling reuse, compare records and statuses and measure actual CPU saved
-in paired runs with identical object-sharing settings. Require positive
-net savings and investigate every disagreement. Daily, run both complete
-gate selections on each host on the same main revision with result reads
+Start with deterministic Core and SDK fixture executables. Log predicted
+hits while building and running everything. Compare records and statuses.
+Measure CPU in paired runs with identical object-sharing settings, charging
+the pilot for lookup, storage and its share of audit runs. Enable reuse only
+with at least 10% net CPU savings and complete agreement.
+
+Daily, run both complete gate selections on each host on the same main
+revision with result reads
 and object sharing disabled, from clean workspaces. Compare fresh and
 predicted inventories, records and outcomes before publishing. Sample
 hits on landings too. On disagreement disable reads, quarantine the
