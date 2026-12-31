@@ -196,8 +196,8 @@ fn check_names_in_files(module: &Module, diagnostics: &mut Diagnostics) {
 
 /// UNIT-12: "A declaration takes no name its module imports", in any of
 /// the module's files. The declaration is the one reported, wherever the
-/// import stands. Returns conflicting named-test declarations so their
-/// test scopes can omit them.
+/// import stands. Returns the conflicting named-test declarations, which
+/// are not reported again as their test's scope is made (ERR-9).
 fn check_declarations_against_imports(
     module: &Module,
     diagnostics: &mut Diagnostics,

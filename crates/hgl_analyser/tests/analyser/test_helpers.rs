@@ -188,6 +188,43 @@ fn helpers_cannot_share_import_names_from_another_part() {
     );
 }
 
+/// ERR-9: a helper that takes a name imported in another part is reported
+/// once, and its uses are of the helper.
+#[test]
+fn a_helper_with_an_import_name_is_not_reported_at_its_uses() {
+    let checked = check(&[
+        (
+            "foreign.hgl",
+            "module foreign\nexport const fn shared() -> i64 => 1\n",
+        ),
+        (
+            "m.hgl",
+            "module m\nuse foreign::{shared}\nconst fn imported() -> i64 => shared()\n",
+        ),
+        (
+            "mpart.hgl",
+            concat!(
+                "module m part other\n",
+                "test example {\n",
+                "    const fn shared() -> str => \"a\"\n",
+                "    const fn shared() -> i64 => 2\n",
+                "    assert shared() == \"a\"\n",
+                "    let again: str = shared()\n",
+                "}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "mpart.hgl:3:14 name/name.duplicate TST-2",
+            "mpart.hgl:4:14 name/name.duplicate TST-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TST-1: neither production, unnamed-context helpers, nor other tests see a
 /// named test's own helpers.
 #[test]

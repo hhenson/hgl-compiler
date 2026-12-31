@@ -951,6 +951,7 @@ fn bind_declarations(module: &mut Module, diagnostics: &mut Diagnostics) {
 }
 
 /// Binds a module's named-test declarations after its imports are known.
+/// Those in `import_conflicts` have been reported.
 pub(crate) fn bind_test_declarations(
     program: &mut Program,
     index: usize,
@@ -968,10 +969,21 @@ pub(crate) fn bind_test_declarations(
             continue;
         };
         // A candidate is reached through its operator, with no binding of its own.
-        if !declaration.kind.binds_name() || import_conflicts.contains(&position) {
+        if !declaration.kind.binds_name() {
             continue;
         }
         let name = &declaration.name;
+        if import_conflicts.contains(&position) {
+            // ERR-9: the name is reported at its declaration. It still binds,
+            // as a module's own does, so that no use of it is unknown.
+            let bound = scopes[owner].entry(name.clone()).or_default();
+            if !(bound.iter())
+                .any(|&other| clashes(module.declarations[other].kind, declaration.kind))
+            {
+                bound.push(position);
+            }
+            continue;
+        }
         let test = &module.tests[owner];
         let visible = module.lookup(name).next().or_else(|| {
             prelude?
