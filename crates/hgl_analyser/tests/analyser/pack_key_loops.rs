@@ -763,3 +763,81 @@ fn a_guard_of_constants_is_not_a_runtime_read() {
         assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
     }
 }
+
+/// FN-1, FN-19a.2–3, CTRL-16: a selected entry is checked against the
+/// receiving parameter. A false guard omits it and leaves the default.
+#[test]
+fn computed_guards_select_or_omit_the_bad_entry() {
+    for (guard, selected) in [
+        ("pos(1)", true),
+        ("pos(0)", false),
+        ("pos(N)", true),
+        ("[true][0]", true),
+        ("[false][0]", false),
+        ("(true, false)[0]", true),
+        ("(true, false)[1]", false),
+        ("({ true })", true),
+        ("({ false })", false),
+        (r#"[k == "a"][0]"#, true),
+        ("len([1]) > 0", true),
+        ("d > 0", true),
+        ("d < 0", false),
+        ("pos(d)", true),
+        ("[d > 0][0]", true),
+    ] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64) -> bool => n > 0
+const fn g<const N: i64, ...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if {guard} {{ "s" }}}})
+const fn use_g() -> i64 => g<1>(1, a: 1)
+"#
+        ));
+        if selected {
+            let [finding] = checked.findings.as_slice() else {
+                panic!("{guard}\n{}", checked.report);
+            };
+            assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+            assert!(
+                !finding.message.contains("pack loop condition"),
+                "{}",
+                checked.report
+            );
+        } else {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        }
+    }
+}
+
+/// FN-19a, CTRL-16: even an empty result must expand the call. A deferred
+/// spread would leave no call to inspect in the instance.
+#[test]
+fn a_computed_guard_filters_each_key_of_a_bound_pack() {
+    for (guard, count) in [("pos(0)", 0), (r#"[k == "a"][0]"#, 1)] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64) -> bool => n > 0
+const fn g<...Ts>(xs: ...{{Ts}}) -> i64 {{
+    let kept = {{for k in arg_keys(Ts): if {guard} {{ xs[k] }}}}
+    return one(...kept)
+}}
+const fn use_g() -> i64 => g(a: 1, b: 2)
+"#
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+        let i64_type = Type::Scalar(Scalar::I64);
+        let instance =
+            instance_with_keys(&checked, "g", &[("a", i64_type.clone()), ("b", i64_type)]);
+        let mut given = Vec::new();
+        walk_statements(&instance.statements, &mut |value| {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &value.kind
+                && callee.declaration() == Some(declared(&checked, "one"))
+            {
+                given.push(arguments.len());
+            }
+        });
+        assert_eq!(given, [count], "{guard}");
+    }
+}

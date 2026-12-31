@@ -809,6 +809,18 @@ pub(crate) fn demands(
             if slots.is_empty() && !uses_store && signature.generics.is_empty() {
                 continue;
             }
+            // FN-19a.3: the declaration leaves computed spreads unread.
+            if !slots.is_empty() {
+                crate::values::pack_guard_inputs(
+                    program,
+                    &module.declarations[declaration],
+                    |at| {
+                        if let Some(&slot) = slots.get(&at) {
+                            pending.push_back(((caller, slot), Demand::Always));
+                        }
+                    },
+                );
+            }
             let mut read_compile_time_value = |value: &Expr, demand: Demand| {
                 if crate::values::fixed_expression(value, &|read| {
                     matches!(read.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))

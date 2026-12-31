@@ -2,11 +2,11 @@
 //! instance (FN-19): a call's spreads expanded into typed arguments, and
 //! each entry read or borrowed. `arguments` and `operators` place them.
 
-use super::Typer;
 use super::constants::bound_constant_type;
 use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
 use super::unification::type_pack;
+use super::{DeclarationOperands, Typer};
 use crate::body::{
     Term,
     terms::{Binder, CoreName, Head, NameKey, Operand, Predicate, Primitive, Role},
@@ -23,6 +23,35 @@ use crate::values::operands::ungrouped;
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 use std::cell::RefCell;
+
+/// FN-1, FN-19a.3: a deferred comprehension has no typed guard yet.
+/// Find the parameters it needs from their lexical bindings instead.
+pub(crate) fn pack_guard_inputs(
+    program: &crate::Program,
+    declaration: &crate::Declaration,
+    mut input: impl FnMut(Location),
+) {
+    let Some(root) = declaration.source_root(program, crate::body::Slot::Body) else {
+        return;
+    };
+    for spread in root.operations().filter(SourceUse::pack_comprehension) {
+        let mut entry = spread.iteration_body().map(ungrouped);
+        while let Some(branch) = entry.filter(SourceUse::conditional) {
+            if let Some(condition) = branch.guard() {
+                for part in condition.operations() {
+                    if let Some(Binding::Local {
+                        at,
+                        kind: LocalKind::Parameter,
+                    }) = program.binding_of(part.owner, part.used)
+                    {
+                        input(*at);
+                    }
+                }
+            }
+            entry = branch.branch(false).map(ungrouped);
+        }
+    }
+}
 
 /// The temporal input behind a forwarded entry, carried from the spread's
 /// loop so a read or a borrow needs no search of the inputs (TYPE-9).
@@ -431,9 +460,8 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// Keep the whole spread unread when the constant reader cannot yet
-    /// choose a branch. A known type error or runtime guard is reported
-    /// by the pass itself (FN-19).
+    /// FN-19a.3: an incomplete branch trial can still lack inputs. In
+    /// a complete pass the guard must resolve or receive a diagnostic.
     pub(super) fn computed_spread_ready(&self, comprehension: &SourceUse) -> bool {
         let (Some(pack), Some(name), Some(entry)) = (
             self.computed_pack(comprehension),
@@ -457,13 +485,44 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            match self.selected_pack_entry(entry.ungrouped(), (binding, &argument)) {
+            match self.selected_pack_entry(
+                entry.ungrouped(),
+                (binding, &argument),
+                (&name.text, key),
+            ) {
                 Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
                 Err((condition, Fault::NotConstant)) => {
                     self.reads_runtime_binding(&condition, &[(binding, &argument)])
+                        || (!self.env.inputs.partial_pack_entries
+                            && !self.guard_waits_for_input(&condition))
                 }
                 Err(_) => false,
             }
+        })
+    }
+
+    /// FN-1, GEN-7: a forwarding trial can know the keys before it
+    /// knows the enclosing function's const arguments.
+    fn guard_waits_for_input(&self, guard: &SourceUse) -> bool {
+        guard.operations().any(|part| {
+            let Some(Binding::Local {
+                at,
+                kind: LocalKind::Parameter,
+            }) = self.binding(&part)
+            else {
+                return false;
+            };
+            self.env
+                .signature
+                .parameters
+                .iter()
+                .any(|p| p.at == *at && p.constant)
+                && !self
+                    .env
+                    .inputs
+                    .const_inputs
+                    .iter()
+                    .any(|(given, _)| given == at)
         })
     }
 
@@ -472,13 +531,14 @@ impl<'a> Typer<'a> {
         &self,
         mut entry: SourceUse,
         key: (Location, &Argument),
+        pass: (&str, &PackKey),
     ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
         while entry.conditional() {
             let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
                 return Ok(None);
             };
             if self
-                .pack_condition(&condition, key)
+                .pack_condition(&condition, key, pass)
                 .map_err(|fault| (condition, fault))?
             {
                 return Ok(Some(then));
@@ -495,8 +555,44 @@ impl<'a> Typer<'a> {
         &self,
         condition: &SourceUse,
         key: (Location, &Argument),
+        pass: (&str, &PackKey),
     ) -> Result<bool, Fault> {
-        self.read_pack_condition(condition, Some(key))
+        match self.read_pack_condition(condition, Some(key)) {
+            Err(Fault::NotConstant) => {}
+            result => return result,
+        }
+        // FN-19a.3, CTRL-16: a literal projection, block or core call
+        // can need the typed expression. Read only the guard, in isolation
+        // so the readiness check cannot publish calls or branch reports.
+        if self.reads_runtime_binding(condition, &[key]) {
+            return Err(Fault::NotConstant);
+        }
+        self.report_probe(|reader| {
+            reader
+                .flow
+                .enter_pack_pass((key.0, key.1.clone()), pass.0.to_owned(), pass.1.clone());
+            let guard = reader.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
+            if reader.results.diagnostics.has_errors() {
+                // CTRL-16: check_pack_entry reports an invalid membership
+                // at its key. Do not replace it with a whole-guard error.
+                if matches!(
+                    condition.ungrouped().term(),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Predicate(Predicate::Membership)),
+                        ..
+                    }
+                ) {
+                    return Err(Fault::Reported);
+                }
+                return Err(Fault::NotConstant);
+            }
+            crate::known_constants::pack_condition(
+                reader.env.program,
+                &guard,
+                reader.env.instance(),
+            )
+            .ok_or(Fault::NotConstant)
+        })
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
@@ -540,6 +636,7 @@ impl<'a> Typer<'a> {
             .collect();
         // The keys can live for less than the instance: a push shortens
         // the lifetime of each one, which a chain of iterators does not.
+        let outer = arguments.len();
         for (at, value) in keys {
             arguments.push((at, value));
         }
@@ -558,7 +655,15 @@ impl<'a> Typer<'a> {
             present: &[],
             constants: &self.constants,
         };
-        let read = crate::constant::typed((node.owner, node.used), Some(expected), &scope)?;
+        // FN-1, FN-19a.3: follow value calls after the ordinary reader
+        // has had a chance to select a conditional with an unread arm.
+        let used = (node.owner, node.used);
+        let read = match crate::constant::typed(used, Some(expected), &scope) {
+            Err(Fault::NotConstant) if arguments.len() > outer => {
+                crate::constant::computed(used, Some(expected), &scope)?
+            }
+            other => other?,
+        };
         crate::constant::fit(read, Some(expected), self.env.program)
     }
 
@@ -695,7 +800,11 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
             };
-            match self.selected_pack_entry(entry.ungrouped(), (key_binding, &argument)) {
+            match self.selected_pack_entry(
+                entry.ungrouped(),
+                (key_binding, &argument),
+                (&name.text, &key),
+            ) {
                 Ok(Some(source)) => {
                     let outer = self.flow.enter_pack_pass(
                         (key_binding, argument),

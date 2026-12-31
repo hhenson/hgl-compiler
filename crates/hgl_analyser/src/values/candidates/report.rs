@@ -586,7 +586,7 @@ impl Typer<'_> {
     /// Read in isolation. Roll back shared program state too, including
     /// requirement uses and reported parts. A contextual literal can
     /// report errors on its own, so the caller decides what counts.
-    fn report_probe(&self, read: impl FnOnce(&mut Typer<'_>) -> bool) -> bool {
+    pub(in crate::values) fn report_probe<T>(&self, read: impl FnOnce(&mut Typer<'_>) -> T) -> T {
         let _apart = self.env.program.read_apart();
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();

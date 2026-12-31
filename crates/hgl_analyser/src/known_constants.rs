@@ -204,6 +204,23 @@ pub(crate) enum Evaluated<T> {
     Unsupported,
 }
 
+/// FN-19a.3, CTRL-16: evaluate the typed guard with its pass key and
+/// const inputs already substituted. A block can introduce its own locals.
+pub(crate) fn pack_condition(
+    program: &Program,
+    condition: &Expr,
+    generics: &[(Location, GenericArgument)],
+) -> Option<bool> {
+    let generics: Vec<_> = generics.iter().map(|(at, value)| (*at, value)).collect();
+    let mut reader = Reader::new(program);
+    reader.read_string_helpers = false;
+    reader.frame = Some(Vec::new());
+    match reader.scalar(condition, INPUT_DEPTH, &generics).ok()? {
+        ConstantValue::Bool(value) => Some(value),
+        _ => None,
+    }
+}
+
 /// FN-20: what the condition of an `expect` line comes to with `values`
 /// for the parameters it reads, as a constant's expression is evaluated
 /// (UNIT-13), the value functions it calls included.
@@ -1560,6 +1577,19 @@ impl<'a> Reader<'a> {
         else {
             return Err(Unread);
         };
+        // FN-14, FN-19a.3: a direct anonymous call in a constant
+        // guard can close over constants already substituted by the typer.
+        if let Callee::Anonymous(function) = callee
+            && function.captures.is_empty()
+        {
+            let (frame, functions) = self.argument_values(arguments, depth, generics)?;
+            let caller = self.frame.replace(frame);
+            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
+            let result = self.body_value(&[], &function.body, depth, generics);
+            self.functions = outer;
+            self.frame = caller;
+            return result;
+        }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
         let supplied;

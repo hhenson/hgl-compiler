@@ -294,3 +294,14 @@ test a_report_is_labelled_by_its_venue_count {
     assert report_label<VENUES<3>() == "one page"
     assert [report_label<VENUES<2>(), "summary"] == ["page per venue", "summary"]
 }
+
+# FN-19a, CTRL-16. Only the closing reading overrides the fallback.
+const fn is_closing(label: str) -> bool => label == "closing"
+const fn close_or_zero(closing: i64 = 0) -> i64 => closing
+const fn batch_close<...Ts>(readings: ...{Ts}) -> i64 =>
+    close_or_zero(...{for k in arg_keys(Ts): if is_closing(k) { readings[k] }})
+
+test closing_reading_by_name {
+    assert batch_close(opening: 2, closing: 5) == 5
+    assert batch_close(opening: 2) == 0
+}
