@@ -1331,6 +1331,39 @@ impl Emitter<'_> {
             if let Some((_, at)) = stop {
                 closing = self.debug_end(at, at.span.end, closing);
             }
+            // MAP-7, MAP-8: the mapped variant alone gets passive lookups.
+            // Its body sees one view per parameter for every endpoint operation.
+            let readers: Vec<_> = hgl_lower::references::stop_inputs(&physical, statements)
+                .into_iter()
+                .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
+                .collect();
+            if !readers.is_empty() {
+                let mut mapped = hook.clone();
+                let mut types = Vec::new();
+                let mut bindings = String::new();
+                mapped.push("::hglrt::detail::StopKey stop_key_".to_string());
+                for &i in &readers {
+                    let name = local_names.local(&body.locals, i);
+                    let reader = format!("stop_reader_{i}_");
+                    text.push_str(&format!(
+                        "{INDENT}using {reader} = ::hglrt::detail::StopReader<{i}, \"hgl.book{i}\", \"hgl.prior{i}\">;\n"
+                    ));
+                    types.push(reader.clone());
+                    mapped[i].push_str("_sample_");
+                    mapped.push(format!("{reader}::Collection book_{i}_"));
+                    bindings.push_str(&format!(
+                        "{indent}const auto {name} = ::hglrt::stop_sample<{}>({name}_sample_, stop_key_, book_{i}_, prior_{i}_);\n",
+                        physical.parameters[i].reference
+                    ));
+                }
+                for &i in &readers {
+                    mapped.push(format!("stop_reader_{i}_::Binding prior_{i}_"));
+                }
+                text.push_str(&format!(
+                    "{INDENT}using stop_readers = ::std::tuple<{}>;\n\n{INDENT}static void map_stop({})\n{INDENT}{{\n{bindings}{core_site}{written}{closing}",
+                    types.join(", "), maybe_unused(&mapped)
+                ));
+            }
             text.push_str(&format!(
                 "\n{INDENT}static void stop({})\n{INDENT}{{\n{core_site}{written}{closing}",
                 maybe_unused(&hook)

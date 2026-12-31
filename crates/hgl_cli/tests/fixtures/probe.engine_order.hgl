@@ -1,5 +1,5 @@
 module probe.engine_order
-# eval-run: compiler, 4 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
+# eval-run: compiler, 11 tests: HGraph records for the hand-wired Rust engine regressions (#3796)
 
 errors { "order.near", "order.deep", "order.member" }
 
@@ -82,4 +82,165 @@ fn mapped(d: dict<i64, i64>, x: i64) -> dict<i64, i64> {
 
 test unread_argument {
     assert raises("order.near") { eval mapped([{7: 42}], [0]) }
+}
+
+# MAP-7, MAP-8, TIME-5. No key parameter. The two splits change in
+# opposite directions. A producer keeps its last publication.
+fn remember(p: i64) -> i64 { when { return p } }
+fn audit(prior: i64, right: i64, whole: i64, left: i64) -> i64 {
+    inject clock
+    state visits: i64 = 0
+    when valid([]) {
+        visits += 1
+        return visits
+    }
+    stop {
+        if valid(prior) && valid(right) && valid(whole) && !valid(left) {
+            debug_print("close {} {} {} {}", visits, prior, right, whole)
+            if modified(right) && !is_active(right) && !modified(left) && last_modified(left) == null {
+                let tick: i64? = delta_value(right)
+                if tick == 8 && last_modified(right) == clock.evaluation_time {
+                    debug_print("arrival")
+                }
+            }
+        }
+    }
+}
+fn pair(x: i64, y: i64, pulse: i64) -> i64 {
+    let quoted = x
+    return audit(remember(x), y, pulse, quoted)
+}
+fn paired(live: set<i64>, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 =>
+    map{keys: live}(pair, a, b, pulse)[41]
+
+test split_departure {
+    assert eval paired([{41,}, delta<set<i64>>(removed: {41,})],
+        [{41: 7}, delta<dict<i64, i64>>(removed: {41,})],
+        [delta<dict<i64, i64>>(), {41: 8}], [1, 9]) == [1]
+}
+
+# MAP-7, END-6. A sibling write must neither wake this child nor
+# replace the time at which it sampled its own price.
+fn sample(price: i64) -> i64 {
+    state visits: i64 = 0
+    when {
+        visits += 1
+        return visits
+    }
+    stop {
+        if valid(price) && last_modified(price) == earliest_start + 1us && !modified(price) {
+            debug_print("quiet {} {}", price, visits)
+        }
+    }
+}
+fn sampled(live: set<i64>, prices: dict<i64, i64>) -> i64 =>
+    map{keys: live}(sample, prices)[1]
+
+test other_key_before_removal {
+    assert eval sampled([_, {1,}, _, delta<set<i64>>(removed: {1,})],
+        [{1: 7}, _, delta<dict<i64, i64>>(updated: {2: 8})]) == [_, 1]
+}
+
+# MAP-7, END-10. The same split goes to a value reader and a reference
+# reader. A change of source matters even when both prices are 7.
+fn choose(which: bool, ref a: dict<i64, i64>, ref b: dict<i64, i64>) -> ref dict<i64, i64> {
+    when modified(which) {
+        if which { return b }
+        return a
+    }
+}
+fn quote(price: i64, ref path: i64) -> i64 {
+    state visits: i64 = 0
+    when valid([]) {
+        visits += 1
+        return visits
+    }
+    stop {
+        if valid(price) && valid(path) {
+            let tick: i64? = delta_value(price)
+            if tick == 7 && modified(price) && last_modified(price) == earliest_start + 2us {
+                if modified(path) && last_modified(path) == earliest_start + 2us {
+                    debug_print("switched {} {}", price, visits)
+                } else if !modified(path) && last_modified(path) == earliest_start + 1us {
+                    debug_print("repeat {} {}", price, visits)
+                }
+            }
+        }
+    }
+}
+fn both(p: i64) -> i64 => quote(p, p)
+fn quotes(live: set<i64>, which: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> i64 =>
+    map{keys: live}(both, choose(which, a, b))[1]
+
+test equal_switch {
+    assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
+        [false, _, true], [{1: 7}], [{1: 7, 2: 4}]) == [_, 1]
+}
+
+test price_repeat {
+    assert eval quotes([_, {1,}, delta<set<i64>>(removed: {1,})],
+        [false, _, false], [{1: 7}, _, {1: 7}], [{1: 9}]) == [_, 1]
+}
+
+# RUN-1, MAP-7. Repeat the two-book departure on the application host.
+fn steps() -> i64 {
+    yield 1us: 1
+    yield 1us: 9
+}
+fn selection(step: i64) -> set<i64> {
+    when {
+        if step == 1 { return {41,} }
+        return delta<set<i64>>(removed: {41,})
+    }
+}
+fn offers(step: i64) -> dict<i64, i64> {
+    when {
+        if step == 1 { return {41: 7} }
+        return delta<dict<i64, i64>>(removed: {41,})
+    }
+}
+fn bids(step: i64) -> dict<i64, i64> {
+    when {
+        if step == 1 { return delta<dict<i64, i64>>() }
+        return {41: 8}
+    }
+}
+export fn departing() -> i64 {
+    let step = steps()
+    return paired(selection(step), offers(step), bids(step), step)
+}
+
+# MAP-7. Removal and shrinkage already agree with the whole input.
+fn check_key(price: i64, book: dict<i64, i64>) -> i64 {
+    inject global_state
+    when { return price }
+    stop {
+        if valid(price) != valid(book[1]) {
+            let bad: i64 = get<i64>(global_state, "price and book disagree")
+        }
+    }
+}
+fn check_slot(price: i64, line: list<i64>) -> i64 {
+    inject global_state
+    when { return price }
+    stop {
+        if valid(price) != valid(line[0]) {
+            let bad: i64 = get<i64>(global_state, "price and line disagree")
+        }
+    }
+}
+fn ledger(book: dict<i64, i64>) -> dict<i64, i64> => map(check_key, book, book)
+fn counter(line: list<i64>) -> list<i64> => map(check_slot, line, line)
+
+test key_left {
+    assert eval ledger(book: [{1: 7}, delta<dict<i64, i64>>(removed: {1,})]) ==
+        [{1: 7}, delta<dict<i64, i64>>(removed: {1,})]
+}
+test position_left {
+    assert eval counter(line: [[7], []]) ==
+        [[7], delta<list<i64>>(removed: {0,}, size_modified: 0)]
+}
+test stays_until_shutdown {
+    assert eval ledger(book: [{1: 7}, {1: 9}]) == [{1: 7}, {1: 9}]
+    assert eval counter(line: [[7], [9]]) == [[7], [9]]
 }

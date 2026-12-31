@@ -8,6 +8,7 @@
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <type_traits>
 
@@ -134,6 +135,56 @@ void pass_keys_on(const hgraph::TSOutputView& target);
 template <class V>
 hgraph::Port<V> split_reference(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<hgraph::TimeSeriesReference>> entry) {
     return ::hglrt::shared_node<key_sets_detail::SplitReference<V>>(wiring, entry).template as<V>();
+}
+
+// MAP-7, MAP-8, END-6, END-10. A stop can precede the map's next
+// gather. Retain this reader's own clock unless its binding changed.
+template <bool Reference, class Input>
+struct StopSample {
+    using schema = typename Input::schema;
+    const Input& sample;
+    bool replaced = false;
+    std::optional<hgraph::TSInputView> entry{};
+
+    bool valid() const {
+        return replaced ? entry && (Reference || entry->valid()) : sample.valid();
+    }
+    bool modified() const { return replaced ? valid() : sample.modified(); }
+    auto last_modified_time() const {
+        return replaced ? sample.base().evaluation_time() : sample.last_modified_time();
+    }
+    auto value() const {
+        if constexpr (Reference) {
+            return replaced ? entry->reference() : sample.value();
+        } else {
+            using T = std::remove_cvref_t<decltype(sample.value())>;
+            return replaced ? entry->value().template checked_as<T>() : sample.value();
+        }
+    }
+};
+
+template <bool Reference, class Input, class Key, class Book, class Prior>
+auto stop_sample(const Input& sample, const Key& key, const Book& book, const Prior& prior) {
+    StopSample<Reference, Input> read{sample};
+    const auto& source = book.base();
+    if (source.schema()->kind != hgraph::TSTypeKind::TSD || !key.valid()) return read;
+    const auto entries = source.as_dict();
+    const auto wanted = key.base().value();
+    if (!entries.contains(wanted)) {
+        read.replaced = true;
+        return read;
+    }
+    read.entry.emplace(entries.at(wanted));
+    const auto& previous = prior.base();
+    if (previous.schema()->kind == hgraph::TSTypeKind::REF) {
+        // Compare this split's latest designation, even when only another
+        // reader of it requested a reference. Equal prices can still switch.
+        read.replaced = !previous.valid() ||
+            !(previous.value().template checked_as<hgraph::TimeSeriesReference>() == read.entry->reference());
+    } else {
+        read.replaced = read.entry->valid() != sample.valid();
+    }
+    return read;
 }
 
 /// SET-1: the keys of an ordinary dictionary, independent of its values.
