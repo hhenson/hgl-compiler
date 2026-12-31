@@ -422,10 +422,19 @@ fn partial_pack_reports_an_entry_inside_a_block_or_an_if() {
     for (call, codes) in [
         ("f((chosen, { let k = 1\n null }))", 1),
         ("f((chosen, if true { null } else { null }))", 2),
-        ("f(if true { (chosen, null) } else { (2, 3) })", 1),
     ] {
         check_both_codes(ONE_TUPLE, &[("1", call, &vec![NULL; codes])]);
     }
+    // GEN-2b, CTRL-10, TYPE-14: the other branch supplies a whole
+    // tuple, whose second position cannot take null.
+    check_both_codes(
+        ONE_TUPLE,
+        &[(
+            "1",
+            "f(if true { (chosen, null) } else { (2, 3) })",
+            &[MISMATCH],
+        )],
+    );
 }
 
 /// TYPE-5: a constructor's field that captures a pack does the same.
@@ -1045,7 +1054,7 @@ fn partial_pack_reports_where_it_is_declared() {
             &[NULL, NULL],
         ),
         (list, "f([(chosen, 1)])", &[]),
-        (list, "f([(chosen, null), (chosen, 1)])", &[]),
+        (list, "f([(chosen, null), (chosen, 1)])", &[MISMATCH]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
@@ -1056,7 +1065,7 @@ fn partial_pack_reports_where_it_is_declared() {
         (set, "f({(chosen, 1),})", &[]),
         (dict, "f({1: (chosen, null)})", &[NULL]),
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
-        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
+        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[MISMATCH]),
         (keys, "f({(chosen, null): 1})", &[NULL]),
         (sides, "f({(chosen, null): (chosen, null)})", &[NULL, NULL]),
         (fields, &sided, &[NULL, NULL]),
@@ -2073,8 +2082,8 @@ fn a_list_field_gives_the_construction_its_type() {
     }
 }
 
-/// EXPR-9, GEN-2b: the first entry with a type gives it to those after it, and
-/// not to those before it. Entries of two types reject.
+/// EXPR-9, GEN-2b: entries share one element type. A whole tuple
+/// supplies the missing context on either side.
 #[test]
 fn a_list_entry_gives_those_after_it_their_type() {
     for (chosen, pattern, argument, codes) in [
@@ -2116,12 +2125,7 @@ fn a_list_entry_gives_those_after_it_their_type() {
             "([], (chosen, []))",
             &[EMPTY],
         ),
-        (
-            "1",
-            "list<tuple<...Ps>>",
-            "[(chosen, []), (1, [2])]",
-            &[EMPTY],
-        ),
+        ("1", "list<tuple<...Ps>>", "[(chosen, []), (1, [2])]", &[]),
         (
             "1",
             "list<tuple<...Ps>>",
@@ -2296,8 +2300,8 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
-            ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
-            ("1", "f([(1, { [] }), (1, [1])])", &[EMPTY]),
+            ("1", "f([(1, { null }), (1, 1)])", &[MISMATCH]),
+            ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
         ],
     );
