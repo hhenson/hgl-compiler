@@ -60,6 +60,9 @@ enum Mode {
     #[cfg(unix)]
     PackTests {
         archive: PathBuf,
+        /// Only for automatic pull requests with no additional requested suites.
+        #[arg(long)]
+        pull_request: bool,
         #[arg(last = true)]
         cargo_options: Vec<OsString>,
     },
@@ -226,8 +229,9 @@ fn run(mode: Mode) -> Result<u8> {
         #[cfg(unix)]
         Mode::PackTests {
             archive,
+            pull_request,
             cargo_options,
-        } => test_pack::create(&archive, &cargo_options)?,
+        } => test_pack::create(&archive, &cargo_options, pull_request)?,
         #[cfg(unix)]
         Mode::Packed { command } => return test_pack::run(command),
         #[cfg(unix)]

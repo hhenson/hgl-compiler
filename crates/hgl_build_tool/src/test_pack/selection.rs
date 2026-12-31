@@ -1,0 +1,396 @@
+//! Select Cargo targets before linking an automatic pull request's pack (#4900).
+//! Cargo supplies the roots, including explicit test targets. Follow modules
+//! from every root, since a path can name a file in another package.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::Deserialize;
+
+use super::{Result, list_checks};
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    manifest_path: PathBuf,
+    targets: Vec<Target>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    name: String,
+    kind: Vec<String>,
+    test: bool,
+    src_path: PathBuf,
+}
+
+/// Each command holds only the switches for its packages and targets.
+pub(super) struct Plan {
+    /// Cargo invocations with compatible target switches.
+    pub(super) commands: Vec<Vec<String>>,
+    /// Archive names to check against Cargo's actual output.
+    pub(super) expected: BTreeSet<String>,
+}
+
+/// An error here requests a workspace build, before any links start.
+pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
+    // Include removals, mode changes and both ends of a rename, unlike
+    // the changed-case plan which only needs surviving edited lines.
+    let diff = crate::output(Command::new("git").args([
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        base,
+        "HEAD",
+        "--",
+    ]))?;
+    let files = changed_sources(source, std::str::from_utf8(&diff.stdout)?)?;
+    let metadata = crate::output(Command::new("cargo").args([
+        "metadata",
+        "--locked",
+        "--no-deps",
+        "--format-version=1",
+    ]))?;
+    let workspace: Metadata = serde_json::from_slice(&metadata.stdout)?;
+    let mut required = list_checks::pack_programs(source, base)?;
+    // STATIC already uses the SDK harness. Keep the fixture consumer
+    // independent of that overlap if the list checks move.
+    if diff
+        .stdout
+        .split(|b| *b == 0)
+        .any(|path| path.starts_with(b"crates/hgl_cli/tests/hgraph/fixtures/"))
+    {
+        required.insert("hgl_cli-test-hgraph".into());
+    }
+    workspace.select(source, &files, required)
+}
+
+fn changed_sources(source: &Path, diff: &str) -> Result<BTreeSet<PathBuf>> {
+    let mut files = BTreeSet::new();
+    for name in diff.split_terminator('\0') {
+        let path = Path::new(name);
+        if matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("Cargo.toml" | "Cargo.lock" | "build.rs")
+        ) {
+            return Err(format!("build input changed: {name}").into());
+        }
+        let parts: Vec<_> = name.split('/').collect();
+        match parts.as_slice() {
+            ["crates", _, "src" | "tests", ..] if name.ends_with(".rs") => {
+                let file = source.join(path);
+                if file.is_symlink() || !file.is_file() {
+                    return Err(format!("cannot place {name}").into());
+                }
+                files.insert(file.canonicalize()?);
+            }
+            ["docs", "releases", ..] => return Err("release cut".into()),
+            ["README.md"] | ["docs" | "examples" | "spec", ..] => {}
+            ["crates", _, "tests", ..] if !name.ends_with(".rs") => {}
+            _ => return Err(format!("unknown input: {name}").into()),
+        }
+    }
+    Ok(files)
+}
+
+// Cargo applies the union of target switches to all named packages.
+// Batch links together unless that would build a target we left out
+// (e.g. another package's test of the same name).
+#[derive(Default)]
+struct Batch {
+    packages: Vec<String>,
+    selected: BTreeSet<Vec<String>>,
+    excluded: BTreeSet<Vec<String>>,
+}
+
+impl Batch {
+    fn command(self) -> Vec<String> {
+        self.packages
+            .into_iter()
+            .chain(self.selected.into_iter().flatten())
+            .collect()
+    }
+}
+
+impl Metadata {
+    fn select(
+        &self,
+        source: &Path,
+        files: &BTreeSet<PathBuf>,
+        mut expected: BTreeSet<String>,
+    ) -> Result<Plan> {
+        let mut missing = files.clone();
+        let mut needed = expected.clone();
+        let mut groups = Vec::<Batch>::new();
+        for package in &self.packages {
+            let dir = package
+                .manifest_path
+                .parent()
+                .ok_or("missing crate directory")?;
+            let prefix = dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("unknown package layout")?;
+            let mut batch = Batch::default();
+            for target in &package.targets {
+                let [kind] = target.kind.as_slice() else {
+                    return Err("ambiguous Cargo target".into());
+                };
+                let id = format!("{prefix}-{kind}-{}", target.name);
+                let mut selected = needed.remove(&id);
+                if target.test && !files.is_empty() {
+                    let mut modules = BTreeSet::new();
+                    collect(source, &target.src_path, true, &mut modules)?;
+                    for path in files.intersection(&modules) {
+                        missing.remove(path);
+                        selected = true;
+                    }
+                }
+                let switch = match kind.as_str() {
+                    "lib" => vec!["--lib".into()],
+                    "bin" | "test" | "example" => vec![format!("--{kind}"), target.name.clone()],
+                    _ if !selected => continue,
+                    _ => return Err(format!("unknown target kind {kind}").into()),
+                };
+                if selected {
+                    expected.insert(id);
+                    batch.selected.insert(switch);
+                } else {
+                    batch.excluded.insert(switch);
+                }
+            }
+            if batch.selected.is_empty() {
+                continue;
+            }
+            batch.packages.extend(["-p".into(), package.name.clone()]);
+            if let Some(group) = groups.iter_mut().find(|group| {
+                group.selected.is_disjoint(&batch.excluded)
+                    && group.excluded.is_disjoint(&batch.selected)
+            }) {
+                group.packages.extend(batch.packages);
+                group.selected.extend(batch.selected);
+                group.excluded.extend(batch.excluded);
+            } else {
+                groups.push(batch);
+            }
+        }
+        if !missing.is_empty() || !needed.is_empty() {
+            return Err(
+                format!("unplaced sources {missing:?} or missing harnesses {needed:?}").into(),
+            );
+        }
+        let commands = groups.into_iter().map(Batch::command).collect();
+        Ok(Plan { commands, expected })
+    }
+}
+
+// Roots, mod.rs and files loaded by #[path] own their containing directory.
+// A conventional foo.rs instead looks for children under foo/.
+fn collect(
+    source: &Path,
+    file: &Path,
+    owns_dir: bool,
+    modules: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    let file = file
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    if !file.starts_with(source) || !modules.insert(file.clone()) {
+        return Err(format!("ambiguous module {}", file.display()).into());
+    }
+    let text = fs::read_to_string(&file)?;
+    // Skip leaf files without parsing their function bodies.
+    static MODULE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\bmod\b").unwrap());
+    if !MODULE.is_match(&text) {
+        return Ok(());
+    }
+    let parent = file.parent().ok_or("missing module parent")?;
+    let dir = if owns_dir {
+        parent.to_owned()
+    } else {
+        file.with_extension("")
+    };
+    let syntax = syn::parse_file(&text)?;
+    children(source, &syntax.items, &dir, parent, modules)
+}
+
+fn children(
+    source: &Path,
+    items: &[syn::Item],
+    dir: &Path,
+    path_dir: &Path,
+    modules: &mut BTreeSet<PathBuf>,
+) -> Result<()> {
+    for item in items {
+        let syn::Item::Mod(module) = item else {
+            continue;
+        };
+        let mut explicit = None;
+        for attr in &module.attrs {
+            if attr.path().is_ident("cfg_attr") {
+                return Err("conditional module attributes".into());
+            }
+            if attr.path().is_ident("path") {
+                let syn::Meta::NameValue(value) = &attr.meta else {
+                    return Err("unknown module path".into());
+                };
+                let syn::Expr::Lit(literal) = &value.value else {
+                    return Err("computed module path".into());
+                };
+                let syn::Lit::Str(path) = &literal.lit else {
+                    return Err("non-string module path".into());
+                };
+                explicit = Some(path_dir.join(path.value()));
+            }
+        }
+        let name = module.ident.to_string();
+        let default = dir.join(name.trim_start_matches("r#"));
+        if let Some((_, items)) = &module.content {
+            let child = explicit.unwrap_or(default);
+            children(source, items, &child, &child, modules)?;
+        } else if let Some(path) = explicit {
+            collect(source, &path, true, modules)?;
+        } else {
+            let flat = default.with_extension("rs");
+            let nested = default.join("mod.rs");
+            match (flat.is_file(), nested.is_file()) {
+                (true, false) => collect(source, &flat, false, modules)?,
+                (false, true) => collect(source, &nested, true, modules)?,
+                _ => return Err(format!("cannot resolve {}", default.display()).into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // #4900: use the real roots and shared helper, including the driver's
+    // cross-package #[path]. The tester has the sources but no Cargo.
+    #[test]
+    fn every_root_of_a_shared_module_is_selected() -> Result<()> {
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let package = |name: &str, paths: &[&str]| {
+            let dir = source.join("crates").join(name);
+            Package {
+                name: name.into(),
+                manifest_path: dir.join("Cargo.toml"),
+                targets: paths
+                    .iter()
+                    .map(|path| Target {
+                        name: Path::new(path)
+                            .file_stem()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .into(),
+                        kind: vec!["test".into()],
+                        test: true,
+                        src_path: dir.join(path),
+                    })
+                    .collect(),
+            }
+        };
+        let workspace = Metadata {
+            packages: vec![
+                package(
+                    "hgl_analyser",
+                    &[
+                        "tests/analyser/analyser_calls.rs",
+                        "tests/analyser/analyser_items.rs",
+                        "tests/layers.rs",
+                    ],
+                ),
+                package("hgl_driver", &["tests/shared_core.rs"]),
+            ],
+        };
+        for path in ["mod.rs", "groups.rs"] {
+            let files = changed_sources(
+                &source,
+                &format!("crates/hgl_analyser/tests/analyser/common/{path}\0"),
+            )?;
+            let plan = workspace.select(&source, &files, BTreeSet::new())?;
+            assert_eq!(
+                plan.expected,
+                BTreeSet::from([
+                    "hgl_analyser-test-analyser_calls".into(),
+                    "hgl_analyser-test-analyser_items".into(),
+                    "hgl_driver-test-shared_core".into(),
+                ])
+            );
+        }
+        let files = changed_sources(
+            &source,
+            "crates/hgl_analyser/tests/analyser/aggregate_candidates.rs\0",
+        )?;
+        let plan = workspace.select(&source, &files, BTreeSet::new())?;
+        assert_eq!(
+            plan.expected,
+            BTreeSet::from(["hgl_analyser-test-analyser_calls".into()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_libraries_and_same_named_tests_stay_out() -> Result<()> {
+        let package = |name: &str| Package {
+            name: name.into(),
+            manifest_path: Path::new(name).join("Cargo.toml"),
+            targets: [("lib", name), ("test", "shared"), ("test", "other")]
+                .into_iter()
+                .map(|(kind, name)| Target {
+                    name: name.into(),
+                    kind: vec![kind.into()],
+                    test: true,
+                    src_path: PathBuf::new(),
+                })
+                .collect(),
+        };
+        let workspace = Metadata {
+            packages: vec![package("one"), package("two")],
+        };
+        let required = BTreeSet::from([
+            "one-lib-one".into(),
+            "one-test-shared".into(),
+            "two-test-other".into(),
+        ]);
+        let plan = workspace.select(Path::new("."), &BTreeSet::new(), required)?;
+        assert_eq!(plan.commands[0], ["-p", "one", "--lib", "--test", "shared"]);
+        assert_eq!(plan.commands[1], ["-p", "two", "--test", "other"]);
+        Ok(())
+    }
+
+    #[test]
+    fn uncertain_inputs_require_the_whole_workspace() {
+        for path in [
+            "Cargo.lock",
+            "crates/x/Cargo.toml",
+            "crates/x/build.rs",
+            "crates/x/tests/missing.rs",
+            "unknown",
+            "docs/releases/note.md",
+        ] {
+            assert!(changed_sources(Path::new("."), path).is_err(), "{path}");
+        }
+        let workspace = Metadata { packages: vec![] };
+        let files = BTreeSet::from([PathBuf::from("unclaimed.rs")]);
+        assert!(
+            workspace
+                .select(Path::new("."), &files, BTreeSet::new())
+                .is_err()
+        );
+    }
+}

@@ -225,7 +225,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
 | `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097) and supplies source line positions for edited test functions (#4461) |
-| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552) and locates test function bodies for Ready (#4461) |
+| `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552), locates test function bodies for Ready (#4461) and follows test modules across packages (#4900) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
 later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
@@ -233,7 +233,12 @@ later on Linux or Apple clang 21 or later on macOS, `ninja`, `cmake`
 see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
-with XZ compression. On Linux its SDK steps link with the Rust toolchain's
+with gzip compression. By default it includes the workspace and doctests.
+For an automatic pull request, `pack-tests --pull-request` can select list
+checks and changed harnesses from Cargo metadata and Rust module paths.
+Missing bases and uncertain selections keep the full pack. The manifest
+records the kind so workspace and SDK gate commands can reject a small pack.
+On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 
 The hgraph target's runtime library, `runtime/hgraph`:

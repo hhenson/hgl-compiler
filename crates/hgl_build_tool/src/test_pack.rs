@@ -27,6 +27,7 @@ mod changed;
 mod fixtures;
 mod kept;
 mod sdk_fixtures;
+mod selection;
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -87,8 +88,39 @@ impl Program {
     }
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Kind {
+    Full,
+    PullRequest,
+}
+
+impl Kind {
+    fn check(self, mode: &PackCommand) -> Result<()> {
+        let allowed = match mode {
+            PackCommand::Changed
+            | PackCommand::CheckFixtures
+            | PackCommand::SdkFixtures { landing: false, .. } => true,
+            PackCommand::Run { command } => {
+                command
+                    .first()
+                    .is_some_and(|exe| exe == "target/debug/hgl_build_tool")
+                    && command
+                        .get(1)
+                        .is_some_and(|arg| arg == "check-lists" || arg == "check-analyser-layers")
+            }
+            _ => false,
+        };
+        if self == Self::PullRequest && !allowed {
+            return Err("this step requires a full test pack".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Pack {
+    kind: Kind,
     programs: Vec<Program>,
 }
 
@@ -115,7 +147,7 @@ fn copy(src: &Path, dest: &Path) -> Result<()> {
 
 fn cargo(stage: &tempfile::TempDir, source: &Path, args: &[OsString]) -> Command {
     let mut cmd = Command::new("cargo");
-    cmd.args(["test", "--locked", "--workspace"])
+    cmd.args(["test", "--locked"])
         .args(args)
         .env("CARGO_PROFILE_DEV_STRIP", "symbols")
         .env("HGL_PACK_SOURCE", source)
@@ -217,7 +249,13 @@ fn docs(
         "target.'cfg(all())'.runner={}",
         serde_json::to_string(&[runner])?
     );
-    checked(cargo(stage, source, args).args(["--doc", "--no-fail-fast", "--config", &setting]))?;
+    checked(cargo(stage, source, args).args([
+        "--workspace",
+        "--doc",
+        "--no-fail-fast",
+        "--config",
+        &setting,
+    ]))?;
     // keep-doc-test uses a PID for uniqueness. Number each crate's
     // doctests in the pack instead of publishing process IDs to the tester.
     let mut counts = std::collections::HashMap::new();
@@ -249,7 +287,7 @@ fn docs(
 }
 
 /// Build and archive the source, harnesses and programs invoked by those harnesses.
-pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
+pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: bool) -> Result<()> {
     let source = env::current_dir()?;
     let archive = std::path::absolute(archive)?;
     let stage = tempfile::tempdir_in(archive.parent().ok_or("archive has no parent")?)?;
@@ -266,19 +304,49 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
         copy(path, &tree.join(path))?;
     }
+    let base = changed::comparison_base()?;
     let mut pack = Pack {
+        kind: Kind::Full,
         programs: Vec::new(),
     };
-    artifacts(
-        &mut cargo(&stage, &source, cargo_options),
-        &source,
-        &tree,
-        &mut pack,
-    )?;
-    if pack.programs.is_empty() {
-        return Err("Cargo built no test programs".into());
+    let command = || cargo(&stage, &source, cargo_options);
+    let selection = if pull_request && let Some(base) = base.as_deref() {
+        match selection::plan(&source, base) {
+            Ok(plan) => Some(plan),
+            Err(error) => {
+                eprintln!("Using full test pack: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(plan) = selection {
+        for args in plan.commands {
+            artifacts(command().args(args), &source, &tree, &mut pack)?;
+        }
+        let actual = pack
+            .programs
+            .iter()
+            .map(Program::id)
+            .collect::<std::collections::BTreeSet<_>>();
+        if plan.expected == actual
+            && tree.join("target/debug/hgl").is_file()
+            && tree.join("target/debug/hgl_build_tool").is_file()
+        {
+            pack.kind = Kind::PullRequest;
+        } else {
+            eprintln!("Using full test pack: Cargo artifacts differ from the selection");
+            pack.programs.clear();
+        }
     }
-    docs(&stage, &source, &tree, &mut pack, cargo_options)?;
+    if pack.kind == Kind::Full {
+        artifacts(command().arg("--workspace"), &source, &tree, &mut pack)?;
+        if pack.programs.is_empty() {
+            return Err("Cargo built no test programs".into());
+        }
+        docs(&stage, &source, &tree, &mut pack, cargo_options)?;
+    }
     pack.programs.sort_by(|a, b| {
         let key = |p: &Program| (p.kind == "doc", p.kind == "test");
         (key(a).0, &a.crate_dir, key(a).1, &a.label, &a.path).cmp(&(
@@ -289,7 +357,7 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString]) -> Result<()> {
             &b.path,
         ))
     });
-    changed::pack_cases(&tree, &source, &pack)?;
+    changed::pack_cases(&tree, &source, &pack, base.as_deref())?;
     fs::write(tree.join(MANIFEST), serde_json::to_vec(&pack)?)?;
     let staged_archive = stage.path().join("programs.tar.gz");
     checked(
@@ -696,6 +764,7 @@ pub(crate) fn run(mode: PackCommand) -> Result<u8> {
     let root = exe.parent().ok_or("pack launcher has no directory")?;
     kept::start(root)?;
     let pack = read_pack(&root.join("tree"))?;
+    pack.kind.check(&mode)?;
     if matches!(mode, PackCommand::Changed) {
         return changed::run(root, &pack);
     }

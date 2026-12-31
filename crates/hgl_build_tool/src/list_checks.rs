@@ -498,6 +498,16 @@ fn packed_name(check: &Check) -> String {
     format!("{directory}-{kind}-{target}")
 }
 
+/// Harnesses required by the pull request's list checks, in archive spelling.
+#[cfg(unix)]
+pub(crate) fn pack_programs(root: &Path, base: &str) -> Result<BTreeSet<String>> {
+    let mut programs = STATIC.iter().map(packed_name).collect::<BTreeSet<_>>();
+    if cfg!(target_os = "linux") && checkout::pins_differ(root, base)? {
+        programs.extend(PINS.iter().map(packed_name));
+    }
+    Ok(programs)
+}
+
 /// The tests of the packed `program` that `check-lists --no-pins` runs.
 #[cfg(unix)]
 pub(crate) fn static_tests(program: &str) -> Vec<&'static str> {

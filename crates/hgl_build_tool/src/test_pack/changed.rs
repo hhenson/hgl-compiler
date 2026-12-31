@@ -84,7 +84,7 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-fn comparison_base() -> Result<Option<String>> {
+pub(super) fn comparison_base() -> Result<Option<String>> {
     let base = env::var_os("HGL_AI_BASE_SHA");
     let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
         return Ok(None);
@@ -367,8 +367,13 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
 
 /// Pack the changed paths and corresponding cases while Git and the
 /// unrelocated harnesses are available.
-pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
-    let Some(base) = comparison_base()? else {
+pub(super) fn pack_cases(
+    tree: &Path,
+    source: &Path,
+    pack: &Pack,
+    base: Option<&str>,
+) -> Result<()> {
+    let Some(base) = base else {
         return Plan::NoBase.write(tree);
     };
     let diff = crate::output(Command::new("git").args([
@@ -378,7 +383,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
         "-z",
         "--no-renames",
         "--diff-filter=AMT",
-        &base,
+        base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
@@ -394,7 +399,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
                     "--no-color",
                     "--unified=0",
                     "--inter-hunk-context=0",
-                    &base,
+                    base,
                     "HEAD",
                     "--",
                 ])
@@ -627,6 +632,7 @@ mod tests {
 
     fn pack_without_harnesses() -> Pack {
         Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: Vec::new(),
         }
     }
@@ -680,6 +686,7 @@ mod tests {
         let binary = PathBuf::from("target/debug/fixture-harness");
         std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
         let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: vec![Program {
                 crate_dir: crate_dir.clone(),
                 kind: "bin".into(),
