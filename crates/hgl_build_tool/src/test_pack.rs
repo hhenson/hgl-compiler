@@ -358,64 +358,143 @@ fn execute_harness(
     configure: impl FnOnce(&mut Command),
     wait: impl FnOnce(Child) -> Result<Option<ExitStatus>>,
 ) -> HarnessResult<Option<u8>> {
-    let path = tree.join(&program.path);
-    let mut command = Command::new(&path);
-    command.current_dir(tree.join(&program.crate_dir));
-    // Cargo gives local harnesses absolute paths. The packed manifest
-    // records paths relative to the extracted tree.
-    if program.path.is_relative() {
-        command.env("HGL_TEST_ROOT", tree);
-    } else {
-        // cargo run may have supplied the launcher's own crate directory.
-        command.env_remove("CARGO_MANIFEST_DIR");
+    let ended = Harness::start(tree, program, case, configure)?.wait(wait);
+    // Take the lock only once the child has ended.
+    ended.record(report, io::stdout().lock())
+}
+
+/// One harness and its transcript. `S` is the child while it runs, then its
+/// status, or none where the deadline stopped it.
+struct Harness<'a, S> {
+    program: &'a Program,
+    path: PathBuf,
+    /// `::NAME` where one case runs, or nothing.
+    case: String,
+    header: String,
+    log: fs::File,
+    /// The error where the child could not start.
+    state: io::Result<S>,
+}
+
+impl<'a> Harness<'a, Child> {
+    fn start(
+        tree: &Path,
+        program: &'a Program,
+        case: Option<&str>,
+        configure: impl FnOnce(&mut Command),
+    ) -> HarnessResult<Self> {
+        let path = tree.join(&program.path);
+        let mut command = Command::new(&path);
+        command.current_dir(tree.join(&program.crate_dir));
+        // Cargo gives local harnesses absolute paths. The packed manifest
+        // records paths relative to the extracted tree.
+        if program.path.is_relative() {
+            command.env("HGL_TEST_ROOT", tree);
+        } else {
+            // cargo run may have supplied the launcher's own crate directory.
+            command.env_remove("CARGO_MANIFEST_DIR");
+        }
+        configure(&mut command);
+        let case = case.map_or_else(String::new, |name| format!("::{name}"));
+        let header = if program.kind == "doc" {
+            command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
+            format!("   {}", program.label)
+        } else {
+            format!("     Running {}{case} ({})", program.label, path.display())
+        };
+        // Keep each Cargo record together.
+        let log = Report::capture(&mut command)?;
+        let state = children::spawn(&mut command);
+        if children::stopped()
+            && let Err(error) = state
+        {
+            return Err(error.into());
+        }
+        Ok(Self {
+            program,
+            path,
+            case,
+            header,
+            log,
+            state,
+        })
     }
-    configure(&mut command);
-    let case = case.map_or_else(String::new, |name| format!("::{name}"));
-    let header = if program.kind == "doc" {
-        command.env("RUSTDOC_DOCTEST_BIN_PATH", &path);
-        format!("   {}", program.label)
-    } else {
-        format!("     Running {}{case} ({})", program.label, path.display())
-    };
-    // Keep each Cargo record together.
-    let mut log = Report::capture(&mut command)?;
-    let child = match children::spawn(&mut command) {
-        Ok(child) => child,
-        Err(error) if children::stopped() => return Err(error.into()),
-        Err(error) => {
-            let mut output = io::stdout().lock();
+}
+
+impl<'a, S> Harness<'a, S> {
+    fn wait<T>(self, wait: impl FnOnce(S) -> T) -> Harness<'a, T> {
+        Harness {
+            program: self.program,
+            path: self.path,
+            case: self.case,
+            header: self.header,
+            log: self.log,
+            state: self.state.map(wait),
+        }
+    }
+}
+
+impl Harness<'_, Result<Option<ExitStatus>>> {
+    /// Write the transcript and the result, and give the exit code.
+    fn record(self, report: &Report, mut output: impl Write) -> HarnessResult<Option<u8>> {
+        let Self {
+            program,
+            path,
+            case,
+            header,
+            mut log,
+            state,
+        } = self;
+        let status = match state {
+            Ok(status) => status,
+            Err(error) => {
+                writeln!(
+                    output,
+                    "error: could not start {}{case}: {error}",
+                    path.display()
+                )?;
+                report.result(output, &program.id(), false)?;
+                return Ok(Some(1));
+            }
+        };
+        writeln!(output, "{header}")?;
+        log.rewind()?;
+        report.replay(BufReader::new(log), &mut output)?;
+        if children::stopped() {
+            writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
+            output.flush()?;
+            return Err("tests interrupted".into());
+        }
+        let Some(status) = status.map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        if !status.success() {
             writeln!(
                 output,
-                "error: could not start {}{case}: {error}",
-                path.display()
+                "error: {}{case} of {} failed ({status})",
+                program.label,
+                program.crate_dir.display()
             )?;
-            report.result(output, &program.id(), false)?;
-            return Ok(Some(1));
         }
-    };
-    let status = wait(child);
-    let mut output = io::stdout().lock();
-    writeln!(output, "{header}")?;
-    log.rewind()?;
-    report.replay(BufReader::new(log), &mut output)?;
-    if children::stopped() {
-        writeln!(output, "\nerror: {} interrupted by SIGTERM", program.label)?;
-        output.flush()?;
-        return Err("tests interrupted".into());
+        report.result(output, &program.id(), status.success())?;
+        Ok(Some(exit_code(status)))
     }
-    let Some(status) = status.map_err(|e| e.to_string())? else {
-        return Ok(None);
-    };
-    if !status.success() {
-        writeln!(
-            output,
-            "error: {}{case} of {} failed ({status})",
-            program.label,
-            program.crate_dir.display()
-        )?;
+}
+
+/// The jobs that the step may use: the smaller of the two limits in its environment.
+fn step_jobs() -> Result<usize> {
+    let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
+        .into_iter()
+        .filter_map(|key| env::var(key).ok())
+        .map(|n| n.parse::<usize>())
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .into_iter()
+        .min()
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    if jobs == 0 {
+        return Err("test thread count must be positive".into());
     }
-    report.result(output, &program.id(), status.success())?;
-    Ok(Some(exit_code(status)))
+    Ok(jobs)
 }
 
 fn run_programs(
@@ -428,17 +507,7 @@ fn run_programs(
         return Err("no matching test programs".into());
     }
     children::watch()?;
-    let jobs = ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
-        .into_iter()
-        .filter_map(|key| env::var(key).ok())
-        .map(|n| n.parse::<usize>())
-        .collect::<std::result::Result<Vec<_>, _>>()?
-        .into_iter()
-        .min()
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
-    if jobs == 0 {
-        return Err("test thread count must be positive".into());
-    }
+    let jobs = step_jobs()?;
     let run = |program: &Program, threads| test(tree, program, threads, lists_passed, &report);
     let error = |e| e as Box<dyn std::error::Error>;
     report.run(

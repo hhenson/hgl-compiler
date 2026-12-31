@@ -20,7 +20,7 @@ use super::Typer;
 use super::candidates::{Given, Selecting};
 use super::control::{Outcome, ValueUse};
 use super::env::{BodyKind, Env, InstanceInputs};
-use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
+use super::fit::{NullReturns, may_be_float, null_alone, null_site, only_returns, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{
@@ -116,8 +116,9 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
 fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
     fn typed(value: &mut Expr, ty: &Type) {
         match &mut value.kind {
-            // A branch that returns gives no value.
-            ExprKind::Block { value: None, .. } => return,
+            // A branch that returns gives no value, whatever follows the
+            // `return` (CTRL-5).
+            ExprKind::Block { value: None, .. } | ExprKind::Block { returns: true, .. } => return,
             ExprKind::Block {
                 value: Some(tail), ..
             } => typed(tail, ty),
@@ -689,7 +690,12 @@ impl<'a> Typer<'a> {
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.flow.record_return();
-                Stmt::Return { value, at }
+                match value {
+                    // Every path through the value returns before this does, so
+                    // the value stands as a statement, as at a body's end.
+                    Some(value) if only_returns(&value) => Stmt::Expr(value),
+                    value => Stmt::Return { value, at },
+                }
             }
             // A block or an `if` on a line of its own: its value, when
             // it has one, is dropped.
@@ -749,7 +755,8 @@ impl<'a> Typer<'a> {
     /// FN-17c, GEN-2b: an incomplete callback result supplies no type
     /// evidence. Recover the missing context at the expression that needs
     /// it, while the locals of this return are still in scope. A bare null
-    /// can take its type from another return and is checked at the join.
+    /// can take its type from another return and is checked at the join. A
+    /// value whose every path returns gives none (CTRL-5).
     fn check_return_context(
         &mut self,
         node: &SourceUse,
@@ -761,6 +768,7 @@ impl<'a> Typer<'a> {
             && !whole(result)
             && !whole(&value.ty)
             && null_alone(value).is_none()
+            && !only_returns(value)
             && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
         {
             self.report_missing_context(node, result, (&[], &[]), (reported, false));

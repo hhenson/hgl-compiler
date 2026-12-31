@@ -49,6 +49,7 @@ pub(crate) fn write(
         bindings: &node.locals,
         result: None,
         arrives: false,
+        starting: false,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -140,6 +141,7 @@ pub(crate) fn write(
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
     let body = writer.handlers();
+    let cells = writer.cells();
     if writer.piece.reach.broken.is_some() {
         return writer.piece;
     }
@@ -162,13 +164,31 @@ pub(crate) fn write(
         .join(", ");
     let _ = writeln!(
         text,
-        "#[allow(unused_parens, unused_braces{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{}} }}"
+        "#[allow(unused_parens, unused_braces{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{{}}} }}",
+        cells.fields
     );
     let (const_type, const_values) = writer.settings(&mut text, &settings);
     let input_types = tuple(inputs.into_iter());
     let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
     let desc = place(lowered, module, node.at);
     let name = &declared.name;
+    let mut given = String::new();
+    for &(local, _) in &settings {
+        let name = &writer.locals[local];
+        let from = if settings.len() == 1 {
+            "*temp1".to_owned()
+        } else {
+            format!("temp1.{name}")
+        };
+        let _ = writeln!(given, "            let {name} = {from};");
+    }
+    // TIME-6. A first value can read a setting.
+    let (consts, set) = if cells.first.is_empty() {
+        ("_", "")
+    } else {
+        ("temp1", given.as_str())
+    };
+    let Cells { first, names, .. } = &cells;
     let _ = write!(
         text,
         "    impl Piece for {piece_type} {{
@@ -178,8 +198,8 @@ pub(crate) fn write(
         type Out = {output};
         type Consts = {const_type};
 
-        fn init(_: &Self::Consts) -> Result<Self, Fault> {{
-            Ok(Self {{}})
+        fn init({consts}: &Self::Consts) -> Result<Self, Fault> {{
+{set}{first}            Ok(Self {{{names}}})
         }}
 
         fn run(
@@ -191,15 +211,7 @@ pub(crate) fn write(
         ) -> Result<(), Fault> {{
 "
     );
-    for &(local, _) in &settings {
-        let name = &writer.locals[local];
-        let from = if settings.len() == 1 {
-            "*temp1".to_owned()
-        } else {
-            format!("temp1.{name}")
-        };
-        let _ = writeln!(text, "            let {name} = {from};");
-    }
+    text.push_str(&given);
     text.push_str(&body);
     let mut wired = format!(
         "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])"
@@ -243,6 +255,17 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
     text
 }
 
+/// The Rust of a node's `state` and `cache` cells, the fields of its piece.
+#[derive(Default)]
+struct Cells {
+    /// Each with its type.
+    fields: String,
+    /// The statements that bind the first value of each, in written order.
+    first: String,
+    /// The names that these bind.
+    names: String,
+}
+
 struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     node: Option<&'a Node>,
@@ -250,6 +273,8 @@ struct Writer<'a> {
     result: Option<&'a Type>,
     /// The output is a window that a published value arrives in.
     arrives: bool,
+    /// A cell's first value is being written, where those before it are locals.
+    starting: bool,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -272,6 +297,9 @@ impl Writer<'_> {
     fn refuse_interface(&mut self) {
         let node = self.node.expect("node context");
         for cell in &node.cells {
+            if cell.initial.is_some() && scalar_type(&cell.ty).is_some() {
+                continue;
+            }
             let kind = match cell.kept {
                 Kept::State => "state",
                 Kept::Cache => "cache",
@@ -307,6 +335,40 @@ impl Writer<'_> {
                 Reason::Statement => "an unlowered node statement",
             };
             self.decline(refusal.at, what);
+        }
+    }
+
+    /// TIME-5, TIME-6: each cell is a field of the piece, which the engine makes at
+    /// every start of the node. A first value can read the cells before it.
+    fn cells(&mut self) -> Cells {
+        let mut cells = Cells::default();
+        self.starting = true;
+        for cell in &self.node.expect("node context").cells {
+            let (Some(ty), Some(first)) = (scalar_type(&cell.ty), &cell.initial) else {
+                continue;
+            };
+            let from = self.value(first, 3);
+            let name = &self.locals[cell.local];
+            let _ = write!(cells.fields, " {name}: {ty},");
+            let _ = write!(cells.names, " {name},");
+            let _ = writeln!(cells.first, "            let {name}: {ty} = {from};");
+        }
+        self.starting = false;
+        for text in [&mut cells.fields, &mut cells.names] {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+        }
+        cells
+    }
+
+    /// What names the ordinary value `local`: a cell is a field of the piece.
+    fn name(&self, local: LocalId) -> String {
+        let name = &self.locals[local];
+        if self.bindings[local].role == Role::Cell && !self.starting {
+            format!("self.{name}")
+        } else {
+            name.clone()
         }
     }
 

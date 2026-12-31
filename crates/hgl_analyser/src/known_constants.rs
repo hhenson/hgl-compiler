@@ -286,7 +286,9 @@ fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
             | ExprKind::NullableValue(_) => {}
             // An arm of an `if`, or a value in braces. A block with a
             // statement has locals or does something.
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 constant &= statements.is_empty() && value.is_some();
             }
             ExprKind::Call { callee, .. } => match callee.declaration() {
@@ -590,6 +592,7 @@ impl<'a> Reader<'a> {
                 ExprKind::Block {
                     statements,
                     value: Some(value),
+                    ..
                 } => {
                     // A `return` here would leave the function from inside
                     // an operand, which this reader does not follow.
@@ -849,6 +852,7 @@ impl<'a> Reader<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(value),
+                ..
             } if statements.is_empty()
                 || self.locals.is_some_and(|known| {
                     statements.iter().all(|statement| {
@@ -1785,12 +1789,12 @@ impl<'a> Reader<'a> {
                 (ConstantValue::Bool(false), None) => Ok(None),
                 _ => Err(Unread),
             },
-            ExprKind::Block { statements, value } => {
-                match (self.run(statements, next, generics)?, value) {
-                    (None, Some(value)) => self.run_expression(value, next, generics),
-                    (returned, _) => Ok(returned),
-                }
-            }
+            ExprKind::Block {
+                statements, value, ..
+            } => match (self.run(statements, next, generics)?, value) {
+                (None, Some(value)) => self.run_expression(value, next, generics),
+                (returned, _) => Ok(returned),
+            },
             _ => self.read(expression, next, generics).map(|_| None),
         }
     }

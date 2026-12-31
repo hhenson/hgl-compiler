@@ -661,34 +661,11 @@ passed   executable  examples.trading_desk::the_desk_runs_on_the_host_clock
 ...
 ```
 
-Run the backtest. Its output is the blotter, one line for each second in
-which something happened to an order:
+Run the backtest. As it runs, `shown` writes the desk view, one table
+each second. When it ends, `hgl run` prints the blotter, one line for each
+second in which something happened to an order. The first four seconds:
 
 ```console
-$ hgl run . --application examples.trading_desk.backtest
-1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
-1970-01-01T00:00:02.000001Z  "MSFT #2 working"
-1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
-1970-01-01T00:00:04.000001Z  "MSFT refused #4 order.exposure"
-1970-01-01T00:00:05.000001Z  "AAPL #5 filled; MSFT #2 expired"
-1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot"
-1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
-ran examples.trading_desk.backtest on hgraph: 7 publications
-```
-
-AAPL's first order sells 400 and fills at once. Its third would take the
-position past 500. MSFT's fourth, 400 shares at about $415, would be over
-$150,000 of exposure. MSFT's second order rests at its limit for three
-seconds and expires.
-
-Before the blotter, the terminal shows the desk view, one table each
-second. `hgl run` passes what the program writes to its own standard
-error, not its standard output (hgl-compiler#1896), so these tables are
-not part of the checked output above; the test
-`the_desk_view_is_a_table` checks the first of a smaller desk. The first
-four seconds:
-
-```console no-run
 $ hgl run . --application examples.trading_desk.backtest --config length=5s
 SIM 00:00:01
              bid       ask   average    pos    exposure        P&L  order        refused
@@ -725,6 +702,26 @@ total                                                       +4.00
 ran examples.trading_desk.backtest on hgraph: 4 publications
 ```
 
+The whole backtest, where `...` stands for the tables, here and below:
+
+```console
+$ hgl run . --application examples.trading_desk.backtest
+...
+1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
+1970-01-01T00:00:02.000001Z  "MSFT #2 working"
+1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
+1970-01-01T00:00:04.000001Z  "MSFT refused #4 order.exposure"
+1970-01-01T00:00:05.000001Z  "AAPL #5 filled; MSFT #2 expired"
+1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot"
+1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
+ran examples.trading_desk.backtest on hgraph: 7 publications
+```
+
+AAPL's first order sells 400 and fills at once. Its third would take the
+position past 500. MSFT's fourth, 400 shares at about $415, would be over
+$150,000 of exposure. MSFT's second order rests at its limit for three
+seconds and expires.
+
 ### Try this
 
 Each knob is an `--arg` of `desk` ([RUN-2][execution]), and the run's
@@ -752,6 +749,7 @@ worked:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg position_limit=1000 --arg exposure_limit=300000
+...
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
 1970-01-01T00:00:03.000001Z  "AAPL #3 filled"
@@ -767,6 +765,7 @@ mid:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg band_bps=5
+...
 1970-01-01T00:00:01.000001Z  "AAPL refused #1 order.band"
 1970-01-01T00:00:02.000001Z  "MSFT refused #2 order.band"
 1970-01-01T00:00:03.000001Z  "AAPL #3 filled"
@@ -782,6 +781,7 @@ the cycle its fourth is worked. The blotter says both, the expiry first:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg good_for=2s --arg exposure_limit=300000
+...
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
 1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
@@ -796,6 +796,7 @@ Another seed is another day:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg seed=7
+...
 1970-01-01T00:00:01.000001Z  "TSLA #1 working"
 1970-01-01T00:00:02.000001Z  "MSFT #2 filled"
 1970-01-01T00:00:03.000001Z  "TSLA refused #3 order.lot"
@@ -859,7 +860,6 @@ Any knob works live too: `--arg quote_every=100ms`, or
   is compiled (hgl_spec#501). Change `average_over` in `desk.hgl`.
 - The limits as one constant `Limits` given to every child: they go one
   by one (hgl-compiler#449).
-- The tables in the checked output of `hgl run` (hgl-compiler#1896).
 - `len` of a list (hgl-compiler#1337): `count_of` counts with a loop.
 
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

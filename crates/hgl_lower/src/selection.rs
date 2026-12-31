@@ -33,7 +33,9 @@ use crate::{
     },
     work::{Work, note, note_all},
 };
-use hgl_analyser::hir::{Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt};
+use hgl_analyser::hir::{
+    Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt,
+};
 use hgl_analyser::hir::{ValueCategory, walk_block_nodes_if, walk_statement_nodes};
 use hgl_analyser::{EndpointShapes as _, Program, Type};
 use hgl_diagnostics::Location;
@@ -103,8 +105,10 @@ impl Form {
 pub enum Key {
     /// The condition's value, a branch of an `if`.
     Condition(bool),
-    /// A `case` label of a `switch`, a typed source constant (CTRL-6).
-    Label(Box<Expr>),
+    /// A `case` label of a `switch`, a typed source constant, and the value it
+    /// comes to, by which labels are compared (CTRL-6). There is none where the
+    /// analyser could not resolve it.
+    Label(Box<Expr>, Option<LabelValue>),
     /// `default`: any value no label has.
     Default,
     /// A value no label has, in a `switch` with no `default`: the branch
@@ -354,6 +358,18 @@ pub struct Branch {
     pub sources: Vec<Operand>,
 }
 
+impl Branch {
+    /// CTRL-3: true where the branch does no work and gives no value, as that
+    /// of an `if` with no `else` while the condition is false.
+    pub fn idle(&self) -> bool {
+        match (self.body.body.as_slice(), self.sources.as_slice()) {
+            ([], []) => true,
+            ([last], [source]) => last.steps.len() == 1 && last.silent(source),
+            _ => false,
+        }
+    }
+}
+
 /// A form lowering does not express yet, and where.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unwritten {
@@ -453,7 +469,10 @@ pub(crate) fn statement(
             let labels = || cases.iter().map(|case| case.label.clone()).collect();
             let mut branches: Vec<(Key, Vec<Stmt>)> = cases
                 .iter()
-                .map(|case| (Key::Label(Box::new(case.label.clone())), case.body.clone()))
+                .map(|case| {
+                    let label = Box::new(case.label.clone());
+                    (Key::Label(label, case.value.clone()), case.body.clone())
+                })
                 .collect();
             match default {
                 Some(default) => branches.push((Key::Default, default.clone())),
@@ -549,6 +568,7 @@ pub(crate) fn statement(
                     kind: ExprKind::Block {
                         statements,
                         value: None,
+                        returns: false,
                     },
                     ty: whole.ty.clone(),
                     at: whole.at,
@@ -630,6 +650,7 @@ pub(crate) fn statement(
                         kind: ExprKind::Block {
                             statements,
                             value: None,
+                            returns: false,
                         },
                         ty: Type::Unknown,
                         category: ValueCategory::Value,
@@ -939,6 +960,7 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         kind: ExprKind::Block {
             statements,
             value: None,
+            returns: false,
         },
         ty: Type::Unknown,
         category: ValueCategory::Value,

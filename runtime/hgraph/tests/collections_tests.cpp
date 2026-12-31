@@ -781,6 +781,44 @@ TEST_CASE("a part has core's order where each of its parts has one (OPS-14, TYPE
     CHECK(low != high);
 }
 
+TEST_CASE("a part is ordered by what the program declares for its type (OPS-14, hgl-compiler#1436)") {
+    using hglrt::CmpResult;
+    using std::partial_ordering;
+    // Points by `y` alone, the greater first; leanings by their position; and
+    // `==` of a mark by whether it has a value, and of a dictionary always.
+    const hglrt::declared_order declared[] = {
+        hglrt::ordered_by<Point>([](const auto& lhs, const auto& rhs) { return hglrt::compare__T_T(rhs.y, lhs.y); }),
+        hglrt::ordered_by<Leaning>([](const auto& lhs, const auto& rhs) {
+            return hglrt::compare__T_T(static_cast<i64>(lhs), static_cast<i64>(rhs));
+        }),
+        hglrt::equal_by<std::optional<i64>>(
+            [](const auto& lhs, const auto& rhs) { return lhs.has_value() == rhs.has_value(); }),
+        hglrt::equal_by<hglrt::dict<i64, i64>>([](const auto&, const auto&) { return true; }),
+    };
+    using hglrt::detail::has_order;
+    using hglrt::detail::order_of;
+    CHECK(order_of(Point{1, 2}, Point{2, 2}, declared) == partial_ordering::equivalent);
+    CHECK(order_of(Point{1, 1}, Point{1, 2}, declared) == partial_ordering::greater);
+    CHECK(order_of(hglrt::list<Point>{{1, 1}}, hglrt::list<Point>{{0, 2}}, declared) == partial_ordering::greater);
+    // A part the program orders gives an order to what holds it.
+    CHECK(!has_order<std::tuple<i64, Leaning>>());
+    CHECK(has_order<std::tuple<i64, Leaning>>(declared));
+    CHECK(has_order<Branch>(declared));
+    CHECK(!has_order<std::optional<i64>>(declared));
+    const Branch left{{}, Leaning::left, {}};
+    const Branch right{{}, Leaning::right, {}};
+    CHECK(hglrt::held_order(left, right, declared) == partial_ordering::less);
+    CHECK(hglrt::held_order(Branch{{right}, Leaning::left, {}}, Branch{{left}, Leaning::left, {}}, declared) ==
+          partial_ordering::greater);
+    // A field with no order counts by the `==` given, and a dictionary of one
+    // size too.
+    CHECK(hglrt::compare__S_S(Shape{Marked{1, 7}}, Shape{Marked{1, 8}}, declared) == CmpResult::equivalent);
+    CHECK(hglrt::compare__S_S(Shape{Marked{1, 7}}, Shape{Marked{1, std::nullopt}}, declared) == CmpResult::unordered);
+    CHECK(order_of(hglrt::dict<i64, i64>{{1, 2}}, hglrt::dict<i64, i64>{{1, 3}}, declared) ==
+          partial_ordering::equivalent);
+    CHECK(order_of(hglrt::dict<i64, i64>{}, hglrt::dict<i64, i64>{{1, 3}}, declared) == partial_ordering::less);
+}
+
 TEST_CASE("a recursive field with no order counts by its == (OPS-14, TYPE-6, hgl-compiler#1509)") {
     using std::partial_ordering;
     static_assert(!hglrt::detail::has_order<Branch>());
