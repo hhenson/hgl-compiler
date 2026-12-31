@@ -103,6 +103,11 @@ pub(super) fn cpp_type_in_with(
         Type::Delta(inner) if matches!(**inner, Type::Scalar(_)) => {
             cpp_type_in_with(program, inner, None, keeps)?
         }
+        // TYPE-14, TYPE-15: the value of an `atomic<W?>?` is a `W?`, with one
+        // null. Whether a field of it was left out is its endpoint's to say.
+        Type::Nullable(inner) if matches!(&**inner, Type::Atomic(held) if matches!(**held, Type::Nullable(_))) => {
+            cpp_type_in_with(program, inner, within, keeps)?
+        }
         Type::Nullable(inner) => {
             let payload = cpp_type_in_with(program, inner, within, keeps)?;
             // TYPE-6: the payload of a nullable that holds itself is

@@ -30,6 +30,7 @@ use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
+use super::composites::indirect_payload;
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::names;
@@ -63,7 +64,9 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                if bundled(emitter.program, inner).is_none()
+                // TYPE-6: that of a struct that holds itself is one opaque value.
+                if !indirect_payload(emitter.program, inner)
+                    && bundled(emitter.program, inner).is_none()
                     && !abstract_atomic(emitter.program, inner)
                     && !carried(emitter.program, inner)
                 {
