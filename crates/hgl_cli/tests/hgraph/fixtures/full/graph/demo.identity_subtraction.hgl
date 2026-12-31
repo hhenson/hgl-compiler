@@ -1,26 +1,14 @@
 module demo.identity_subtraction
 
-fn identity_difference<T>(lhs: T, rhs: T) -> T
-    requires sub_(T, T) -> T && neg_(T) -> T => lhs -{invalid: .identity} rhs
-
-# A published null invalidates the operand.
-fn identity_operand(command: i64?) -> i64 {
-    inject out
-    when valid(command) {
-        if command != null { return command }
-        invalidate(out)
-    }
-}
-
-fn wired_identity_difference(left: i64?, right: i64?) -> i64 =>
-    identity_difference(identity_operand(left), identity_operand(right))
+fn identity_difference(left: i64, right: i64) -> i64 =>
+    left -{invalid: .identity} right
 
 # TADD-3, OPS-9, NUM-2: both valid operands subtract directly.
 # With only the right operand valid, negation overflows.
 test identity_subtraction_at_i64_minimum {
     let low: i64 = -9223372036854775808
-    assert eval wired_identity_difference(left: [low], right: [low]) == [0]
+    assert eval identity_difference(left: [low], right: [low]) == [0]
     assert raises("numeric.out_of_range") {
-        eval wired_identity_difference(left: [null], right: [low])
+        eval identity_difference(left: [_], right: [low])
     }
 }
