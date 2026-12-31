@@ -338,6 +338,9 @@ TEST_CASE("the text of a value, as the language writes it") {
     CHECK(text_of(ValuesDelta{.updated = {{0, 4}}, .removed = {1}, .size_modified = 1}) ==
           "delta<list<i64>>(updated: {0: 4}, removed: {1,}, size_modified: 1)");
     CHECK(text_of(ValuesDelta{}) == "delta<list<i64>>()");
+    // Positions are in the order of their numbers, and not of their texts.
+    CHECK(text_of(ValuesDelta{.updated = {{10, 1}, {2, 3}}, .removed = {11, 3}}) ==
+          "delta<list<i64>>(updated: {2: 3, 10: 1}, removed: {3, 11})");
     CHECK(text_of(PairDelta{{std::nullopt, 8}, {0}}) ==
           "delta<tuple<i64, i64>>(updated: (null, 8), removed: {0,})");
     CHECK(text_of(hglrt::CmpResult::greater) == "CmpResult.greater");

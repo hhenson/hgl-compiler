@@ -497,19 +497,9 @@ std::string arrival_text(const D& delta) {
         return text_of(delta);
     } else if constexpr (hglrt::detail::is_list_delta<D>::value) {
         using E = typename D::list_type::value_type;
-        std::vector<std::string> updated;
-        for (const auto& [position, change] : delta.updated) {
-            updated.push_back(text_of(position) + ": " + arrival_text<E, typename D::member_delta>(change));
-        }
-        std::vector<std::string> removed;
-        for (const i64 position : delta.removed) {
-            removed.push_back(text_of(position));
-        }
-        const std::string size =
-            delta.size_modified.has_value() ? text_of(*delta.size_modified) : std::string{};
-        return hglrt::detail::delta_literal(arrival_name<V, D>(), {{"updated", hglrt::detail::dict_literal(updated)},
-                                                                  {"removed", hglrt::detail::set_literal(removed)},
-                                                                  {"size_modified", size}});
+        return hglrt::detail::list_delta_text(arrival_name<V, D>(), delta, [](const auto& change) {
+            return arrival_text<E, typename D::member_delta>(change);
+        });
     } else if constexpr (is_dict_delta<D>::value) {
         using W = typename D::dict_type::mapped_type;
         std::vector<std::string> updated;

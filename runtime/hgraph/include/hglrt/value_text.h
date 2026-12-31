@@ -60,6 +60,26 @@ std::string dict_literal(const std::vector<std::string>& entries);
 std::string delta_literal(std::string name,
                           std::initializer_list<std::pair<std::string_view, std::string>> properties);
 
+/// The text of the list's delta `value`, of the type `name`, each of whose
+/// changes `text` writes: its constructor, by position, with each property that
+/// is empty left out (core's FMT-5).
+template <class L, class D, class Text>
+std::string list_delta_text(std::string name, const list_delta<L, D>& value, Text text) {
+    std::vector<std::string> updated;
+    for (const auto& [position, change] : value.updated) {
+        updated.push_back(scalar_text(position) + ": " + text(change));
+    }
+    std::vector<std::string> removed;
+    for (const i64 position : value.removed) {
+        removed.push_back(scalar_text(position));
+    }
+    return delta_literal(
+        std::move(name),
+        {{"updated", dict_literal(updated)},
+         {"removed", set_literal(removed)},
+         {"size_modified", value.size_modified.has_value() ? scalar_text(*value.size_modified) : std::string{}}});
+}
+
 /// The text of the tuple's delta `value`, of the type `name`, whose `updated` is
 /// written `updated`: its constructor, with an `updated` that is null at every
 /// position and a `removed` that is empty left out (core's FMT-5).
@@ -105,21 +125,10 @@ std::string text_of(const T& value) {
         }
         return "[" + parts + "]";
     } else if constexpr (hglrt::detail::is_list_delta<T>::value) {
-        std::vector<std::string> updated;
-        for (const auto& [position, change] : value.updated) {
-            updated.push_back(text_of(position) + ": " + text_of(change));
-        }
-        std::vector<std::string> removed;
-        for (const i64 position : value.removed) {
-            removed.push_back(text_of(position));
-        }
         // The delta's own name, which names each position by its delta: an
         // atomic element keeps `atomic<...>` (TYPE-16).
-        const std::string size =
-            value.size_modified.has_value() ? text_of(*value.size_modified) : std::string{};
-        return hglrt::detail::delta_literal(type_name<T>(), {{"updated", hglrt::detail::dict_literal(updated)},
-                                                            {"removed", hglrt::detail::set_literal(removed)},
-                                                            {"size_modified", size}});
+        return hglrt::detail::list_delta_text(type_name<T>(), value,
+                                              [](const auto& change) { return text_of(change); });
     } else if constexpr (hglrt::detail::is_tuple_delta<T>::value) {
         return hglrt::detail::tuple_delta_text(type_name<T>(), value, text_of(value.updated));
     } else if constexpr (hglrt::detail::is_nullable_delta<T>::value) {
