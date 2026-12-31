@@ -1593,11 +1593,15 @@ impl<'a> Typer<'a> {
         });
         // GEN-44a (A6): no type that fails the order test participates
         // in literal precision or ranking.
-        if public_holds == Some(true)
-            && admits == Admits::Yes
-            && !self.order_holds(reading, tried, taken)
-        {
-            return None;
+        if public_holds == Some(true) && admits == Admits::Yes {
+            match self.order_holds(reading, tried, taken) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => {
+                    admitted.untold = true;
+                    return None;
+                }
+            }
         }
         if counts {
             let reads = self.result_reads(tried, taken).len();

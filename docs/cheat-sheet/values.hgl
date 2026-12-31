@@ -1157,3 +1157,10 @@ test comparison_order {
     assert OrderedPart(value: 1) < OrderedPart(value: 2)
     assert OrderedPart(value: Account(id: 7)) == OrderedPart(value: Account(id: 7))
 }
+
+# GEN-44, GEN-46: neither type supplies an ordering candidate.
+# expect-error(operator, "operator.unordered")
+const fn account_before(a: Account, b: Account) -> bool => a < b
+
+# expect-error(operator, "operator.unordered")
+const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool => a < b

@@ -56,6 +56,15 @@ const fn callback(a: Account, b: Account) -> bool => apply(a, b, lt_)
         "{}",
         checked.report
     );
+    assert_eq!(
+        checked
+            .report
+            .matches("this `compare_` candidate has no order")
+            .count(),
+        5,
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-44 and GEN-45: the generic order condition does not gate compare_
@@ -78,6 +87,49 @@ const fn rejected(a: Boxed<Account>, b: Boxed<Account>) -> bool => a < b
         "{}",
         checked.report
     );
+    assert_eq!(
+        checked
+            .report
+            .matches("this order requirement does not hold")
+            .count(),
+        1,
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-44b.3: a singleton bound gives no ordering evidence for a type
+/// whose comparison is unordered.
+#[test]
+fn a_singleton_generic_bound_does_not_prove_order() {
+    let checked = module(&format!(
+        "{UNORDERED_COMPARISON}
+const fn below<T>(a: T, b: T) -> bool requires T in {{Account}} => a < b
+"
+    ));
+    assert!(
+        checked.findings.iter().any(|finding| {
+            finding.code == "operator/operator.no_candidate" && finding.primary == "<"
+        }),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-44a.2: an exact generic comparison beats a concrete one that
+/// widens both operands to their parent before R6 compares signatures.
+#[test]
+fn exact_order_candidate_wins_before_structural_specificity() {
+    let checked = module(
+        "
+abstract struct Market { id: i64 }
+struct Exchange : Market {}
+impl const fn compare_{ordered: false}(lhs: Market, rhs: Market) -> CmpResult => .unordered
+impl const fn compare_<T>(lhs: T, rhs: T) -> CmpResult requires T in {Exchange} => .less
+const fn before(a: Exchange, b: Exchange) -> bool => a < b
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
 /// GEN-45 and GEN-46: the metadata belongs only to compare_, appears

@@ -966,7 +966,7 @@ diagnostics: partial
 
 analyser: partial
 
-- At candidate admission, the four ordering operators check whether the most specific visible comparisons declare an order for the operands. The shared admission pass checks symbols, named calls, named requirements, callbacks and concrete generic instances. Coverage of contextual operand forms and generic declaration-time evidence is incomplete. Tests: `analyser_calls` (`requirements`).
+- At candidate admission, the four ordering operators check whether the most specific visible comparisons declare an order for the operands. The shared admission pass checks symbols, named calls, named requirements, callbacks and concrete generic instances. Checks a generic declaration's singleton type bounds before accepting an ordering operation. Covers written tuple and collection parts before widening. Tests: `analyser_calls` (`requirements`).
 
 ## GEN-45
 
@@ -988,7 +988,7 @@ analyser: partial
 
 analyser: partial
 
-- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replaying guard cycles with the repeated order counted and withheld remains incomplete.
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays an outer order test when a comparison guard reaches it again and reports a cycle when counting the repeat removes the order.
 
 ## GEN-48
 

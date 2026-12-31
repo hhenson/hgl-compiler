@@ -152,7 +152,10 @@ fn comparison_order_statements(program: &Program, diagnostics: &mut Diagnostics)
                     Some(
                         public
                             .candidate_parameters(signature)
-                            .flatten()
+                            .zip(&public.parameters)
+                            .filter_map(|(slot, parameter)| {
+                                (!parameter.configuration).then_some(slot).flatten()
+                            })
                             .collect::<Vec<_>>(),
                     )
                 });
@@ -170,8 +173,8 @@ fn comparison_order_statements(program: &Program, diagnostics: &mut Diagnostics)
                     });
             let invalid_generic = signature.generics.iter().any(|generic| {
                 matches!(generic.kind, GenericKind::Value(_))
-                    && !signature.positional_parameters().any(|(_, parameter)| {
-                        crate::declared::mentions(&parameter.ty, &[generic.at])
+                    && !public_operands.iter().flatten().any(|&slot| {
+                        crate::declared::mentions(&signature.parameters[slot].ty, &[generic.at])
                     })
                     && (reads.contains(&generic.at)
                         || !body.declaration.generics.iter().any(|binder| {

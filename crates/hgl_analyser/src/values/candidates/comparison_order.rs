@@ -11,6 +11,7 @@ use crate::values::forms::Taken;
 pub(in crate::values) struct OrderTests {
     active: Vec<OrderTest>,
     refusals: Vec<([Location; 2], OrderRefusal)>,
+    counted_repeat: Option<[Type; 2]>,
 }
 
 impl OrderTests {
@@ -29,6 +30,7 @@ struct OrderTest {
     operands: [Type; 2],
     requirement_mark: usize,
     guard: Option<Location>,
+    repeated_guard: Option<Location>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ impl<'a> Typer<'a> {
         reading: &AdmissionReading<'_, 'a>,
         tried: &BoundCandidate<'_, 'a>,
         taken: &TakenCandidate<'a>,
-    ) -> bool {
+    ) -> Option<bool> {
         let program = self.env.program;
         let operator = reading.operator;
         if Some(operator.module) != program.core()
@@ -61,7 +63,7 @@ impl<'a> Typer<'a> {
                 "lt_" | "le_" | "gt_" | "ge_"
             )
         {
-            return true;
+            return Some(true);
         }
         let operands: Vec<_> = reading
             .public
@@ -79,32 +81,47 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let [(left, left_ty), (right, right_ty)] = operands.as_slice() else {
-            return true;
+            return Some(true);
         };
-        if !whole(left_ty)
-            || !whole(right_ty)
-            || names_parameter(left_ty)
-            || names_parameter(right_ty)
-        {
-            return true;
+        let symbolic = names_parameter(left_ty) || names_parameter(right_ty);
+        let types = if symbolic {
+            let memberships = self.finite_domains().memberships();
+            let bindings: Vec<_> = memberships
+                .iter()
+                .filter_map(|(at, choices)| {
+                    let [only] = choices.as_slice() else {
+                        return None;
+                    };
+                    Some((*at, only))
+                })
+                .collect();
+            [
+                substitute_within(left_ty, &bindings),
+                substitute_within(right_ty, &bindings),
+            ]
+        } else {
+            [left_ty.clone(), right_ty.clone()]
+        };
+        if types.iter().any(|ty| !whole(ty) || names_parameter(ty)) {
+            return Some(true);
         }
-        let refused = self.compare_order([left_ty.clone(), right_ty.clone()], [*left, *right]);
+        let refused = self.order_with_replay(types, [*left, *right])?;
         if refused.is_empty() {
-            return true;
+            return Some(true);
         }
         if let Some(refused_candidates) = reading.options.refused {
             refused_candidates
                 .borrow_mut()
                 .insert((tried.module, tried.declaration));
         }
-        if !reading.options.requirement_probe {
+        if !symbolic && !reading.options.requirement_probe {
             self.order_tests.refusals.extend(
                 refused
                     .into_iter()
                     .map(|refusal| ([*left, *right], refusal)),
             );
         }
-        false
+        Some(false)
     }
 
     /// The type before widening, upcasting, wrapping or wiring (GEN-44a.1).
@@ -116,10 +133,11 @@ impl<'a> Typer<'a> {
             .or(given.alone.as_ref())
             .filter(|ty| whole(ty))
             .unwrap_or_else(|| given.ty());
-        let own = if whole(own) && (requirement || !is_integer_literal(&given.value)) {
+        let own = if requirement {
             plain_order_type(own)
         } else {
-            expected_plain.clone()
+            let written = given.node.as_ref().map(SourceUse::view);
+            self.written_order_type(&given.value, written, own, expected)
         };
         if requirement {
             return own;
@@ -136,18 +154,180 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-44a.1: read the types the entries give before the enclosing
+    /// aggregate's candidate can widen them.
+    fn written_order_type(
+        &self,
+        value: &Expr,
+        written: Option<crate::values::Written<'_>>,
+        own: &Type,
+        expected: &Type,
+    ) -> Type {
+        let written = written.map(crate::values::Written::ungrouped);
+        if written.is_some_and(|node| {
+            exact::writes_member(node)
+                || matches!(
+                    node.term(),
+                    Term::Atom(Literal::Integer(_) | Literal::Float(_))
+                )
+                || matches!(node.term(), Term::Apply { .. }) && is_integer_literal(value)
+        }) {
+            return plain_order_type(expected);
+        }
+        if let ExprKind::Widen(inner) = &value.kind {
+            return self.written_order_type(inner, written, &inner.ty, expected);
+        }
+        let mut entries = written
+            .filter(|node| node.aggregate().is_some())
+            .into_iter()
+            .flat_map(crate::values::Written::entries);
+        let item_type = |value: &Expr, written, expected: &Type| {
+            self.written_order_type(value, written, &value.ty, expected)
+        };
+        match (&value.kind, expected) {
+            (ExprKind::Tuple(items), Type::Tuple(places)) if items.len() == places.len() => {
+                Type::Tuple(
+                    items
+                        .iter()
+                        .zip(places)
+                        .map(|(item, place)| item_type(item, entries.next(), place))
+                        .collect(),
+                )
+            }
+            (ExprKind::Sequence(items), Type::List { element, size }) => {
+                let element = self.order_collection_part(
+                    items
+                        .iter()
+                        .map(|item| item_type(item, entries.next(), element)),
+                    element,
+                );
+                let size = match own {
+                    Type::List { size, .. } => size.clone(),
+                    _ => size.clone(),
+                };
+                Type::List {
+                    element: Box::new(element),
+                    size,
+                }
+            }
+            (ExprKind::Sequence(items), Type::Set(element)) => Type::Set(Box::new(
+                self.order_collection_part(
+                    items
+                        .iter()
+                        .map(|item| item_type(item, entries.next(), element)),
+                    element,
+                ),
+            )),
+            (ExprKind::Pairs(items), Type::Dict { key, value }) => {
+                let types: Vec<_> = items
+                    .iter()
+                    .map(|(k, v)| {
+                        let pair = entries.next();
+                        (
+                            item_type(k, pair.and_then(|pair| pair.operand(Operand::Key)), key),
+                            item_type(v, pair.and_then(|pair| pair.operand(Operand::Value)), value),
+                        )
+                    })
+                    .collect();
+                Type::Dict {
+                    key: Box::new(
+                        self.order_collection_part(types.iter().map(|(key, _)| key.clone()), key),
+                    ),
+                    value: Box::new(
+                        self.order_collection_part(
+                            types.into_iter().map(|(_, value)| value),
+                            value,
+                        ),
+                    ),
+                }
+            }
+            (ExprKind::Construct { .. }, _) if whole(&value.ty) => plain_order_type(&value.ty),
+            _ if whole(own) => plain_order_type(own),
+            _ => plain_order_type(expected),
+        }
+    }
+
+    /// Keep a type shared by the entries where they have one.
+    fn order_collection_part(
+        &self,
+        mut types: impl Iterator<Item = Type>,
+        expected: &Type,
+    ) -> Type {
+        let Some(first) = types.next() else {
+            return plain_order_type(expected);
+        };
+        types
+            .try_fold(first, |earlier, later| {
+                if self.admits(&earlier, &later) {
+                    Some(earlier)
+                } else if self.admits(&later, &earlier) {
+                    Some(later)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| plain_order_type(expected))
+    }
+
+    /// GEN-47.2: replay a guard-dependent repeat with the order counted.
+    fn order_with_replay(
+        &mut self,
+        operands: [Type; 2],
+        at: [Location; 2],
+    ) -> Option<Vec<OrderRefusal>> {
+        let outer = self.order_tests.active.is_empty();
+        let mut repeat = None;
+        let verdict = self.compare_order(operands.clone(), at, &mut repeat);
+        if outer && let Some(guard) = repeat {
+            let mark = self.mark();
+            self.order_tests.counted_repeat = Some(operands.clone());
+            let counted =
+                self.independent_selection(|typer| typer.compare_order(operands, at, &mut None));
+            self.order_tests.counted_repeat = None;
+            self.take_back(mark, false);
+            if let (Some(left_out), Some(counted)) = (&verdict, counted)
+                && left_out.is_empty()
+                && !counted.is_empty()
+            {
+                let primary = self.solver.root().unwrap_or(at[0]);
+                self.solver.count_cycle(true);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Constraint,
+                        codes::REQUIRES_CYCLE,
+                        primary,
+                        "counting the repeated order changes whether these operands have an order"
+                            .to_owned(),
+                        "GEN-16, GEN-47",
+                    )
+                    .with_related(
+                        guard,
+                        "this comparison candidate requires the order under test",
+                    ),
+                );
+                return None;
+            }
+        }
+        verdict
+    }
+
     /// GEN-44a.2–3 and GEN-48: match both phases on the plain parameter
     /// forms, then use only comparisons left by R5 and R6.
-    fn compare_order(&mut self, operands: [Type; 2], at: [Location; 2]) -> Vec<OrderRefusal> {
+    fn compare_order(
+        &mut self,
+        operands: [Type; 2],
+        at: [Location; 2],
+        repeated_guard: &mut Option<Location>,
+    ) -> Option<Vec<OrderRefusal>> {
         let program = self.env.program;
         let Some(operator) = self.selection.identity(program, "compare_") else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let Some(Detail::Callable(public)) = program.modules[operator.module]
             .details
             .get(operator.declaration)
         else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let candidates = self.requirement_candidates(operator, true);
         let descriptor = |module: usize, declaration: usize| {
@@ -157,7 +337,7 @@ impl<'a> Typer<'a> {
         if !candidates.iter().any(|&(module, declaration, _)| {
             descriptor(module, declaration).is_some_and(|body| !body.order_statements.is_empty())
         }) {
-            return Vec::new();
+            return Some(Vec::new());
         }
         // GEN-47: a positive repeat through order conditions alone holds.
         // The requirement solver continues to handle repeated requires calls.
@@ -180,22 +360,29 @@ impl<'a> Typer<'a> {
                         "GEN-16, GEN-47",
                     ));
                 }
-                return Vec::new();
+                return None;
             }
             // A comparison guard asking for this same order cannot use
             // the order it is still establishing (GEN-47.2).
-            return self.order_tests.active[repeat..]
+            let guard = self.order_tests.active[repeat..]
                 .iter()
-                .find_map(|test| test.guard)
-                .map(|candidate| OrderRefusal {
-                    candidate,
-                    condition: None,
-                })
-                .into_iter()
-                .collect();
+                .find_map(|test| test.guard);
+            if self.order_tests.counted_repeat.as_ref() == Some(&operands) {
+                return Some(Vec::new());
+            }
+            self.order_tests.active[repeat].repeated_guard = guard;
+            return Some(
+                guard
+                    .map(|candidate| OrderRefusal {
+                        candidate,
+                        condition: None,
+                    })
+                    .into_iter()
+                    .collect(),
+            );
         }
         if self.order_tests.active.len() >= crate::instance_set::NESTING {
-            return Vec::new();
+            return None;
         }
         let given: Vec<_> = operands
             .iter()
@@ -229,6 +416,7 @@ impl<'a> Typer<'a> {
             operands,
             requirement_mark: self.solver.order_test_mark(),
             guard: None,
+            repeated_guard: None,
         });
         for (&(module, declaration, _), signature) in candidates.iter().zip(&signatures) {
             let part = &program.modules[module].declarations[declaration];
@@ -253,42 +441,51 @@ impl<'a> Typer<'a> {
             });
         }
         let mut refusals = Vec::new();
+        let mut untold = false;
         for candidate in &admitted {
             if !candidate.unordered
                 || admitted.iter().any(|other| {
-                    candidate.owner != other.owner
-                        && selection::outranks(
-                            (
-                                other.declared,
-                                &other.taken.signature,
-                                &other.taken.type_packs,
-                            ),
-                            (
-                                candidate.declared,
-                                &candidate.taken.signature,
-                                &candidate.taken.type_packs,
-                            ),
-                            public,
-                            &|supplied, left, right| parent_order(program, supplied, left, right),
-                            |left, right| {
-                                let left = other
-                                    .declared
-                                    .positional_parameters()
-                                    .position(|(slot, _)| slot == left)?;
-                                let right = candidate
-                                    .declared
-                                    .positional_parameters()
-                                    .position(|(slot, _)| slot == right)?;
-                                let argument = given.get(left)?;
-                                if left != right {
-                                    return None;
-                                }
-                                selection::Supplied::of(std::iter::once((
-                                    argument.ty(),
-                                    &argument.value,
-                                )))
-                            },
-                        )
+                    if candidate.owner == other.owner {
+                        return false;
+                    }
+                    let exactness =
+                        self.order_exactness(public, &given, &other.taken, &candidate.taken);
+                    exactness == Specific::More
+                        || exactness == Specific::Same
+                            && selection::outranks(
+                                (
+                                    other.declared,
+                                    &other.taken.signature,
+                                    &other.taken.type_packs,
+                                ),
+                                (
+                                    candidate.declared,
+                                    &candidate.taken.signature,
+                                    &candidate.taken.type_packs,
+                                ),
+                                public,
+                                &|supplied, left, right| {
+                                    parent_order(program, supplied, left, right)
+                                },
+                                |left, right| {
+                                    let left = other
+                                        .declared
+                                        .positional_parameters()
+                                        .position(|(slot, _)| slot == left)?;
+                                    let right = candidate
+                                        .declared
+                                        .positional_parameters()
+                                        .position(|(slot, _)| slot == right)?;
+                                    let argument = given.get(left)?;
+                                    if left != right {
+                                        return None;
+                                    }
+                                    selection::Supplied::of(std::iter::once((
+                                        argument.ty(),
+                                        &argument.value,
+                                    )))
+                                },
+                            )
                 })
             {
                 continue;
@@ -297,11 +494,15 @@ impl<'a> Typer<'a> {
                 &candidate.taken.generics[..],
                 &candidate.taken.type_packs[..],
             );
-            if let Some(condition) = &candidate.condition
-                && self.comparison_condition(candidate.owner, arguments, Some(condition))
-                    != Some(false)
-            {
-                continue;
+            if let Some(condition) = &candidate.condition {
+                match self.comparison_condition(candidate.owner, arguments, Some(condition)) {
+                    Some(true) => continue,
+                    Some(false) => {}
+                    None => {
+                        untold = true;
+                        continue;
+                    }
+                }
             }
             let declaration = &program.modules[candidate.owner.0].declarations[candidate.owner.1];
             refusals.push(OrderRefusal {
@@ -312,8 +513,42 @@ impl<'a> Typer<'a> {
                     .map(|condition| condition.condition_term().at()),
             });
         }
-        self.order_tests.active.pop();
-        refusals
+        *repeated_guard = self
+            .order_tests
+            .active
+            .pop()
+            .and_then(|test| test.repeated_guard);
+        (!untold || !refusals.is_empty()).then_some(refusals)
+    }
+
+    /// GEN-44a.2 applies R5 to type-only operands, with neither lifting nor widening.
+    fn order_exactness(
+        &self,
+        public: &Signature,
+        given: &[Given],
+        left: &TakenCandidate<'_>,
+        right: &TakenCandidate<'_>,
+    ) -> Specific {
+        let left_places = bound(&left.signature, public, given, None);
+        let right_places = bound(&right.signature, public, given, None);
+        let widenings = |taken: &TakenCandidate<'_>, place, given| {
+            argument_place_type(&taken.signature, &taken.type_packs, place)
+                .and_then(|ty| self.argument_widening(given, ty, false))
+        };
+        match (left_places, right_places) {
+            (Some(left_places), Some(right_places)) => {
+                given.iter().zip(left_places).zip(right_places).fold(
+                    Specific::Same,
+                    |order, ((given, left_place), right_place)| {
+                        order.and(exact::widening_order(
+                            widenings(left, left_place, given),
+                            widenings(right, right_place, given),
+                        ))
+                    },
+                )
+            }
+            _ => Specific::Same,
+        }
     }
 
     /// GEN-44a.2: bind a compare_ declaration as a type-only, optionless

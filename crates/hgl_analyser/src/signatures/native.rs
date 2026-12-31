@@ -448,14 +448,9 @@ fn same_constraints(
 ) -> Option<bool> {
     let same = |slot| same_condition(program, read, public, part, slot);
     let states_order = |declaration: &Declaration| {
-        declaration.owner.is_some_and(|owner| {
-            !program
-                .body_tree
-                .owner(owner)
-                .declaration
-                .order_statements
-                .is_empty()
-        })
+        let body = program.body_tree.owner(declaration.owner?);
+        (!body.declaration.order_statements.is_empty())
+            .then(|| body.root(Slot::OrderCondition).is_some())
     };
     if states_order(public.0) != states_order(part.0) {
         return Some(false);
