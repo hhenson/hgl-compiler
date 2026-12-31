@@ -2247,13 +2247,7 @@ impl<'a> Typer<'a> {
         if !self.modes.trying_member() {
             return ty;
         }
-        let map: Vec<_> = self
-            .env
-            .instance()
-            .iter()
-            .map(|(at, arg)| (*at, arg))
-            .collect();
-        self.env.program.specialize_type(&ty, &map)
+        self.env.instance_type(&ty)
     }
 }
 

@@ -7,6 +7,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{PASSES, program};
 use crate::check::{self, Rule};
+use crate::code::{Statement as Action, StatementKind, Step as PartStep};
 use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
@@ -418,10 +419,23 @@ integration_test nested {
     assert!(
         matches!(lowered.runs.eval(module, test, run), Some(Ok(run)) if run.mode == Mode::RealTime)
     );
-    assert!(matches!(
-        plan.statement(branch),
-        Some(TestStatement::Other(Other::Value(_)))
-    ));
+    // The branch is ordinary code, whose own statements stay typed.
+    let Some(TestStatement::Code(block)) = plan.statement(branch) else {
+        panic!("the branch is lowered");
+    };
+    let [
+        Action {
+            kind: StatementKind::If(choice),
+            ..
+        },
+    ] = block.statements.as_slice()
+    else {
+        panic!("one `if`");
+    };
+    assert_eq!(choice.then.statements.len(), 2);
+    for inside in &choice.then.statements {
+        assert!(matches!(inside.kind, StatementKind::Typed(_)) && inside.plan.is_none());
+    }
     let body = program.modules[module].test_bodies[test].as_ref().unwrap();
     let mut found = Vec::new();
     hgl_analyser::hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -435,6 +449,50 @@ integration_test nested {
         TestStatement::Let { local, value: Some(Side::Eval(_)) },
         TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
     ] if local == read));
+}
+
+/// TST-3, EXPR-3: each ordinary statement of a test, in a `raises` too, has the
+/// form of a value function's. That of a part stands beside its typed statement.
+#[test]
+fn ordinary_statements_are_lowered() {
+    let source = r#"module m
+const fn divided(x: i64) -> i64 => 12 // x
+test ordinary {
+    let first = 1
+    var sizes: list<i64> = [1, 2]
+    sizes[first] = 3
+    for size in sizes { divided(size) }
+    assert raises("numeric.division_by_zero") {
+        let zero = 0
+        divided(zero)
+    }
+}
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "ordinary");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let code = |at| match plan.statement(at) {
+        Some(TestStatement::Code(block)) => &block.statements[0],
+        other => panic!("{other:?}"),
+    };
+    let &[first, sizes, part, each, raises] = plan.statements.as_slice() else {
+        panic!("five statements");
+    };
+    assert!(matches!(code(first).kind, StatementKind::Let { .. }));
+    assert!(matches!(code(sizes).kind, StatementKind::Var { .. }));
+    assert!(matches!(code(part).kind, StatementKind::Typed(_)));
+    let Some(StatementKind::SetPart { path, .. }) = code(part).plan.as_deref() else {
+        panic!("an assignment to a part");
+    };
+    assert!(matches!(path.as_slice(), [PartStep::Position(_)]));
+    assert!(matches!(code(each).kind, StatementKind::For { .. }));
+    let Some(TestStatement::Raises { body, .. }) = plan.statement(raises) else {
+        panic!("a `raises`");
+    };
+    assert!(matches!(code(body[0]).kind, StatementKind::Let { .. }));
+    assert!(matches!(code(body[1]).kind, StatementKind::Do { .. }));
 }
 
 /// CTRL-10, TST-16: the conditional supplies a trace through value code.

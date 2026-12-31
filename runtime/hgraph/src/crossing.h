@@ -11,7 +11,9 @@
 #include <hgraph/types/value/value.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -61,7 +63,13 @@ struct Crossing {
 /// What `far`, which holds what `near` held one step before, changes by, or
 /// none where it changes by nothing: where values only left a window by their
 /// age, which leave the far one of themselves.
-std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far);
+std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far,
+                                 const std::set<std::uint64_t>& rekeyed);
+
+/// Count outer client visits during dictionary capture, including clients
+/// discarded before delivery (SVC-53, CSVC-46).
+std::size_t capture_visits(const hgraph::TSInputView& near, const hgraph::TSInputView& far,
+                           const std::set<std::uint64_t>& rekeyed, bool sampled);
 
 /// Changes `far` by `crossing`.
 void deliver(const hgraph::TSOutputView& far, const Crossing& crossing);

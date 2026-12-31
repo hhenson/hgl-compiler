@@ -336,22 +336,23 @@ PublishBook::Change PublishBook::entries() {
 
 void PublishBook::rekey(requestor_id client, datetime now) {
     if (held_.contains(client.number)) {
+        static_cast<void>(rekeyed(now));
         rekeyed_.insert(client.number);
         copied_.at(now);
         cross_.at(now);
     }
 }
 
-std::vector<requestor_id> PublishBook::rekeyed() {
-    std::vector<requestor_id> clients;
-    for (const std::uint64_t number : std::exchange(rekeyed_, {})) {
-        clients.push_back(requestor_id{number});
+const std::set<std::uint64_t>& PublishBook::rekeyed(datetime now) {
+    if (rekeyed_at_ != now) {
+        rekeyed_.clear();
+        rekeyed_at_ = now;
     }
-    return clients;
+    return rekeyed_;
 }
 
 void PublishBook::cross(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
-    if (std::optional<Crossing> crossing = captured(near, far)) {
+    if (std::optional<Crossing> crossing = captured(near, far, rekeyed(near.evaluation_time()))) {
         crossing_ = std::make_shared<const Crossing>(std::move(*crossing));
         crossed_.at(near.evaluation_time() + hgraph::MIN_TD);
     }
@@ -378,7 +379,7 @@ bool holds_collection(const hgraph::TSValueTypeMetaData& schema) {
 }
 
 void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
-                  const std::vector<requestor_id>& rekeyed) {
+                  const std::set<std::uint64_t>& rekeyed) {
     const auto now = own.evaluation_time();
     const auto from = entries.as_dict();
     auto mutation = own.as_dict().begin_mutation(now);
@@ -399,8 +400,8 @@ void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& en
             keyed_detail::forward_map_entry(entry, argument);
         }
     }
-    for (const requestor_id& client : rekeyed) {
-        const hgraph::Value key{client};
+    for (const auto number : rekeyed) {
+        const hgraph::Value key{requestor_id{number}};
         if (from.contains(key.view()) && own.as_dict().contains(key.view())) {
             keyed_detail::forward_silent_keys(own.as_dict().at(key.view()), from.at(key.view()));
         }
