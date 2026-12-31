@@ -7,6 +7,8 @@
 //! layout helpers. The former accessors stay forbidden even through type
 //! inference (#1653). The lexical reader checks (#1553) apply to every
 //! file of either `src` but those in [`TABLE_READERS`] ([`asks_by_use`]).
+//! In a checked file, the test `only_the_builder_reads_the_syntax_tree`
+//! also allows named tables to the few files that provide them.
 //!
 //! A reader selects on the term and its head, and reads the
 //! written form only for a rule that judges it (body-tree design, rule 7;
@@ -24,9 +26,11 @@
 //! and renames are checked, but aliases inside macros are left to review
 //! (#1592, option b).
 
-/// The only files of either `src`, outside the builder, that may read a lexical table
-/// directly, as [`row`] names them: relative to the crate's `src`, those of `hgl_program`
-/// after its name. Every other file there, a new one included, asks by owner and use.
+/// The files of either `src`, outside the builder, that are exempt as a whole from the
+/// lexical table check, as [`row`] names them: relative to the crate's `src`, those of
+/// `hgl_program` after its name. Every other file there, a new one included, is checked. Of those,
+/// `hgl_program/lookup.rs`, `read.rs`, `values/env.rs` and `values/tables.rs` may read
+/// the tables that `only_the_builder_reads_the_syntax_tree` names for each, and no other.
 const TABLE_READERS: &[&str] = &[
     "cycles/graphs.rs",
     "expected_calls.rs",
@@ -651,7 +655,8 @@ fn row(file: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// Whether `file` must ask the lexical tables by owner and use: a file of either `src`
-/// that is not in [`TABLE_READERS`]. Integration tests and `hgl_doc` are outside it.
+/// that is not in [`TABLE_READERS`]. The tables allowed to one file by name are left to
+/// the test. Integration tests and `hgl_doc` are outside it.
 fn asks_by_use(file: &str) -> bool {
     (file.starts_with("src/") || file.starts_with("hgl_program/src/"))
         && !TABLE_READERS.contains(&row(file).as_ref())
