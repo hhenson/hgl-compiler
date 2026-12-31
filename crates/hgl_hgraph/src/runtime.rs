@@ -45,9 +45,9 @@ pub const APPLICATION_HOST_HEADER: &str = "hglrt/application_host.h";
 /// among them.
 pub const NAMESPACE: &str = "hglrt";
 
-/// The namespace of the library's test host (`hglrt/testing.h`): a
-/// test's `check` and `statement`, each test's `Registration`, and the
-/// `main` of an executable of tests.
+/// The namespace for test body support in `hglrt/testing.h`, test registration
+/// and `main` in `hglrt/host.h`, and the shared run interface used by
+/// applications and tests in `hglrt/run.h`.
 pub const TESTING: &str = "hglrt::testing";
 
 /// True where `hgl` carries the library's sources.

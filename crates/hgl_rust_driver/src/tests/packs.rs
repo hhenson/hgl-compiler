@@ -15,7 +15,13 @@ const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml"
 
 /// TST-14, SDOC-9: supply core's source just once, alongside its own pack,
 /// so the documentation examples run there. TST-17 leaves integration out.
-fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
+///
+/// The pack has a workspace of its own, so that the packs can run at once.
+fn run_pack(pack: &str) -> Vec<(String, CaseOutcome)> {
+    // Not `scratch`: the caller runs `alone`.
+    let directory = tempfile::tempdir().unwrap();
+    let keep = directory.path();
+    shared_runtime::write_to(keep);
     let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core");
     let mut args = arguments(&core.join("tests").join(pack), keep);
     if pack == CORE {
@@ -87,18 +93,35 @@ fn reasons_group_names_and_types_across_files() {
 fn core_cases_that_pass() {
     // The CLI gives the parser and analyser more stack than a test thread has.
     let limits = Limits::default();
-    let worker = std::thread::Builder::new()
-        .stack_size(limits.stack_size().max(hgl_analyser::stack_size(limits)))
-        .spawn(check_packs)
-        .unwrap();
-    // Keep the original failure and the names it reported.
-    if let Err(failure) = worker.join() {
-        std::panic::resume_unwind(failure);
+    let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
+    // Checking a pack is most of its time and uses one processor, so as many run
+    // at once as there are test threads, and no other test beside them.
+    let _alone = alone();
+    let at_once = test_threads().map_or(PACKS.len(), NonZeroUsize::get);
+    let mut ran = Vec::new();
+    for packs in PACKS.chunks(at_once) {
+        let start = |&pack: &&'static str| {
+            let worker = std::thread::Builder::new().stack_size(stack);
+            (pack, worker.spawn(move || run_pack(pack)).unwrap())
+        };
+        let workers: Vec<_> = packs.iter().map(start).collect();
+        // Wait for each before a failure goes on: it removes its workspace.
+        ran.extend(
+            workers
+                .into_iter()
+                .map(|(pack, worker)| (pack, worker.join())),
+        );
     }
+    // Keep the original failure and the names it reported.
+    let cases = ran.into_iter().map(|(pack, ran)| {
+        let cases = ran.unwrap_or_else(|failure| std::panic::resume_unwind(failure));
+        (pack, cases)
+    });
+    check_packs(cases.collect());
 }
 
-fn check_packs() {
-    let directory = scratch();
+/// Holds the outcomes of each pack to the list of the cases that pass.
+fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
     let mut passed = BTreeSet::new();
     let mut problems = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
@@ -106,8 +129,7 @@ fn check_packs() {
         "{:32} {:>6} {:>6} {:>7} {:>5}\n",
         "hgl-rust", "passed", "failed", "not run", "total"
     );
-    for pack in PACKS {
-        let cases = run_pack(pack, directory.path());
+    for (pack, cases) in packs {
         let total = cases.len();
         let (mut passes, mut failed, mut skipped) = (0, 0, 0);
         for (name, outcome) in cases {
