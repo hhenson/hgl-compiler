@@ -68,7 +68,8 @@ formatter: partial
 
 - [The design](../design/formatter.md) is followed for indentation, spaces, blank lines, comments and the ends of lines
 - Lines are kept as written: a clause that shares a line with its declaration is not moved to one of its own, no list, chain or block is broken or joined, and no comma is added. The width has no effect
-- Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none, as the design says; SDOC-5 has no such case yet
+- Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none, as the design says; hgl_spec#704 brings that case into SDOC-5
+- A comment that ends a block or a list is indented with what the block or list holds, and not with the closing bracket after it
 - Tables of `eval` are not aligned, and columns aligned by hand are not kept
 - `# format: off` has no effect, and the statement after `# expect-error` has its spaces set as any other
 - The lines of a text block and the `\` at the end of a line stay as written

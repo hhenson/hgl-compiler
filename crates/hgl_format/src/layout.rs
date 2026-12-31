@@ -164,8 +164,8 @@ impl Layout<'_> {
                 forms.insert(at, self.form.clone());
             }
         } else if blank == Some(&Blank::Removed)
-            || is_opener(&left.token)
-            || is_closer(&one.token)
+            || left.kind() == LBrace
+            || one.kind() == RBrace
             || left.kind() == DocComment
         {
             forms.truncate(1);
@@ -509,6 +509,15 @@ mod tests {
         assert_eq!(
             formatted(source),
             "module m\n\nconst fn f() -> i64 {\n    let a = 1\n\n    return a\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_blank_line_inside_other_brackets_stays() {
+        let source = "module m\n\nconst A: list<i64> = [\n\n\n1,\n\n2\n\n]\n";
+        assert_eq!(
+            formatted(source),
+            "module m\n\nconst A: list<i64> = [\n\n    1,\n\n    2\n\n]\n"
         );
     }
 
