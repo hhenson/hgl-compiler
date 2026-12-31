@@ -457,3 +457,50 @@ fn a_nested_case_binding_read_after_its_switch_is_hoisted() {
     assert!(unit.contains("chosen_hgl = 3;"), "{unit}");
     assert!(unit.contains("return chosen_hgl;"), "{unit}");
 }
+
+/// CTRL-6, FN-7: without labels even an empty enum keeps its sole body.
+#[test]
+fn a_switch_without_cases_emits_its_default_directly() {
+    let unit = super::keyed_unit(
+        "module m
+enum Empty {}
+const fn pick(e: Empty) -> i64 {
+    switch e { default: return 1 }
+}
+",
+        "empty enum",
+    );
+    assert!(unit.contains("selected_"), "{unit}");
+    assert!(!unit.contains("::std::unreachable()"), "{unit}");
+}
+
+/// FN-3, FN-9, CTRL-6: the ordinary selector is checked once when
+/// wiring the temporal default, even though both Boolean values have cases.
+#[test]
+fn a_covered_temporal_default_keeps_its_wiring_failure() {
+    let unit = super::keyed_unit(
+        "module m
+export fn checked(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return x
+        default: switch choice { case 1: return x }
+    }
+}
+export fn continuing(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: {}
+        case false: {}
+        default: switch choice { case 1: return x }
+    }
+    return x
+}
+",
+        "covered temporal default",
+    );
+    assert_eq!(
+        unit.matches("::codes::switch_unmatched").count(),
+        2,
+        "{unit}"
+    );
+}
