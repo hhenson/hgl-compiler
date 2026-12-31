@@ -120,7 +120,10 @@ impl Family for References {
                     ..
                 },
             ) if matches!(inputs.as_slice(), [only] if is_out(&body.locals, *only))
-                && !followed(follow::candidates(&signature, body)).is_empty() =>
+                && emitter
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| !context.followers.is_empty()) =>
             {
                 let written = emitter.expression(scope, value);
                 text.push_str(&format!("{indent}{DESIGNATES} = -1;\n{indent}{written};\n"));
@@ -132,8 +135,8 @@ impl Family for References {
 }
 
 /// One physical follower input. A fixed list has one per position (FN-16).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Place {
     /// The input, by its place among the body's locals.
     local: usize,
     /// How this follower projects the input.
@@ -141,7 +144,7 @@ struct Place {
 }
 
 /// A follower's view of its input (FN-16).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Projection {
     Whole,
     Position(i64),
@@ -198,6 +201,9 @@ fn followed(found: Vec<Designation>) -> Vec<Place> {
 /// hgraph cannot follow the same input whole and by position (FN-16).
 /// A sample of a whole reference parameter has no follower to conflict with.
 fn mixed(item: &Designation, found: &[Designation]) -> bool {
+    if !matches!(item.path, Path::Whole | Path::Position { .. }) {
+        return false;
+    }
     found.iter().any(|other| {
         other.local == item.local
             && matches!(
@@ -214,7 +220,19 @@ pub(super) struct Designations {
     followed: Vec<(Place, String)>,
 }
 
+/// FN-16: reverse lookup for writes, using the same order as the wiring.
+pub(super) type Followers = std::collections::HashMap<Place, usize>;
+
 impl Designations {
+    /// Number the physical inputs after expanding fixed list positions.
+    pub(super) fn slots(&self) -> Followers {
+        self.followed
+            .iter()
+            .enumerate()
+            .map(|(slot, (place, _))| (place.clone(), slot))
+            .collect()
+    }
+
     /// The inputs the node requires valid itself, of `valid`, those its
     /// handlers ask together (TIME-4). A node that follows an input is
     /// evaluated where that input's `REF` ticks, whatever else is valid,
@@ -572,7 +590,7 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let body = scope.body;
         let indent = INDENT.repeat(depth);
-        let following = followed(follow::candidates(signature, body));
+        let following = &self.temporal.as_ref()?.followers;
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
         let Some(Designation { local, path, .. }) = follow::write(signature, body, value) else {
@@ -592,14 +610,15 @@ impl Emitter<'_> {
                 Some(text)
             }
             Path::Whole | Path::Field(_) => {
-                let Some((place, endpoint)) = following.iter().enumerate().find(|(_, item)| {
-                    item.local == local
-                        && match (&path, &item.projection) {
-                            (Path::Whole, Projection::Whole) => true,
-                            (Path::Field(members), Projection::Field(other)) => members == other,
-                            _ => false,
-                        }
-                }) else {
+                let endpoint = Place {
+                    local,
+                    projection: if let Path::Field(members) = path {
+                        Projection::Field(members)
+                    } else {
+                        Projection::Whole
+                    },
+                };
+                let Some(place) = following.get(&endpoint) else {
                     self.unsupported(value.at, "this designation");
                     return None;
                 };
@@ -618,7 +637,7 @@ impl Emitter<'_> {
                     local,
                     projection: Projection::Position(0),
                 };
-                let Some(base) = following.iter().position(|followed| followed == &first) else {
+                let Some(base) = following.get(&first).copied() else {
                     self.unsupported(value.at, "this designation");
                     return None;
                 };
@@ -650,7 +669,7 @@ impl Emitter<'_> {
                     local,
                     projection: Projection::Element,
                 };
-                let place = following.iter().position(|item| item == &endpoint)?;
+                let place = *following.get(&endpoint)?;
                 let view = endpoint.follower();
                 let position = self.expression(scope, index);
                 let (held, position) = self.held_selector(&indent, admitted, position);
@@ -664,7 +683,7 @@ impl Emitter<'_> {
                     local,
                     projection: Projection::Key,
                 };
-                let place = following.iter().position(|item| item == &endpoint)?;
+                let place = *following.get(&endpoint)?;
                 let view = endpoint.follower();
                 let key = self.expression(scope, index);
                 let (held, key) = self.held_selector(&indent, admitted, key);
