@@ -1,0 +1,233 @@
+# eval-run: compiler, 12 tests: what the layouts of a round take across a call on a part: a service's client, a `signal`, an `any` and an abstract value (GEN-39g, #4513).
+module demo.dispatch_across
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Lent : Instrument { on: atomic<Instrument?> = null }
+
+# ---- A client of a service (SVC-11) ---------------------------------------------
+
+feed level() -> i64
+subscribe scaled(key: i64) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+publish noted(value: i64)
+feed notes() -> i64
+
+const fn tenfold(keys: set<i64>) -> dict<i64, i64> {
+    var entries: dict<i64, i64> = {:}
+    for key in keys { entries[key] = key * 10 }
+    return entries
+}
+const fn twice(value: i64) -> result<i64, error> => ok(value * 2)
+const fn told(outcome: result<i64, error>) -> i64 => if is_ok(outcome) { outcome.value } else { -1 }
+const fn sum_of(values: dict<requestor_id, i64>) -> i64 {
+    var sum = 0
+    for key, value in values { sum += value }
+    return sum
+}
+
+adaptor desk serves level, scaled, doubled {
+    level = 100
+    scaled = tenfold(scaled.keys)
+    doubled = map(twice, doubled.requests)
+}
+adaptor book serves noted, notes { notes = sum_of(noted.value) }
+
+dispatch fee(what: atomic<Instrument>, key: i64) -> i64 => scaled(key) + level()
+
+impl fn fee(what: atomic<Lent>, key: i64) -> i64 => fee(not_null(what.on), key) + 1
+
+fn charged(what: atomic<Instrument>, key: i64) -> i64 => fee(what, key)
+
+test a_subscription_and_a_feed {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval charged(what: [Share(id: "a")], key: [3]) == [_, 130]
+    assert eval charged(what: [lent], key: [3]) == [_, 131]
+    assert eval charged(what: [Lent(id: "c", on: lent)], key: [3]) == [_, 132]
+}
+
+dispatch asked(what: atomic<Instrument>, value: i64) -> i64 => told(doubled(value).outcome)
+
+impl fn asked(what: atomic<Lent>, value: i64) -> i64 => asked(not_null(what.on), value) + 1
+
+fn answered(what: atomic<Instrument>, value: i64) -> i64 => asked(what, value)
+
+test a_request {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval answered(what: [lent], value: [4]) == [_, _, 9]
+}
+
+# SVC-51. A child with no result.
+dispatch tells(what: atomic<Instrument>, value: i64) {
+    noted(value)
+}
+
+impl fn tells(what: atomic<Lent>, value: i64) {
+    tells(not_null(what.on), value)
+}
+
+fn heard(what: atomic<Instrument>, value: i64) -> i64 {
+    tells(what, value)
+    return notes()
+}
+
+test a_publication {
+    bind book
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval heard(what: [lent], value: [4]) == [0, 4]
+}
+
+# CTRL-5, SVC-13. The branch is wired up to what follows it, and then whole. Its
+# layouts are made the first time.
+fn rehearsed(open: bool, what: atomic<Instrument>, key: i64) -> i64 {
+    inject global_state
+    var from = key
+    if open { from = fee(what, key) } else {
+        put(global_state, "across_order", 1)
+        return 0
+    }
+    put(global_state, "across_order", 2)
+    return from + level()
+}
+
+test clients_of_a_rehearsed_branch {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval rehearsed(open: [true, _, false], what: [lent], key: [3]) == [_, 231, 0]
+}
+
+# SVC-13. A child around the call holds the clients of what the call chooses, on a
+# round or not, also through a graph that it calls.
+fn opened(open: bool, what: atomic<Instrument>, key: i64) -> i64 {
+    if open { return charged(what, key) }
+    return 0
+}
+
+dispatch price(what: atomic<Instrument>, key: i64) -> i64 => scaled(key)
+
+impl fn price(what: atomic<Lent>, key: i64) -> i64 => scaled(key) + 1
+
+fn priced(open: bool, what: atomic<Instrument>, key: i64) -> i64 {
+    if open { return price(what, key) }
+    return 0
+}
+
+test a_client_in_a_branch_around_a_round {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval opened(open: [true, _, false], what: [lent], key: [3]) == [_, 131, 0]
+}
+
+test a_client_in_a_branch_around_a_dispatch {
+    bind desk
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval priced(open: [true, _, false], what: [lent], key: [3]) == [_, 31, 0]
+}
+
+# ERR-8, SVC-4. The part captured in one layout reads the feed in another. The
+# first tick of the feed fails it, and the next restarts it on the held x.
+fn counting() -> i64 {
+    for value in [1, 2, 3] { yield 1us: value }
+}
+
+adaptor base serves level { level = counting() }
+
+fn quoted(x: i64, rate: i64) -> i64 { when { return x // (rate - 1) } }
+
+dispatch rated(what: atomic<Instrument>, x: i64) -> i64 => quoted(x, level())
+
+impl fn rated(what: atomic<Lent>, x: i64) -> i64 {
+    let inner = not_null(what.on)
+    return capture(rated, inner, x).value
+}
+
+fn rates(what: atomic<Instrument>, x: i64) -> i64 => rated(what, x)
+
+test a_feed_restarts_a_captured_part {
+    bind base
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval rates(what: [lent], x: [8]) == [_, _, 8, 4]
+}
+
+# ERR-8, CTRL-15. The call on the round is written with a client of the feed. Where the
+# ordinary value leaves that out of every layout, the feed restarts nothing: one
+# failure, of the held x. Where it is composed, its first tick fails the part.
+fn inverse(x: i64) -> i64 { when { return 100 // x } }
+
+dispatch guarded(what: atomic<Instrument>, x: i64, const live: bool) -> i64 =>
+    if live { quoted(x, level()) } else { inverse(x) }
+
+impl fn guarded(what: atomic<Lent>, x: i64, const live: bool) -> i64 {
+    let inner = not_null(what.on)
+    return count(capture(guarded, inner, x, live).error)
+}
+
+fn failures(what: atomic<Instrument>, x: i64, const live: bool) -> i64 => guarded(what, x, live)
+
+test a_feed_left_out_restarts_nothing {
+    bind base
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval failures(what: [lent], x: [0], live: false) == [1]
+    assert eval failures(what: [lent], x: [8], live: true) == [_, 1]
+}
+
+# ---- A signal (TYPE-12) -----------------------------------------------------------
+
+fn count(tick: signal) -> i64 {
+    state n: i64 = 0
+    when modified(tick) {
+        n += 1
+        return n
+    }
+}
+
+dispatch counts(what: atomic<Instrument>, tick: signal) -> i64 => count(tick)
+
+impl fn counts(what: atomic<Lent>, tick: signal) -> i64 => counts(not_null(what.on), tick) + 100
+
+fn counted(what: atomic<Instrument>, tick: i64) -> i64 => counts(what, tick)
+
+fn counted_prices(what: atomic<Instrument>, bid: i64, ask: i64) -> i64 {
+    let prices: list<i64, 2> = [bid, ask]
+    return counts(what, prices)
+}
+
+test a_signal {
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval counted(what: [lent], tick: [1, _, 1]) == [101, _, 102]
+}
+
+test a_signal_of_separate_connections {
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval counted_prices(what: [lent], bid: [1, _, 2, _], ask: [_, 5, 6, _]) == [101, 102, 103]
+}
+
+# ---- A value whose type is not known (TYPE-3, TYPE-8) --------------------------------
+
+dispatch kept{const tag: any}(what: atomic<Instrument>, spot: f64) -> f64 => spot
+
+impl fn kept{const tag: any}(what: atomic<Lent>, spot: f64) -> f64 =>
+    kept{tag: tag}(not_null(what.on), spot) + 1.0
+
+fn tagged(what: atomic<Instrument>, spot: f64) -> f64 => kept{tag: 1}(what, spot)
+
+test an_any_value {
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval tagged(what: [Lent(id: "c", on: lent)], spot: [5.0]) == [7.0]
+}
+
+dispatch near(what: atomic<Instrument>, const like: Instrument, spot: f64) -> f64 => spot
+
+impl fn near(what: atomic<Lent>, const like: Instrument, spot: f64) -> f64 =>
+    near(not_null(what.on), like, spot) + 1.0
+
+fn compared(what: atomic<Instrument>, spot: f64) -> f64 => near(what, Share(id: "z"), spot)
+
+test an_abstract_value {
+    let lent = Lent(id: "b", on: Share(id: "a"))
+    assert eval compared(what: [Lent(id: "c", on: lent)], spot: [5.0]) == [7.0]
+}

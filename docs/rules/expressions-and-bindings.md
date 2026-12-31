@@ -99,7 +99,8 @@ hgraph: partial
 hgl-rust: partial
 
 - Emits immutable scalar and nullable-scalar locals in supported node handlers.
-- Left: mutable bindings, place assignments and other value types.
+- A `var` of a node's hook and what assigns it (#4543).
+- Left: place assignments and other value types.
 
 ## EXPR-4
 
@@ -221,6 +222,9 @@ hgraph: partial
   emitted node counts negative positions from the current end and follows the child
   as the list changes. It designates no child while the list does not reach the
   position (GEN-21, TIME-10, TIME-1) (`emit/graphs/children.rs`).
+- Reads of one fixed list at one live index share the node that selects the element,
+  also in a child graph that is given the list twice (FN-3, #4372). Tested in
+  `demo.shared_calls`.
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
 - Writes a position of an atomic tuple, and an element of an atomic list, as a node
@@ -257,7 +261,9 @@ hgl-rust: partial
 - Value code reads an element of a list of scalars and of a window it is given, from
   either end. An index outside fails with `value.index_out_of_range` (#4507).
 - A graph selects a field of a struct connection (#3968).
-- Left: elements in a graph, and those of any other type.
+- A node reads an element of a fixed list it is given, from either end, and a graph one
+  at a literal index or a position of a tuple (#4543).
+- Left: other elements in a graph, and those of any other type.
 
 ## EXPR-8
 

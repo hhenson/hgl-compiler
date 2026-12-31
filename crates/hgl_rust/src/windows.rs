@@ -1,5 +1,5 @@
 //! The Rust types of rolling windows (TYPE-11). Part of the hgl-rust
-//! transpiler: `graphs` names the type of a connection by it, and `nodes` the
+//! transpiler: `composites` names the type of a connection by it, and `nodes` the
 //! result and the inputs of a written node.
 //!
 //! The engine has one type for a window of a tick count and one for a window of
@@ -85,14 +85,5 @@ impl Window {
             "wiring.time_window::<_, {}, {}>({arrivals})",
             self.maximum, self.minimum
         )
-    }
-}
-
-/// The Rust type of what a connection of `ty` carries: a scalar, or a window
-/// of one. `None` for a type that is not written.
-pub(crate) fn port_type(ty: &Type) -> Option<String> {
-    match scalar_type(ty) {
-        Some(scalar) => Some(scalar.to_string()),
-        None => Window::of(ty).map(|window| window.text()),
     }
 }

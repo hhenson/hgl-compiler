@@ -414,7 +414,12 @@ pub(super) fn project_instance(
                             if needs_absent_type(ty) {
                                 absent_type_uses.entry(at_key).or_insert(*at);
                             }
-                            Argument::Type(project_written(at_key, *at, ty))
+                            // TYPE-25.7: the parameter it is given to can
+                            // stand in a key.
+                            Argument::Type(
+                                pack_types
+                                    .place_argument(ty, map, |ty| project_written(at_key, *at, ty)),
+                            )
                         }
                         crate::Argument::Constant(_) => crate::instance::placed(argument, map),
                         crate::Argument::NoResult => crate::Argument::NoResult,

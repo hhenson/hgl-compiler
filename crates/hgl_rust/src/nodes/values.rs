@@ -26,6 +26,10 @@ pub(super) enum Repr {
     Optional(&'static str),
     Elements(&'static str),
     Entries(&'static str, &'static str),
+    /// The engine's form of a composite, for the result of a node and what it is
+    /// made of (`composites`). It is only expected: a list in a local is
+    /// [`Elements`](Self::Elements), of a fixed length too.
+    Composite,
 }
 
 const BYTES: &str = "::std::vec::Vec<u8>";
@@ -58,6 +62,7 @@ impl Repr {
             Self::Elements(ty) => format!("::std::vec::Vec<{ty}>"),
             Self::Entries(key, value) => format!("::std::vec::Vec<({key}, {value})>"),
             Self::Optional(ty) => format!("::std::option::Option<{ty}>"),
+            Self::Composite => unreachable!("no type of its own has this form"),
         }
     }
 }
@@ -68,7 +73,8 @@ impl Writer<'_> {
         let mut text = String::new();
         let tab = indent(depth);
         for statement in &block.statements {
-            match &statement.kind {
+            // A `var` and a loop of a hook are typed, with what they do beside them.
+            match statement.plan.as_deref().unwrap_or(&statement.kind) {
                 StatementKind::Let { local, value, .. } => {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
@@ -98,8 +104,10 @@ impl Writer<'_> {
                     to: _,
                     change: Change::Whole(value),
                 } => {
-                    // TIME-7. The whole scalar is evaluated before it is written.
-                    let value = self.value(value, depth);
+                    // TIME-7. The whole value is evaluated before it is written.
+                    let expected = self.publishes_parts().then_some(Repr::Composite);
+                    let written = self.fitted(value, expected, depth);
+                    let value = self.written(value, written);
                     // TYPE-11, END-5. A value given to a window of a tick count
                     // arrives there.
                     let publish = if self.arrives { "arrive" } else { "write" };
@@ -210,6 +218,16 @@ impl Writer<'_> {
                     over: Over::Values { value, .. },
                     body,
                 } => {
+                    // CTRL-17. No statement changes an input, so its parts are read
+                    // one by one.
+                    if let [(local, _)] = binds.as_slice() {
+                        let name = self.locals[*local].clone();
+                        if let Some(head) = self.each_part(value, &name, &tab) {
+                            let pass = self.block(body, depth + 1);
+                            let _ = writeln!(text, "{head}{pass}{tab}}}");
+                            continue;
+                        }
+                    }
                     // CTRL-17. Read one snapshot even if the body changes the source.
                     let sequence = self.value(value, depth);
                     let pattern = match (Repr::of(&value.ty), binds.as_slice()) {
@@ -274,7 +292,16 @@ impl Writer<'_> {
         use ValueKind as K;
         let at = value.at;
         let intrinsic = Repr::of(&value.ty);
-        let repr = intrinsic.or(expected);
+        let composite = matches!(expected, Some(Repr::Composite));
+        if composite && !self.composes(value) {
+            let what = format!("this value of the type `{}` as a result", value.ty);
+            return self.missing(at, what);
+        }
+        let repr = if composite {
+            expected
+        } else {
+            intrinsic.or(expected)
+        };
         let rust = match &value.kind {
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
@@ -307,6 +334,7 @@ impl Writer<'_> {
                     written
                 }
             }
+            K::Read(local) if composite => self.whole(*local, at),
             K::Read(local) => self.read(*local, at),
             K::Proved(local) => {
                 // ERR-12. Lowering records which read uses the refined binding.
@@ -377,6 +405,14 @@ impl Writer<'_> {
             K::Call(call) => self.call(call, value, depth),
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
+            K::Typed(_) if let Some(of) = &value.part => self.part(of, value, depth),
+            K::Typed(_) if let Some(make) = &value.make => {
+                if composite {
+                    self.make(make, value, depth)
+                } else {
+                    self.make_list(make, value, depth)
+                }
+            }
             K::Typed(_) if value.has_call_text() => {
                 self.missing(at, "a formatter with `Call.text`")
             }
@@ -639,14 +675,18 @@ impl Writer<'_> {
     }
 
     /// TIME-1, TIME-7. Read the endpoint at the point the value is needed.
-    fn read(&mut self, local: LocalId, at: Location) -> String {
+    pub(super) fn read(&mut self, local: LocalId, at: Location) -> String {
         match self.bindings[local].role {
             Role::Input | Role::Out => {
                 if let Some(list) = self.window_list(local, at) {
                     return list;
                 }
+                let binding = &self.bindings[local];
+                if let Some(read) = self.read_composite(local, at) {
+                    return read;
+                }
                 let view = self.view(local);
-                let how = if scalar_type(&self.bindings[local].ty) == Some(crate::graphs::STR) {
+                let how = if scalar_type(&binding.ty) == Some(crate::graphs::STR) {
                     "cloned"
                 } else {
                     "copied"

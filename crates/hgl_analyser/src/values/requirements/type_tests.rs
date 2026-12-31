@@ -233,10 +233,10 @@ impl Typer<'_> {
             (Naming::Nothing, Naming::Nothing) => Naming::Nothing,
             _ => Naming::Within,
         };
-        if !self.modes.naming_tests() {
+        if self.modes.judges_for_instances() {
             // The declaration judges it here, and an instance not again.
             program.declare_test(at, naming.max(Naming::Within));
-        } else if whole(held) && whole(of) {
+        } else if self.modes.naming_tests() && whole(held) && whole(of) {
             program.declare_test(at, naming);
         }
         naming

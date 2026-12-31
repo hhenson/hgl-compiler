@@ -932,6 +932,15 @@ hgraph: partial
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
   Tests: `list_endpoints_tests.cpp`.
+- The wake check of TIME-3 and `modified` follow nested parts for a
+  publication or loss, including inside dictionary entries and lists of
+  dictionaries. An entry losing its last value wakes the dictionary reader
+  even when it stays allocated to retain list sizes. A resize of a vacant
+  list alone supplies neither (TIME-7, #4407, #4469).
+  A list that drops a position and restores its empty value in one
+  evaluation wakes its readers even when the position stays quiet.
+  A write followed by a clear in one evaluation loses a value only if
+  the list held one before (END-4).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
@@ -977,6 +986,14 @@ hgraph: partial
   though hgraph calls it so. A handler or a lifted call that requires it
   does not run (TIME-4, FN-11, TYPE-16, #4518). A lifted call given such a
   dictionary runs only for a wake (TIME-3).
+- For the wake check of TIME-3 and `modified`, a dictionary key that comes
+  with only the size of a list, or leaves after its entry lost its last
+  value, supplies neither a publication nor a loss, also where the entry is
+  itself a dictionary that has only such keys. A list of dictionaries
+  names a position whose dictionary lost its last value in the `removed` of
+  its delta (TYPE-16, #4518, `demo.sized_entries`).
+  An empty dictionary that gets only such keys loses its value, which wakes
+  a reader that does not require it to be valid (END-4).
 - Left: deeper nested dictionary and list schemas follow TYPE-9.
 
 hgl-rust: partial
@@ -1084,18 +1101,19 @@ analyser: partial
 - `invalidate` takes `out`, or a place in it that is an endpoint of its own: a struct's field, a tuple's or a list's position, or a dictionary's entry, at any depth. A part of an `atomic<S>` is `endpoint.argument`, a part of a `ref` result `binding.immutable`, and either in `stop` is `out.lifecycle`.
 - A write that gives the place a value in the same handler is `out.write_after_invalidate` (END-4).
 - Left: admit `when { invalidate(out.b) }` for a node returning `Pair?` (TYPE-9, END-7, END-8, #1605, #3908).
-- Left: a place in an input is `endpoint.argument`, as an input itself is under END-4, where the text has `binding.immutable`.
+- Left: a place in an input is `endpoint.argument`, as an input is (END-4); the text has `binding.immutable`.
 
 hgraph: partial
 
-- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal, and one that moves from another source loses what it held there, of any form (`hglrt::detail::before_cycle`, CTRL-2, CTRL-13.2, #2049, #3021). What holds it loses its own with its last valid part (END-7).
-- A later write that gives the place a value in the evaluation fails with `value.write_after_invalidate`, and any other write is published.
-- A position of a list may be known only when the program runs. One past a growing list's end is not valid, and nothing happens.
+- A field or a position loses its value, and is in `removed` of the delta where it is a scalar (END-3, #2026). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::before_cycle`, CTRL-2, #2049). CTRL-13 has the removals of one that moves from another source (#3021).
+- A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published.
+- A list position may be known only when the program runs. One past a growing list's end is not valid: nothing happens.
 - Left: a dictionary's entry. For a `Pair?` result, `invalidate(out.b)` must withdraw `b`, record its removal and leave `a` valid with its last value (#1605, #3908).
 
 hgl-rust: partial
 
-- A writer can invalidate a whole dictionary or an entry alone. Invalidation of a part inside that entry remains open.
+- Invalidates a whole dictionary or an entry alone.
+- Left: a part inside that entry.
 
 ## ASG-1
 
@@ -1989,7 +2007,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns are equal (FN-3).
+- A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns, and the types and values of their constants, are equal (FN-3, #4578).
 - Left: Core's graph candidates, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, a `?` connection, and `{engine_time}`.
 
 ## FMT-7
@@ -2110,7 +2128,7 @@ hgl-rust: partial
 - The shared cases check `len` of text in Unicode code points and bytes in
   octets. Emission for these types waits.
 - Value code reads the length of a list and of a window (#4507). A lifted `len`, and
-  that of a set or a dictionary, still wait.
+  that of a set or dictionary, still wait.
 
 ## COLL-2
 

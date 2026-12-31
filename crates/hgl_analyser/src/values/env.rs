@@ -47,6 +47,9 @@ pub(super) struct InstanceInputs<'a> {
     /// The nullable types the declared body settled for its calls' result
     /// parameters, each with that parameter of the callee, by call (GEN-8).
     pub(super) settled_results: Option<&'a HashMap<Location, (Location, Type)>>,
+    /// The types with the parts of a key that the declared body gave the type
+    /// parameters of its calls' callees, by call and parameter (TYPE-25.7).
+    pub(super) settled_keys: Option<&'a crate::program::KeyArguments>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// GEN-7j: a branch trial can know some entries and still need
