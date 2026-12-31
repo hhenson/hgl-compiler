@@ -2003,3 +2003,17 @@ fn a_field_or_a_dictionary_value_that_never_fits_is_reported_once() {
         assert_eq!(codes, [MISMATCH[0]; 6], "{}", checked.report);
     }
 }
+
+/// GEN-2b.6, GEN-7, TYPE-10: the instance uses the same nested parent
+/// evidence as a direct call, even with another open parameter.
+#[test]
+fn a_late_list_can_supply_a_parent() {
+    check(
+        "const fn choose<V>(a: V, b: list<V>) -> bool => true\n\
+         const fn both<V, W>(a: V, b: tuple<list<V>, W>) -> bool => true",
+        &[
+            ("[as_base()]", "choose(Child(count: 1), chosen)", &[]),
+            ("([as_base()], 2)", "both(Child(count: 1), chosen)", &[]),
+        ],
+    );
+}

@@ -76,6 +76,13 @@ export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T)
     }
 }
 
+# GEN-2b.6, TYPE-10. The history supplies Reading as the common type.
+const fn latest_or<T>(fallback: T, history: list<T>) -> T =>
+    if len(history) == 0 { fallback } else { history[len(history) - 1] }
+
+const fn latest_reading(fallback: Temperature, history: list<Reading>) -> str =>
+    latest_or(fallback, history).unit
+
 /** The mean of a fixed-size list of readings. */
 export const fn mean<const N: i64>(values: list<f64, N>) -> f64 requires N != 0 {
     return batch_total(values) / N
