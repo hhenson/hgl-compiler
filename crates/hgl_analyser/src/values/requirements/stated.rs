@@ -1112,11 +1112,14 @@ impl Typer<'_> {
             let members: Vec<_> = memberships
                 .extract_if(.., |(of, _)| group.contains(of))
                 .collect();
+            if !domains.conversion_trials_fit(&members) {
+                too_many = true;
+                continue;
+            }
             let trials = self.admitted_trials(domains, &members);
             if trials.is_empty() {
                 return None;
             }
-            too_many |= trials.len() > crate::INSTANCES;
             groups.push(trials);
         }
         Some(if too_many { Vec::new() } else { groups })

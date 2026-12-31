@@ -12,7 +12,7 @@ use crate::constant::{ConstantSubstitution, QueryType};
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{Expr, LocalId};
 use crate::program::Binding;
-use crate::substitution::{WEIGHT, stored_type_weight};
+use crate::substitution::{WEIGHT, stored_type_weight, stored_weight};
 use crate::type_facts::stays_atomic;
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Scalar, Type};
 use crate::values::Typer;
@@ -915,11 +915,20 @@ fn membership_parameters(
 
 /// `ty` with what `given` binds in place, read as a call of the declaration
 /// reads it (GEN-3).
-fn with_bound(ty: &Type, given: &[(Location, &Argument)]) -> Option<Argument> {
-    // GEN-7d, GEN-10: a tuple may double a long constant at every
-    // propagation step. An oversized choice supplies no finite bound.
-    (stored_type_weight(ty, given) <= WEIGHT)
-        .then(|| Argument::Type(strip_null_where_resolved(substitute_within(ty, given))))
+fn with_bound(ty: &Type, given: &[(Location, &Argument)], room: &mut usize) -> Option<Argument> {
+    // GEN-7d, GEN-10: charge all copies before substitution, including
+    // those of a long argument common to every trial of a written type.
+    *room = room.checked_sub(stored_type_weight(ty, given))?;
+    Some(Argument::Type(strip_null_where_resolved(
+        substitute_within(ty, given),
+    )))
+}
+
+/// Size of a product before any of its combinations are copied.
+fn trial_count<K, V>(groups: &[(K, Vec<V>)]) -> usize {
+    groups
+        .iter()
+        .fold(1usize, |all, (_, one)| all.saturating_mul(one.len()))
 }
 
 /// A conjunction's finite bounds on ordinary parameters and named members.
@@ -1121,15 +1130,14 @@ impl FiniteDomains {
     }
 
     /// The types that `ty` can be, one for each choice of the parameters it
-    /// names. `None` where one of them has no finite domain, or where there
-    /// are more than the limit on combinations.
+    /// names. No bound follows if a domain is missing, there are too many
+    /// trials, or their combined storage exceeds the limit (GEN-7d, GEN-10).
     fn written_choices(&self, ty: &Type, named: &[Location]) -> Option<Vec<Argument>> {
         let choices = named
             .iter()
             .map(|at| Some((*at, self.parameter_choices(*at)?.iter().collect::<Vec<_>>())))
             .collect::<Option<Vec<_>>>()?;
-        let count = (choices.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
-        if count > crate::INSTANCES {
+        if trial_count(&choices) > crate::INSTANCES {
             return None;
         }
         // Parameters of one class have one choice between them.
@@ -1138,23 +1146,37 @@ impl FiniteDomains {
             |at| self.group(&FiniteSlot::Parameter(*at)),
             |one, other| equal_members(one, other),
         );
-        trials.iter().map(|trial| with_bound(ty, trial)).collect()
+        let mut room = WEIGHT;
+        trials
+            .iter()
+            .map(|trial| with_bound(ty, trial, &mut room))
+            .collect()
     }
 
     fn expand_alternatives(&self, alternatives: &[TypeAlternative]) -> Option<Vec<Argument>> {
         let mut choices = Vec::new();
+        // GEN-7d, GEN-10: several alternatives may each fit alone.
+        // Charge their union once per distinct choice. Move written
+        // choices and copy borrowed ones only after they fit.
+        let mut room = WEIGHT;
+        let mut keep = |value: Cow<'_, Argument>| {
+            if !choices
+                .iter()
+                .any(|known| equal_members(known, &value) == Some(true))
+            {
+                room = room.checked_sub(stored_weight(&value, &[]))?;
+                choices.push(value.into_owned());
+            }
+            Some(())
+        };
         for alternative in alternatives {
             let values = self.alternative_choices(alternative)?;
             if values.is_empty() {
                 return None;
             }
-            for value in values.iter() {
-                if !choices
-                    .iter()
-                    .any(|known| equal_members(known, value) == Some(true))
-                {
-                    choices.push(value.clone());
-                }
+            match values {
+                Cow::Owned(values) => values.into_iter().try_for_each(|v| keep(Cow::Owned(v)))?,
+                Cow::Borrowed(values) => values.iter().try_for_each(|v| keep(Cow::Borrowed(v)))?,
             }
         }
         Some(choices)
@@ -1409,13 +1431,15 @@ impl FiniteDomains {
                 return true;
             };
             alternatives.iter().any(|alternative| {
+                // Only this trial's choice is live during a comparison.
+                let mut room = WEIGHT;
                 let other = match alternative {
                     TypeAlternative::Parameter(at) => value(*at).map(Cow::Borrowed),
                     TypeAlternative::Written(ty, named) => named
                         .iter()
                         .map(|at| Some((*at, value(*at)?)))
                         .collect::<Option<Vec<_>>>()
-                        .and_then(|given| with_bound(ty, &given))
+                        .and_then(|given| with_bound(ty, &given, &mut room))
                         .map(Cow::Owned),
                     TypeAlternative::Fixed(other) => Some(Cow::Borrowed(other)),
                 };
@@ -1445,8 +1469,42 @@ impl FiniteDomains {
             |at| self.group(&FiniteSlot::Parameter(*at)),
             equal_members,
         );
-        let count = (groups.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
-        count > crate::INSTANCES
+        trial_count(&groups) > crate::INSTANCES
+    }
+
+    /// GEN-7d, GEN-10: even if a dependent tuple was too large to
+    /// expand, its inputs still belong to one connected trial group.
+    /// Count their repeated payloads before building the product.
+    pub(super) fn conversion_trials_fit(&self, choices: &[(Location, Vec<Argument>)]) -> bool {
+        let groups = Self::grouped(
+            choices,
+            |at| self.group(&FiniteSlot::Parameter(*at)),
+            equal_members,
+        );
+        let count = trial_count(&groups);
+        if count == 0 {
+            return true;
+        }
+        if count > crate::INSTANCES {
+            return false;
+        }
+        let mut room = WEIGHT;
+        for (slots, values) in groups {
+            // The instance limit covers the slots themselves. Each value
+            // occurs once per slot for every choice of the other classes.
+            let copies = slots.len().saturating_mul(count / values.len());
+            if copies == 1 {
+                continue;
+            }
+            for value in values {
+                let payload = stored_weight(&value, &[]).saturating_sub(1);
+                let Some(left) = room.checked_sub(payload.saturating_mul(copies)) else {
+                    return false;
+                };
+                room = left;
+            }
+        }
+        true
     }
 
     /// Enumerate once per class, then assign that choice to each used slot.
@@ -1512,4 +1570,46 @@ fn finite_choices_count_repeated_text_before_copying() {
     let choices = |n| domains.written_choices(&Type::Tuple(vec![parameter.clone(); n]), &[at]);
     assert!(choices(1).is_some());
     assert!(choices(2).is_none());
+}
+
+/// GEN-7d, GEN-10: each tuple fits by itself. Two trials or two
+/// alternatives retaining the same long payload exceed one budget (#4989).
+#[test]
+fn finite_choices_share_storage_across_trials_and_alternatives() {
+    use hgl_source::{SourceMap, Span};
+
+    let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+    let p = Location::new(file, Span::new(0, 1));
+    let t = Location::new(file, Span::new(1, 2));
+    let tuple = Type::Tuple(vec![
+        Type::Parameter {
+            name: "T".into(),
+            at: t,
+        },
+        Type::Parameter {
+            name: "P".into(),
+            at: p,
+        },
+    ]);
+    let mut domains = FiniteDomains::default();
+    let tag = crate::values::equal_types::text_tag(350_000);
+    domains.restrict(FiniteSlot::Parameter(p), vec![Argument::Type(tag)]);
+    let integer = Argument::Type(Type::Scalar(Scalar::I64));
+    let text = Argument::Type(Type::Scalar(Scalar::Str));
+    domains.restrict(
+        FiniteSlot::Parameter(t),
+        vec![integer.clone(), text.clone()],
+    );
+    assert!(domains.written_choices(&tuple, &[t, p]).is_none());
+    assert!(!domains.conversion_trials_fit(&domains.memberships()));
+    for choice in [integer, text] {
+        let mut single = domains.clone();
+        single.restrict(FiniteSlot::Parameter(t), vec![choice]);
+        assert!(single.conversion_trials_fit(&single.memberships()));
+        let written = TypeAlternative::Written(tuple.clone(), vec![t, p]);
+        let repeated = [written.clone(), written.clone()];
+        assert_eq!(single.expand_alternatives(&repeated).unwrap().len(), 1);
+        let distinct = [written, TypeAlternative::Parameter(p)];
+        assert!(single.expand_alternatives(&distinct).is_none());
+    }
 }
