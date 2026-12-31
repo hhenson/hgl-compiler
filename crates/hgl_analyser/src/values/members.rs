@@ -1131,6 +1131,9 @@ impl<'a> Typer<'a> {
                 None => self.pack_entry(pack, named, index),
             };
             let at = node.at();
+            if matches!(kind, ExprKind::DeferredPackRead) && self.connected_pack(root).is_some() {
+                self.pack_connections.insert(at);
+            }
             let input = self.is_temporal_input(pack);
             let child = self.reads_children()
                 && (self.continues_chain(node, &ty) || self.names_fields(node, &ty));
