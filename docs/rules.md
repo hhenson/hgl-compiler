@@ -71,8 +71,8 @@ runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
 nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals; one marked defensive is met by no program the analyser is known
-to accept. A `partial` entry says what is left, or points to the other stage's
+refusals. What a check has already rejected is no such form: lowering reports
+it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
@@ -82,7 +82,8 @@ CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
 composition loops and continuation copies (CTRL-5, CTRL-14), graph wiring
 and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
-The catalogues record the rule and tracking issue where they apply.
+The catalogues record the rule and tracking issue where they apply, and
+`every_reason_names_its_issue_or_says_why_not` has lowering's say why one has none.
 `catalogues_match_their_refusal_sites` checks the catalogues against the
 source. `refusal_reasons_track_open_issues` takes current open issue numbers
 in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
@@ -123,8 +124,11 @@ on a change of endpoint remain open (4e).
 Hand-wired count and duration windows support checked reads, withdrawals
 and exit wakes in graphs and map members (TYPE-11, TYPE-16, TIME-7, TIME-9,
 END-3 to END-6, END-9, ERR-14, CRUN-3). A new member samples an outer
-window without an arrival or departure (CTRL-2). Capture and window
-emission remain open.
+window without an arrival or departure (CTRL-2). Generated nodes read
+their own windows and test scalar arrivals and departures. Lifted list
+readers wait for the minimum and scalar traces record arrivals only
+(FN-11, FN-12, TST-16, #4524). Dictionary map members can maintain
+their own windows or sample a shared window (MAP-2, END-9).
 Section 14 covers the hand-wired real-time loop and socket inputs (CRUN-5, CSVC-1).
 
 ## Grammar
@@ -203,7 +207,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Arguments evaluated in the order written | EXPR-2, EXPR-13 |
 | `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function, including tag proofs where paths meet | ERR-2, ERR-3, ERR-4, ERR-5 |
 | A failure with its code, reported at the statement of the test that ran | ERR-1, EXPR-3 |
-| `assert`; `assert raises` | TST-4, TST-10, TST-11 |
+| `assert`; `assert raises` with the full decoded code | TST-4, TST-10, TST-11, ERR-16 |
 | A call of core's native candidates and functions, the library's | NATIVE-7, OPS-4 |
 | A struct, a generic one and an abstract one, with `==` of each field; its construction by named fields, defaults and nulls, in the order written; its fields read and assigned; structs in lists, tuples, optionals, sets and dictionaries; a candidate of an operator over one | TYPE-3, TYPE-4, TYPE-5, OPS-2, GEN-4 |
 | A set and a dictionary, in no order, equal whatever the order; their literals; a strict read that fails with `value.missing_key`, an assignment that adds a key, core's `get`; `for` over each | TYPE-14, EXPR-3, EXPR-9, ERR-6, CTRL-12, OPS-2 |

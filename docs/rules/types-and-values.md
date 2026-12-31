@@ -32,7 +32,7 @@ hgraph: partial
 - The value of a constant, and each `bytes` it holds, is one block. While its expression is evaluated `is_contiguous` is true, in the functions it calls too (TYPE-24, conditions 3 and 5). See TYPE-24 for `const` arguments (FN-1). Tests include `bytes_in_blocks`, `demo.octets` and `constant_arguments`.
 - The full blocks of `+=` are buffers of the run's own pool, and a value shorter than a buffer has memory of its own; a constant's come from no pool (TIME-13, core's CAP-9, #2825).
 - Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8, #367).
-- Whole abstract-struct keys are checked at collection operations, including lookups in empty collections. A concrete field holding an `f64` raises `key.unstable` and names the struct and the field. Subscription keys are checked on each valid publication before membership changes (SVC-42, #3878). [Quote basket example](../../examples/generic-stats/README.md).
+- Whole abstract-struct keys are checked at collection operations, including lookups in empty collections. A concrete field holding an `f64` raises `key.unstable` and names the struct and the field. Subscription keys are checked on each valid publication before membership changes (SVC-42, #3878). [Quote basket example](../../examples/trades-and-quotes/README.md).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
@@ -84,7 +84,7 @@ analyser: partial
 
 lowering: partial
 
-- Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - Left: the forms the `hgraph` entry lists.
 
@@ -629,6 +629,8 @@ hgraph: partial
   tuple holds each value whole, as an `atomic<V>` does. A published null is an
   arrival and counts, and the window's delta is the nullable's own (#4073). `timezone?`
   and `zoned_time?` are excepted: see Left.
+  A direct input index checks the minimum and bounds, then copies only
+  the selected sample (EXPR-7, #4824).
   A lifted `len` on an optional window input waits for the minimum and
   gives no count when the input is omitted (#3257).
   A sampled window has no delta at branch entry (CTRL-2), including when
@@ -679,8 +681,11 @@ hgl-rust: partial
   input, with the analysed bounds. A graph passes one on. A node reads the
   held list whole, by index and by length, and fails with `value.unset_read`
   below the minimum (#4507).
-- Left: windows of any other type, `CmpResult` among them, in a struct's field, given to a lifted call,
-  as an input or a result of an `eval`, and their arrival and removed value.
+- A window also holds nullable scalars, lists, sets and dictionaries of scalars,
+  tuples and structs with supported fields. A scalar window supplies a lifted
+  list reader and an arrival trace (#4524).
+- Left: windows as struct fields, `CmpResult`, arbitrary nested payloads and
+  traces of non-scalar arrivals.
 
 ## TYPE-12
 

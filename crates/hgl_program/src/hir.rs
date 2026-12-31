@@ -2606,6 +2606,8 @@ impl Publication {
 pub struct TextCall {
     /// The compile-time pattern of `format`.
     pub pattern: String,
+    /// FMT-9: the call needs a cycle because no explicit clock supplies its engine time.
+    pub needs_cycle: bool,
     /// Selected FMT-5 conversions, indexed by arguments for `format`.
     pub conversions: Box<[Option<Expr>]>,
 }
