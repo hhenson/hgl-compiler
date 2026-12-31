@@ -29,7 +29,7 @@ use crate::body::{
 use crate::hir::{Expr, LocalId, PackKey, ValueCategory};
 use crate::program::{Binding, LocalKind};
 use crate::program_tables::Entry;
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Type};
 use crate::{codes, error, local_error};
 
 /// How many passes are looked at for one index of a loop that is read once.
@@ -66,19 +66,24 @@ impl Typer<'_> {
         body: &SourceUse,
     ) -> Option<RangePasses> {
         let mut passes = self.range_bounds(domain)?;
-        if let RangePasses::Known(values) = &passes {
-            let count = i128::from(values.end) - i128::from(values.start);
-            let around: i128 = (self.flow.range_counts().iter())
-                .map(|&count| count as i128)
-                .product();
-            if count * around > crate::INSTANCES as i128 {
-                passes = RangePasses::TooMany;
-            }
+        if let RangePasses::Known(values) = &passes
+            && self.past_pass_limit(values)
+        {
+            passes = RangePasses::TooMany;
         }
-        // CTRL-16, EXPR-7: past the limit a speculative field pass
-        // cannot select a branch and would disable ordinary index checks.
+        // CTRL-16, EXPR-7: past the limit, check a mixed guard when
+        // reading the actual field pass, so other indexes stay checked.
         let speculate = !matches!(passes, RangePasses::TooMany);
         self.needs_passes(body, name, speculate).then_some(passes)
+    }
+
+    /// Whether reading each pass would exceed the nested loop budget.
+    fn past_pass_limit(&self, values: &std::ops::Range<i64>) -> bool {
+        let count = i128::from(values.end) - i128::from(values.start);
+        let around: i128 = (self.flow.range_counts().iter())
+            .map(|&count| count as i128)
+            .product();
+        count * around > crate::INSTANCES as i128
     }
 
     /// Reads one of `count` passes, in which `name` is `value`.
@@ -209,7 +214,10 @@ impl Typer<'_> {
         names.push(name);
         // CTRL-16, EXPR-17: the first binder of a nested loop may
         // name a field. Only the actual pass knows whether it does.
-        let mut fields: Vec<_> = self.flow.field_passes().iter().map(|(at, _)| *at).collect();
+        let mut fields = Vec::new();
+        if speculate {
+            fields.extend(self.flow.field_passes().iter().map(|(at, _)| *at));
+        }
         for part in &parts {
             let Term::Iterate { binders, .. } = part.term() else {
                 continue;
@@ -226,19 +234,13 @@ impl Typer<'_> {
             };
             if is_range(&domain) {
                 names.push(at);
-            } else {
-                let ty = self.known_type(&domain);
-                let field = match ty.as_ref().map(|ty| atomic_payload(indexed_payload(ty))) {
-                    Some(Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    }) => true,
-                    Some(ty) if iterates(ty) || matches!(ty, Type::Tuple(_)) => false,
-                    _ => speculate,
-                };
-                if field {
-                    fields.push(at);
-                }
+            } else if speculate
+                && self.known_type(&domain).is_none_or(|ty| {
+                    let ty = atomic_payload(indexed_payload(&ty));
+                    !iterates(ty) && !matches!(ty, Type::Tuple(_))
+                })
+            {
+                fields.push(at);
             }
         }
         parts
@@ -497,6 +499,38 @@ impl Typer<'_> {
             .collect()
     }
 
+    /// CTRL-16, EXPR-7, EXPR-17: past the pass limit a guard that
+    /// combines this index with a field name runs as an ordinary condition.
+    /// Only its arms are guarded. The field pass now distinguishes an
+    /// aliased struct from a list whose elements are ordinary values.
+    fn field_guarded_index(&self, node: &SourceUse, range: LocalId) -> bool {
+        let passes = self.flow.field_passes();
+        if passes.is_empty() {
+            return false;
+        }
+        // Range passes share this stack with fields, but carry integers.
+        let field = |local: &LocalId| {
+            let at = self.flow.locals()[*local].at;
+            passes.iter().any(|(name, value)| {
+                *name == at
+                    && matches!(
+                        value,
+                        Argument::Constant(Constant {
+                            value: ConstantValue::Str(_),
+                            ..
+                        })
+                    )
+            })
+        };
+        std::iter::successors(node.parent_edge(), |(part, _)| part.parent_edge())
+            .filter(|(_, edge)| matches!(edge, walk::Edge::ArmBody(_)))
+            .filter_map(|(part, _)| part.guard())
+            .any(|guard| {
+                let names = self.locals_named(&guard);
+                names.contains(&range) && names.iter().any(field)
+            })
+    }
+
     /// The first pass of `ranges`, the outermost first, that is composed and
     /// in which `node` is outside a list of `length` elements. A range whose
     /// count is not known, `None`, may compose nothing. `allowance` bounds the
@@ -522,9 +556,13 @@ impl Typer<'_> {
             Some(RangePasses::InInstance) => return RangeIndex::InInstance,
             Some(RangePasses::TooMany) | None => return RangeIndex::Within,
         };
+        let indexed = self.locals_named(node).contains(local);
+        if indexed && self.past_pass_limit(&values) && self.field_guarded_index(node, *local) {
+            return RangeIndex::Within;
+        }
         // Every pass of a range that decides neither the index nor the passes
         // within it is as the first: that there is one is all it says.
-        let decides = self.locals_named(node).contains(local)
+        let decides = indexed
             || (inner.iter().filter_map(|(_, domain)| domain.as_ref()))
                 .any(|domain| self.locals_named(domain).contains(local));
         if !decides && !values.is_empty() {

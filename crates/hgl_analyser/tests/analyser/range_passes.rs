@@ -212,6 +212,36 @@ fn a_guarded_index_past_the_limit_uses_an_ordinary_loop() {
     ));
 }
 
+/// CTRL-16, EXPR-7, EXPR-17 (#4491): a field guard protects only
+/// its own arm, even when the struct is first bound inside the loop.
+#[test]
+fn a_field_guard_past_the_limit_keeps_the_index_in_its_arm() {
+    for domain in ["q", "row"] {
+        for tail in ["ys[0]", "xs[i]"] {
+            let checked = module(&format!(
+                r#"struct Q {{ bid: f64 }}
+fn prefix(q: Q, xs: list<f64, 2>) -> f64 {{
+    var sum = xs[0]
+    for i in 0..<4097 {{
+        let row = q
+        let ys = [for name in {domain}: if i < 2 && name == "bid" {{ xs[i] }} else {{ xs[0] }}]
+        sum = sum + {tail}
+    }}
+    return sum
+}}
+"#,
+            ));
+            let expected = if tail == "xs[i]" {
+                vec!["type/list.index"]
+            } else {
+                Vec::new()
+            };
+            let codes: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(codes, expected, "{domain}, {tail}: {}", checked.report);
+        }
+    }
+}
+
 /// CTRL-16, EXPR-7: an ordinary reading that rejects reports the limit.
 /// A loop needing only index checks still judges the index in every pass.
 #[test]
