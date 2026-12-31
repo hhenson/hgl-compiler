@@ -994,18 +994,38 @@ pub(in crate::values) fn read_requirement(
     written: &RequirementType<'_>,
     scope: (&[GenericParameter], &[(Location, &Argument)]),
 ) -> Option<Read> {
-    let operator = named_operator(typer.env.program, call)?;
+    let program = typer.env.program;
+    let operator = named_operator(program, call)?;
+    let temporal = asks_as_graph(program, owner);
+    // GEN-10e keeps the declared type for reflection. GEN-16b tests the
+    // operation a value body can call on the field. As in a field read,
+    // TYPE-12 gives children: atomic<list<Tree>> the value list<Tree>.
+    let read = |part: &SourceUse| {
+        let ty = written(part)?;
+        if !temporal
+            && part.named_type()
+            && let Some(Binding::Local { at, .. }) = program.binding_of(part.owner, part.used)
+            && call.enclosing_conditions().any(|node| {
+                over_fields(&node)
+                    && node
+                        .quantifier_name()
+                        .is_some_and(|name| Location::new(node.at().file, name.span) == *at)
+            })
+        {
+            return Some(crate::values::held::ordinary_place(program, &ty).into_owned());
+        }
+        Some(ty)
+    };
     let mut operands = Vec::new();
     for part in call.requirement_operands() {
         if !part.source_type() && !part.index_operand() {
             return None;
         }
-        let ty = written(&part)?;
+        let ty = read(&part)?;
         operands.push((part, ty));
     }
-    let result = call.requirement_result(written)?;
-    let temporal = asks_as_graph(typer.env.program, owner);
-    let asking = typer.asking((temporal, operator), call, written, None, scope)?;
+    let result = call.requirement_result(read)?;
+    let asking = typer.asking((temporal, operator), call, &read, None, scope)?;
     Some((operator, operands, result, asking))
 }
 

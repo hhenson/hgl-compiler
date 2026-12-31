@@ -16,6 +16,15 @@ export const fn changed_fields<S>(before: S, after: S) -> str
     return names
 }
 
+# GEN-10, TYPE-12. Audit the whole list of fees as one field.
+struct Fees { amounts: atomic<list<i64>> }
+
+test audit_fees {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert changed_fields(before, after) == "amounts;"
+}
+
 /** Read the changed field names from an audit row with any trailing values. */
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 

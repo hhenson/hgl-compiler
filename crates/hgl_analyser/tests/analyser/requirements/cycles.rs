@@ -650,6 +650,55 @@ fn a_repeat_that_flips_the_other_way_stays() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// OPS-14, GEN-10g, TYPE-12. Supply the concrete struct candidate locally
+/// until core ships it. Core's list candidate asks for Tree again.
+#[test]
+fn recursive_comparison_reads_the_atomic_field_as_a_list() {
+    let comparison = r#"
+impl const fn compare_<S>(lhs: S, rhs: S) -> CmpResult
+    requires S in struct && each T in field_types(S) { compare_(T, T) -> CmpResult }
+{
+    for name in lhs {
+        let outcome = getattr_(lhs, name) <=> getattr_(rhs, name)
+        if outcome != .equivalent { return outcome }
+    }
+    return .equivalent
+}
+"#;
+    let checked = module(&format!(
+        "{comparison}
+struct Tree {{
+    value: i64
+    children: atomic<list<Tree>> = []
+}}
+const fn declared<S>(tree: S) -> bool
+    requires any T in field_types(S) {{ T == atomic<list<Tree>> }} => true
+test compare_recursive_trees {{
+    let lhs = Tree(value: 0, children: [Tree(value: 1)])
+    let rhs = Tree(value: 0, children: [Tree(value: 2)])
+    assert declared(lhs)
+    assert (lhs <=> rhs) == .less
+}}
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    // GEN-10g: a positive repeat cannot excuse a later field with no order
+    // comparison. GEN-10e above still sees the declared atomic type.
+    let rejected = module(&format!(
+        "{comparison}
+enum Color {{ red, blue }}
+struct Tree {{
+    children: atomic<list<Tree>> = []
+    color: Color
+}}
+const fn compare_trees(lhs: Tree, rhs: Tree) -> CmpResult => lhs <=> rhs
+"
+    ));
+    assert_eq!(rejected.findings.len(), 1, "{}", rejected.report);
+    assert_eq!(rejected.findings[0].code, "operator/operator.no_candidate");
+}
+
 /// GEN-10g, GEN-16d: a test call can reach the same value candidate
 /// through two nullable fields. Its value-only lookup must still see
 /// the struct candidate, and must still check the other field.
