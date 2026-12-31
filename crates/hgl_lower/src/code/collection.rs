@@ -1,6 +1,6 @@
 //! Sets and dictionaries in a node's hooks: one written out (EXPR-9), a change of
-//! one (TYPE-16), what an input published (END-3), a write of one entry of `out`
-//! (TIME-7) and an `invalidate` of `out` or of an entry of it (END-11).
+//! one (TYPE-16), what an input published (END-3), a write of one entry of `out` or
+//! of a part of it (TIME-7) and an `invalidate` of `out` or of an entry of it (END-11).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
@@ -130,12 +130,28 @@ impl Values<'_> {
         }
     }
 
-    /// TIME-7: `out[key] = value`, whose key is evaluated before the value (EXPR-2).
+    /// TIME-7: `out[key] = value` and `out[key].field = value`, whose key and indexes
+    /// are evaluated before the value (EXPR-2).
     pub(super) fn entry_write(&self, place: &Expr, value: &Expr) -> Option<StatementKind> {
-        let (root, key) = self.out_entry(place)?;
+        let path = read_path(place)?;
+        let Root::Local(root) = path.root else {
+            return None;
+        };
+        if !self.keyed_out(root) {
+            return None;
+        }
+        let steps = path.steps.into_iter().map(|step| self.step(step));
+        let steps: Vec<_> = steps.collect::<Option<_>>()?;
+        // An entry of a dictionary in a dictionary has no plan yet.
+        let [Step::Key(_), parts @ ..] = steps.as_slice() else {
+            return None;
+        };
+        if parts.iter().any(|step| matches!(step, Step::Key(_))) {
+            return None;
+        }
         let to = Place {
             root: Some(root),
-            path: vec![Step::Key(Box::new(self.apart(key)))],
+            path: steps,
         };
         let change = Change::Whole(self.apart(value));
         Some(StatementKind::Publish { to, change })

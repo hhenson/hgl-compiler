@@ -7,8 +7,8 @@
 
 use super::arguments::{applies, given_none};
 use super::held::{
-    connection_in_ordinary, holds_trace, null_is_omission, ordinary_place,
-    written_struct_with_a_window,
+    connection_in_ordinary, hidden_window_rejection, holds_trace, null_is_omission, ordinary_place,
+    temporal_ordinary_position_rejection,
 };
 use super::operands::{generic_default, has_ordered_block};
 use super::shared_packs::{
@@ -1945,25 +1945,19 @@ impl<'a> Typer<'a> {
                     .any(unfit)
                     .then_some("FN-1")
             } else {
-                temporal_ordinary_position_rejection(signature, &unfit)
+                temporal_ordinary_position_rejection(signature, true, &unfit)
             };
-            // A value result has no held-value conversion. Check its
-            // instantiated fields even when it takes no connections.
-            let rule = if rule.is_none()
-                && value
-                && let Some(result) = signature.result.as_ref().and_then(substitute)
-            {
-                match written_struct_with_a_window(program, &result) {
-                    Ok(window) => window.map(|_| "FN-1"),
+            let rule = match rule {
+                Some(rule) => Some(rule),
+                None => match hidden_window_rejection(program, signature, value, &substitute) {
+                    Ok(rule) => rule,
                     Err(_) => {
                         self.results
                             .diagnostics
                             .emit(crate::key_types::storage_limit(at));
                         return;
                     }
-                }
-            } else {
-                rule
+                },
             };
             let Some(rule) = rule else {
                 // GEN-1a, FN-16: the mark applies to the whole resolved
@@ -4768,71 +4762,6 @@ impl<'a> Typer<'a> {
         self.set_reported_aside(from, &mut fields, &mut Vec::new());
         fields
     }
-}
-
-/// GEN-1a: a temporal signature still requires ordinary types in const
-/// inputs and in positions constrained by nested type constructors.
-fn temporal_ordinary_position_rejection(
-    signature: &Signature,
-    unfit: &impl Fn(&Type) -> bool,
-) -> Option<&'static str> {
-    signature
-        .parameters
-        .iter()
-        .find_map(|parameter| {
-            if parameter.constant && unfit(&parameter.ty) {
-                Some("GEN-1a, FN-1")
-            } else {
-                nested_ordinary_position_rejection(
-                    &parameter.ty,
-                    !parameter.constant && parameter.pack.is_none(),
-                    unfit,
-                )
-            }
-        })
-        .or_else(|| {
-            signature
-                .result
-                .iter()
-                .find_map(|result| nested_ordinary_position_rejection(result, false, unfit))
-        })
-}
-
-/// GEN-1a: test the parts of a temporal signature type that require an
-/// ordinary value type. A nullable temporal input can mark omission.
-fn nested_ordinary_position_rejection(
-    position: &Type,
-    omissible: bool,
-    unfit: &impl Fn(&Type) -> bool,
-) -> Option<&'static str> {
-    let rule = std::cell::Cell::new(None);
-    position.any_part(
-        &|part| {
-            let rejected = match part {
-                Type::Function(function) if function.value && function.types().any(unfit) => {
-                    Some("FN-1")
-                }
-                Type::Atomic(payload) | Type::Set(payload) if unfit(payload) => {
-                    Some("GEN-1a, TYPE-9")
-                }
-                Type::RollingWindow { value, .. } if unfit(value) => Some("GEN-1a, TYPE-11"),
-                Type::Result { value, error } if unfit(value) || unfit(error) => {
-                    Some("GEN-1a, TYPE-13")
-                }
-                Type::Dict { key, .. } if unfit(key) => Some("GEN-1a, TYPE-9"),
-                Type::Nullable(payload)
-                    if (!omissible || !std::ptr::eq(position, part)) && unfit(payload) =>
-                {
-                    Some("GEN-1a, TYPE-14")
-                }
-                _ => None,
-            };
-            rule.set(rejected);
-            rejected.is_some()
-        },
-        &|_| false,
-    );
-    rule.get()
 }
 
 /// The value a function call gives the parameter `parameter` of its callee.

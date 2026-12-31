@@ -9,6 +9,9 @@
 # `needs` are v2's but for these: a test step cannot need a build step or a source, the SDK
 # is an artifact, and the pack ships the Rust `hgl-tests` executable. `cxx_cache` needs a
 # source, so it is gone.
+#
+# No step unpacks the archive of `kept-runtime` (recipe.toml), as a build with an older recipe
+# has none. `hgl-tests packed` looks for it once the SDK is given, and says what it found.
 repo = "hgl-compiler"
 unit = "repository"
 env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
@@ -100,8 +103,7 @@ needs = ["tool:tar"]
 # which can be a companion with no case.
 # After ten minutes it stops the fixture that runs, starts no other and names
 # each as "not run here". The rest of `time` is for unpacking.
-# Where the host sets HGL_NATIVE_LIBRARIES, hgl takes the kept runtime library
-# from there. The step's log counts the runtime libraries built.
+# The step's log counts the runtime libraries built and those taken ready-made.
 [[step]]
 name = "run-changed-fixtures"
 on = ["pull-request"]
@@ -266,8 +268,9 @@ needs = ["sdk:hgraph-deps", "tool:tar"]
 # --- Programs that hgl compiles with the SDK ---
 # The plain gate runs the Core packs (including Linux doc examples) and
 # the SDK harness side by side in separate cargo groups.
-# Each tester step has a private SDK path,
-# part of hgl's runtime key, and prepares its own runtime library (#3791).
+# Each tester step has a private SDK path, part of the key of hgl's cache, and so
+# prepares its own toolchain (#3791). The runtime library comes with the
+# build where `hgl-tests` finds one (#4138).
 # The SDK harness uses gate.txt. Integration runs integration.txt serially.
 # It waited for the whole gate only to keep its real-time cases off a loaded
 # host (#4134, #4146), and uses nothing a gate step leaves. It now waits for
