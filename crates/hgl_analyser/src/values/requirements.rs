@@ -1420,8 +1420,10 @@ impl<'a> Typer<'a> {
                     && self.results.diagnostics.len() == reports
                     && let Some(trials) =
                         value_trials.get_or_init(|| self.stated_type_trials(generics))
-                    && let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1))
                 {
+                    let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
+                        return Some(Err(()));
+                    };
                     remaining = rest;
                     let mark = self.mark();
                     if self.prove_stated_types(
@@ -1429,15 +1431,16 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         trials,
                         laws,
+                        &stated,
                     ) && self.results.diagnostics.len() == reports
                     {
                         return None;
                     }
                     self.take_back(mark, false);
                 }
-                Some((held, before))
+                Some(Ok((held, before)))
             });
-            let Some((held, before)) = failed else {
+            let Some(outcome) = failed else {
                 continue;
             };
             if let Some(mark) = speculative {
@@ -1445,6 +1448,10 @@ impl<'a> Typer<'a> {
                 self.report_branch_admission(limit());
                 return !reflected;
             }
+            let Ok((held, before)) = outcome else {
+                self.report_branch_admission(limit());
+                return !reflected;
+            };
             // GEN-16: a cycle found under a member's trial is its
             // rejection, already reported where the test began.
             if self.solver.cycles() > cycles_before {
@@ -1529,19 +1536,11 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
+        stated: &[crate::body::Site],
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
         let used_value_type = Cell::new(false);
-        let left: Vec<crate::body::Site> = self
-            .conjuncts_of_operators(callee, (generics, packs))
-            .iter()
-            .chain(&self.conjuncts_of_field_names(callee, (generics, packs)))
-            .chain(&conjuncts_of_spreads(program, callee, (generics, packs)))
-            .chain(&self.conjuncts_of_selected_types(callee, (generics, packs)))
-            .map(SourceUse::site)
-            .chain(self.left_to_instance.iter().copied())
-            .collect();
         trials.iter().all(|types| {
             let mut types = types.clone();
             plain_forwarding(program, callee, generics, &mut types, &own)
@@ -1552,7 +1551,7 @@ impl<'a> Typer<'a> {
                         None,
                         TrialFacts {
                             laws,
-                            stated: &left,
+                            stated,
                             value_types: &types,
                             used_value_type: Some(&used_value_type),
                             ..TrialFacts::default()

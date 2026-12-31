@@ -35,6 +35,15 @@ const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, arg
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+# FN-7, FN-17: a local holds no anonymous function, with `let` or with `var`.
+const fn held_in_a_local(lots: i64) -> i64 {
+    # expect-error(type, "function.value")
+    let f = fn(n: i64) => n + 1
+    # expect-error(type, "function.value")
+    var g = fn(n: i64) => n + 1
+    return lots
+}
+
 # FN-8b, FN-17e: check an anonymous function in the callback's argument pack.
 const fn apply_to_lots(lots: i64, adjust: const fn(i64) -> i64) -> i64 => adjust(lots)
 const fn adjust_lots(lots: i64) -> i64 =>
@@ -133,6 +142,15 @@ const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}
     requires associative(f) => folded(f, ...args)
 
 test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
+
+# GEN-8b, GEN-18b: `true` is for `law`, as a named pack takes no written argument.
+const fn by_law<...As, const law: bool = associative(f)>(
+    f: const fn(i64, i64) -> i64, args: ...{As},
+) -> bool => law
+const fn stated_law<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> bool =>
+    by_law<true>(f, ...args)
+
+test a_written_argument_passes_over_a_named_pack { assert stated_law(add_<i64>, a: 1) }
 
 const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)

@@ -1296,12 +1296,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// TYPE-1, GEN-7j, GEN-17: check a request's signature and selected body
-/// branches inside the trial for its callable role.
+/// branches inside the trial for its callable role. `map` and `type_packs`
+/// are what the request gives its parameters.
 pub(crate) fn check_instantiation(
     program: &Program,
     check: &crate::types::InstantiationCheck,
     signature: &Signature,
-    arguments: &[Argument],
+    (map, type_packs): (&[(Location, &Argument)], &[crate::hir::TypePackArgument]),
     check_branches: impl Fn(
         &Program,
         (usize, usize),
@@ -1312,38 +1313,31 @@ pub(crate) fn check_instantiation(
     diagnostics: &mut Diagnostics,
 ) {
     let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-    // GEN-8b: no written argument is a named pack's.
-    let slots = signature.written_generics();
-    let fixed_own: Vec<Location> = slots
+    let (own, given): (Vec<Location>, Vec<Argument>) = map
         .iter()
-        .map(|&slot| &signature.generics[slot])
-        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect();
-    let fixed_args = &arguments[..fixed_own.len().min(arguments.len())];
-    let (map, type_packs) = split_generic_arguments(&signature.generics, &slots, arguments);
-
+        .map(|(at, argument)| (*at, (*argument).clone()))
+        .unzip();
     call_keys(
         program,
         (check.at, &callee.name, false),
         signature,
-        (&fixed_own, fixed_args, &type_packs),
+        (&own, &given, type_packs),
         &[],
         diagnostics,
     );
     if diagnostics.has_errors() {
         return;
     }
-    let packs = PackTypes::new(&signature.generics, &type_packs);
+    let packs = PackTypes::new(&signature.generics, type_packs);
     let mut body_reports = Diagnostics::new();
-    let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
+    let left_out = check_branches(program, check.callee, map, &packs, &mut body_reports);
     let judged =
         |key| !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key));
     instance_key_types(
         program,
         check.callee,
         judged,
-        |ty| packs.project(ty, &map).ok(),
+        |ty| packs.project(ty, map).ok(),
         true,
         &mut body_reports,
     );

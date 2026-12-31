@@ -425,27 +425,25 @@ fn the_instances_one_call_makes_are_followed_up_to_one_bound() {
     );
 }
 
-/// GEN-13d, FN-7: a local anonymous function makes the same instances
-/// as a direct call, even though execution stops after three steps.
+/// GEN-13d, FN-7: an anonymous function called where it is written makes
+/// the instances of its body, even though execution stops after three steps.
 #[test]
-fn a_let_bound_function_cannot_hide_unbounded_instances() {
+fn an_anonymous_function_cannot_hide_unbounded_instances() {
     let checked = module(concat!(
         "const fn climb<const N: i64>(x: i64) -> i64 {\n",
-        "    let next = fn(y: i64) => climb<N + 1>(y)\n",
-        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "    return if x <= 0 { N } else { (fn(y: i64) => climb<N + 1>(y))(x - 1) }\n",
         "}\n",
         "test endless { assert climb<0>(3) == 3 }\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:23 type/generic.instance_limit GEN-13"],
+        ["m.hgl:5:23 type/generic.instance_limit GEN-13"],
         "{}",
         checked.report
     );
     let finite = module(concat!(
         "const fn turn<const N: i64>(x: i64) -> i64 {\n",
-        "    let next = fn(y: i64) => turn<((N + 1) % 4)>(y)\n",
-        "    return if x <= 0 { N } else { next(x - 1) }\n",
+        "    return if x <= 0 { N } else { (fn(y: i64) => turn<((N + 1) % 4)>(y))(x - 1) }\n",
         "}\n",
         "test bounded { assert turn<0>(3) == 3 }\n",
     ));
@@ -455,18 +453,18 @@ fn a_let_bound_function_cannot_hide_unbounded_instances() {
 /// FN-7, GEN-13d: a test has no lexical caller. The initializer is
 /// the only place that starts the unbounded chain of instances.
 #[test]
-fn a_test_reaches_a_generic_root_in_a_local_function() {
+fn a_test_reaches_a_generic_root_in_an_anonymous_function() {
     let checked = module(concat!(
         "const fn climb<const N: i64>(x: i64) -> i64 =>\n",
         "    if x <= 0 { N } else { climb<N + 1>(x - 1) }\n",
         "test endless {\n",
-        "    let next = fn(y: i64) => climb<0>(y)\n",
-        "    assert next(3) == 3\n",
+        "    let next = (fn(y: i64) => climb<0>(y))(3)\n",
+        "    assert next == 3\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:30 type/generic.instance_limit GEN-13"],
+        ["m.hgl:5:31 type/generic.instance_limit GEN-13"],
         "{}",
         checked.report
     );
@@ -1529,11 +1527,19 @@ fn concrete_declaration_trials() {
 const fn plus(a: i64, b: i64) -> i64 => a + b
 const fn relay<...As>(args: ...{As}) -> i64 => need(plus, ...args)
 const fn same_inputs<...Ps>(f: const fn(...{Ps}) -> i64, args: ...{Ps}) -> i64 => need(f, ...args)
+const fn via_parameter<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> i64 => need(f, ...args)
+const fn nested<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { tuple<As[k]> == tuple<Ps[k]> } => f(...args)
+const fn via_nested<...As{1}>(args: ...{As}) -> i64 => nested(plus, ...args)
 "#,
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:48 constraint/requires.unmet GEN-7",],
+        [
+            "m.hgl:5:48 constraint/requires.unmet GEN-7",
+            "m.hgl:7:86 constraint/requires.unmet GEN-7",
+            "m.hgl:10:56 constraint/requires.unmet GEN-7",
+        ],
         "{}",
         checked.report
     );
@@ -1658,4 +1664,42 @@ const fn known<const N: list<i64>?>() -> bool requires type(N) == list<i64>? && 
             checked.report
         );
     }
+}
+
+/// GEN-7c, FN-19b: the witness and the forwarded value type hold together.
+#[test]
+fn value_trials_keep_the_proved_witness() {
+    let checked = module(
+        r#"const fn some<M, ...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { T == str } && type(M) == str => 1
+const fn guaranteed<N, ...Us{2}>(xs: ...Us) -> i64 requires type(N) == str && each k in arg_keys(Us) { k == 0 || Us[k] == str } => some<N>(...xs)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7c, GEN-13: two ordinary choices fit, but the third needs
+/// another 3 × 2^9 value trials. No choice has refuted the requirement.
+#[test]
+fn value_trials_share_the_ordinary_trial_limit() {
+    let names = (0..10).map(|i| format!("N{i}")).collect::<Vec<_>>();
+    let bounds = names
+        .iter()
+        .skip(1)
+        .map(|name| format!("type({name}) in {{i64, str}}"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let values = names.join(", ");
+    let checked = module(&format!(
+        "const fn need<T, {values}>(x: T) -> bool requires T in {{i64, str, f64}} && type(N0) in {{i64, str, f64, bool}} && {bounds} => true\n\
+         const fn relay<T, {values}>(x: T) -> bool requires T in {{i64, str, f64}} && type(N0) in {{i64, str, f64}} && {bounds} => need<T, {values}>(x)"
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
+    assert!(
+        checked
+            .report
+            .contains("limit on combinations of stated requirements"),
+        "{}",
+        checked.report
+    );
 }
