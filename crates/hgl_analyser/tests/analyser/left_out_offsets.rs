@@ -1252,6 +1252,8 @@ fn a_candidate_that_misses_an_option_is_not_selected() {
             "mode: f64",
             true,
         ),
+        // UNIT-8: a `T?` has the default `null`.
+        ("<T>{mode: T}", "mode: i64, extra: bool?", "mode: f64", true),
         (
             "<T>{mode: T, extra: bool = true}",
             "mode: i64, extra: bool",
@@ -1268,7 +1270,17 @@ fn a_candidate_that_misses_an_option_is_not_selected() {
         says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
         let checked = checked(&skips);
         assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
-    }
+    } // GEN-6g.3: `list<i64>` does not admit the default. That both are lists
+    // does not say it does, so the second candidate is still read.
+    let lists = source(
+        "<T, E>{mode: T, extra: E = XS}",
+        ("mode: i64, extra: list<i64>", "1"),
+        ("mode: f64, extra: list<str>", &hour),
+    );
+    says_to_write_the_offset(
+        &format!("{lists}const XS: list<str> = [\"a\"]\n"),
+        "m.hgl:7:34 type/generic.argument_constant GEN-8",
+    );
 }
 
 /// EXPR-6, GEN-2d.8: the side that a default skips may be a call.

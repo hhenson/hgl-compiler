@@ -4,8 +4,8 @@
 
 use super::{
     Categories, MemberChoices, PackPredicate, RequirementSource, StatedMemberTypes, StatedPackKey,
-    StatedPackMember, category_holds, conjoined_terms, implied_terms, pack_view,
-    solving::resolved_argument, strip_null_where_resolved, type_tests,
+    StatedPackMember, category_holds, conjoined_relations, conjoined_terms, implied_terms,
+    pack_view, solving::resolved_argument, strip_null_where_resolved, type_tests,
 };
 use crate::body::terms::{CollectionMode, Predicate};
 use crate::constant::{ConstantSubstitution, QueryType};
@@ -475,49 +475,69 @@ impl Typer<'_> {
                 continue;
             };
             let bound = Location::new(self.env.file, bound.span);
-            let mut parts = Vec::new();
-            let either = |part: &SourceUse| part.predicate() == Some(Predicate::Or);
-            let take = |part: &SourceUse| part.relation() || !of_types && either(part);
-            conjoined_terms(&body, &take, &mut parts);
-            for part in parts {
-                // GEN-10: the name bound over `types(Ts)` is each member's type.
-                if of_types {
-                    let types = self.stated_element_bound(&part, bound);
+            // GEN-10: the name bound over `types(Ts)` is each member's type.
+            if of_types {
+                let mut relations = Vec::new();
+                conjoined_relations(&body, &mut relations);
+                for relation in relations {
+                    let types = self.stated_element_bound(&relation, bound);
                     members.extend(types.map(|types| StatedPackMember {
                         pack: pack.at,
                         key: StatedPackKey::Every(bound),
                         types,
                         unless: Vec::new(),
                     }));
-                    continue;
                 }
-                let mut sides = Vec::new();
-                alternatives(&part, &mut sides);
-                let stated = sides.iter().enumerate().find_map(|(index, side)| {
-                    let member = self.stated_member_bound(side)?;
-                    let of_key = matches!(&member.key, StatedPackKey::One(key)
-                        if matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound));
-                    (member.pack == pack.at && of_key).then_some((index, member))
-                });
-                let Some((index, mut member)) = stated else {
-                    continue;
-                };
-                sides.remove(index);
-                let unless = (sides.into_iter())
-                    .map(|body| {
-                        Some(PackPredicate {
-                            body,
-                            ..self.pack_predicate(&term)?
-                        })
-                    })
-                    .collect::<Option<_>>();
-                let Some(unless) = unless else { continue };
-                member.key = StatedPackKey::Every(bound);
-                member.unless = unless;
-                members.push(member);
+            } else if let Some(each) = self.pack_predicate(&term) {
+                self.keyed_bounds(&each, &body, &[], &mut members);
             }
         }
         members
+    }
+
+    /// GEN-10, GEN-15: the bounds that `node`, a part of the body of `each`,
+    /// states of the member under its key. They are of the keys that fail each
+    /// of `unless`, the other sides of the `||` around it:
+    /// `k == 0 || Us[k] in {str} && Us[k] == str` has two, of each key but 0.
+    fn keyed_bounds(
+        &self,
+        each: &PackPredicate,
+        node: &SourceUse,
+        unless: &[SourceUse],
+        members: &mut Vec<StatedPackMember>,
+    ) {
+        let node = node.condition_term();
+        match (node.predicate(), node.predicate_pair()) {
+            (Some(Predicate::And), Some((left, right))) => {
+                self.keyed_bounds(each, &left, unless, members);
+                self.keyed_bounds(each, &right, unless, members);
+            }
+            (Some(Predicate::Or), Some((left, right))) => {
+                for (side, other) in [(&left, &right), (&right, &left)] {
+                    let unless = [unless, std::slice::from_ref(other)].concat();
+                    self.keyed_bounds(each, side, &unless, members);
+                }
+            }
+            _ if node.relation() => {
+                let Some(mut member) = self.stated_member_bound(&node) else {
+                    return;
+                };
+                let of_key = matches!(&member.key, StatedPackKey::One(key)
+                    if matches!(key.value, ConstantValue::Parameter { at, .. } if at == each.bound));
+                if member.pack == each.pack && of_key {
+                    member.key = StatedPackKey::Every(each.bound);
+                    member.unless = (unless.iter())
+                        .map(|body| PackPredicate {
+                            name: each.name.clone(),
+                            body: body.clone(),
+                            ..*each
+                        })
+                        .collect();
+                    members.push(member);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// GEN-10, GEN-15: whether `member`, what an `each` states of the keys that
@@ -725,18 +745,6 @@ impl Typer<'_> {
                 }
             }
         }
-    }
-}
-
-/// The sides of the `||` that `node` is, or `node` itself.
-fn alternatives(node: &SourceUse, sides: &mut Vec<SourceUse>) {
-    let node = node.condition_term();
-    match node.predicate_pair() {
-        Some((left, right)) if node.predicate() == Some(Predicate::Or) => {
-            alternatives(&left, sides);
-            alternatives(&right, sides);
-        }
-        _ => sides.push(node),
     }
 }
 

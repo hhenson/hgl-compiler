@@ -334,8 +334,9 @@ fn labels(body: &OwnerBody, used: Use) -> Vec<&str> {
 }
 
 /// GEN-6f.3, FN-18: whether each option of `candidate` that a call with the
-/// names `labels` leaves out has a default: its own, or the operator's where
-/// its own type admits that (GEN-6g). `None` where the source does not say.
+/// names `labels` leaves out has a default: its own, the `null` of a `T?`, or
+/// the operator's where its own type admits that (GEN-6g). `None` where the
+/// source does not say.
 fn options_supplied(
     program: &Program,
     operator: Id,
@@ -353,7 +354,8 @@ fn options_supplied(
         {
             continue;
         }
-        // GEN-6g.4: a `T?` may have the `null` of its own.
+        // GEN-6g.4, UNIT-8: a `T?` has the `null` of its own, whatever the
+        // operator's default is.
         let nullable = option.annotation.is_some_and(|ty| {
             matches!(
                 candidate.term(walk::own(candidate, ty).term),
@@ -366,7 +368,7 @@ fn options_supplied(
         let inherited = named(&body.declaration.configuration, &name.text)
             .and_then(|(_, option)| Some((option, default_of(body, option)?)));
         let admitted = match inherited {
-            _ if nullable => None,
+            _ if nullable => Some(true),
             None => Some(false),
             Some((public_option, default)) => {
                 let own =
@@ -379,7 +381,11 @@ fn options_supplied(
                     {
                         Some(true)
                     }
-                    (Some(own), _, Some(value)) => Some(admits(program, own.shape, value.shape)),
+                    // Two lists have one shape whatever they hold.
+                    (Some(own), _, Some(value)) => {
+                        let fits = admits(program, own.shape, value.shape);
+                        (!fits || own.whole && value.whole).then_some(fits)
+                    }
                     _ => None,
                 }
             }

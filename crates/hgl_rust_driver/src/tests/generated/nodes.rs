@@ -354,3 +354,47 @@ test remainder_failure { eval rem([0]) }
         "{failure}"
     );
 }
+
+/// TIME-5, TIME-6, FN-3: a `state` and a `cache` of a scalar keep what a handler
+/// wrote, begin again in each run, and take their first value from a setting or from
+/// a cell before them. Two nodes have cells of their own.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn cells_keep_what_a_handler_wrote() {
+    let source = "module m
+fn seeded(x: i64, const seed: i64) -> i64 {
+    state total: i64 = seed
+    cache step: i64 = total + 1
+    when {
+        total += step
+        return total
+    }
+}
+fn previous(x: str) -> str {
+    state last: str = \"-\"
+    when {
+        let before = last
+        last = x
+        return before
+    }
+}
+fn flipped(x: i64) -> bool {
+    state on: bool = false
+    when {
+        on = !on
+        return on
+    }
+}
+fn apart(a: i64, b: i64) -> i64 => seeded(a, 0) - seeded(b, 0)
+test cells {
+    assert eval seeded([1, _, 1], 10) == [21, _, 32]
+    assert eval seeded([1], 10) == [21]
+    assert eval previous([\"a\", \"b\"]) == [\"-\", \"a\"]
+    assert eval flipped([1, 1]) == [true, false]
+    assert eval apart([1, 1], [1, _]) == [0, 1]
+}
+";
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}

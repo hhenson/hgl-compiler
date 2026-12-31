@@ -38,7 +38,7 @@ mod parts;
 mod reduce;
 mod refs;
 
-pub use branch::{BranchScalar, Cases};
+pub use branch::{BranchScalar, Cases, Selector};
 pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
@@ -673,6 +673,10 @@ pub struct Wiring {
     pub(crate) services: Vec<Option<crate::services::Service>>,
     /// The first failure of its construction (TIME-9a).
     pub(crate) fault: Option<crate::Fault>,
+    /// How many of the selections around it what is wired now follows (CTRL-5).
+    pub(crate) follows: u32,
+    /// The same of what failed.
+    pub(crate) late: u32,
 }
 
 impl Default for Wiring {
@@ -702,6 +706,8 @@ impl Wiring {
             globals: Store::default(),
             services: Vec::new(),
             fault: None,
+            follows: 0,
+            late: 0,
         }
     }
 

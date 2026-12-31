@@ -3227,7 +3227,12 @@ fn what_is_stated_of_some_keys_is_known_of_the_entries_left() {
         ("k != 1 || Us[k] == str", 3, false),
         ("k == 0 || Us[k] == i64", 2, false),
         ("k == 1 || Us[k] == str", 2, false),
-        ("k == 0 || Us[k] in {str} && Us[k] == str", 2, false),
+        ("k == 0 || Us[k] in {str} && Us[k] == str", 2, true),
+        ("k == 0 || k != 5 && Us[k] == str", 2, true),
+        ("(k == 0 || Us[k] == str) && k != 5", 2, true),
+        ("k == 0 && Us[k] == i64 || k == 1 && Us[k] == str", 2, true),
+        ("k == 0 || Us[k] in {str, i64} && k != 5", 2, false),
+        ("k == 0 || Us[k] == str || k == 1 && Us[k] == i64", 2, false),
         ("k == 0 || Us[0] == i64 || Us[k] == str", 2, false),
     ] {
         let source = format!(

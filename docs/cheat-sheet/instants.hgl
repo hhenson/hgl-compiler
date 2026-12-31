@@ -83,7 +83,7 @@ fn count_held(prices: rolling_window<f64, 3, 2>?) -> i64 => len(prices)
 fn relay<T>(f: fn(T?) -> i64, x: T) -> i64 => f(x)
 fn relay_held(price: f64) -> i64 => relay(count_held, from_two(price))
 fn watch<T>(x: T, change: delta<T?>) -> i64 {
-    when modified(x) { return 1 }
+    when modified(x) && all_valid(x) { return 1 }
 }
 fn watch_held(price: f64) -> i64 => watch(from_two(price), price)
 
