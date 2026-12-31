@@ -2,7 +2,8 @@ module sheet.tests part imports
 
 test imported_helper {
     # UNIT-12, TST-2: tests.hgl imports this name for the module.
+    # ERR-9: the declaration alone is reported, and not the use below it.
     # expect-error(name, "name.duplicate")
     const fn costed() -> i64 => 1
-    assert true
+    assert costed() == 1
 }

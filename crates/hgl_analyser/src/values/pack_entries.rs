@@ -5,9 +5,10 @@
 use super::Typer;
 use super::constants::bound_constant_type;
 use super::read_state::BoundPack;
+use super::type_queries::holds_type_query;
 use crate::body::{
     Term,
-    terms::{CoreName, Head, Operand, Role},
+    terms::{Binder, CoreName, Head, NameKey, Operand, Predicate, Primitive, Role},
 };
 use crate::constant::{Fault, Scope};
 use crate::hir::{
@@ -146,12 +147,19 @@ impl<'a> Typer<'a> {
             .map(|(_, pack)| *pack)
     }
 
-    /// Follow value operands, including fields, indices and call arguments.
+    /// Follow value operands, including fields, indices, call arguments, the
+    /// entries of a literal, each statement of a block, the value a statement
+    /// stores, a loop, a `switch` and the body of an anonymous function. An
+    /// `if` whose condition has no value here counts when its condition or
+    /// both of its arms do. A constant expression reads no runtime
+    /// binding in any of them (FN-1, FN-19a.3).
+    /// `keys` are the names a pass and a called anonymous function's
+    /// arguments bind to constants, which can select an arm.
     /// Type inputs and the symbolic key of a pack pass can stay unresolved.
     pub(super) fn reads_runtime_binding(
         &self,
         expression: &SourceUse,
-        key: Option<(Location, &Argument)>,
+        keys: &[(Location, &Argument)],
     ) -> bool {
         let expression = expression.ungrouped();
         if expression.type_input() || self.is_pack_member_type_argument(&expression) {
@@ -165,44 +173,161 @@ impl<'a> Typer<'a> {
             } => [Operand::Left, Operand::Right].into_iter().any(|slot| {
                 expression
                     .operand(slot)
-                    .is_some_and(|operand| self.reads_runtime_binding(&operand, key))
+                    .is_some_and(|operand| self.reads_runtime_binding(&operand, keys))
             }),
             Term::Apply {
                 head: Head::Identity(CoreName::Unary(_)),
                 ..
             } => expression
                 .operand(Operand::Sole)
-                .is_some_and(|operand| self.reads_runtime_binding(&operand, key)),
+                .is_some_and(|operand| self.reads_runtime_binding(&operand, keys)),
             Term::Apply {
                 head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
                 ..
             } => expression
                 .parts()
-                .any(|part| self.reads_runtime_binding(&part, key)),
+                .any(|part| self.reads_runtime_binding(&part, keys)),
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            } => expression
-                .view()
-                .arguments()
-                .any(|(_, argument)| self.reads_runtime_binding(&argument.retain(), key)),
+            } => {
+                expression
+                    .view()
+                    .arguments()
+                    .any(|(_, argument)| self.reads_runtime_binding(&argument.retain(), keys))
+                    || expression.callee().is_some_and(|callee| {
+                        let Term::Lambda { params, .. } = callee.term() else {
+                            return false;
+                        };
+                        let given = self.guard_arguments((&expression, &callee), params, keys);
+                        let given = given.iter().map(|(at, value)| (*at, value));
+                        let keys: Vec<_> = keys.iter().copied().chain(given).collect();
+                        self.reads_runtime_binding(&callee, &keys)
+                    })
+            }
             Term::Select { .. } if expression.conditional() => {
                 let Some(guard) = expression.guard() else {
                     return false;
                 };
-                match self.read_pack_condition(&guard, key) {
+                match self.read_pack_condition(&guard, keys.iter().copied()) {
                     Ok(selected) => expression
                         .branch(selected)
-                        .is_some_and(|arm| self.reads_runtime_binding(&arm, key)),
-                    Err(_) => self.reads_runtime_binding(&guard, key),
+                        .is_some_and(|arm| self.reads_runtime_binding(&arm, keys)),
+                    Err(_) => {
+                        self.reads_runtime_binding(&guard, keys)
+                            || [true, false].into_iter().all(|yes| {
+                                expression
+                                    .branch(yes)
+                                    .is_some_and(|arm| self.reads_runtime_binding(&arm, keys))
+                            })
+                    }
                 }
             }
-            Term::Region { .. } if expression.block() => expression
-                .tail()
-                .is_some_and(|tail| self.reads_runtime_binding(&tail, key)),
-            // In particular, a cold type query reads no value (TYPE-18).
+            Term::Apply {
+                head: Head::Primitive(Primitive::Store),
+                ..
+            } => {
+                expression
+                    .operand(Operand::Value)
+                    .is_some_and(|value| self.reads_runtime_binding(&value, keys))
+                    || expression
+                        .operand(Operand::Place)
+                        .is_some_and(|place| self.place_reads_runtime_binding(&place, keys))
+            }
+            Term::Region { .. }
+            | Term::Bind { .. }
+            | Term::Iterate { .. }
+            | Term::Lambda { .. }
+            | Term::Leave { .. }
+            | Term::Select {
+                subject: Some(_), ..
+            }
+            | Term::Apply {
+                head:
+                    Head::Primitive(
+                        Primitive::Aggregate(_)
+                        | Primitive::Range
+                        | Primitive::Assert
+                        | Primitive::Predicate(Predicate::Is | Predicate::Cast),
+                    ),
+                ..
+            } => expression
+                .parts()
+                .any(|part| self.reads_runtime_binding(&part, keys)),
+            // A cold type query reads no value (TYPE-18). A runtime key of
+            // `key in arg_keys(Ps)` is reported by `pack_key_membership`.
             _ => false,
         }
+    }
+
+    /// EXPR-3: whether what selects the `place` of a store reads a runtime
+    /// binding, as the `c` of `q[c] = 1` does. The name at its root is
+    /// written, not read.
+    fn place_reads_runtime_binding(
+        &self,
+        place: &SourceUse,
+        keys: &[(Location, &Argument)],
+    ) -> bool {
+        let place = place.ungrouped();
+        match place.term() {
+            Term::Ref(_) => false,
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+                ..
+            } => {
+                let base = place.operand(Operand::Base);
+                base.as_ref()
+                    .is_some_and(|base| self.place_reads_runtime_binding(base, keys))
+                    || place
+                        .parts()
+                        .filter(|part| base.as_ref().is_none_or(|base| base.used != part.used))
+                        .any(|part| self.reads_runtime_binding(&part, keys))
+            }
+            _ => self.reads_runtime_binding(&place, keys),
+        }
+    }
+
+    /// FN-17: the constants that `call` gives the parameters `params` of the
+    /// anonymous function `callee`, each under its binding. One whose
+    /// argument is no constant is left out.
+    fn guard_arguments(
+        &self,
+        (call, callee): (&SourceUse, &SourceUse),
+        params: &[Binder],
+        keys: &[(Location, &Argument)],
+    ) -> Vec<(Location, Argument)> {
+        let given: Vec<_> = call.view().arguments().collect();
+        let mut positional = given.iter().filter(|(label, _)| label.is_none());
+        params
+            .iter()
+            .filter_map(|param| {
+                let name = param.name.as_ref()?;
+                let argument = given
+                    .iter()
+                    .find(|(label, _)| label.is_some_and(|label| label.text == name.text))
+                    .or_else(|| positional.next())
+                    .map(|(_, argument)| argument.retain())
+                    .or_else(|| callee.child(param.default?))?;
+                let scalar = param
+                    .annotation
+                    .and_then(|written| match callee.to(written).term() {
+                        Term::Ref(NameKey::Builtin(word)) => Scalar::from_word(word),
+                        _ => None,
+                    });
+                let expected = scalar.map_or(Type::Unknown, Type::Scalar);
+                let value = self
+                    .pack_pass_constant(&argument, &expected, keys.iter().copied())
+                    .ok()?;
+                let constant = Constant {
+                    text: value.key().unwrap_or_default(),
+                    value,
+                };
+                Some((
+                    Location::new(self.env.file, name.span),
+                    Argument::Constant(constant),
+                ))
+            })
+            .collect()
     }
 
     fn is_runtime_guard_name(&self, expression: &SourceUse) -> bool {
@@ -211,9 +336,12 @@ impl<'a> Typer<'a> {
         };
         let local = self.source_local(expression);
         match kind {
-            LocalKind::Parameter => !local
-                .and_then(|local| self.env.signature.parameters.get(local))
-                .is_some_and(|parameter| parameter.constant),
+            // One of an anonymous function in the guard is no local here:
+            // what its call gives it is judged as an argument.
+            LocalKind::Parameter => local.is_some_and(|local| {
+                !(self.env.signature.parameters.get(local))
+                    .is_some_and(|parameter| parameter.constant)
+            }),
             // A loop without a known iterable is judged where it is
             // written. Its iteration binding does not settle a guard.
             LocalKind::Iteration => local.is_some_and(|local| {
@@ -300,10 +428,9 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
+            let mut runtime_read = None;
             let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
-                let mut queries = Vec::new();
-                super::type_queries::outermost_type_queries(condition, &mut queries);
-                if queries.is_empty() {
+                if !holds_type_query(condition) {
                     return self.read_pack_condition(condition, Some((binding, &argument)));
                 }
                 // TYPE-18: probe in the same lexical pass as the eventual read.
@@ -314,10 +441,13 @@ impl<'a> Typer<'a> {
                         name.text.as_ref().to_string(),
                         key.clone(),
                     );
-                    for query in &queries {
-                        reader.type_query_operand(query);
+                    let result = reader.queried_pack_guard(condition);
+                    if matches!(result, Err(Fault::NotConstant)) {
+                        // FN-19: an inner query can select the only runtime read.
+                        // Its answer is available only inside this probe.
+                        runtime_read = Some(reader.reads_runtime_binding(condition, &[]));
                     }
-                    reader.read_pack_condition(condition, None)
+                    result
                 })
             });
             match selected {
@@ -326,12 +456,19 @@ impl<'a> Typer<'a> {
                     _,
                     Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum | Fault::Reported,
                 )) => true,
-                Err((condition, Fault::NotConstant)) => {
-                    self.reads_runtime_binding(&condition, Some((binding, &argument)))
-                }
+                Err((condition, Fault::NotConstant)) => runtime_read.unwrap_or_else(|| {
+                    self.reads_runtime_binding(&condition, &[(binding, &argument)])
+                }),
                 Err(_) => false,
             }
         })
+    }
+
+    /// CTRL-16, TYPE-18: ordinary expression dispatch selects nested branches
+    /// before typing their cold operands. Only the chosen arm supplies queries.
+    fn queried_pack_guard(&mut self, condition: &SourceUse) -> Result<bool, Fault> {
+        self.read_source(condition, Some(&Type::Scalar(Scalar::Bool)));
+        self.read_pack_condition(condition, None)
     }
 
     /// Find the selected expression of an `if` chain, or omit this key.
@@ -355,13 +492,13 @@ impl<'a> Typer<'a> {
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
-    pub(super) fn read_pack_condition(
+    pub(super) fn read_pack_condition<'k>(
         &self,
         condition: &SourceUse,
-        key: Option<(Location, &Argument)>,
+        keys: impl IntoIterator<Item = (Location, &'k Argument)>,
     ) -> Result<bool, Fault> {
         let expected = Type::Scalar(Scalar::Bool);
-        match self.pack_pass_constant(condition, &expected, key)? {
+        match self.pack_pass_constant(condition, &expected, keys)? {
             ConstantValue::Bool(value) => Ok(value),
             _ => Err(Fault::NotConstant),
         }
@@ -370,11 +507,11 @@ impl<'a> Typer<'a> {
     /// A constant read with concrete packs and the active loop bindings
     /// (CTRL-16, GEN-7j). A comprehension can also supply the key of its
     /// next pass (FN-19).
-    pub(super) fn pack_pass_constant(
+    pub(super) fn pack_pass_constant<'k>(
         &self,
         node: &SourceUse,
         expected: &Type,
-        key: Option<(Location, &Argument)>,
+        keys: impl IntoIterator<Item = (Location, &'k Argument)>,
     ) -> Result<ConstantValue, Fault> {
         // GEN-17c needs only the type pack's keys. A body reread for a
         // generic struct layout can supply them without value entries.
@@ -385,15 +522,19 @@ impl<'a> Typer<'a> {
             .map(|inputs| inputs.types)
             .or(self.env.inputs.type_packs)
             .ok_or(Fault::NotConstant)?;
-        let arguments: Vec<_> = self
+        let mut arguments: Vec<(Location, &Argument)> = self
             .env
             .instance()
             .iter()
             .chain(self.flow.bound())
             .chain(self.flow.field_passes())
             .map(|(at, value)| (*at, value))
-            .chain(key)
             .collect();
+        // The keys can live for less than the instance: a push shortens
+        // the lifetime of each one, which a chain of iterators does not.
+        for (at, value) in keys {
+            arguments.push((at, value));
+        }
         let scope = Scope {
             program: self.env.program,
             file: self.env.file,
@@ -552,8 +693,11 @@ impl<'a> Typer<'a> {
                 key.clone(),
             );
             let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
-                self.remember_type_queries_in(condition);
-                self.read_pack_condition(condition, None)
+                if holds_type_query(condition) {
+                    self.queried_pack_guard(condition)
+                } else {
+                    self.read_pack_condition(condition, None)
+                }
             });
             match selected {
                 Ok(Some(source)) => {
