@@ -17,13 +17,14 @@ const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml"
 /// so the documentation examples run there. TST-17 leaves integration out.
 ///
 /// The pack has a workspace of its own, so that the packs can run at once.
-fn run_pack(pack: &str) -> Vec<(String, CaseOutcome)> {
+fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
     // Not `scratch`: the caller runs `alone`.
     let directory = tempfile::tempdir().unwrap();
     let keep = directory.path();
     shared_runtime::write_to(keep);
     let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core");
     let mut args = arguments(&core.join("tests").join(pack), keep);
+    args.jobs = Some(jobs);
     if pack == CORE {
         args.roots.push(SourcePath::given(core.join("hgl")));
     }
@@ -94,23 +95,31 @@ fn core_cases_that_pass() {
     // The CLI gives the parser and analyser more stack than a test thread has.
     let limits = Limits::default();
     let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
-    // Checking a pack is most of its time and uses one processor, so as many run
-    // at once as there are test threads, and no other test beside them.
+    // Without an explicit budget, libtest may have just one thread.
     let _alone = alone();
-    let at_once = test_threads().map_or(PACKS.len(), NonZeroUsize::get);
+    let budget = test_threads().map_or(1, NonZeroUsize::get);
     let mut ran = Vec::new();
-    for packs in PACKS.chunks(at_once) {
-        let start = |&pack: &&'static str| {
-            let worker = std::thread::Builder::new().stack_size(stack);
-            (pack, worker.spawn(move || run_pack(pack)).unwrap())
-        };
-        let workers: Vec<_> = packs.iter().map(start).collect();
-        // Wait for each before a failure goes on: it removes its workspace.
-        ran.extend(
-            workers
-                .into_iter()
-                .map(|(pack, worker)| (pack, worker.join())),
-        );
+    for packs in PACKS.chunks(budget) {
+        // The scope waits for every worker even if a later spawn fails.
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (index, &pack) in packs.iter().enumerate() {
+                // Each pack builds before it launches tests. Give the first
+                // packs one extra job each for the remainder of the division.
+                let extra = usize::from(index < budget % packs.len());
+                let jobs = NonZeroUsize::new(budget / packs.len() + extra).unwrap();
+                let worker = std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(scope, move || run_pack(pack, jobs))
+                    .unwrap();
+                workers.push((pack, worker));
+            }
+            ran.extend(
+                workers
+                    .into_iter()
+                    .map(|(pack, worker)| (pack, worker.join())),
+            );
+        });
     }
     // Keep the original failure and the names it reported.
     let cases = ran.into_iter().map(|(pack, ran)| {
