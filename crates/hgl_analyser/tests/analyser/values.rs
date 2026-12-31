@@ -370,11 +370,11 @@ fn an_anonymous_body_is_checked_with_its_own_types() {
         "const fn inferred_result(v: i64) -> str => (fn(x) { return x })(v)\n",
         "const fn good(v: i64) -> i64 => (fn(x) => x + 1)(v)\n",
         "const fn declared(v: i64) -> i64 {\n",
-        "    let f = fn() -> i64 { return \"text\" }\n",
+        "    let f = (fn() -> i64 { return \"text\" })()\n",
         "    return v\n",
         "}\n",
         "const fn nested(v: i64) -> i64 {\n",
-        "    let f = fn() => fn() -> i64 => \"text\"\n",
+        "    let f = (fn() => fn() -> i64 => \"text\")()\n",
         "    return v\n",
         "}\n",
     ));
@@ -385,9 +385,9 @@ fn an_anonymous_body_is_checked_with_its_own_types() {
             "m.hgl:3:61 type/type.mismatch CTRL-10",
             "m.hgl:4:50 type/type.mismatch CTRL-10",
             "m.hgl:5:60 type/type.mismatch EXPR-5",
-            "m.hgl:8:34 type/type.mismatch EXPR-5",
-            "m.hgl:12:21 type/function.value FN-17",
-            "m.hgl:12:36 type/type.mismatch EXPR-5",
+            "m.hgl:8:35 type/type.mismatch EXPR-5",
+            "m.hgl:12:22 type/function.value FN-17",
+            "m.hgl:12:37 type/type.mismatch EXPR-5",
         ]
     );
 }

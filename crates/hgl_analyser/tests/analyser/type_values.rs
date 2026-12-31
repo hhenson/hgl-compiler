@@ -1268,8 +1268,8 @@ fn contextual_type_slots_keep_value_only_lookup_diagnostics_separate() {
         r#"module m
 struct Box<T> { value: T }
 const fn outer(var Type: i64) -> Type {
-    let query = fn() -> Type => type(Box<Type>(value: type(1)))
-    return query()
+    let query = (fn() -> Type => type(Box<Type>(value: type(1))))()
+    return query
 }
 "#,
     )]);

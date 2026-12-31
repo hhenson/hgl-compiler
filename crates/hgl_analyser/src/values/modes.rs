@@ -69,8 +69,7 @@ pub(super) struct Modes {
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     binding_child: Option<Location>,
     /// Where an anonymous function stands that is not reported as a value:
-    /// one a `let` or a `var` with no written type holds, or an operand
-    /// whose place is not known (FN-7, FN-17).
+    /// an operand whose place is not known (FN-7, FN-17).
     holding_function: Option<Location>,
     /// Where a capture may stand whole (ERR-7).
     holding_capture: Option<CapturePlace>,
