@@ -19,7 +19,10 @@ pub use call::{
 };
 pub use collection::{Changes, Collection};
 pub use element::Element;
-pub use format::{Format, FormatArgument, FormatPart};
+pub use format::{
+    Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
+    FormatOption, FormatPart,
+};
 pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub use part::{Compare, Make, Member, Part, Step};
