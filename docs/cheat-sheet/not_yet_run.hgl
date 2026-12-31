@@ -72,11 +72,3 @@ fn outcome_count(outcomes: set<Outcome>) -> i64 {
 test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
-
-# TYPE-14, TYPE-10: checked only. The hgraph target lacks this list shape (#4750).
-struct Recent { prices: rolling_window<i64, 2> }
-fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
-
-test a_list_of_window_structs {
-    assert eval recent_count(xs: null) == []
-}

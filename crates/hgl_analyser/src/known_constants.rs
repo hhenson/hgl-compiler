@@ -180,6 +180,60 @@ pub(crate) struct Reader<'a> {
     no_value: bool,
 }
 
+/// FN-18: only a callback with configuration has different template
+/// and declaration slots.
+pub(crate) fn configured_callback<'p>(
+    program: &'p Program,
+    target: &Callee,
+) -> Option<&'p Signature> {
+    let (module, declaration) = target.declaration()?;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.configuration)
+        .then_some(signature)
+}
+
+/// FN-17, FN-18: place the template's ordinary inputs in declaration
+/// slots, leaving configuration to its defaults or service options.
+pub(crate) fn place_callback_slots(
+    signature: &Signature,
+    callee: &mut Callee,
+    arguments: &mut Vec<Argument>,
+) {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| !parameter.configuration);
+    for argument in arguments.iter_mut() {
+        argument.parameter = argument
+            .parameter
+            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+    }
+    // SVC-3a items 2 and 3: each call of a service given
+    // with options is a call that writes them.
+    arguments.extend(callee.take_service_options(signature));
+}
+
+/// FN-18, FN-20, FN-19a: a constant condition borrows the written
+/// arguments unless the supplied callback needs them placed again.
+pub(crate) fn callback_arguments<'a>(
+    program: &Program,
+    target: &Callee,
+    arguments: &'a [Argument],
+) -> Cow<'a, [Argument]> {
+    let Some(signature) = configured_callback(program, target) else {
+        return Cow::Borrowed(arguments);
+    };
+    let mut placed = arguments.to_vec();
+    place_callback_slots(signature, &mut target.clone(), &mut placed);
+    Cow::Owned(placed)
+}
+
 /// What a call run while a condition is read has that its callee's
 /// declaration alone does not say. The passes above this reader answer it.
 pub(crate) trait ValueCalls {
@@ -189,14 +243,10 @@ pub(crate) trait ValueCalls {
     fn key_fields(&self, ty: &Type) -> Option<Vec<Type>>;
     /// The instance `call` makes, where its callee is generic or read in a
     /// test's view and the call says all of its arguments (GEN-7, TST-1).
-    fn instance(&self, call: &Expr) -> Option<Arc<Instance>>;
-    /// FN-17, FN-18: the arguments of a parameter call in the slots of
-    /// the function supplied, whose configuration the template omits.
-    fn callback_arguments<'a>(
-        &self,
-        target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]>;
+    /// During typing only the declared body is available.
+    fn instance(&self, _call: &Expr) -> Option<Arc<Instance>> {
+        None
+    }
     /// What `callee` gives `parameter`, at `slot`, where the call leaves it
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
@@ -1736,6 +1786,19 @@ impl<'a> Reader<'a> {
         else {
             return Err(Unread);
         };
+        // FN-14, FN-19a.3: a direct anonymous call in a constant
+        // guard can close over constants already substituted by the typer.
+        if let Callee::Anonymous(function) = callee
+            && function.captures.is_empty()
+        {
+            let (frame, functions) = self.argument_values(arguments, depth, generics)?;
+            let caller = self.frame.replace(frame);
+            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
+            let result = self.body_value(&[], &function.body, depth, generics);
+            self.functions = outer;
+            self.frame = caller;
+            return result;
+        }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
         let supplied;
@@ -1760,10 +1823,7 @@ impl<'a> Reader<'a> {
                 self.frame = caller;
                 return result;
             }
-            placed_arguments = self
-                .value_calls
-                .ok_or(Unread)?
-                .callback_arguments(target, arguments);
+            placed_arguments = callback_arguments(self.program, target, arguments);
             (
                 supplied.function.as_ref(),
                 target.as_ref(),
@@ -2905,6 +2965,17 @@ fn is_forwarded_comparison_call(
             &supplied_slots,
             visiting,
         )
+}
+
+/// Encode a normalized const input within the specialization key budget.
+pub(crate) fn input_key(value: &Expr) -> Result<String, ConstInputFault> {
+    let mut key = String::new();
+    key_value(value, &mut key)?;
+    // Strings spend their text budget during the read, before key framing.
+    if key.len() > INPUT_BUDGET && !matches!(value.kind, ExprKind::Literal(Value::Str(_))) {
+        return Err(ConstInputFault::ReaderLimit);
+    }
+    Ok(key)
 }
 
 /// Write keys from normalized values. Brackets frame lists, tuples and named
