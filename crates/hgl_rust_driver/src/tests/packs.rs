@@ -55,36 +55,45 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
     } else {
         run_cases(&chosen, Err("no runnable tests"), false)
     };
+    let files: BTreeSet<_> = sources.files().iter().map(|file| file.name()).collect();
     chosen
         .into_iter()
         .zip(outcomes)
-        .map(|(case, (outcome, _))| (case.identity.clone(), outcome))
+        .map(|(case, (mut outcome, _))| {
+            // Only the counter consumes these outcomes. Keep failure details intact.
+            if let CaseOutcome::NotRun(detail)
+            | CaseOutcome::Unsupported {
+                details: detail, ..
+            } = &mut outcome
+            {
+                *detail = reason(without_location(detail, &files));
+            }
+            (case.identity.clone(), outcome)
+        })
         .collect()
 }
 
-/// Strip a source location, including the build prefix when it introduces one.
-fn without_location(message: &str) -> &str {
+/// Strip a source location only when its complete path is in the pack's sources.
+fn without_location<'a>(message: &'a str, files: &BTreeSet<&str>) -> &'a str {
     let located = message.strip_prefix("build: ").unwrap_or(message);
-    let Some((_, coordinates)) = located.split_once(".hgl:") else {
-        return message;
-    };
-    let Some((line, rest)) = coordinates.split_once(':') else {
-        return message;
-    };
-    let Some((column, detail)) = rest.split_once(": ") else {
-        return message;
-    };
-    let decimal = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    if decimal(line) && decimal(column) {
-        detail
-    } else {
-        message
+    for (end, _) in located.match_indices(": ") {
+        let mut place = located[..end].rsplitn(3, ':');
+        let (Some(column), Some(line), Some(path)) = (place.next(), place.next(), place.next())
+        else {
+            continue;
+        };
+        let decimal =
+            |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        if files.contains(path) && decimal(line) && decimal(column) {
+            return &located[end + ": ".len()..];
+        }
     }
+    message
 }
 
 /// Group backtick-quoted names and types, keeping constructs named in refusals.
 fn reason(message: &str) -> String {
-    let mut parts = without_location(message).split('`');
+    let mut parts = message.split('`');
     let mut plain = parts.next().unwrap();
     let mut grouped = String::from(plain);
     while let Some(quoted) = parts.next() {
@@ -94,7 +103,7 @@ fn reason(message: &str) -> String {
             grouped.push_str(quoted);
             break;
         };
-        if fixed_construct(plain, quoted) {
+        if fixed_construct(plain, quoted, after) {
             grouped.push('`');
             grouped.push_str(quoted);
             grouped.push('`');
@@ -108,7 +117,10 @@ fn reason(message: &str) -> String {
 }
 
 /// Recognise construct spellings in the wording that introduces them.
-fn fixed_construct(before: &str, quoted: &str) -> bool {
+fn fixed_construct(before: &str, quoted: &str, after: &str) -> bool {
+    if before.ends_with("a nonliteral ") && after.starts_with(" bound") {
+        return matches!(quoted, "start" | "end" | "length");
+    }
     match quoted {
         "map" | "reduce" => {
             before.ends_with("a ") || before.ends_with("core's ") || before == " or "
@@ -132,15 +144,28 @@ fn fixed_construct(before: &str, quoted: &str) -> bool {
 }
 
 #[test]
-fn reasons_group_names_and_types_across_files() {
+fn only_locations_in_the_pack_are_stripped() {
+    let files = BTreeSet::from(["a.hgl", "a.hgl:archive/b.hgl"]);
+    for located in [
+        "a.hgl:1:2: unsupported",
+        "build: a.hgl:archive/b.hgl:3:4: unsupported",
+        "a.hgl:archive/b.hgl:3:4: unsupported",
+    ] {
+        assert_eq!(without_location(located, &files), "unsupported");
+    }
+    for unlocated in [
+        "build: a.hgl:line:2: unsupported",
+        "could not open a.hgl:1:2: unsupported",
+    ] {
+        assert_eq!(without_location(unlocated, &files), unlocated);
+    }
+}
+
+#[test]
+fn reasons_group_names_and_types() {
     assert_eq!(
-        reason("a.hgl:1:2: the node `one` of type `list<i64>`"),
-        reason("build: one/b.hgl:3:4: the node `two` of type `list<f64>`")
-    );
-    assert_eq!(reason("build: one/a.hgl:1:2: unsupported"), "unsupported");
-    assert_eq!(
-        reason("build: one/a.hgl:line:2: unsupported"),
-        "build: one/a.hgl:line:2: unsupported"
+        reason("the node `one` of type `list<i64>`"),
+        reason("the node `two` of type `list<f64>`")
     );
     assert_eq!(reason("the lifted call of `map`"), "the lifted call of …");
     assert_ne!(reason("the node `one`"), reason("the type `one`"));
@@ -148,6 +173,9 @@ fn reasons_group_names_and_types_across_files() {
         "the hgl-rust target does not write a `map` yet",
         "the hgl-rust target does not write a `reduce` yet",
         "the hgl-rust target does not write an unrecognized `eval` argument form yet",
+        "the hgl-rust target does not write a nonliteral `start` bound yet",
+        "the hgl-rust target does not write a nonliteral `end` bound yet",
+        "the hgl-rust target does not write a nonliteral `length` bound yet",
     ] {
         assert_eq!(reason(detail), detail);
     }
@@ -246,7 +274,7 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
                     details: detail, ..
                 } => {
                     skipped += 1;
-                    *reasons.entry(reason(&detail)).or_default() += 1;
+                    *reasons.entry(detail).or_default() += 1;
                 }
             }
         }
