@@ -66,6 +66,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("forms.rs", 1),
     ("hgl_program/assemble.rs", 1),
     ("hgl_program/declare.rs", 6),
+    // FN-15, UNIT-12 (#4878): a written var parameter stays mutable and
+    // does not trigger the local-declaration hiding warning.
     ("hgl_program/resolve.rs", 31),
     ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
