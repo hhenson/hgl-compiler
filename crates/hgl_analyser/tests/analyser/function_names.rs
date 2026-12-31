@@ -141,6 +141,70 @@ fn every_value_place_rejects_an_anonymous_function() {
     );
 }
 
+/// FN-7, FN-17: a `let` or a `var` with no written type gives an
+/// anonymous function no context, so it is no accepting form and holds
+/// none, in a value function, a graph, a node and a test alike. The one
+/// report is at the function: a later use of the local, as a value or in
+/// a call of any arguments, adds none (ERR-9, #2305, #2445).
+#[test]
+fn a_local_with_no_type_holds_no_anonymous_function() {
+    for keyword in ["let", "var"] {
+        // The first is the issue's own function: a call of the wrong arguments.
+        for place in [
+            "const fn called() -> str {\nHELD\nreturn next(\"a\", 3) }\n",
+            "const fn given() -> i64 {\nHELD\nreturn next }\n",
+            "const fn summed() -> i64 {\nHELD\nreturn next + 1 }\n",
+            "const fn unused() -> i64 {\nHELD\nreturn 1 }\n",
+            "fn graph(x: i64) -> i64 {\nHELD\nreturn next(x) }\n",
+            "fn node(x: i64) -> i64 { when {\nHELD\nreturn next(x) } }\n",
+            "test held {\nHELD\nassert next(1) == 1 }\n",
+        ] {
+            for function in ["fn(z: i64) -> i64 => z", "(fn(z: i64) -> i64 => z)"] {
+                let program = place.replace("HELD", &format!("{keyword} next = {function}"));
+                let checked = module(&program);
+                let at = 12 + usize::from(function.starts_with('('));
+                assert_eq!(
+                    checked.summary(),
+                    [format!("m.hgl:3:{at} type/function.value FN-17")],
+                    "{program}\n{}",
+                    checked.report,
+                );
+            }
+        }
+    }
+    // What a direct call gives is a value, which a local holds.
+    let checked = module(concat!(
+        "const fn bound() -> i64 {\n",
+        "    let n = (fn(z: i64) -> i64 => z)(1)\n",
+        "    var m = (fn(z: i64) -> i64 => z)(n)\n",
+        "    m += 1\n",
+        "    return m\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TIME-5, TIME-6, FN-17: a `state` and a `cache` hold values too.
+#[test]
+fn a_state_and_a_cache_hold_no_anonymous_function() {
+    let checked = module(concat!(
+        "fn node(x: i64) -> i64 {\n",
+        "    state kept = fn(z: i64) -> i64 => z\n",
+        "    cache seen = fn(z: i64) -> i64 => z\n",
+        "    when { return x }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:18 type/function.value FN-17",
+            "m.hgl:4:18 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
 /// FN-10, ERR-9: an operand with no parentheses is the parser's to report,
 /// and the analyser adds nothing. The value of a compound assignment and
 /// an index are whole values, which only the analyser rejects (#2305).

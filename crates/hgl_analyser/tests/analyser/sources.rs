@@ -265,14 +265,14 @@ fn a_yield_writes_a_value_of_the_sources_type() {
 fn an_anonymous_function_in_a_source_has_no_conditionless_while() {
     let checked = module(concat!(
         "fn source(const n: i64) -> i64 {\n",
-        "    let f = fn(x: i64) -> i64 {\n",
+        "    let f = (fn(x: i64) -> i64 {\n",
         "        while {\n",
         "            if x > 3 { return x }\n",
         "        }\n",
         "        return 1\n",
-        "    }\n",
+        "    })(n)\n",
         "    while {\n",
-        "        yield 1us: f(n)\n",
+        "        yield 1us: f\n",
         "    }\n",
         "}\n",
     ));
