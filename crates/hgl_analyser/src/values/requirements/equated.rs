@@ -557,35 +557,41 @@ impl Typer<'_> {
                 state(at, choice);
             }
         }
-        let mut relations = Vec::new();
-        conjoined_relations(&condition, &mut relations);
-        for relation in relations {
-            if relation.predicate() == Some(Predicate::Equal)
-                && let Some((left, right)) = relation.predicate_pair()
-                && let Some((one, other)) = self.equal_constants(&left, &right)
-            {
-                equalities.add(one, other, left.text().len() + right.text().len());
-            }
+        for ([left, right], [one, other]) in self.constant_equalities(&condition) {
+            equalities.add(one, other, left.text().len() + right.text().len());
         }
         equalities.follow()
+    }
+
+    /// GEN-3, GEN-7: each equality that `condition` states of two constants,
+    /// as its operands and what [`Self::equal_constants`] reads them as.
+    fn constant_equalities(
+        &self,
+        condition: &SourceUse,
+    ) -> Vec<([SourceUse; 2], [ConstantValue; 2])> {
+        let mut relations = Vec::new();
+        conjoined_relations(condition, &mut relations);
+        (relations.iter())
+            .filter(|relation| relation.predicate() == Some(Predicate::Equal))
+            .filter_map(|relation| {
+                let (left, right) = relation.predicate_pair()?;
+                let (one, other) = self.equal_constants(&left, &right)?;
+                Some(([left, right], [one, other]))
+            })
+            .collect()
     }
 
     /// GEN-3, GEN-7: the values that the `requires` equates, each pair with a
     /// parameter on one side or both: `N == M`, `N == 2`.
     fn equal_values(&self) -> Vec<(Argument, Argument)> {
-        let mut relations = Vec::new();
-        if let Some(condition) = self.env.declaration.written_condition(self.env.program) {
-            conjoined_relations(&condition, &mut relations);
-        }
-        (relations.iter())
-            .filter(|relation| relation.predicate() == Some(Predicate::Equal))
-            .filter_map(|relation| {
-                let (left, right) = relation.predicate_pair()?;
-                let own = [&left, &right].map(|side| self.own_value_parameter(side));
-                own.iter().flatten().next()?;
-                let (left, right) = self.equal_constants(&left, &right)?;
-                Some((unwritten(left), unwritten(right)))
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return Vec::new();
+        };
+        (self.constant_equalities(&condition).into_iter())
+            .filter(|(operands, _)| {
+                (operands.iter()).any(|operand| self.own_value_parameter(operand).is_some())
             })
+            .map(|(_, [one, other])| (unwritten(one), unwritten(other)))
             .collect()
     }
 

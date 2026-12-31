@@ -1065,21 +1065,12 @@ impl Typer<'_> {
 
     /// TYPE-10, GEN-3b.5: what the relation `node` comes to where its left
     /// operand is one value by `equal` with the right, or with a member of the
-    /// set. `None` for any other, as in [`identity::one_type`].
+    /// set.
     fn one_value(&self, node: &SourceUse, equal: &EqualTypes) -> Option<bool> {
-        let (left, right) = node.predicate_pair()?;
-        let same = |other: &SourceUse| {
-            (self.equal_constants(&left, other))
-                .is_some_and(|(one, two)| equal.equates(&unwritten(one), &unwritten(two)))
-        };
-        match node.predicate()? {
-            Predicate::Equal => same(&right).then_some(true),
-            Predicate::NotEqual => same(&right).then_some(false),
-            Predicate::Membership if right.constraint_set() => {
-                right.parts().any(|member| same(&member)).then_some(true)
-            }
-            _ => None,
-        }
+        identity::one_and_the_same(node, |left, right| {
+            (self.equal_constants(left, right))
+                .is_some_and(|(one, other)| equal.equates(&unwritten(one), &unwritten(other)))
+        })
     }
 
     /// GEN-3e, GEN-7d: the structs that the `requires` of the declaration
