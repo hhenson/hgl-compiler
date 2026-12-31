@@ -207,8 +207,12 @@ impl CallbackOption<'_> {
                 generics,
                 arguments,
             } = &self.source
-                && let Ok(value) =
-                    typer.instance_default_value(node.view(), expected, (generics, arguments))
+                && let Ok(value) = typer.instance_default_value(
+                    crate::values::part_equalities::core_equality,
+                    node.view(),
+                    expected,
+                    (generics, arguments),
+                )
                 && literals::widens_default_literals(&self.value.value, &value)
             {
                 Ok(value)

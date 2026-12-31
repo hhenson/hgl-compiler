@@ -1080,7 +1080,12 @@ pub(in crate::values) fn argument_fails(
     for (index, argument) in call.generics.iter().enumerate() {
         for constant in computed(argument, declared) {
             let known = (program, constants);
-            let unvalued = crate::constant::unvalued_when_given(&constant.value, &given, known);
+            let unvalued = crate::constant::unvalued_when_given(
+                &constant.value,
+                &given,
+                known,
+                Some(crate::values::part_equalities::core_equality),
+            );
             let Some(unvalued) = unvalued else {
                 continue;
             };
@@ -1592,7 +1597,7 @@ fn spread_types(
 /// `argument`, a generic argument a call in a generic body gives, with
 /// what a call of that body gives its parameters, `map`, in place.
 pub(in crate::values) fn given_in(
-    program: &Program,
+    (program, constants): (&Program, &crate::constant::Constants),
     argument: &Argument,
     map: &[(Location, &Argument)],
     declared: &[Location],
@@ -1600,7 +1605,12 @@ pub(in crate::values) fn given_in(
     match argument {
         Argument::Constant(constant) => Argument::Constant(Constant {
             text: constant.text.clone(),
-            value: program.specialize_constant(&constant.value, map),
+            value: program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                constants,
+                &constant.value,
+                map,
+            ),
         }),
         Argument::Type(ty) => Argument::Type(placed(program.specialize_type(ty, map), declared)),
         Argument::NoResult => Argument::NoResult,
@@ -1945,13 +1955,14 @@ pub(in crate::values) fn made_forwarded_callee(
 /// the instance's caller answers the body's own requirements with,
 /// `answers`, in place of each it states (`Answer::Stated`).
 pub(in crate::values) fn answered_in(
-    program: &Program,
+    known: (&Program, &crate::constant::Constants),
     answer: &hir::Answer,
     map: &[(Location, &Argument)],
     declared: &[Location],
     enclosing_packs: &PackTypes<'_>,
     answers: &[hir::Answer],
 ) -> hir::Answer {
+    let program = known.0;
     match answer {
         hir::Answer::Candidate {
             operator,
@@ -1979,14 +1990,14 @@ pub(in crate::values) fn answered_in(
                                 placed(program.specialize_type(ty, map), declared)
                             }))
                         }
-                        _ => given_in(program, argument, map, declared),
+                        _ => given_in(known, argument, map, declared),
                     })
                     .collect(),
                 type_packs,
                 requirements: requirements
                     .iter()
                     .map(|answer| {
-                        answered_in(program, answer, map, declared, enclosing_packs, answers)
+                        answered_in(known, answer, map, declared, enclosing_packs, answers)
                     })
                     .collect(),
             }

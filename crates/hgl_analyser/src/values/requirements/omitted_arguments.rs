@@ -105,8 +105,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let default = defaults.get(index)?.as_ref()?;
-                let argument =
-                    defaulted_argument(self.env.program, default.clone(), index, &own, found);
+                let argument = defaulted_argument(self, default.clone(), index, &own, found);
                 defaulted[index] = argument.is_some();
                 argument
             },
@@ -379,7 +378,7 @@ impl Typer<'_> {
                     return None;
                 }
                 let read = self.read_default(&default, ty, (&own, found));
-                let argument = defaulted_argument(program, read.constant, index, &own, found)?;
+                let argument = defaulted_argument(self, read.constant, index, &own, found)?;
                 let Argument::Constant(value) = &argument else {
                     return None;
                 };
@@ -541,18 +540,24 @@ impl Typer<'_> {
         {
             return None;
         }
-        self.instance_value_with_keys(constant.view(), expected, bindings, keys)
-            .ok()
-            .filter(|value| {
-                !crate::constant::contains_unknown(value)
-                    && crate::constant::worked_out(value)
-                    && !value.names_one_of(own)
+        self.instance_value_with_keys(
+            crate::values::part_equalities::core_equality,
+            constant.view(),
+            expected,
+            bindings,
+            keys,
+        )
+        .ok()
+        .filter(|value| {
+            !crate::constant::contains_unknown(value)
+                && crate::constant::worked_out(value)
+                && !value.names_one_of(own)
+        })
+        .map(|value| {
+            Argument::Constant(Constant {
+                text: constant.text().trim().to_string(),
+                value,
             })
-            .map(|value| {
-                Argument::Constant(Constant {
-                    text: constant.text().trim().to_string(),
-                    value,
-                })
-            })
+        })
     }
 }

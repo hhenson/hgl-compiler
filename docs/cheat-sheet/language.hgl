@@ -57,7 +57,10 @@ test uncovered {
 # GEN-39d–f. No concrete descendant and no selector value.
 abstract struct Item { id: str }
 dispatch amount(x: atomic<Item>, tick: i64) -> i64
-test no_items { assert eval amount(x: [_], tick: [1]) == [] }
+test no_items {
+    assert eval amount(x: [_], tick: [1]) == []
+    assert eval amount(x: [_, _], tick: [1, 2]) == []
+}
 
 # TYPE-6. A field holds its own struct by way of another module's parent.
 struct Frame : values::Shape { inner: atomic<values::Shape?> = null }

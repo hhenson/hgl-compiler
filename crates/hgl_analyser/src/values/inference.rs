@@ -30,7 +30,7 @@ use std::collections::HashSet;
 
 use super::candidates::{is_integer_written, reads_open_value, reads_type, typed_by_place};
 use super::dependent_packs::{PackTypes, given_generic, names_pack, pack_and_callback};
-use super::fit::{collected, entry_count, fixed_list_for_unsized, not_null, open, placed, whole};
+use super::fit::{collected, entry_count, fixed_list_for_parameter, not_null, open, placed, whole};
 use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{
@@ -1193,7 +1193,7 @@ impl<'a> Typer<'a> {
                             continue;
                         }
                         if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self.env.program, constant, index, &own, found)
+                            defaulted_argument(self, constant, index, &own, found)
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
@@ -1263,7 +1263,12 @@ impl<'a> Typer<'a> {
         }
         let given = crate::constant::given_to(&own, found);
         let known = (self.env.program, &self.constants);
-        crate::constant::default_failure(&constant.value, &given, known)
+        crate::constant::default_failure(
+            &constant.value,
+            &given,
+            known,
+            Some(crate::values::part_equalities::core_equality),
+        )
     }
 
     /// EXPR-6: a skipped operand can lack a constant value and still have a
@@ -4600,7 +4605,8 @@ pub(super) fn widen_inputs(
 /// `pattern` as a list of no fixed size and `actual` gives it one of a
 /// fixed size. "A parameter an argument decided as a list takes no list of
 /// another size", though a declared `list<V>` takes a list of any
-/// (TYPE-10). The other way round is no fit already.
+/// (TYPE-10). A bare T can name the entire nullable list, so guard
+/// both forms that GEN-5d would admit at a declared parameter.
 pub(super) fn resized_list(
     pattern: &Type,
     actual: &Type,
@@ -4611,7 +4617,7 @@ pub(super) fn resized_list(
     widening_input(pattern, actual, generics).is_some_and(|(generic, actual)| {
         by_argument[generic]
             && matches!(&found[generic], Some(Argument::Type(decided))
-                if fixed_list_for_unsized(decided, actual))
+                if fixed_list_for_parameter(decided, actual))
     })
 }
 
@@ -4875,7 +4881,7 @@ pub(super) fn unsaid() -> Constant {
 /// or one the call leaves unresolved, which gives it no value: GEN-8, "A
 /// call rejects when it leaves a generic parameter unresolved".
 pub(super) fn defaulted_argument(
-    program: &crate::Program,
+    typer: &Typer<'_>,
     mut constant: Constant,
     index: usize,
     own: &[Location],
@@ -4898,7 +4904,12 @@ pub(super) fn defaulted_argument(
         .zip(found)
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
-    constant.value = program.specialize_constant(&constant.value, &map);
+    constant.value = typer.env.program.specialize_constant(
+        Some(crate::values::part_equalities::core_equality),
+        &typer.constants,
+        &constant.value,
+        &map,
+    );
     Some(Argument::Constant(constant))
 }
 

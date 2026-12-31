@@ -28,7 +28,11 @@ impl fmt::Display for TestFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Value(fault) => {
-                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)
+                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)?;
+                if let Some(message) = fault.message {
+                    write!(f, ": {message}")?;
+                }
+                Ok(())
             }
             Self::Run(failures) => failures.fmt(f),
             Self::Assertion(message) | Self::Difference(message) => f.write_str(message),
