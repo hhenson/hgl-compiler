@@ -2129,19 +2129,8 @@ impl AnonymousFunction {
     /// typed, each such read is one of `captures` instead.
     pub fn reads_member(&self) -> bool {
         let mut reads = false;
-        walk_statements(&self.body.statements, &mut |value| {
-            reads |= match &value.kind {
-                ExprKind::ServiceMember { .. } => true,
-                ExprKind::Call {
-                    callee: Callee::Anonymous(inner),
-                    ..
-                } => !reads && inner.reads_member(),
-                ExprKind::StaticCallable(callee) => match callee.as_ref() {
-                    Callee::Anonymous(inner) => !reads && inner.reads_member(),
-                    _ => false,
-                },
-                _ => false,
-            };
+        crate::instance_set::walk_nested_calls(&self.body.statements, &mut |value| {
+            reads |= matches!(value.kind, ExprKind::ServiceMember { .. });
         });
         reads
     }
