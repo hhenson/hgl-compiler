@@ -119,7 +119,13 @@ pub(crate) fn computed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    compute(used, expected, scope, None)
+    compute(used, expected, scope, None, false)
+}
+
+/// EXPR-9, GEN-10: the generic slot identifies dictionary braces, but
+/// its pack has yet to supply the types of the entries.
+pub(crate) fn computed_dictionary(used: (OwnerId, Use), scope: &Scope) -> Result<Typed, Fault> {
+    compute(used, None, scope, None, true)
 }
 
 /// GEN-2d, EXPR-6: compute only the value of a generic default or its guard.
@@ -129,7 +135,7 @@ pub(crate) fn computed_default(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    compute(used, expected, scope, Some(used.0))
+    compute(used, expected, scope, Some(used.0), false)
 }
 
 fn compute(
@@ -137,6 +143,7 @@ fn compute(
     expected: Option<&Type>,
     scope: &Scope,
     default_owner: Option<OwnerId>,
+    dictionary: bool,
 ) -> Result<Typed, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
@@ -157,7 +164,12 @@ fn compute(
         constants: &constants,
         ..*scope
     };
-    match super::typed(used, expected, &calling) {
+    let read = if dictionary {
+        super::braced(at.own(), super::Keyed::Key, None, &calling)
+    } else {
+        super::typed(used, expected, &calling)
+    };
+    match read {
         Err(Fault::NotConstant) => Ok(Typed::unevaluated(expected.cloned())),
         // A constant that fails is reported where it is declared, and says
         // nothing more here (ERR-9).

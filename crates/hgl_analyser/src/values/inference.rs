@@ -487,7 +487,14 @@ impl<'a> Typer<'a> {
             let pattern = callable_value_pattern(self.env.program, signature, index);
             let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
-            let mut read = self.computed_constant(&value, expected);
+            let mut read = match pattern
+                .as_ref()
+                .filter(|_| expected.is_none())
+                .and_then(|ty| self.dependent_dictionary(&value, ty))
+            {
+                Some(read) => read.map(|typed| typed.value),
+                None => self.computed_constant(&value, expected),
+            };
             if expected.is_none()
                 && pattern
                     .as_ref()

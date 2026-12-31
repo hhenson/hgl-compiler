@@ -1016,10 +1016,12 @@ impl Typer<'_> {
         if !self.symbolic_type(expected) {
             return None;
         }
-        let read = match self.typed_value(node.view(), None) {
-            Err(Fault::NotConstant) => self.computed_value(node.view(), None),
-            read => read,
-        };
+        let read = self
+            .dependent_dictionary(node, expected)
+            .unwrap_or_else(|| match self.typed_value(node.view(), None) {
+                Err(Fault::NotConstant) => self.computed_value(node.view(), None),
+                read => read,
+            });
         // ERR-9: named_generics or the explicit argument reader may
         // already have reported a failure before the pack was inferred.
         let reported = self.results.diagnostics.as_slice().iter().any(|report| {
@@ -1133,27 +1135,37 @@ impl Typer<'_> {
                 .iter()
                 .find_map(|part| self.symbolic_value_fault(part, element)),
             (Type::Dict { .. }, Type::Dict { key, value: item }) if !parts.is_empty() => {
-                // EXPR-9: fit settled keys together so refitted checks
-                // duplicates after conversion. Leave the values open here.
-                if whole(key) && !crate::declared::names_parameter(key) && !self.symbolic_type(key)
-                {
-                    let keys = Type::Dict {
-                        key: key.clone(),
-                        value: Box::new(Type::Unknown),
-                    };
-                    if let Err(fault) =
-                        crate::constant::fit(value.clone(), Some(&keys), self.env.program)
-                    {
+                // GEN-10, EXPR-9: even a concrete destination can receive
+                // a key with a splice. Check its fixed positions without
+                // counting the splice as one tuple element.
+                let fixed_key = whole(key)
+                    && !crate::declared::names_parameter(key)
+                    && !self.symbolic_type(key);
+                let mut settled = Vec::new();
+                for entry in parts {
+                    let source = entry.parts.first()?;
+                    if fixed_key && !source.ty().is_some_and(|ty| self.symbolic_type(ty)) {
+                        settled.push(entry.clone());
+                    } else if let Some(fault) = self.symbolic_value_fault(source, key) {
+                        return Some(fault);
+                    }
+                }
+                // EXPR-9: compare all settled keys after conversion, even
+                // when another key or the values still depend on a pack.
+                if !settled.is_empty() {
+                    let pair = Type::Tuple(vec![(**key).clone(), Type::Unknown]);
+                    if let Err(fault) = crate::constant::refitted(
+                        settled,
+                        crate::constant::Keyed::Key,
+                        &pair,
+                        self.env.program,
+                    ) {
                         return Some((fault, (**key).clone()));
                     }
-                    return parts
-                        .iter()
-                        .find_map(|entry| self.symbolic_value_fault(entry.parts.get(1)?, item));
                 }
-                let entry = Type::Tuple(vec![(**key).clone(), (**item).clone()]);
                 parts
                     .iter()
-                    .find_map(|part| self.symbolic_value_fault(part, &entry))
+                    .find_map(|entry| self.symbolic_value_fault(entry.parts.get(1)?, item))
             }
             _ => self
                 .symbolic_part_differs(given, target, false)

@@ -791,6 +791,39 @@ const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 1.0:
     assert!(duplicate.at.starts_with("m.hgl:4:"), "{}", checked.report);
 }
 
+/// GEN-7, GEN-10, EXPR-9: a supplied dictionary key can still spread
+/// a pack even when its destination is fixed.
+#[test]
+fn open_dictionary_keys_are_checked_against_fixed_destinations() {
+    let checked = findings(
+        "struct Many<...Ts> { items: tuple<...Ts> }
+const fn take<const M: dict<tuple<i64, str>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: tuple<...Us>, ...Us{2}>(xs: tuple<...Us>) -> bool => take(xs, M: {K: K})
+const fn many<const M: dict<Many<i64, str>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const K: Many<str, ...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => many(xs, M: {K: (1,)})
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("5:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
+/// EXPR-5, EXPR-9: a key waiting on a pack leaves the other keys
+/// subject to the same duplicate check after conversion.
+#[test]
+fn an_open_dictionary_key_does_not_hide_settled_duplicates() {
+    let checked = module(
+        "const fn take<const M: dict<tuple<f64>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const K: tuple<...Us>, ...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {(1,): K, K: K, (1.0,): K})
+",
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "type/dict.duplicate_key");
+    assert_eq!(checked.findings[0].primary, "(1.0,)");
+}
+
 /// GEN-10, EXPR-5, TYPE-7, TYPE-10, TYPE-14: keep each literal entry
 /// until its own destination is known, including through list brackets.
 #[test]
