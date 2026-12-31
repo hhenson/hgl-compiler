@@ -275,6 +275,16 @@ fn the_first_missing_publication_is_named() {
     );
 }
 
+/// FN-20. An ordinary assertion reports the condition as well as its code.
+#[test]
+fn a_value_fault_reports_the_expectation() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    assert_eq!(
+        TestFailure::Value(fault).to_string(),
+        "demo.hgl:7: demo.bad: expect x > 0"
+    );
+}
+
 /// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.
 #[test]
 fn ordinary_assertions_keep_faults_distinct_from_false() {

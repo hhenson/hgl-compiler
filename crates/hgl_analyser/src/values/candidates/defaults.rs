@@ -455,7 +455,14 @@ impl Typer<'_> {
             && !pack.without.is_empty()
         {
             let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
-            self.resolve_public_defaults(declaration, signature, &own, &[], &mut provisional);
+            self.resolve_public_defaults(
+                declaration,
+                signature,
+                &own,
+                &[],
+                &mut provisional,
+                |_| None,
+            );
         }
         signature
             .generics
@@ -898,7 +905,12 @@ impl Typer<'_> {
     ) -> bool {
         let program = self.env.program;
         let known = !matches!(value, ConstantValue::Unknown)
-            && crate::constant::worked_out(&program.specialize_constant(value, given));
+            && crate::constant::worked_out(&program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                &self.constants,
+                value,
+                given,
+            ));
         // TYPE-18: `type(e)` does not evaluate `e`.
         let evaluates = |node: &SourceUse| {
             !matches!(
@@ -986,8 +998,14 @@ impl Typer<'_> {
             }
         };
         let known = (self.env.program, &self.constants);
-        read.failure = (read.failure)
-            .or_else(|| crate::constant::default_failure(&read.constant.value, &given, known));
+        read.failure = (read.failure).or_else(|| {
+            crate::constant::default_failure(
+                &read.constant.value,
+                &given,
+                known,
+                Some(crate::values::part_equalities::core_equality),
+            )
+        });
         read.constant.value = read.constant.value.substituted(&given);
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
@@ -1019,7 +1037,7 @@ impl Typer<'_> {
                 let argument = if fails {
                     Some(Argument::Constant(unsaid()))
                 } else {
-                    defaulted_argument(self.env.program, default, index, own, found)
+                    defaulted_argument(self, default, index, own, found)
                 };
                 if argument.is_some() {
                     defaulted.push(index);
@@ -1057,7 +1075,12 @@ impl Typer<'_> {
             let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
-            let value = program.specialize_constant(&read.constant.value, &given);
+            let value = program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                &self.constants,
+                &read.constant.value,
+                &given,
+            );
             // The operator's default names its own parameters: the
             // candidate's of the same names stand for them, and what the
             // call gives the operator for the others.
@@ -1387,7 +1410,14 @@ impl Typer<'_> {
             let selected = self
                 .computed_default_part(&guard, None, given)
                 .and_then(|read| crate::constant::fit(read, None, program))
-                .map(|value| program.specialize_constant(&value, given));
+                .map(|value| {
+                    program.specialize_constant(
+                        Some(crate::values::part_equalities::core_equality),
+                        &self.constants,
+                        &value,
+                        given,
+                    )
+                });
             for (test, branch) in [(true, yes), (false, no)] {
                 let Some(branch) = branch else { continue };
                 let most = match selected {
@@ -1598,7 +1628,14 @@ impl ReadDefault {
         let given = crate::constant::given_to(own, found);
         self.failure
             .filter(|why| matches!(why, NoDefault::Repeats(_)))
-            .or_else(|| crate::constant::default_failure(&self.constant.value, &given, known))
+            .or_else(|| {
+                crate::constant::default_failure(
+                    &self.constant.value,
+                    &given,
+                    known,
+                    Some(crate::values::part_equalities::core_equality),
+                )
+            })
             .or_else(|| self.left_out.then_some(NoDefault::LeftOut))
     }
 

@@ -138,7 +138,7 @@ fn big(x: f64) -> bool {
             "\"value.index_out_of_range\"",
             "-> ::hgl_engine::composite::Both<Wire<f64>, \
              ::hgl_engine::composite::Both<Wire<bool>, ()>> {",
-            "p.rest.first",
+            "p.as_ref().rest.first",
         ],
     );
 }
@@ -174,6 +174,62 @@ test t { eval value([Order(qty: 2.0, price: 3.0)]) }
     );
 }
 
+/// FN-3, TYPE-5, TYPE-10. Forwarding a composite borrows its wires, while
+/// a graph giving the composite back returns an owned value.
+#[test]
+fn graphs_borrow_composite_arguments() {
+    let (text, said) = module(
+        "module m
+fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
+fn forward(xs: list<i64, 1024>) -> i64 => pick(xs, xs)
+fn selected(rows: list<list<i64, 1024>, 1>) -> i64 => pick(rows[0], rows[0])
+fn identity(pair: tuple<i64, bool>) -> tuple<i64, bool> => pair
+fn make(x: i64, flag: bool) -> tuple<i64, bool> => identity((x, flag))
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "xs: &[Wire<i64>; 1024]",
+            "crate::pick(wiring, xs, xs)",
+            "pair: &::hgl_engine::composite::Both<",
+            "    *pair\n",
+            "let temp0 = &rows[0];",
+            "let temp1 = &rows[0];",
+            "crate::pick(wiring, temp0, temp1)",
+            "::hgl_engine::composite::stored(",
+            "crate::identity(wiring, temp",
+        ],
+    );
+}
+
+/// FN-3, RUN-4, CTRL-1, CTRL-10. The array leaving a nested scope
+/// must survive it without occupying the caller's stack.
+#[test]
+fn choices_and_blocks_store_composite_arguments() {
+    let (text, said) = module(
+        "module m
+fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
+fn choose(a: list<i64, 1024>, b: list<i64, 1024>, const flag: bool) -> i64 =>
+    pick(if flag { a } else { b }, { let saved = b
+        saved })
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "let temp0 = &*if flag {",
+            "let temp1 = &*{",
+            "::hgl_engine::composite::stored(|| *a)",
+            "let saved = ::hgl_engine::composite::stored(|| *b);",
+            "::hgl_engine::composite::stored(|| *saved.as_ref())",
+            "crate::pick(wiring, temp0, temp1)",
+        ],
+    );
+}
+
 /// CEVAL-1, TYPE-16: the trace of a list is one of each element, and a delta gives
 /// those that it updates.
 #[test]
@@ -190,6 +246,7 @@ test t { eval second([[1.0, 2.0], delta<list<f64, 2>>(updated: {1: 5.0})]) }
         &[
             "[wiring.replay::<f64>(vec![(0, 1.0)]), \
              wiring.replay::<f64>(vec![(0, 2.0), (1, 5.0)])]",
+            "crate::second(wiring, &input0)",
             "xs[1]",
         ],
     );

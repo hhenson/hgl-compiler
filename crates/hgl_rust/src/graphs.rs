@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::Local;
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, Role, Scalar, Signature, Type};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
@@ -174,6 +174,29 @@ pub(crate) fn text_payload(ty: &Type) -> bool {
     scalar_type(inner) == Some(STR)
 }
 
+/// FN-3, TYPE-5, TYPE-10. A graph can pass the same array of wires to
+/// many parameters. Borrow it so those arguments need only one copy,
+/// even when a tuple contains the array.
+fn borrows(signature: &Signature, slot: usize) -> bool {
+    signature
+        .parameters
+        .get(slot)
+        .is_some_and(|parameter| !parameter.constant && composite_input(&parameter.ty))
+}
+
+/// TYPE-5, TYPE-10. These connections contain their wires inline.
+fn composite_input(ty: &Type) -> bool {
+    matches!(ty, Type::List { size: Some(_), .. } | Type::Tuple(_))
+}
+
+/// FN-3. The temporary that holds a reference after a block or choice.
+fn composite_result(output: Option<&Output>) -> Option<u32> {
+    match output {
+        Some(Output::Value { name, ty }) if composite_input(ty) => Some(name.0),
+        _ => None,
+    }
+}
+
 /// Writes one piece of module `module`.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
@@ -181,6 +204,13 @@ pub(crate) struct Writer<'a> {
     module: usize,
     /// The Rust name of each local of the body, by its place there.
     locals: Vec<String>,
+    /// Graph parameters whose wires the caller owns (FN-3).
+    borrowed: BTreeSet<usize>,
+    /// Named graph connections that own a heap allocation, including
+    /// those declared within a block or choice arm.
+    boxed: BTreeSet<usize>,
+    /// Composite temporaries in this run of steps, numbered by lowering.
+    borrowed_temps: BTreeSet<u32>,
     /// Which of them are assigned again: a `var` (CTRL-14).
     vars: Vec<bool>,
     /// Which of them are connections of a struct, whose Rust is no `Copy`.
@@ -216,6 +246,9 @@ impl<'a> Writer<'a> {
             names,
             module,
             locals: Vec::new(),
+            borrowed: BTreeSet::new(),
+            borrowed_temps: BTreeSet::new(),
+            boxed: BTreeSet::new(),
             vars: Vec::new(),
             structs: Vec::new(),
             text_locals: Vec::new(),
@@ -287,6 +320,18 @@ impl<'a> Writer<'a> {
         graph: &GraphBody,
     ) -> Piece {
         self.piece.engine.insert("Wiring");
+        // FN-3, RUN-4. Local snapshots can outlive a rebind, so store an
+        // owned copy outside the graph frame, even inside a choice arm.
+        for (local, ty) in self
+            .types
+            .iter()
+            .enumerate()
+            .skip(signature.parameters.len())
+        {
+            if composite_input(ty) {
+                self.boxed.insert(local);
+            }
+        }
         let mut parameters = String::from("wiring: &mut Wiring");
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let ty = if parameter.constant {
@@ -294,7 +339,13 @@ impl<'a> Writer<'a> {
             } else {
                 self.wire_type(&parameter.ty, parameter.at)
             };
-            let _ = write!(parameters, ", {}: {ty}", self.locals[local]);
+            let borrow = if borrows(signature, local) {
+                self.borrowed.insert(local);
+                "&"
+            } else {
+                ""
+            };
+            let _ = write!(parameters, ", {}: {borrow}{ty}", self.locals[local]);
         }
         let result = match &signature.result {
             Some(ty) => {
@@ -404,8 +455,38 @@ impl<'a> Writer<'a> {
             self.piece.reach.broken = Some(unsupported(site, "a mesh ask"));
             return String::new();
         }
+        if let Some(temp) = step.temp() {
+            self.borrowed_temps.remove(&temp.0);
+        }
+        if let Step::Wire(wire) = step {
+            return self.wire(wire, depth, ends);
+        }
+        // CTRL-1, CTRL-10. Each ordinary body numbers its own temporaries
+        // from zero. Its result belongs to the surrounding run of steps.
+        let (outer, output) = match step {
+            Step::Choice(choice) => (
+                std::mem::take(&mut self.borrowed_temps),
+                choice.gives.as_ref(),
+            ),
+            Step::Block(block) => (
+                std::mem::take(&mut self.borrowed_temps),
+                block.gives.as_ref(),
+            ),
+            // Maps and temporal selections can also read outer operands.
+            _ => (self.borrowed_temps.clone(), None),
+        };
+        let text = self.nested_step(step, at, depth, ends);
+        self.borrowed_temps = outer;
+        if let Some(name) = composite_result(output) {
+            self.borrowed_temps.insert(name);
+        }
+        text
+    }
+
+    /// Write a step that may introduce its own run of wire steps.
+    fn nested_step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
         match step {
-            Step::Wire(wire) => return self.wire(wire, depth, ends),
+            Step::Wire(_) => unreachable!("handled before entering a nested body"),
             Step::Each(each) => return self.each(each, depth, ends),
             Step::Refused { error, .. } => self.refuse(error),
             Step::KeyedMap(map) => return self.keyed_map(map, depth, ends),
@@ -423,7 +504,18 @@ impl<'a> Writer<'a> {
 
     /// A connection made or named, with what takes it (FN-3, CTRL-14).
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
-        let made = self.wired(wire);
+        let made = match &wire.gives {
+            Some(Output::Value { name, ty }) if composite_input(ty) => {
+                let value = self.composite_temp(wire, ty);
+                self.borrowed_temps.insert(name.0);
+                value
+            }
+            Some(Output::Var(local)) if self.boxed.contains(local) => {
+                let ty = self.types[*local].clone();
+                self.stored_wire(wire, &ty)
+            }
+            _ => self.wired(wire),
+        };
         let mut text = self.noted(depth);
         text.push_str(&self.placed(
             wire.gives.as_ref(),
@@ -439,6 +531,56 @@ impl<'a> Writer<'a> {
             text.push_str(&self.checked(depth));
         }
         text
+    }
+
+    /// FN-3, EXPR-7, RUN-4. A list or tuple projection is a place. Borrow
+    /// it directly, even through a chain of projections. Other producers
+    /// need their own storage until the consuming call returns.
+    fn composite_temp(&mut self, wire: &Wire, ty: &Type) -> String {
+        if let Wired::Child { parent, .. } = &wire.what
+            && composite_input(parent)
+        {
+            return format!("&{}", self.wired(wire));
+        }
+        // Borrowing the dereferenced box in a let extends its lifetime.
+        format!("&*{}", self.stored_wire(wire, ty))
+    }
+
+    /// Build an owned list or tuple outside the graph's frame (RUN-4).
+    fn stored_wire(&mut self, wire: &Wire, ty: &Type) -> String {
+        // ERR-17. A failed call leaves the builder closure with a silent
+        // result. The usual check after the call then leaves the graph.
+        let left = format!("return {};", self.silent(ty, wire.at));
+        let abort = std::mem::replace(&mut self.abort, left);
+        let made = self.wired(wire);
+        self.abort = abort;
+        format!("::hgl_engine::composite::stored(|| {made})")
+    }
+
+    /// FN-3, RUN-4. Only the final value leaves the scope. Keep statements
+    /// outside the closure so early returns still leave the enclosing graph.
+    fn scope_tail(&mut self, from: &Operand, at: Location, output: Option<&Output>) -> String {
+        let value = self.operand(from, at);
+        if composite_result(output).is_some() {
+            format!("::hgl_engine::composite::stored(|| {value})")
+        } else {
+            value
+        }
+    }
+
+    /// CTRL-1, CTRL-10. Borrow the box returned by the chosen arm or block
+    /// in the outer let binding, where it lives through the consuming call.
+    fn scope_result(
+        &self,
+        output: Option<&Output>,
+        mut made: String,
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        if composite_result(output).is_some() {
+            made.insert_str(0, "&*");
+        }
+        self.placed(output, false, &made, depth, ends)
     }
 
     /// ERR-17: leaves the graph where what was wired just now failed.
@@ -540,11 +682,26 @@ impl<'a> Writer<'a> {
         let path = self
             .names
             .path(self.module, (module, declaration), instance);
-        self.invoked(&path, call, at)
+        let unit = &program.modules[module];
+        let graph = if unit.phases[declaration] == Some(Phase::Graph) {
+            let Detail::Callable(signature) = &unit.details[declaration] else {
+                unreachable!("a graph has a callable signature");
+            };
+            Some(instance.map_or(signature, |instance| &instance.signature))
+        } else {
+            None
+        };
+        self.invoked(&path, call, at, graph)
     }
 
     /// The call of the Rust function `path` with the arguments of `call`.
-    fn invoked(&mut self, path: &str, call: &Call, at: Location) -> String {
+    fn invoked(
+        &mut self,
+        path: &str,
+        call: &Call,
+        at: Location,
+        graph: Option<&Signature>,
+    ) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
@@ -552,6 +709,15 @@ impl<'a> Writer<'a> {
         let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
         for (slot, input) in call.evaluation_order() {
+            let borrow = graph.is_some_and(|signature| borrows(signature, slot));
+            // A forwarded parameter or composite temporary is already a reference.
+            if borrow
+                && let Ok(from) = &input.from
+                && let Some(name) = self.borrowed_name(from)
+            {
+                arguments[slot] = name;
+                continue;
+            }
             arguments[slot] = match &input.from {
                 Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
                     let value = self.operand(from, at);
@@ -564,8 +730,22 @@ impl<'a> Writer<'a> {
                     continue;
                 }
             };
+            if borrow {
+                arguments[slot].insert(0, '&');
+            }
         }
         arguments.insert(0, "wiring".to_string());
+        // FN-3, RUN-4. Enter after the defaults. The block drops the guard
+        // as soon as the graph returns, even inside a loop or a branch.
+        if graph.is_some() {
+            self.piece.engine.insert("Place");
+            let site = place(self.lowered, self.module, at);
+            let _ = write!(
+                before,
+                "let Some(_graph) = wiring.enter_graph({site}) else {{ {} }}; ",
+                self.abort
+            );
+        }
         let invoke = format!("{path}({})", arguments.join(", "));
         if before.is_empty() {
             invoke
@@ -775,8 +955,28 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A borrowed input or temporary can be passed on or indexed directly.
+    fn borrowed_name(&self, operand: &Operand) -> Option<String> {
+        match operand {
+            Operand::Local { local, .. } if self.borrowed.contains(local) => {
+                Some(self.locals[*local].clone())
+            }
+            Operand::Local { local, .. } if self.boxed.contains(local) => {
+                Some(format!("{}.as_ref()", self.locals[*local]))
+            }
+            Operand::Temp { name, .. } if self.borrowed_temps.contains(&name.0) => {
+                Some(names::temporary(name.0))
+            }
+            _ => None,
+        }
+    }
+
     /// A connection by its name, or an ordinary value. `at` is the step's.
     fn operand(&mut self, operand: &Operand, at: Location) -> String {
+        // Bindings, node inputs and results take the wires by value.
+        if let Some(name) = self.borrowed_name(operand) {
+            return format!("*{name}");
+        }
         match operand {
             // A struct's connection can be read again after this use.
             Operand::Local { local, .. } if self.structs[*local] => {

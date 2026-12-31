@@ -102,13 +102,22 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
     )
 }
 
-/// GEN-5d, TYPE-14: [`fixed_list_for_unsized`], or the same list widened to
-/// the `list<T>?` a parameter is declared with.
+/// GEN-5d, TYPE-10, TYPE-14: a nullable fixed list fits whole. Only a
+/// present list needs widening to a nullable parameter. None means that
+/// the fixed-to-unsized parameter rule does not apply.
+pub(super) fn fixed_list_widening(expected: &Type, actual: &Type) -> Option<bool> {
+    let (expected, actual, widened) = match (expected.omission_removed(), actual.omission_removed())
+    {
+        (Type::Nullable(place), Type::Nullable(value)) => (place.as_ref(), value.as_ref(), false),
+        (Type::Nullable(place), value) => (place.as_ref(), value, true),
+        (place, value) => (place, value, false),
+    };
+    fixed_list_for_unsized(expected, actual).then_some(widened)
+}
+
+/// GEN-5d: admission and final fitting accept either list match.
 pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
-    match expected.omission_removed() {
-        Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
-        present => fixed_list_for_unsized(present, actual),
-    }
+    fixed_list_widening(expected, actual).is_some()
 }
 
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
@@ -972,36 +981,6 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-7d.1: a written equality can supply a literal's context even
-    /// when the type on its other side still names an open parameter. One
-    /// type for each equality, in the order written; none where `ty` names
-    /// no parameter that one bounds.
-    pub(super) fn symbolic_conversion_types(&self, ty: &Type) -> Vec<Type> {
-        (self.symbolic_readings([ty]).into_iter())
-            .map(|[ty]| ty)
-            .collect()
-    }
-
-    /// `types` under each reading of the equalities that bounds one of them
-    /// (GEN-7d.1), both sides of a conversion under the same reading.
-    fn symbolic_readings<const N: usize>(&self, types: [&Type; N]) -> Vec<[Type; N]> {
-        let mut readings: Vec<[Type; N]> = Vec::new();
-        let Some(equal) = self.flow.equal_types() else {
-            return readings;
-        };
-        let named: Vec<_> = (equal.names())
-            .filter(|at| types.iter().any(|ty| mentions(ty, &[*at])))
-            .collect();
-        for reading in equal.readings(&named) {
-            let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
-            let read = types.map(|ty| substitute_within(ty, &map));
-            if !readings.contains(&read) {
-                readings.push(read);
-            }
-        }
-        readings
-    }
-
     /// GEN-7d: check each admitted finite trial with the exact type
     /// relationships in place. The relationships may introduce parameters
     /// that the original types did not name. A successful proof is revisited
@@ -1012,28 +991,55 @@ impl<'a> Typer<'a> {
         holds: impl Fn(&Type, &Type) -> bool,
     ) -> bool {
         let [left, right] = types;
-        let readings = self.symbolic_readings(types);
-        let mut named = self.env.generic_locations();
-        // GEN-10h: a selected field participates like a type parameter.
-        named.extend(self.flow.fields().iter().map(|field| field.at));
-        named.retain(|at| {
-            (types.into_iter().chain(readings.iter().flatten())).any(|ty| mentions(ty, &[*at]))
-        });
-        let holds_symbolically = |map: &[(Location, &Argument)]| {
-            readings.iter().any(|reading| {
-                let [left, right] = reading.each_ref().map(|ty| substitute_within(ty, map));
-                whole(&left) && whole(&right) && holds(&left, &right)
-            })
-        };
+        let equal = self.flow.equal_types();
+        let readings = || equal.iter().flat_map(|equal| equal.projections(types));
+        // GEN-10h: selected fields also occur in the finite trials. Find
+        // the trials a projection can introduce without retaining the types.
+        let (mut named, mut pending): (Vec<_>, Vec<_>) = self
+            .flow
+            .trial_parameters()
+            .partition(|at| types.iter().any(|ty| mentions(ty, &[*at])));
+        if !pending.is_empty() {
+            for reading in readings() {
+                named.extend(
+                    pending.extract_if(.., |at| reading.iter().any(|ty| mentions(ty, &[*at]))),
+                );
+                if pending.is_empty() {
+                    break;
+                }
+            }
+        }
         let proven = match self.flow.stated_trials(&named) {
-            Some(trials) => trials.iter().all(|trial| {
-                let map: Vec<_> = trial.iter().map(|(at, given)| (*at, given)).collect();
-                holds(
-                    &substitute_within(left, &map),
-                    &substitute_within(right, &map),
-                ) || holds_symbolically(&map)
-            }),
-            None => holds_symbolically(&[]),
+            Some(trials) => {
+                // One projection may settle several trials. Only keep the
+                // maps for those that still need a different equality.
+                let mut pending: Vec<Vec<_>> = trials
+                    .iter()
+                    .map(|trial| {
+                        trial
+                            .iter()
+                            .map(|(at, given)| (*at, given.as_ref()))
+                            .collect()
+                    })
+                    .collect();
+                pending.retain(|map| {
+                    !holds(
+                        &substitute_within(left, map),
+                        &substitute_within(right, map),
+                    )
+                });
+                pending.is_empty()
+                    || readings().any(|reading| {
+                        pending.retain(|map| {
+                            let [left, right] =
+                                reading.each_ref().map(|ty| substitute_within(ty, map));
+                            !whole(&left) || !whole(&right) || !holds(&left, &right)
+                        });
+                        pending.is_empty()
+                    })
+            }
+            None => readings()
+                .any(|[left, right]| whole(&left) && whole(&right) && holds(&left, &right)),
         };
         if proven {
             self.results.defer_type_fit();

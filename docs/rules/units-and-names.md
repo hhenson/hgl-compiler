@@ -95,7 +95,7 @@ lowering: done
 - Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; whether a default that only evaluates to null does so too, as it does where the type is written `T?` and not for an `atomic<V?>` (#2919); and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
 - A value call lists the defaults of what it leaves out after the arguments written, by parameter, each lowered in a scope of its own (UNIT-7, `code::Source`, #3713). Tested in `node_calls`.
-- A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
+- A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559). When an instance settles that mark, the same default applies as for an absent argument. Tests in `omitted`.
 
 hgraph: partial
 
@@ -138,8 +138,9 @@ analyser: done
 hgl-rust: partial
 
 - A core function is emitted only when reached. A rejected core instance blocks
-  emission at the user call (#4830).
-- Left: temporal instances with collection type arguments.
+  emission at the user call (#4830). The CLI regression covers `debug_print`
+  alongside a supported export (DBG-2, #4130).
+- Left: temporal instances with collection type arguments and `debug_print`.
 
 ## UNIT-12
 
@@ -187,6 +188,9 @@ analyser: partial
 - One that a value function or an `if` computes has the value that gives, wherever it is read, where the reader follows the function (GEN-8, `constant/computed.rs`, #2414): a size or an instance given it is one given that value, and a failure is `constant.failure` where it is declared. Any other, a struct a call gives among them, is held by its name, the same as itself and known beside no other
 - Two are one where their values are the same, however each is written (`ConstantValue::same`): `1`, `1.0` and `1.00` of an `f64`, `60s` and `1m`, two `datetime`s at one instant; `-0.0` and `0.0` are two, though `-0.0 == 0.0`, and any two NaNs one, `0.0 / 0.0` among them. That sameness is a type's identity (TYPE-3) and a call's instance (GEN-13); an equality the program writes, in a `requires` as elsewhere, is the language's `==` (`ConstantValue::equals`, GEN-3): `Flag<(-0.0 == 0.0)>` is `Flag<true>`
 - How one is written is kept beside its value (`Constant::text`) and is never compared. A message shows it, except a constant argument inside a type's text, which a message writes by its canonical value, and by the text where no value is known (TYPE-18, FMT-5, #909)
+- A zoned datetime without an offset inside a list keeps the call and dependent operations, including division and string repetition, at run time even in an unused argument, default or local binding (LEX-12, EXPR-2). Each index in a chain contributes its own lookup (EXPR-7). An unselected arm of an `if` contributes none, even when the reader holds the selected result by name (CTRL-10). With an uncomputed argument, default or local, the reader still checks the selected body for later offset lookups and failures, including a required read of a null box at return (UNIT-8, ERR-9, ERR-12).
+- Configured `&&` and `||` evaluate both operands. A plain connective can skip a failing right operand (EXPR-6, EXPR-20).
+- Negative string repetition in either order, checked floor division overflow, division by zero under `.fail` and invalid numeric tolerances fail at the constant declaration (OPS-1, NUM-3, NUM-4, ERR-9).
 - One whose evaluation fails, an `i64` out of range, a division of two `i64` by zero, or a read of a constant list outside it or of a constant dictionary at a key it lacks, is `constant.failure` where it is declared ("a failure in evaluating it is a required-constant failure (ERR-9)"), and says nothing more where it is read
 - One the reader does not work out, a datetime moved by a duration, is no value a generic value argument is given (`generic.argument_constant`), as the same expression written in place is not
 - An expression is read in a loop along a chain of operators, `1 + 1 + ... + 1`, of any length the parser builds a tree for

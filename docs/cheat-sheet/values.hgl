@@ -35,6 +35,10 @@ test a_size_from_a_field {
     assert resolved_size(Sized<5>(v: 7)).v == 7
 }
 
+# GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
+const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
 struct LimitsByRule {
     if: i64
     max: i64
@@ -46,11 +50,15 @@ test a_reserved_field {
     assert limits_by_rule().if == 1
 }
 
+# EXPR-19, GEN-5d: the comparison sees the Order held by the connection.
+fn three_lots(order: atomic<Order>) -> bool => order == ({lots: 3})
+
 test a_struct {
     let order = Order(lots: 3)
     assert order.lots == 3
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
+    assert eval three_lots(order: [Order(lots: 3), Order(lots: 4)]) == [true, false]
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -122,6 +130,19 @@ const fn arrival<T>(change: delta<T>) -> delta<T> => change
 
 test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
+}
+
+# GEN-1a, GEN-17, TYPE-16: only the window position is under delta.
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> {
+    first: Ts[FIRST]
+    change: delta<Ts[SECOND]>
+}
+const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
+
+test a_window_in_a_delta_position {
+    assert !has_change<rolling_window<f64, 3>>(null)
 }
 
 # TYPE-16a: a generic field takes the delta type of its argument.
@@ -297,17 +318,36 @@ test a_kept_entry_of_an_atomic {
 }
 
 # TYPE-5, TYPE-14: null leaves `sizes` out, and a connected null is a value of it.
-struct Depth {
-    bid: i64
+struct Depth<T> {
+    bid: T
     sizes: atomic<list<i64>?>?
 }
-fn has_sizes(depth: Depth) -> bool { when modified(depth) { return valid(depth.sizes) } }
-fn no_sizes(bid: i64) -> bool => has_sizes(Depth(bid: bid, sizes: null))
-fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth(bid: bid, sizes: sizes))
+fn has_sizes(depth: Depth<i64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth<i64>(bid: bid, sizes: sizes))
 
 test a_field_left_out {
     assert eval no_sizes(bid: [1]) == [false]
     assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a supplied link carries the whole remaining chain.
+struct Chain {
+    lots: i64
+    next: atomic<Chain>? = null
+}
+fn echo(c: Chain) -> Chain => c
+fn copy_chains(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+fn has_next(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+
+test a_chain_connection {
+    let last = Chain(lots: 2)
+    let first = Chain(lots: 1, next: last)
+    assert eval echo([last, first]) == [last, first]
+    assert eval has_next([last, first]) == [false, true]
+    assert eval copy_chains([{"a": first}]) == [{"a": first}]
 }
 
 # TYPE-9: a tuple field holds a whole order in a generic struct.
@@ -685,6 +725,23 @@ test keys_with_parts {
     }
 }
 
+# OPS-2, OPS-12, OPS-14
+struct Money {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+
+const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)
+
+test paired_fees_compare_by_amount {
+    let a = Fee(cost: Money(amount: 1, note: "x"))
+    let b = Fee(cost: Money(amount: 1, note: "y"))
+    assert paired(a, b)
+}
+
 export abstract struct Shape { area: f64 }
 struct Round : Shape { radius: f64 }
 
@@ -694,6 +751,11 @@ fn current_area(shape: atomic<Shape>) -> f64 {
 }
 
 fn round_area(circle: atomic<Round>) -> f64 => current_area(circle)
+
+# TYPE-3, EXPR-9, FN-12
+const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
+fn shape_count(circle: atomic<Round>, shape: atomic<Shape>) -> i64 =>
+    count_shapes([circle, shape])
 
 # TYPE-3, TYPE-9
 struct ShapeSample {
@@ -718,6 +780,7 @@ test any_type_that_is_a_shape {
     let circle = Round(area: 12.5, radius: 2.0)
     assert wider(dot, circle).radius == 2.0
     assert eval round_area(circle: [dot, circle]) == [0.75, 12.5]
+    assert eval shape_count(circle: [dot], shape: [circle]) == [2]
     assert eval sample_area(sample: [ShapeSample(label: "dot", shape: dot)]) == [0.75]
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }
@@ -810,7 +873,19 @@ const fn twice_of(n: i64) -> i64 => n * 2
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
+# FN-1, ERR-2: the tag takes its type from the fixed parameter.
+const fn fixed_success(const r: result<i64, error>) -> bool => is_ok(r)
+const fn fixed_tag() -> bool => fixed_success(ok(1))
+
+# FN-1, GEN-16b: the requirement supplies a value operation.
+operator advance<T>(x: T) -> T
+impl const fn advance(x: i64) -> i64 => x + 1
+const fn keep_fixed<T>(const x: T) -> T => x
+const fn next_fixed<T>(const a: T) -> T requires advance(T) -> T => keep_fixed(advance(a))
+
 test a_computed_constant {
+    assert next_fixed(3) == 4
+    assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }

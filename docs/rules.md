@@ -103,7 +103,10 @@ execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
 supported forms and [Core](rules/core.md) for simulation bounds.
 
 The Rust target tests sharing of lifted scalar natives and the first call's
-failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar
+failure location in generated graphs (FN-3, FN-6, ERR-17). It also tests
+the wiring depth and stack bounds, repeated forwarding of large lists
+directly, by index or through a choice, failure order in copied
+continuations and the condition reported by a failed lifted `expect` (FN-3, RUN-4, CTRL-5, FN-20). Generated scalar
 nodes exercise ordered handlers, passive inputs, validity and whole
 publication (TIME-3, TIME-4, TIME-7). Generated dictionary tests check that
 a forwarded loss can cancel a temporary field without waking a reader (END-5, TIME-7).

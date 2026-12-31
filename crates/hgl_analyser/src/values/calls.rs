@@ -16,7 +16,6 @@ mod unstated;
 
 pub(super) use construction::unresolved_construction;
 
-use super::arguments::given_none;
 use super::held::null_is_omission;
 use super::shared_packs::{contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern};
 use crate::body::TokenSite;
@@ -341,24 +340,50 @@ impl<'a> Typer<'a> {
         given: Option<&CallArguments>,
     ) -> Option<(ExprKind, Type)> {
         let unit = &self.env.program.modules[module];
-        let (result, named_tuple) = self.spread_receiver(list, unit, declaration, None);
+        use super::arguments::SpreadCheck;
+        let (result, check) = self.spread_receiver(list, unit, declaration, None);
         let reported = self.results.diagnostics.len();
         let keys = self.deferred_key_mark();
-        let call = self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
-            let evaluating = typer.modes.take_eval();
-            typer
-                .call_function_with(
-                    name,
-                    list,
-                    (module, declaration),
-                    expected,
-                    given,
-                    (evaluating, false),
-                )
-                .0
-        })?;
+        let call = self.defer_pack_call_with(
+            list,
+            result,
+            expected,
+            check != SpreadCheck::Names,
+            |typer| {
+                let evaluating = typer.modes.take_eval();
+                typer
+                    .call_function_with(
+                        name,
+                        list,
+                        (module, declaration),
+                        expected,
+                        given,
+                        (evaluating, false),
+                    )
+                    .0
+            },
+        )?;
         if self.results.diagnostics.len() == reported {
-            self.check_unreached_parameters(name, list, (module, declaration));
+            let graph = self.modes.graph();
+            let program = self.env.program;
+            self.check_unreached_parameters(name, list, (module, declaration), || {
+                if !graph {
+                    return None;
+                }
+                // FN-4, TST-2: a private test helper cannot join another scope's pair.
+                let declared = &program.modules[module].declarations;
+                let named: Vec<_> = (0..declared.len())
+                    .filter(|&index| {
+                        declared[index].name == declared[declaration].name
+                            && declared[index].test_owner == declared[declaration].test_owner
+                    })
+                    .collect();
+                let (value, temporal) = function_pair(program, module, &named);
+                match (value, temporal) {
+                    (Some(v), Some(t)) => Some(if v == declaration { t } else { v }),
+                    _ => None,
+                }
+            });
         }
         // GEN-7c: the body is judged where it is declared, not in an instance.
         if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
@@ -368,50 +393,6 @@ impl<'a> Typer<'a> {
             self.record_deferred_keys((module, declaration), list, place, read);
         }
         Some(call)
-    }
-
-    /// FN-18, FN-19b: a call that gives on a pack is checked once an
-    /// instance supplies the pack's entries. A parameter that no entry can
-    /// reach is left with nothing in every instance, and is reported where
-    /// the call is written, as the instance would report it (EXPR-2).
-    ///
-    /// FN-4: in composition the entries may decide which definition of a
-    /// pair the call takes, so one of a pair is reported only where neither
-    /// definition is given it. What one alone lacks is the instance's to say.
-    fn check_unreached_parameters(
-        &mut self,
-        name: &TokenSite,
-        list: &SourceUse,
-        (module, declaration): (usize, usize),
-    ) {
-        let mut missing = self.unreached_parameters(list, (module, declaration));
-        if missing.is_empty() {
-            return;
-        }
-        if self.modes.graph() {
-            let declared = &self.env.program.modules[module].declarations;
-            let named: Vec<usize> = (0..declared.len())
-                .filter(|&index| declared[index].name == declared[declaration].name)
-                .collect();
-            if let (Some(value), Some(temporal)) = function_pair(self.env.program, module, &named) {
-                let other = if value == declaration {
-                    temporal
-                } else {
-                    value
-                };
-                let lacks = self.unreached_parameters(list, (module, other));
-                missing.retain(|parameter| lacks.contains(parameter));
-            }
-        }
-        for parameter in missing {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::ARGUMENT_MISSING,
-                Location::new(self.env.file, name.span),
-                given_none(name, parameter, Takes::Parameters.noun()),
-                "EXPR-2",
-            ));
-        }
     }
 
     /// [`Typer::call_function`], with `evaluating` true where the call
@@ -444,15 +425,16 @@ impl<'a> Typer<'a> {
         (evaluating, reads_activity, argued): (bool, bool, &mut Vec<Option<Argument>>),
     ) -> (ExprKind, Type) {
         let program = self.env.program;
-        let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
-        else {
+        let unit = &program.modules[module];
+        let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
             return self.unread_call(list);
         };
         if self.declined_expansion((module, declaration), given) {
             return self.unread_call(list);
         }
-        let computed = self.deferred_computed_spread(list);
-        let callee = &program.modules[module].declarations[declaration];
+        let braces_only = dependent_slot(unit, signature).is_some();
+        let computed = self.pending_spread(list, braces_only);
+        let callee = &unit.declarations[declaration];
         let call = FunctionCall {
             name,
             list,
@@ -483,7 +465,6 @@ impl<'a> Typer<'a> {
             .map(|generic| generic.name.as_str())
             .collect();
         let reported = self.results.diagnostics.len();
-        let braces_only = dependent_slot(&program.modules[module], signature).is_some();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
         values.extend(self.dependent_written_values(given, signature, &sources));
         // FN-8d, EXPR-2: a generic value rejected in the braces of a call
@@ -1350,8 +1331,7 @@ impl<'a> Typer<'a> {
     /// Where the call's place is not known, the type it expects may
     /// yet say what a parameter of the result is: the call then has
     /// no whole type and is read again once the place is known. A
-    /// parameter the result does not name is never resolved that
-    /// way, so it is reported here: the `N` of
+    /// parameter independent of the result is reported here: the `N` of
     /// `tag<const N: i64>(x: i64) -> i64` in `same(tag(1), 2)`.
     fn judge_unresolved(
         &mut self,
@@ -1371,6 +1351,38 @@ impl<'a> Typer<'a> {
             arguments, found, ..
         } = &read.read;
         let place_unknown = call.expected.is_some_and(|ty| self.place_settles_late(ty));
+        // GEN-8d: the result can settle another parameter indirectly,
+        // by an equality or a chain of defaults. An unrelated cycle
+        // still rejects here, even in a waiting place.
+        let mut waiting = unstated.waiting.clone();
+        if place_unknown && let Some(result) = &signature.result {
+            let roots: Vec<_> = generics
+                .iter()
+                .enumerate()
+                .filter_map(|(index, generic)| {
+                    (found[index].is_none() && mentions(result, &[generic.at])).then_some(index)
+                })
+                .collect();
+            if !roots.is_empty() {
+                let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
+                let bound: Vec<_> = found.iter().map(Option::is_some).collect();
+                let mut possible = bound.clone();
+                for &index in &roots {
+                    possible[index] = true;
+                }
+                let sources = self.binding_sources(
+                    declaration,
+                    generics,
+                    (&bound, &bound),
+                    found,
+                    &packs.known,
+                );
+                waiting.extend(
+                    self.waiting_from_sources(call, (&bound, &roots), possible, sources)
+                        .waiting,
+                );
+            }
+        }
         let unresolved: Vec<&str> = generics
             .iter()
             .enumerate()
@@ -1383,16 +1395,8 @@ impl<'a> Typer<'a> {
                     })
             })
             .map(|((generic, _), _)| generic)
-            // GEN-3, GEN-8d: nor a law that something may yet settle, nor what
-            // follows that law, by an equality or by its own default.
-            .filter(|(index, _)| !unstated.waiting.contains(index))
-            .filter(|(_, generic)| {
-                !place_unknown
-                    || !signature
-                        .result
-                        .as_ref()
-                        .is_some_and(|result| mentions(result, &[generic.at]))
-            })
+            // GEN-8d: a law or result dependency can still settle.
+            .filter(|(index, _)| !waiting.contains(index))
             .map(|(_, generic)| generic.name.as_str())
             .collect();
         let unreported = !read.faulty && self.results.diagnostics.len() == read.reported;

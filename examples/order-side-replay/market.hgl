@@ -2,6 +2,6 @@ module examples.order_side_replay.market
 
 export enum Side { buy, sell }
 
-export fn replay<T>(const value: T) -> T {
-    yield 1s: value
+export fn replay<const delay: duration, T>(const value: T) -> T {
+    yield delay: value
 }
