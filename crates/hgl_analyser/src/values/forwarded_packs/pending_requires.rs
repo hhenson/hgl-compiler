@@ -764,7 +764,7 @@ impl Typer<'_> {
     }
 
     /// FN-19: a let retains the same comprehension through further aliases.
-    fn pending_spread(&mut self, spread: &SourceUse, dependent: bool) -> Option<GivenOn> {
+    fn spread_for_requires(&mut self, spread: &SourceUse, dependent: bool) -> Option<GivenOn> {
         if spread.pack_comprehension() {
             return self.pending_comprehension(spread, dependent);
         }
@@ -869,7 +869,7 @@ impl Typer<'_> {
         let mut nonempty_tail = None;
         let generics = &signature.generics;
         let spreads: Vec<_> = spread_operands(list)
-            .map(|spread| self.pending_spread(&spread.ungrouped(), entries.functions_own))
+            .map(|spread| self.spread_for_requires(&spread.ungrouped(), entries.functions_own))
             .collect::<Option<_>>()?;
         let dependent = dependent_slot(unit, signature);
         let listed = matches!(role, Some(Role::Value));
