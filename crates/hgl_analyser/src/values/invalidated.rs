@@ -357,15 +357,21 @@ impl Handler<'_> {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             } => {
                 self.expression(selector);
                 let before = self.path.clone();
                 let bodies = cases.iter().map(|case| &case.body).chain(default);
                 let mut after: Option<Path> = None;
-                for body in bodies {
+                for (index, body) in bodies.enumerate() {
                     self.path = before.clone();
                     self.statements(body);
+                    // TIME-7, CTRL-6: diagnose the default itself even
+                    // when only a named case can reach the next write.
+                    if *covered && index == cases.len() {
+                        continue;
+                    }
                     let ended = self.path.clone();
                     after = Some(match after {
                         Some(met) => met.meet(ended),

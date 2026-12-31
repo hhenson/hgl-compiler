@@ -20,6 +20,7 @@ const fn sign(side: Side) -> i64 {
     switch side {
         case .buy: { return 1 }
         case .sell: { return -1 }
+        default: {}
     }
 }
 const fn checked_flag_sign(b: result<bool, error>) -> i64 {

@@ -8,10 +8,10 @@
 use crate::calls::may_fail;
 use crate::wired_calls::matters;
 use hgl_analyser::hir::{
-    Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node, Stmt, Value,
-    ValueCategory, walk_block_nodes_if, walk_statement_nodes,
+    Callee, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt, Value, ValueCategory,
+    walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, LocalKind, Phase, Program, Scalar, Type};
+use hgl_analyser::{LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -559,25 +559,23 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
 /// CTRL-5: a graph path is complete when one of its statements returns or
 /// each path through a block or a selection among them returns. What is
 /// written after that, a block's tail too, is not reached. CTRL-6: a
-/// `switch` with no `default` qualifies where its resolved labels cover
-/// the selector's type ([`switch_cases_cover`]) and every case returns,
-/// since no other value can reach its end.
+/// `switch` needs its default to return only if a value can select it.
 pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
     // Most often it is the last one.
     statements.iter().rev().any(|statement| match statement {
         Stmt::Return { .. } => true,
         Stmt::Expr(expr) => expression_always_returns(program, expr),
         Stmt::Switch {
-            selector,
+            covered,
             cases,
             default,
             ..
         } => {
             cases.iter().all(|case| always_returns(program, &case.body))
-                && match default {
-                    Some(default) => always_returns(program, default),
-                    None => switch_cases_cover(program, &selector.ty, cases),
-                }
+                && (*covered
+                    || default
+                        .as_deref()
+                        .is_some_and(|body| always_returns(program, body)))
         }
         _ => false,
     })
@@ -741,29 +739,4 @@ pub fn configured(
     configured.sort_unstable();
     configured.dedup();
     configured
-}
-
-/// CTRL-6: whether the resolved case labels cover both booleans or every
-/// member of the selector's enum, so a missing default cannot fail.
-pub fn switch_cases_cover(program: &Program, ty: &Type, cases: &[Case]) -> bool {
-    if cases.is_empty() {
-        return false;
-    }
-    let has_label = |value| cases.iter().any(|case| case.value.as_ref() == Some(&value));
-    match ty {
-        Type::Scalar(Scalar::Bool) => {
-            has_label(LabelValue::Bool(true)) && has_label(LabelValue::Bool(false))
-        }
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => match program.modules[*module].details.get(*declaration) {
-            Some(Detail::Enum(read)) => {
-                (0..read.members.len()).all(|member| has_label(LabelValue::Member(member)))
-            }
-            _ => false,
-        },
-        _ => false,
-    }
 }

@@ -1342,15 +1342,15 @@ fn field_comprehensions_in_hooks_use_the_statement_guards() {
     );
 }
 
-/// TIME-3: default admission appends each temporal input once and
-/// keeps the explicitly required output.
+/// TIME-3, EXPR-6: only validity selectors precede the ordered guards.
 #[test]
-fn default_admission_keeps_the_output_and_unique_inputs() {
+fn output_validity_keeps_its_place_in_the_condition() {
     let checked = module(
         "fn total(a: i64, const fixed: i64, b: i64, c: i64) -> i64 {
     inject out
     when { return a + b + c + fixed }
-    when valid(out) && valid(out) { return out + a + b + c }
+    when 12 // a > 0 && valid(out) && valid(out) { return out + a + b + c }
+    when valid(out, a) { return a }
 }
 ",
     );
@@ -1363,14 +1363,14 @@ fn default_admission_keeps_the_output_and_unique_inputs() {
             _ => None,
         })
         .collect();
-    assert_eq!(headers.len(), 2);
+    assert_eq!(headers.len(), 3);
     assert_eq!(headers[0].required, [0, 2, 3]);
-    let ([out, inputs @ ..], false) = (headers[1].required.as_slice(), headers[1].asks_valid)
-    else {
-        panic!("expected default admission beside out");
-    };
-    assert_eq!(inputs, headers[0].required.as_slice());
-    assert!(!inputs.contains(out));
+    assert_eq!(headers[1].required, headers[0].required);
+    assert!(!headers[1].asks_valid);
+    assert_eq!(headers[1].conditions, [0, 1, 2]);
+    assert!(headers[2].asks_valid);
+    assert_eq!(headers[2].required, [4, 0]);
+    assert!(headers[2].conditions.is_empty());
 }
 
 /// GEN-7 D1, TIME-1: a whole value argument needs all_valid where the

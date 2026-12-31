@@ -208,13 +208,19 @@ impl Lower<'_> {
             Stmt::Switch {
                 selector,
                 cases,
+                covered,
                 default,
                 ..
             } => {
                 // UNIT-12. A nested case can bind in the outer switch's scope.
                 let mut shared = hoisted.to_vec();
                 let mut reserve = Block::default();
-                for local in crate::choice::outliving(statement, &self.body.statements, hoisted) {
+                for local in crate::choice::outliving_with(
+                    statement,
+                    hoisted,
+                    &self.optimisations?.mentions,
+                    &self.body.statements,
+                ) {
                     shared.push(local);
                     let at = self.body.locals[local].at;
                     let kind = K::Var { local, value: None };
@@ -229,15 +235,8 @@ impl Lower<'_> {
                         .map(|case| (values.value(&case.label), arm(&case.body)))
                         .collect(),
                     otherwise: match default {
+                        _ if *covered => Otherwise::Covered,
                         Some(body) => Otherwise::Default(arm(body)),
-                        None if crate::graphs::switch_cases_cover(
-                            self.program,
-                            &selector.ty,
-                            cases,
-                        ) =>
-                        {
-                            Otherwise::Covered
-                        }
                         None => Otherwise::Unmatched,
                     },
                 }

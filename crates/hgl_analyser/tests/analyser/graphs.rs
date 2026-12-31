@@ -1408,3 +1408,29 @@ fn graph_instances_reject_a_loop_whose_sequence_settles_to_change() {
         checked.report
     );
 }
+
+/// CTRL-6, CTRL-11, FN-7: a covered default contributes no exit.
+#[test]
+fn only_reachable_switch_arms_have_to_return_or_assign() {
+    let checked = module(
+        "enum Side { buy, sell }
+const fn pick(b: bool) -> i64 {
+    switch b {
+        case true: return 1
+        case false: return 0
+        default: {}
+    }
+}
+const fn sign(s: Side) -> i64 {
+    var x: i64
+    switch s {
+        case .buy: x = 1
+        case .sell: x = -1
+        default: {}
+    }
+    return x
+}
+",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

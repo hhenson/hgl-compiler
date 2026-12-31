@@ -149,6 +149,8 @@ fn an_outer_switch_carries_an_inner_generic_switch() {
         "            switch b {\n                case Key: return x\n                case !Key: return -x\n            }\n",
         "        }\n",
         "        case false: return 0\n",
+        // CTRL-6: the unreachable default contributes no pending tail.
+        "        default: {}\n",
         "    }\n",
         "}\n",
         "const fn value<const Key: bool>(flag: bool, b: bool) -> i64 {\n",

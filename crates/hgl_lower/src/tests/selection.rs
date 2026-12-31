@@ -490,6 +490,13 @@ fn fixed(const b: bool, x: i64) -> i64 {
         case false: return -x
     }
 }
+fn covered(const b: bool, x: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return -x
+        default: {}
+    }
+}
 fn partial(open: bool, b: bool, x: i64) -> i64 {
     if open { return x }
     switch b { case true: return x }
@@ -512,6 +519,14 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
             .iter()
             .all(|arm| matches!(arm.key, Key::Label(..)))
     );
+    // CTRL-6: the written default has no selector value left.
+    let at = At::new(&program, "covered", 0);
+    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    let lowered = at.lower(0);
+    let [Step::Choice(choice)] = lowered.steps.as_slice() else {
+        panic!("expected wiring-time switch")
+    };
+    assert_eq!(choice.arms.len(), 2);
     let at = At::new(&program, "partial", 0);
     assert!(!crate::graphs::always_returns(
         &program,

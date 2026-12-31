@@ -17,6 +17,9 @@ use crate::{
     types::{Argument, Type},
 };
 
+/// The declaration index and assignment flags saved across a settled call.
+pub(super) type SettledPath = (Rc<HashMap<Location, LocalId>>, Rc<Vec<bool>>);
+
 /// The local state a read owns. Modes and the requirement solver have separate state.
 /// Other files read it through accessors and change it by the operations below.
 // `PartialEq` compares two readers' states: the rollback check, and the
@@ -25,12 +28,14 @@ use crate::{
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub(super) struct Flow {
     /// The parameters and locals found so far.
-    locals: Vec<Local>,
+    // Rc::make_mut copies only on a write while a snapshot still exists.
+    // A TIME-3 header probe usually reads earlier locals without editing them.
+    locals: Rc<Vec<Local>>,
     /// The local each declaration is, by where its name is declared.
-    declared: HashMap<Location, LocalId>,
+    declared: Rc<HashMap<Location, LocalId>>,
     /// For each local, whether every path to here has given it a value
     /// (EXPR-3).
-    assigned: Vec<bool>,
+    assigned: Rc<Vec<bool>>,
     /// True when every path to here has returned from the function
     /// (CTRL-5).
     returned: bool,
@@ -428,7 +433,7 @@ impl Flow {
     pub(super) fn declare(&mut self, local: Local, assigned: bool) -> LocalId {
         let at = local.at;
         let id = self.add_local(local, assigned);
-        self.declared.insert(at, id);
+        Rc::make_mut(&mut self.declared).insert(at, id);
         id
     }
 
@@ -472,47 +477,45 @@ impl Flow {
 
     fn add_local(&mut self, local: Local, assigned: bool) -> LocalId {
         let id = self.locals.len();
-        self.locals.push(local);
-        self.assigned.push(assigned);
+        Rc::make_mut(&mut self.locals).push(local);
+        Rc::make_mut(&mut self.assigned).push(assigned);
         id
     }
 
     /// Reads on with `locals`, another scope's. Their declarations are
     /// found once [`Flow::index_locals`] has read them.
     pub(super) fn replace_locals(&mut self, locals: Vec<Local>) {
-        self.locals = locals;
+        self.locals = Rc::new(locals);
     }
 
     /// Exchanges the locals with a graph's, for one reading in its scope.
     pub(super) fn swap_locals(&mut self, locals: &mut Vec<Local>) {
-        std::mem::swap(&mut self.locals, locals);
+        std::mem::swap(Rc::make_mut(&mut self.locals), locals);
     }
 
     /// Finds each local by its declaration again, all of them assigned.
     pub(super) fn index_locals(&mut self) {
-        self.declared = self
-            .locals
-            .iter()
-            .enumerate()
-            .map(|(id, local)| (local.at, id))
-            .collect();
-        self.assigned = vec![true; self.locals.len()];
+        self.declared = Rc::new(
+            self.locals
+                .iter()
+                .enumerate()
+                .map(|(id, local)| (local.at, id))
+                .collect(),
+        );
+        self.assigned = Rc::new(vec![true; self.locals.len()]);
     }
 
     /// What [`Flow::index_locals`] replaces, for a call settled while its
     /// body is still being read. [`Flow::leave_settled`] puts it back.
-    pub(super) fn settled_path(&self) -> (HashMap<Location, LocalId>, Vec<bool>) {
+    pub(super) fn settled_path(&self) -> SettledPath {
         (self.declared.clone(), self.assigned.clone())
     }
 
     /// Goes back to the path that [`Flow::settled_path`] kept. A local
     /// declared since is in scope no more.
-    pub(super) fn leave_settled(
-        &mut self,
-        (declared, assigned): (HashMap<Location, LocalId>, Vec<bool>),
-    ) {
+    pub(super) fn leave_settled(&mut self, (declared, assigned): SettledPath) {
         self.declared = declared;
-        self.assigned = restored(&assigned, self.locals.len(), true);
+        self.assigned = Rc::new(restored(&assigned, self.locals.len(), true));
     }
 
     /// ERR-14: a written type makes this binding a whole read.
@@ -527,35 +530,35 @@ impl Flow {
 
     /// Leaves every local out of scope (UNIT-7).
     pub(super) fn leave_locals_out(&mut self) {
-        self.locals.clear();
-        self.declared.clear();
-        self.assigned.clear();
+        self.locals = Rc::default();
+        self.declared = Rc::default();
+        self.assigned = Rc::default();
         self.held_null_rejections.clear();
         self.typed_lets.clear();
     }
 
     /// Hands over the locals at the end of a read.
     pub(super) fn take_locals(&mut self) -> Vec<Local> {
-        std::mem::take(&mut self.locals)
+        Rc::unwrap_or_clone(std::mem::take(&mut self.locals))
     }
 
     /// Hands over one default's locals and leaves nothing of it to the next
     /// (UNIT-7).
     pub(super) fn take_default_locals(&mut self) -> Vec<Local> {
-        self.declared.clear();
-        self.assigned.clear();
+        self.declared = Rc::default();
+        self.assigned = Rc::default();
         self.returned = false;
         self.take_locals()
     }
 
     /// Says whether a local holds a value or a connection (EXPR-3).
     pub(super) fn settle_category(&mut self, local: LocalId, category: ValueCategory) {
-        self.locals[local].category = category;
+        Rc::make_mut(&mut self.locals)[local].category = category;
     }
 
     /// Gives a local the type its initializer settled to.
     pub(super) fn settle_type(&mut self, local: LocalId, ty: Type) {
-        self.locals[local].ty = ty;
+        Rc::make_mut(&mut self.locals)[local].ty = ty;
     }
 }
 
@@ -574,7 +577,7 @@ impl Flow {
     /// The local holds the endpoint of the temporal input declared at
     /// `input` (ERR-14).
     pub(super) fn record_held_input(&mut self, local: LocalId, input: Location) {
-        self.locals[local].holds = Some(input);
+        Rc::make_mut(&mut self.locals)[local].holds = Some(input);
     }
 
     /// The local holds a capture whose `.value` is `output` (ERR-7).
@@ -710,12 +713,12 @@ impl Flow {
 impl Flow {
     /// Gives a local its value (CTRL-11).
     pub(super) fn assign(&mut self, local: LocalId) {
-        self.assigned[local] = true;
+        Rc::make_mut(&mut self.assigned)[local] = true;
     }
 
     /// Takes every local as assigned, after a form that is not read.
     pub(super) fn assign_all(&mut self) {
-        self.assigned.fill(true);
+        Rc::make_mut(&mut self.assigned).fill(true);
     }
 
     /// Begins a path on which nothing has returned.
@@ -727,39 +730,41 @@ impl Flow {
     /// local declared since is `since`: assigned, when its block has ended;
     /// not assigned, when it is a `switch` case's (UNIT-12).
     pub(super) fn resume(&mut self, assigned: &[bool], returned: bool, since: bool) {
-        self.assigned = restored(assigned, self.locals.len(), since);
+        self.assigned = Rc::new(restored(assigned, self.locals.len(), since));
         self.returned = returned;
     }
 
     /// Reads on where two branches meet (CTRL-5, CTRL-11).
     pub(super) fn join(&mut self, first: (&[bool], bool), second: (&[bool], bool)) {
-        self.assigned = joined(first, second, self.locals.len());
+        self.assigned = Rc::new(joined(first, second, self.locals.len()));
         self.returned = first.1 && second.1;
     }
 
     /// Reads on after an operand that may not be evaluated, where this path
     /// meets the one that skipped it (EXPR-6).
     pub(super) fn join_skipped(&mut self, assigned: &[bool], returned: bool) {
-        self.assigned = joined(
+        self.assigned = Rc::new(joined(
             (&self.assigned, self.returned),
             (assigned, returned),
             self.locals.len(),
-        );
+        ));
         self.returned = returned;
     }
 
     /// Reads on after a `switch` that leaves no value out, from the end of
     /// each case (CTRL-11).
     pub(super) fn join_cases(&mut self, ends: &[(Vec<bool>, bool)]) {
-        self.assigned = (0..self.locals.len())
-            .map(|local| {
-                // A local a later case declares is not assigned at the end
-                // of an earlier one.
-                ends.iter().all(|(assigned, returned)| {
-                    *returned || assigned.get(local).copied().unwrap_or(false)
+        self.assigned = Rc::new(
+            (0..self.locals.len())
+                .map(|local| {
+                    // A local a later case declares is not assigned at the end
+                    // of an earlier one.
+                    ends.iter().all(|(assigned, returned)| {
+                        *returned || assigned.get(local).copied().unwrap_or(false)
+                    })
                 })
-            })
-            .collect();
+                .collect(),
+        );
         self.returned = ends.iter().all(|(_, returned)| *returned);
     }
 
@@ -1010,8 +1015,12 @@ impl Flow {
             // The retained effects can refer to locals already in scope.
             // New declarations and their aliases go with the discarded read.
             let enclosing = self.locals.len();
-            read.locals.truncate(enclosing);
-            read.assigned.truncate(enclosing);
+            if read.locals.len() > enclosing {
+                Rc::make_mut(&mut read.locals).truncate(enclosing);
+            }
+            if read.assigned.len() > enclosing {
+                Rc::make_mut(&mut read.assigned).truncate(enclosing);
+            }
             read.aliases.retain(|local, _| *local < enclosing);
             self.keep_path(read);
         }
@@ -1039,7 +1048,7 @@ impl Flow {
                 || self
                     .locals
                     .iter()
-                    .zip(&current.locals)
+                    .zip(current.locals.iter())
                     .any(|(before, after)| {
                         before.name != after.name
                             || before.at != after.at
@@ -1115,21 +1124,28 @@ mod tests {
             holds: None,
         };
         let saved = Flow {
-            locals: vec![local.clone()],
-            assigned: vec![false],
-            declared: HashMap::from([(at, 0)]),
+            locals: Rc::new(vec![local.clone()]),
+            assigned: Rc::new(vec![false]),
+            declared: Rc::new(HashMap::from([(at, 0)])),
             present: vec![Fact::Present(0)],
             temporal: Some(1),
             ..Flow::default()
         };
         let mut read = saved.clone();
-        read.locals[0].category = ValueCategory::Connection;
-        read.locals.push(Local {
-            at: nested_at,
-            ..local
-        });
-        read.assigned = vec![true, true];
-        read.declared.insert(nested_at, 1);
+        // TIME-3: probing a header shares the preceding handlers' locals
+        // until a write actually needs an independent copy.
+        assert!(Rc::ptr_eq(&read.locals, &saved.locals));
+        assert!(Rc::ptr_eq(&read.declared, &saved.declared));
+        assert!(Rc::ptr_eq(&read.assigned, &saved.assigned));
+        read.settle_category(0, ValueCategory::Connection);
+        read.declare(
+            Local {
+                at: nested_at,
+                ..local
+            },
+            true,
+        );
+        read.assign(0);
         read.aliases = HashMap::from([(0, 0), (1, 0)]);
         read.present = vec![Fact::Valid(1)];
         read.temporal = None;
@@ -1145,7 +1161,7 @@ mod tests {
         read.restore(saved.clone(), true);
         assert_eq!(read.locals.len(), 1);
         assert_eq!(read.locals[0].category, ValueCategory::Connection);
-        assert_eq!(read.assigned, [true]);
+        assert_eq!(read.assigned(), [true]);
         assert_eq!(read.aliases, HashMap::from([(0, 0)]));
         assert!(read.returned);
 

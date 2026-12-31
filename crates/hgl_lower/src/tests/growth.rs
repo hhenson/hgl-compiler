@@ -563,3 +563,15 @@ test t {{
         unmade_at(&refused, "g0<N + 1>(s)");
     }
 }
+
+/// UNIT-12, FN-14: each switch compares its uses with one body count.
+#[test]
+fn sequential_switches_share_the_body_mention_count() {
+    linear(Work::MentionedDeclaration, true, |count| {
+        let switches = each(count, "\n", |index| {
+            format!("    switch x {{ default: let v{index} = x }}")
+        });
+        let last = count - 1;
+        format!("module m\nconst fn pick(x: i64) -> i64 {{\n{switches}\n    return v{last}\n}}\n")
+    });
+}

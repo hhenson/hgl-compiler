@@ -854,6 +854,7 @@ impl<'a, 't> Walk<'a, 't> {
                 cases,
                 default,
                 at,
+                ..
             }) => {
                 self.expression(selector);
                 let arms = |walk: &mut Self| {

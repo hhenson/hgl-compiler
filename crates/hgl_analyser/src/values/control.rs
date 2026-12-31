@@ -2502,8 +2502,9 @@ impl<'a> Typer<'a> {
         // The switches each case's return waits for, `None` where one does
         // not return whatever they cover (CTRL-14).
         let mut tails: Vec<Option<Vec<Location>>> = Vec::new();
-        // ERR-3: each case's proofs and whether it is the default.
-        let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
+        // ERR-3: hold the default exit apart until label coverage is known.
+        let mut end_facts = Vec::new();
+        let mut default_exit = None;
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         // The labels that reject for repeating one of `seen`.
         let mut repeats = 0;
@@ -2651,7 +2652,7 @@ impl<'a> Typer<'a> {
                     let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
-                    end_facts.push((proved, false));
+                    end_facts.push(proved);
                     implied.push(!missing && ungrouped(written).implied());
                     cases.push(hir::Case { label, value, body });
                 }
@@ -2673,9 +2674,11 @@ impl<'a> Typer<'a> {
                     self.flow.prove(default_facts.iter().cloned());
                     let body = self.read_statements(part.statements());
                     let proved = self.flow.take_proofs(frame);
-                    ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
-                    tails.push(self.case_tail(&body));
-                    end_facts.push((proved, true));
+                    default_exit = Some((
+                        (self.flow.assigned().to_vec(), self.flow.returned()),
+                        self.case_tail(&body),
+                        proved,
+                    ));
                     default = Some(body);
                 }
                 _ => {}
@@ -2689,6 +2692,21 @@ impl<'a> Typer<'a> {
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
         let declared = self.env.instance().is_empty();
+        let (true_taken, false_taken) = bool_sides(&seen);
+        // An enum or Boolean covered by the named cases never takes the
+        // default, even though its body is checked (CTRL-6, ERR-3).
+        // GEN-7 I8: pending labels must also be distinct in every valid
+        // instance. A default already made the switch exhaustive above.
+        let covered = left_out == Some(0)
+            || true_taken && false_taken
+            || default.is_some()
+                && declared
+                && covers_every_value(self.env.program, &selector, &cases, declared);
+        if !covered && let Some((end, tail, facts)) = default_exit {
+            ends.push(end);
+            tails.push(tail);
+            end_facts.push(facts);
+        }
         let distinct = !covers
             && left_out.is_some_and(|left| {
                 if declared {
@@ -2742,7 +2760,6 @@ impl<'a> Typer<'a> {
         self.flow.record_returning_tail(at, pending);
         // ERR-3, CTRL-11: merge the proofs of each surviving case, including
         // its body. A missing Boolean side carries only its selector facts.
-        let (true_taken, false_taken) = bool_sides(&seen);
         let unmatched: Option<&[Fact]> = match (default.is_some(), true_taken, false_taken) {
             (false, false, true) => Some(&when_true),
             (false, true, false) => Some(&when_false),
@@ -2750,22 +2767,13 @@ impl<'a> Typer<'a> {
         };
         // EXPR-34, condition 4: "Where paths meet". A selector that no case
         // names is a path that proves no more than its side does.
-        // An enum or Boolean covered by the named cases never takes the
-        // default, even though its body is checked (CTRL-6, ERR-3).
-        // GEN-7 I8: pending labels must also be distinct in every valid
-        // instance. A default already made the switch exhaustive above.
-        let covered = left_out == Some(0)
-            || true_taken && false_taken
-            || default.is_some()
-                && declared
-                && covers_every_value(self.env.program, &selector, &cases, declared);
         let omitted = match (exhaustive, covered) {
             (true, _) | (_, true) => None,
             _ => Some(unmatched.unwrap_or_default()),
         };
         let survivors: Vec<&[Fact]> = (end_facts.iter().zip(&ends))
-            .filter(|((_, default), (_, returned))| !(*returned || *default && covered))
-            .map(|((proved, _), _)| proved.as_slice())
+            .filter(|(_, (_, returned))| !*returned)
+            .map(|(proved, _)| proved.as_slice())
             .chain(omitted)
             .collect();
         let met = self.facts_met(&survivors);
@@ -2774,6 +2782,7 @@ impl<'a> Typer<'a> {
         Stmt::Switch {
             selector,
             cases,
+            covered,
             default,
             at,
         }
@@ -3118,14 +3127,21 @@ pub(crate) fn check_instance_switch_labels(
 /// (GEN-13), so instance return-coverage checks and lowering both see it.
 pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Body) {
     hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
-        let hir::NodeMut::Statement(Stmt::Switch { cases, .. }) = node else {
+        let hir::NodeMut::Statement(Stmt::Switch {
+            selector,
+            cases,
+            covered,
+            ..
+        }) = node
+        else {
             return;
         };
-        for case in cases {
+        for case in cases.iter_mut() {
             if case.value.is_none() {
                 case.value = case.resolved_label(program, false);
             }
         }
+        *covered = covers_every_value(program, selector, cases, false);
     });
 }
 

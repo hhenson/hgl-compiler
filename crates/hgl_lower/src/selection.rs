@@ -462,6 +462,7 @@ pub(crate) fn statement(
             selector,
             cases,
             default,
+            covered,
             at,
         } if selector.is_connection() => {
             // CTRL-6: the labels precede the branches, so what is wrong with
@@ -474,7 +475,7 @@ pub(crate) fn statement(
                     (Key::Label(label, case.value.clone()), case.body.clone())
                 })
                 .collect();
-            match default {
+            match default.as_ref().filter(|_| !*covered) {
                 Some(default) => branches.push((Key::Default, default.clone())),
                 // CTRL-6: "An unmatched selector uses default or fails".
                 None => branches.push((Key::Unmatched, Vec::new())),
@@ -605,6 +606,7 @@ pub(crate) fn statement(
             selector,
             cases,
             default,
+            covered,
             at,
         } if !rest.is_empty()
             && (cases
@@ -616,6 +618,7 @@ pub(crate) fn statement(
         {
             let again = Stmt::Switch {
                 selector: selector.clone(),
+                covered: *covered,
                 cases: cases
                     .iter()
                     .map(|case| Case {
@@ -717,6 +720,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
             selector,
             cases,
             default,
+            covered,
             ..
         } => {
             // CTRL-6: with no `default`, an unmatched selector fails and
@@ -724,7 +728,7 @@ pub(crate) fn continuation_arms(program: &Program, statement: &Stmt) -> Option<V
             let arms: Vec<_> = cases
                 .iter()
                 .map(|case| case.body.clone())
-                .chain(default.iter().cloned())
+                .chain(default.iter().filter(|_| !*covered).cloned())
                 .collect();
             let takes = match selector.is_connection() {
                 true => arms.iter().any(|arm| may_return(arm)),
@@ -1314,13 +1318,14 @@ fn binds_on_exit(var: usize, statements: &[Stmt], tail: Option<&Expr>) -> bool {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             }) => {
                 // An unmatched selector fails and cannot reach the exit (CTRL-6).
                 let mut arms = cases
                     .iter()
                     .map(|case| case.body.as_slice())
-                    .chain(default.as_deref())
+                    .chain(default.as_deref().filter(|_| !*covered))
                     .peekable();
                 binds(selector)
                     || (arms.peek().is_some() && arms.all(|arm| binds_on_exit(var, arm, None)))
@@ -1349,12 +1354,13 @@ pub(crate) fn bind_statement(program: &Program, bound: &mut Vec<usize>, statemen
             selector,
             cases,
             default,
+            covered,
             ..
         } if !selector.is_connection() => {
             let arms = cases
                 .iter()
                 .map(|case| case.body.as_slice())
-                .chain(default.as_deref());
+                .chain(default.as_deref().filter(|_| !*covered));
             return bind_arms(program, bound, selector, arms);
         }
         // CTRL-11: a missing `else` reaches the end with the bindings before.

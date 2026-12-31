@@ -698,6 +698,9 @@ pub enum Stmt {
         selector: Expr,
         /// The cases, in order.
         cases: Vec<Case>,
+        /// CTRL-6: the named cases cover the selector. A written default
+        /// is still checked, but its exit cannot reach the next statement.
+        covered: bool,
         /// The statements of `default:`, when there is one.
         default: Option<Vec<Stmt>>,
         /// Where the statement is written.
@@ -728,7 +731,7 @@ pub struct Header {
     /// True where the header writes a `modified` selector.
     pub selects: bool,
     /// What the handler requires to be valid: what its `valid`
-    /// selectors name, the temporal inputs and `out`, `valid()` every
+    /// selectors name (including `out` beside an input), `valid()` every
     /// temporal input and `valid([])` none. Where none of them sets the
     /// admission ([`Header::asks_valid`]), every temporal input beside
     /// what they name, but for a header that is `scheduled()` alone,
@@ -741,7 +744,7 @@ pub struct Header {
     /// True where a `valid` selector sets the handler's admission:
     /// `valid(a)`, `valid()` or `valid([])`. With none, "Omitting the
     /// validity selector requires all temporal inputs to be valid"
-    /// (TIME-3). `valid(out)` names no input and sets none.
+    /// (TIME-3). `valid(out)` stays in `conditions` in source order.
     pub asks_valid: bool,
     /// True where `scheduled()` stands alone or as a top-level
     /// conjunct: a wake by the node's scheduler or alarm runs it.
