@@ -4,7 +4,8 @@ use crate::constant::ConstantSubstitution;
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{
-    CollectionMode, Head, IterationKind, NameKey, Policy, Predicate, Primitive, Term,
+    CollectionMode, CoreName, Head, InputRole, IterationKind, NameKey, Operand, Policy, Predicate,
+    Primitive, Term,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
@@ -2105,6 +2106,34 @@ impl Reader<'_> {
                 .is_some()
     }
 
+    /// GEN-14, condition 3: a comparison run is rejected when its first
+    /// comparison is a malformed application.
+    fn rejected_comparison_run(&self, mut node: Use) -> bool {
+        let body = self.body();
+        loop {
+            let Term::Apply {
+                head: Head::Identity(CoreName::Binary(operator)),
+                inputs,
+            } = body.term(node.term)
+            else {
+                return false;
+            };
+            if !operator.is_comparison() {
+                return false;
+            }
+            let Some(left) = inputs
+                .iter()
+                .find(|input| input.role == InputRole::Operand(Operand::Left))
+            else {
+                return false;
+            };
+            if walk::form(body, left.value) != WrittenForm::Binary {
+                return self.program.is_rejected_application(self.owner, node);
+            }
+            node = left.value;
+        }
+    }
+
     /// CTRL-12, CTRL-16 and GEN-8: the first binding of an enclosing `for`,
     /// or of a list's loop form, can acquire a constant when the body types
     /// its iterable: a field's name, or a range's value.
@@ -2247,8 +2276,7 @@ impl Reader<'_> {
                 // GEN-14, condition 3: a rejected application has already
                 // been diagnosed by the resolver.
                 if let Some(place) = place
-                    && !(self.argument_of_a_call(node)
-                        && self.program.is_rejected_application(self.owner, node))
+                    && !(self.argument_of_a_call(node) && self.rejected_comparison_run(node))
                 {
                     let used = (self.owner, node);
                     let why = Refused::unvalued(self.program, used, failed, &self.constants);

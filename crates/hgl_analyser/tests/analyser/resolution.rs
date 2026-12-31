@@ -1519,12 +1519,14 @@ fn a_rejected_application_in_a_generic_call_argument_reports_once() {
         "const fn a() -> bool => flagged<count<3>()\n",
         "const fn b() -> bool => flagged<(count<3)>()\n",
         "const fn c() -> bool => flagged<limit<3>()\n",
+        "const fn d() -> bool => flagged<(count<3 > 1)>()\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:5:33 type/generic.invalid_application GEN-14",
             "m.hgl:6:34 type/generic.invalid_application GEN-14",
+            "m.hgl:8:34 type/generic.invalid_application GEN-14",
         ],
         "{}",
         checked.report
