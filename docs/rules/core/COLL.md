@@ -27,6 +27,14 @@ hgraph: done
 hgraph: done
 
 - `has` of a set (#1337).
+- Core's private `_set_has` uses the same lookup, including for an `any`
+  key passed by a value map (COLL-11, CORE-11, MAP-11, #5127).
+
+hgl-rust: partial
+
+- Value code uses the same membership lookup for `has` and `_set_has`
+  on a local set or through an input view (#5127). Lifted calls and
+  `any` keys remain unsupported.
 
 ## COLL-4
 
@@ -49,6 +57,7 @@ analyser: done
 hgraph: done
 
 - Uses the selected core function in value code and lifted calls (EXPR-21, FN-6). The values cheat sheet tests collection membership and ticks from either operand.
+- The pinned core scans the set in `in_` pending hgl_core#950.
 
 ## COLL-7
 

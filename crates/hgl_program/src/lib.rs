@@ -422,6 +422,8 @@ pub mod codes {
     /// constant nonnegative `size_modified` of the same delta gives
     /// (TYPE-16).
     pub const DELTA_INDEX_BOUNDS: &str = "delta.index_bounds";
+    /// TYPE-10, TYPE-16e, ERR-18: a constant change to a fixed list's size.
+    pub const DELTA_SIZE_MISMATCH: &str = "delta.size_mismatch";
     /// `signal` somewhere other than the whole type of an input
     /// (TYPE-12).
     pub const SIGNAL_POSITION: &str = "signal.position";

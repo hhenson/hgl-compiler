@@ -57,21 +57,30 @@ fn an_application_binds_an_adaptor_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let stdout = printed(
-        "service-application",
-        &["run"],
-        &[
-            ("service_runs.hgl", SERVICE_RUNS),
-            (
-                "simulated.hgl",
-                include_str!("../fixtures/demo.service_runs/simulated.hgl"),
-            ),
-        ],
+    // RUN-6, UNIT-14: topped adds the bound limit to each tick.
+    // An omitted start selects 7, an explicitly supplied one selects 8.
+    let files = [
+        ("service_runs.hgl", SERVICE_RUNS),
+        (
+            "simulated.hgl",
+            include_str!("../fixtures/demo.service_runs/simulated.hgl"),
+        ),
+    ];
+    assert_eq!(
+        printed("service-application", &["run"], &files),
+        "1970-01-01T00:00:00.001001Z  8
+1970-01-01T00:00:00.002001Z  9
+ran demo.service_runs.simulated on hgraph: 2 publications
+"
     );
     assert_eq!(
-        stdout,
-        "1970-01-01T00:00:00.001003Z  \"2\"
-1970-01-01T00:00:00.002003Z  \"4\"
+        printed(
+            "service-application-start",
+            &["run", "--config", "start=@2026-01-02T00:00:00.000001Z"],
+            &files,
+        ),
+        "2026-01-02T00:00:00.001001Z  9
+2026-01-02T00:00:00.002001Z  10
 ran demo.service_runs.simulated on hgraph: 2 publications
 "
     );

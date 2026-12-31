@@ -488,6 +488,8 @@ fn admitted_arguments(
     if let Some((condition, held, _)) =
         typer.requires_told_with_packs(callee, &generics, &type_packs, None)
     {
+        // GEN-18: a request supplies no callback. An unknown law stays
+        // pending until a call supplies one, even with all generics given.
         // GEN-8a.3, GEN-2d: a binding from requires can close the request.
         // An omitted default can supply an instance but leaves admission open.
         if !took_default && held == Some(false) && !has_error_in(typer.results.diagnostics, at) {

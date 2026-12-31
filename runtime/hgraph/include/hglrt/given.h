@@ -64,6 +64,15 @@ struct GivenSource {
     detail::GivenFactsRef facts;
 };
 
+/// The value bundle of the temporal form of the struct `T` where a field, or a
+/// part of one, is a `V?` with parts (`null_or`), whose value hgraph holds as a
+/// mark and a V: `F`, the fields' own forms. The struct's ordinary bundle holds
+/// such a field as an `Optional`, which no projection of it is (TYPE-9). It is
+/// hgraph's named bundle, of `T`'s own name, so two structs with the same fields
+/// stay apart (TYPE-3).
+template <class T, class... F>
+struct parted {};
+
 namespace detail {
 
 /// What the value bundle `T` of a struct's schema is a schema of: the struct,
@@ -75,6 +84,10 @@ struct bundle_origin {
 };
 template <class T, class Parents, class... F>
 struct bundle_origin<hgraph::HeldNominalBundle<T, Parents, F...>> {
+    using type = T;
+};
+template <class T, class... F>
+struct bundle_origin<parted<T, F...>> {
     using type = T;
 };
 template <class T>
