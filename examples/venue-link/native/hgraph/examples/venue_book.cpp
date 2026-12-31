@@ -18,10 +18,10 @@ class Book final : public simulated_book_hgl
     void start() override {}
     void stop() override {}
 
-    void on_input(const ::hglrt::set<::hgraph::Str>& asked) override
+    void on_input(const ::hglrt::set_delta<::hgraph::Str>& asked) override
     {
         // A set has no order: this venue prices by name.
-        ::std::vector<::hgraph::Str> symbols{asked.begin(), asked.end()};
+        ::std::vector<::hgraph::Str> symbols{asked.added.begin(), asked.added.end()};
         ::std::ranges::sort(symbols);
         // Each names a symbol of its own, so all of these arrive as one.
         for (const ::hgraph::Str& symbol : symbols) { offer({.updated = {{symbol, first_}}}); }
