@@ -1299,6 +1299,9 @@ impl<'a> Typer<'a> {
             self.report_branch_admission(limit());
             return !reflected;
         }
+        // Past the limit a trial may be one that the `requires` excludes.
+        // What a failing one reports is taken back: the limit is the reason.
+        let speculative = past_limit.then(|| self.mark());
         for combination in &combinations {
             let given: Vec<(Location, &Argument)> = bound
                 .iter()
@@ -1330,7 +1333,8 @@ impl<'a> Typer<'a> {
                 via: None,
             };
             if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
-                if past_limit {
+                if let Some(mark) = speculative {
+                    self.take_back(mark, false);
                     self.report_branch_admission(limit());
                     return !reflected;
                 }
@@ -1401,6 +1405,11 @@ impl<'a> Typer<'a> {
             let Some((held, before)) = failed else {
                 continue;
             };
+            if let Some(mark) = speculative {
+                self.take_back(mark, false);
+                self.report_branch_admission(limit());
+                return !reflected;
+            }
             // GEN-16: a cycle found under a member's trial is its
             // rejection, already reported where the test began.
             if self.solver.cycles() > cycles_before {
@@ -1410,10 +1419,6 @@ impl<'a> Typer<'a> {
             // requirement tested past [`REQUIRING`], that is the reason,
             // as it is at a call that gives the member itself.
             if held != Some(Some(false)) && self.report_past_requiring(before, at) {
-                return !reflected;
-            }
-            if past_limit {
-                self.report_branch_admission(limit());
                 return !reflected;
             }
             let members = self.members_named(combination);

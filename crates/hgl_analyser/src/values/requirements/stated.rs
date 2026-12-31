@@ -385,35 +385,38 @@ impl Typer<'_> {
         dependencies: &[Location],
         forwarded_values: &[Location],
     ) -> CallTrials {
-        let memberships = self.call_memberships(domains, relevant, dependencies, forwarded_values);
-        let trials = self.admitted_trials(domains, &memberships);
-        let past_limit = trials.len() > crate::INSTANCES;
-        let all = CallTrials {
-            memberships,
-            trials,
-            past_limit: false,
+        let mut memberships =
+            self.call_memberships(domains, relevant, dependencies, forwarded_values);
+        let used = |(at, _): &(Location, Vec<Argument>)| {
+            relevant.contains(at) || dependencies.contains(at)
         };
-        if !past_limit && !all.trials.is_empty() {
-            return all;
+        // Count before listing any combination: a chain that is too long is
+        // never enumerated.
+        let past_limit = domains.past_limit(&memberships);
+        if !past_limit {
+            let trials = self.admitted_trials(domains, &memberships);
+            // Connected parameters that have a combination of their own rule
+            // out each choice of the call, as in
+            // `T in {f64} && T != U && U == f64`.
+            let decided = !trials.is_empty() || {
+                let connected: Vec<_> = (memberships.iter())
+                    .filter(|one| !used(one))
+                    .cloned()
+                    .collect();
+                connected.is_empty() || !self.admitted_trials(domains, &connected).is_empty()
+            };
+            if decided {
+                return CallTrials {
+                    memberships,
+                    trials,
+                    past_limit,
+                };
+            }
         }
-        let (direct, connected): (Vec<_>, Vec<_>) = all
-            .memberships
-            .iter()
-            .cloned()
-            .partition(|(at, _)| relevant.contains(at) || dependencies.contains(at));
-        // Connected parameters that have a combination of their own rule out
-        // each choice of the call, as in `T in {f64} && T != U && U == f64`.
-        if connected.is_empty()
-            || (!past_limit && !self.admitted_trials(domains, &connected).is_empty())
-        {
-            return all;
-        }
-        let trials = self.admitted_trials(domains, &direct);
-        if trials.len() > crate::INSTANCES {
-            return all;
-        }
+        memberships.retain(used);
+        let trials = self.admitted_trials(domains, &memberships);
         CallTrials {
-            memberships: direct,
+            memberships,
             trials,
             past_limit,
         }

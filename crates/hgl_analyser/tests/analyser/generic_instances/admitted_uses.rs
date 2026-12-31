@@ -276,16 +276,14 @@ fn a_contradiction_beside_the_call_supplies_no_evidence() {
 /// the report names the limit, not a combination (#4574).
 #[test]
 fn a_direct_proof_needs_no_combination_of_a_long_chain() {
-    let middle: Vec<_> = (0..hgl_analyser::INSTANCES.ilog2())
-        .map(|index| format!("U{index}"))
-        .collect();
-    let mut chain = vec!["V in {i64, f64}".to_string()];
-    let mut previous = "V";
-    for parameter in &middle {
-        chain.push(format!("{parameter} in {{{previous}, f64}}"));
-        previous = parameter;
-    }
-    chain.push(format!("T in {{{previous}, f64}}"));
+    // Each parameter is the one before it or an `f64`: V, U0, U1, ..., T.
+    let mut names = vec!["V".to_string()];
+    names.extend((0..hgl_analyser::INSTANCES.ilog2()).map(|index| format!("U{index}")));
+    names.push("T".to_string());
+    let links = names
+        .windows(2)
+        .map(|pair| format!("{} in {{{}, f64}}", pair[1], pair[0]));
+    let chain = links.collect::<Vec<_>>().join(" && ");
     for (call, code) in [
         ("score(t)", None),
         ("numeric(t)", None),
@@ -300,9 +298,8 @@ fn a_direct_proof_needs_no_combination_of_a_long_chain() {
              impl const fn single(x: i64) -> i64 => 1\n\
              const fn numeric<X>(x: X) -> i64 requires X in {{i64, f64}} => 3\n\
              const fn integer<X>(x: X) -> i64 requires X == i64 => 4\n\
-             const fn relay<T, V, {}>(t: T) -> i64 requires {} => {call}\n",
-            middle.join(", "),
-            chain.join(" && ")
+             const fn relay<{}>(t: T) -> i64 requires V in {{i64, f64}} && {chain} => {call}\n",
+            names.join(", ")
         ));
         let codes: Vec<_> = checked.judging().map(|found| found.code.as_str()).collect();
         assert_eq!(codes, Vec::from_iter(code), "{call}\n{}", checked.report);

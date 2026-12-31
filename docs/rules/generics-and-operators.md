@@ -193,6 +193,9 @@ analyser: partial
   and dictionary entries written as a sequence of pairs (CTRL-10, EXPR-9).
   It counts only the literals the candidate widens. Settling an empty list
   beside a fixed float field entry leaves that entry unchanged (GEN-5h.2, #4394).
+  Where a call writes only the first of its generic arguments, as in
+  `make_pair<i64>(1, 2)`, R3 still counts the literals of the parameters
+  left to the place (GEN-8, #4570).
   R3 also follows the payloads of written `ok` and `err` values, including
   in constructor fields and collection entries (GEN-5h.2, ERR-2, #4443).
   R5 compares their written payloads in their own places, and R6 uses the
