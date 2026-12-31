@@ -3528,3 +3528,38 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
         ],
     );
 }
+
+/// GEN-8c, UNIT-13, EXPR-9: compare the fitted results of calls. A
+/// parameter passed to the same function keeps the key dynamic.
+#[test]
+fn calls_in_constant_keys_and_members() {
+    expect(
+        concat!(
+            "const fn one() -> i64 => 1\n",
+            "const fn echo(n: i64) -> i64 => n\n",
+            "const fn book() -> dict<i64, i64> => {one(): 7, 1: 9}\n",
+            "const fn bag() -> set<i64> => {1, echo(1)}\n",
+            "const fn live(n: i64) -> dict<i64, i64> => {echo(n): 7, 1: 9}\n",
+        ),
+        &["4 dict.duplicate_key", "5 set.duplicate_member"],
+    );
+}
+
+/// EXPR-7, GEN-33, EXPR-35, GEN-8c: calls select tuple positions and
+/// slices and expose a fixed list's bad index and a zero step.
+#[test]
+fn calls_in_positions_and_slices() {
+    expect(
+        concat!(
+            "const fn zero() -> i64 => 0\n",
+            "const fn one() -> i64 => 1\n",
+            "const fn past(xs: list<i64, 1>) -> i64 => xs[one()]\n",
+            "const fn first(p: tuple<i64, str>) -> i64 => p[zero()]\n",
+            "const fn bad(s: str) -> str => s[::zero()]\n",
+            "const fn head(p: tuple<i64, str>) -> tuple<i64> => p[:one()]\n",
+            "const fn echo(n: i64) -> i64 => n\n",
+            "const fn live(s: str, n: i64) -> str => s[::echo(n)]\n",
+        ),
+        &["4 list.index", "6 slice.step"],
+    );
+}

@@ -97,8 +97,11 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 /** Read the changed field names from an audit row with any trailing values. */
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 
+# EXPR-35, GEN-8c: the first cell holds the changed field names.
+const fn audit_header_width() -> i64 => 1
+
 /** Read the trailing values of an audit row, without the changed field names. */
-export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 
 /** Forward the currency and amount cells of a nullable audit row (TIME-9, GEN-21h). */
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
