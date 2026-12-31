@@ -457,6 +457,35 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
         detail::projected_child(port.erased(), I, schema, "hglrt::field_port: the connection is not bound")};
 }
 
+/// A held result read as its nullable (ERR-15). A node, a source or a lifted
+/// call publishes a result as a bundle, the outcome whole at position 0 and as
+/// its nullable at the last one, and `Forms` is a `std::tuple` of the bundles
+/// that such a producer of this result has. Where `whole` is that first field,
+/// the read is the last one, as a call that takes the nullable is given, so
+/// that a consumer of either has equal inputs (FN-3). Of any other connection
+/// the read is the node `Reader`.
+template <class Reader, class Forms, class S>
+auto result_nullable(hgraph::Wiring& wiring, const hgraph::Port<S>& whole) {
+    using Read = decltype(::hglrt::shared_node<Reader>(wiring, whole));
+    std::optional<Read> published;
+    const auto take = [&]<class Form>(std::type_identity<Form>) {
+        constexpr std::size_t last = detail::field_count<Form> - 1;
+        if constexpr (std::is_same_v<typename detail::field_of<last, Form>::schema, typename Read::schema>) {
+            const auto* type = whole.node()->builder.type().schema();
+            if (type != nullptr && type->output_schema == hgraph::schema_descriptor<Form>::ts_meta()) {
+                published = field_port<last>(hgraph::Port<Form>{wiring, whole.node(), std::vector<std::size_t>{}});
+            }
+        }
+    };
+    if (whole.node() != nullptr && whole.path() == std::vector<std::size_t>{0} &&
+        whole.output_kind() == hgraph::GraphEdgeSourceKind::Output) {
+        [&]<class... Form>(std::type_identity<std::tuple<Form...>>) {
+            (take(std::type_identity<Form>{}), ...);
+        }(std::type_identity<Forms>{});
+    }
+    return published ? *std::move(published) : ::hglrt::shared_node<Reader>(wiring, whole);
+}
+
 /// `whole` with its `I`-th field from `part`, a new connection of a struct
 /// or a tuple (EXPR-15: "`point.x = price` rebinds `point` to a new
 /// connection, which is `point` with its `x` from `price`"): a structural
@@ -1436,7 +1465,7 @@ template <class Part, class Path, class D, class Key>
 hgraph::Port<Part> atomic_entry(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TS<D>>& whole,
                                 const hgraph::Port<Key>& key,
                                 std::source_location where = std::source_location::current()) {
-    return hgraph::wire<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
+    return ::hglrt::shared_node<AtomicEntry<D, Key, Part, Path>>(wiring, whole, key, Caller{where});
 }
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and

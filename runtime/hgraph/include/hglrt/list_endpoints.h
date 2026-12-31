@@ -1071,7 +1071,8 @@ template <class S, class Key>
 void select_part(const hgraph::Port<S>& parent, const hgraph::Port<Key>& key, const schema_value_t<Key>& name,
                  const GivenSource& source, std::optional<GivenSource>& selected, Caller site = {}) {
     auto& wiring = parent.checked_wiring();
-    const auto here = hgraph::wire<SelectsPart<S, Key>>(wiring, parent, key, configured<schema_value_t<Key>>{name}, site);
+    const auto here = ::hglrt::shared_node<SelectsPart<S, Key>>(wiring, parent, key,
+                                                                configured<schema_value_t<Key>>{name}, site);
     const auto choice = key_ticks::watch_choice<part_schema_t<S>>(
         wiring, {here.erased(), std::nullopt}, selected ? &selected->source : nullptr, &source.source);
     selected = choose_given(wiring, hgraph::schema_descriptor<part_schema_t<S>>::ts_meta(), choice, selected, source);

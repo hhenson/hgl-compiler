@@ -78,10 +78,23 @@ fn a_held_result_has_one_key_for_its_nullable() {
     };
     let unit = keyed_unit(&source("i64?"), "nullable");
     assert_eq!(
-        unit.matches("::hglrt::shared_node<read_").count(),
+        unit.matches("::hglrt::result_nullable<read_").count(),
         2,
         "{unit}"
     );
+    // The bundles of a node and of a lifted call: either publishes the nullable.
+    let success = "::hgraph::Field<\"success\", ::hgraph::TS<::hgraph::Int>>, ";
+    let bundle = |success: &str| {
+        format!(
+            "::hgraph::UnNamedTSB<::hgraph::Field<\"whole\", ::hgraph::TS<::hglrt::result<::hgraph::Int>>>, {success}::hgraph::Field<\"nullable\", ::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>>"
+        )
+    };
+    let forms = format!(
+        "::std::tuple<{}, {}>>(wiring_, ",
+        bundle(success),
+        bundle("")
+    );
+    assert_eq!(unit.matches(&forms).count(), 2, "{forms} in\n{unit}");
     let marked: Vec<_> = unit
         .split("struct read_")
         .skip(1)

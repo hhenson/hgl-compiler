@@ -689,7 +689,8 @@ template <class Reader, class S, class Key>
 hgraph::Port<detail::part_schema_t<S>> indexed_child(const hgraph::Port<S>& original, const hgraph::Port<Key>& key,
                                                    const schema_value_t<Key>* ordinary, IndexSource source) {
     const auto read = [&] {
-        return hgraph::wire<Reader>(original.checked_wiring(), original, key).template as<detail::part_schema_t<S>>();
+        return ::hglrt::shared_node<Reader>(original.checked_wiring(), original, key)
+            .template as<detail::part_schema_t<S>>();
     };
     if constexpr (!detail::holds_abstract<S>) {
         return read();

@@ -1952,11 +1952,10 @@ fn references_are_written() {
         "::hgraph::In<\"designated:items[1]\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_1_",
         "= ::hglrt::designated_position(::hglrt::checked_whole(idx_hgl), 2);",
         "out_.set(::hglrt::designation_of(position_00_, designated_01_0_, designated_01_1_));",
-        // EXPR-7: a dictionary's entry selected in a graph, a node of its
-        // own whose result designates it, given as a connection of the
+        // EXPR-7: a dictionary's entry selected in a graph, the library's
+        // node whose result designates it, given as a connection of the
         // entry; a value key a constant connection.
-        "::hgraph::In<\"dictionary\", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_",
-        "::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);",
+        "::hglrt::shared_node<::hglrt::SelectedEntry<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Str>, ::hgraph::TS<::hgraph::Int>>>(wiring_, ",
         ".as<::hgraph::TS<::hgraph::Int>>();",
         "::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{\"A\"})",
     ] {
@@ -2116,8 +2115,7 @@ fn a_live_index_selects_a_lists_child() {
         "const auto port_01_ = ::hgl::m_hgl::m_::w_::pick_hgl(wiring_, index_hgl);",
         "return ::hglrt::element_port(port_00_, port_01_);",
         // The growing list's child, by a node on the list and the index.
-        "::hglrt::select_element(list_, index_, out_);",
-        "(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
+        "::hglrt::shared_node<::hglrt::SelectedElement<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>>(wiring_, values_hgl, index_hgl).as<::hgraph::TS<::hgraph::Int>>();",
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
@@ -6382,18 +6380,15 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
         .unwrap()
         .text;
     for written in [
-        // The selection: a node of its own whose result designates the
+        // The selection: the library's node whose result designates the
         // child the index counts from the current end, the list an input
         // it observes and the index a constant connection (FN-3).
-        "::hgraph::In<\"list\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> list_",
-        "::hgraph::In<\"index\", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputValidity::Unchecked> index_",
-        "::hglrt::select_element(list_, index_, out_);",
-        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, (-1));",
-        "::hgraph::wire<selected_00_>(wiring_, values_hgl, port_01_).as<::hgraph::TS<::hgraph::Int>>()",
+        "const auto port_00_ = ::hglrt::constant<::hgraph::Int>(wiring_, (-1));",
+        "::hglrt::shared_node<::hglrt::SelectedElement<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>>(wiring_, values_hgl, port_00_).as<::hgraph::TS<::hgraph::Int>>()",
         // A `const` parameter's value is not known where the graph is
         // written, so its read is the selection too, the value wired as
         // a constant connection (FN-3).
-        "const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, n_hgl);",
+        "const auto port_00_ = ::hglrt::constant<::hgraph::Int>(wiring_, n_hgl);",
         // A nonnegative constant is a direct child selection, no node
         // (Core #209's control).
         "::hglrt::element_port(values_hgl, 1)",
@@ -6406,7 +6401,8 @@ fn a_negative_constant_index_on_a_growing_list_is_a_selection() {
     // The literal, the module constant and the `const` parameter each
     // make one selection.
     assert_eq!(
-        unit.matches("::hglrt::select_element(").count(),
+        unit.matches("::hglrt::shared_node<::hglrt::SelectedElement<")
+            .count(),
         3,
         "{unit}"
     );

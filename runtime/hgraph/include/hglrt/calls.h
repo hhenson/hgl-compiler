@@ -13,6 +13,7 @@
 #include <span>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <typeindex>
 #include <unordered_map>
 #include <utility>
@@ -243,15 +244,7 @@ class Calls {
             key.type = typeid(typename Node::comparison);
             key.lift = Node::predicate::comparison_id;
         }
-        key.bindings.reserve(sizeof...(Args));
-        [[maybe_unused]] const auto bind = [&](const auto& arg) {
-            if constexpr (requires { arg.erased(); }) {
-                key.bindings.emplace_back(current_->connections_->resolve(arg.erased()));
-            } else {
-                key.bindings.emplace_back(arg);
-            }
-        };
-        (bind(args), ...);
+        current_->bind(key, args...);
         if constexpr (requires { Node::slots; }) {
             std::vector<detail::Binding> written;
             written.swap(key.bindings);
@@ -272,6 +265,38 @@ class Calls {
         }
         table.emplace(std::move(key), port);
         return port;
+    }
+
+    // hgraph chooses the schemas of a node with a `TsVar` from its inputs, so
+    // `detail::add` cannot build one. `make` wires it on a miss. `args` are
+    // all that tells two of these nodes apart.
+    template <class Node, class Make, class... Args>
+    static detail::PortRef reuse(const Make& make, const Args&... args) {
+        if (!current_) return make();
+        detail::CallKey key{typeid(Node), {}, {}};
+        current_->bind(key, args...);
+        auto& table = current_->calls_;
+        if (auto found = table.find(key); found != table.end()) return found->second;
+        detail::PortRef port = make();
+        table.emplace(std::move(key), port);
+        return port;
+    }
+
+  private:
+    // A connection is identified by its producer, any other argument by value.
+    template <class... Args>
+    void bind(detail::CallKey& key, const Args&... args) {
+        key.bindings.reserve(sizeof...(Args));
+        [[maybe_unused]] const auto add = [&]<class Arg>(const Arg& arg) {
+            if constexpr (std::is_same_v<Arg, detail::PortRef>) {
+                key.bindings.emplace_back(connections_->resolve(arg));
+            } else if constexpr (requires { arg.erased(); }) {
+                key.bindings.emplace_back(connections_->resolve(arg.erased()));
+            } else {
+                key.bindings.emplace_back(arg);
+            }
+        };
+        (add(args), ...);
     }
 };
 
