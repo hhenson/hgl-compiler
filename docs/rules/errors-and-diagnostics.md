@@ -250,6 +250,8 @@ lowering: done
 hgraph: partial
 
 - The host stops the failed part before its next sibling runs (TIME-2).
+  Later input ticks can wake the initial host. It skips the stopped part
+  even when only `.value` is read (`capture_tests.cpp`, #5083).
   A selector in the enclosing graph starts a fresh part as conditions 3 and
   4 say. Two distinct live switch branches share one compiled graph so
   consecutive input ticks can each start a fresh part. For condition 3, an

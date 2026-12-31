@@ -61,6 +61,7 @@ providers::selected_launches_check_providers
 range_passes::a_guarded_index_runs_past_the_pass_limit
 range_passes::the_passes_of_a_constant_range_run_on_the_sdk
 records::assertions_on_the_sdk
+records::branch_parts_on_the_sdk
 records::branches_on_the_sdk
 records::engine_order_on_the_sdk
 records::entry_parts_on_the_sdk

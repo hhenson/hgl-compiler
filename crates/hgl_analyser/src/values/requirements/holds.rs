@@ -319,6 +319,26 @@ pub(super) fn requires_holds(
         {
             return None;
         }
+        // GEN-7c, GEN-17b: retain the quantified key of a whole
+        // forwarded pack. Its trial position need not be its name.
+        if let Type::PackMember {
+            pack,
+            key,
+            by_position: false,
+            sequence: None,
+            ..
+        } = &read.ty
+            && let ConstantValue::Parameter { at, .. } = key.value
+            && let Some(bound) = keys.iter().find(|bound| bound.at == at)
+            && let Some(named) = bound.named
+            && let Some((_, given)) = pack_types.bindings().iter().find(|(own, _)| own == pack)
+            && let Some(source) = named.whole_source(given)
+        {
+            return Some(pack_predicates::quantified_type(
+                (bound.name, at),
+                Some(source),
+            ));
+        }
         // GEN-7c, GEN-17b: a representative key of a forwarded pack
         // cannot select a concrete input of a different pack. Its absence
         // there would not establish a missing key either.

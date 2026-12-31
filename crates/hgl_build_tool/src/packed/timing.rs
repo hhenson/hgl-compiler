@@ -3,7 +3,6 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const KINDS: [(&str, &str); 4] = [
@@ -21,48 +20,40 @@ pub(crate) fn now() -> u128 {
         .as_millis()
 }
 
-pub(super) fn command(program: &Path, cpu: &Path) -> Command {
-    // Time the launch and wait together so Bash accounts for the reaped job.
-    // A group stop already reaches a launched job. If it raced the fork,
-    // send TERM to the new child as soon as Bash has its PID.
-    let mut bash = Command::new("/bin/bash");
-    bash.args([
-        "-c",
-        r#"cpu=$0
-stop=0
-interrupted=0
-trap 'stop=143; interrupted=1' TERM
-trap 'stop=130; interrupted=1' INT
-TIMEFORMAT='sdk-cpu %3U %3S'
-run_job() {
-    if [ "$stop" -ne 0 ]; then return "$stop"; fi
-    "$@" 0<&4 4<&- 2>&3 3>&- &
-    child=$!
-    if [ "$stop" -ne 0 ]; then kill -TERM "$child" 2>/dev/null || :; fi
-    while :; do
-        interrupted=0
-        wait "$child"
-        status=$?
-        if [ "$interrupted" -eq 0 ]; then return "$status"; fi
-    done
-}
-{ time run_job "$@"; } 4<&0 3>&2 2>"$cpu""#,
-    ])
-    .arg(cpu)
-    .arg(program)
-    .env_remove("BASH_ENV");
-    bash
+/// Cumulative user and system time of reaped children, in microseconds.
+pub(super) struct Cpu {
+    user: i64,
+    system: i64,
 }
 
-pub(super) fn job(id: &str, wall: Duration, cpu: &Path, mut out: impl Write) -> io::Result<()> {
+#[cfg(unix)]
+pub(super) fn child_cpu() -> Option<Cpu> {
+    use nix::sys::resource::{UsageWho, getrusage};
+    use nix::sys::time::TimeValLike;
+
+    let usage = getrusage(UsageWho::RUSAGE_CHILDREN).ok()?;
+    Some(Cpu {
+        user: usage.user_time().num_microseconds(),
+        system: usage.system_time().num_microseconds(),
+    })
+}
+
+#[cfg(not(unix))]
+pub(super) fn child_cpu() -> Option<Cpu> {
+    None
+}
+
+pub(super) fn job(
+    id: &str,
+    wall: Duration,
+    cpu: Option<(Cpu, Cpu)>,
+    mut out: impl Write,
+) -> io::Result<()> {
     write!(out, "\nSDK job {id}: {:.3}s wall", wall.as_secs_f64())?;
-    let cpu = fs::read_to_string(cpu).unwrap_or_default();
-    if let Some((user, system)) = cpu
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("sdk-cpu ")?.split_once(' '))
-    {
-        writeln!(out, ", {user}s user CPU, {system}s system CPU")
+    if let Some((before, after)) = cpu {
+        let user = (after.user - before.user) as f64 / 1_000_000.0;
+        let system = (after.system - before.system) as f64 / 1_000_000.0;
+        writeln!(out, ", {user:.3}s user CPU, {system:.3}s system CPU")
     } else {
         writeln!(out, ", CPU time unavailable")
     }
@@ -226,6 +217,32 @@ fn record(line: &str) -> Option<(usize, u128, u128)> {
     let begin = begin.parse().ok()?;
     let end = end.parse().ok()?;
     (begin <= end).then_some((kind, begin, end))
+}
+
+/// Each job reports only the time added at its reap, with the same
+/// decimal notation as wall time.
+#[test]
+fn job_reports_the_delta_of_reaped_child_times() {
+    let before = Cpu {
+        user: 1_000_000,
+        system: 2_000_000,
+    };
+    let after = Cpu {
+        user: 1_123_000,
+        system: 2_045_000,
+    };
+    let mut out = Vec::new();
+    job(
+        "sdk",
+        Duration::from_secs(1),
+        Some((before, after)),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "\nSDK job sdk: 1.000s wall, 0.123s user CPU, 0.045s system CPU\n"
+    );
 }
 
 /// #4138: a cold run and a warm one are told apart, each with its time.

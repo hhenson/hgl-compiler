@@ -919,9 +919,21 @@ impl crate::Program {
             .map(|parameter| parameter.at)
             .zip(callee.generics())
             .collect();
+        // MAP-2, MAP-7, FN-1: an ordinary argument given to a fixed map's
+        // const callback parameter must remain ordinary in each composed call.
+        let ordinary = super::position_selection::fixed_map_bindings(self, callee, arguments)
+            .into_iter()
+            .flat_map(|(_, bindings)| bindings)
+            .filter(|binding| binding.is_constant())
+            .filter_map(|binding| {
+                let (index, argument) = binding.given?;
+                (argument.value.category == ValueCategory::Value).then_some(index)
+            })
+            .collect::<HashSet<_>>();
         arguments
             .iter()
-            .filter_map(|argument| {
+            .enumerate()
+            .filter_map(|(position, argument)| {
                 let parameter = argument.parameter?;
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
@@ -961,10 +973,25 @@ impl crate::Program {
                 } else {
                     expected
                 };
+                let ordinary = ordinary.contains(&position);
+                // Retain only the normalized value, with no caller-local
+                // references, for child calls that need it during specialization.
+                let constant = ordinary
+                    .then(|| {
+                        use crate::known_constants::{INPUT_DEPTH, Reader, input_key};
+                        let value = Reader::new(self)
+                            .read_input(&argument.value, INPUT_DEPTH, &[])
+                            .ok()?;
+                        let key = input_key(&value).ok()?;
+                        Some(Box::new((key, value)))
+                    })
+                    .flatten();
                 Some(PackInput {
                     parameter,
                     key: key.clone(),
                     ty,
+                    ordinary,
+                    constant,
                     function: match &argument.value.kind {
                         ExprKind::StaticCallable(function) => Some(function.clone()),
                         _ => None,
