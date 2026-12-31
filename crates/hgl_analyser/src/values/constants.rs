@@ -307,6 +307,38 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-8c.3, UNIT-13: follow calls for value checks. Written sizes
+    /// and switch labels keep their ordinary reader.
+    pub(super) fn checked_value(
+        &self,
+        node: Written<'_>,
+        expected: Option<&Type>,
+    ) -> Result<ConstantValue, Fault> {
+        match self.read_value(node, expected) {
+            Err(Fault::NotConstant) => {}
+            read => return read,
+        }
+        let expected = expected.filter(|expected| whole(expected));
+        let read = self.computed_value(node, expected)?;
+        // LEX-12: even an argument discarded by the function may contain
+        // a zone lookup. Its evaluation must survive until runtime.
+        if self
+            .constants
+            .reads_left_out(self.env.program, (node.owner, node.used))
+        {
+            return Err(Fault::NotConstant);
+        }
+        // ERR-9: required positions report a failed computation. Optional
+        // checks leave it for runtime, as for ordinary failed expressions.
+        if read.evaluation_failed() {
+            return Ok(ConstantValue::Unevaluated);
+        }
+        if matches!(read.value, ConstantValue::Unevaluated) {
+            return Err(Fault::NotConstant);
+        }
+        crate::constant::fit(read, expected, self.env.program)
+    }
+
     /// GEN-2d, GEN-13: [`Self::typed_value`] of `default`, the default of
     /// one of `generics`, in the scope of the declaration that writes it.
     /// Each parameter it names stays itself, of the type that `given`, what
@@ -580,7 +612,7 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
-    /// [`Self::read_value`] of a place that takes a T and no null: a
+    /// [`Self::checked_value`] of a place that takes a T and no null: a
     /// constant of a `T?` is read there as the T it holds, and one that
     /// holds none comes to [`ConstantValue::Null`], for which that read
     /// fails (ERR-12).
@@ -589,9 +621,9 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: &Type,
     ) -> Result<ConstantValue, Fault> {
-        match self.read_value(node, Some(expected)) {
+        match self.checked_value(node, Some(expected)) {
             Err(Fault::Mismatch(found)) if !matches!(expected, Type::Nullable(_)) => self
-                .read_value(node, Some(&Type::Nullable(Box::new(expected.clone()))))
+                .checked_value(node, Some(&Type::Nullable(Box::new(expected.clone()))))
                 .map_err(|_| Fault::Mismatch(found)),
             read => read,
         }
@@ -636,10 +668,15 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<ConstantValue, Fault> {
         let read = self.source_constant(node, expected)?;
+        Ok(self.substitute_given(read))
+    }
+
+    /// GEN-7: resolve forwarded sizes in both ordinary and computed bounds.
+    fn substitute_given(&self, read: ConstantValue) -> ConstantValue {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
-            return Ok(read);
+            return read;
         }
-        Ok(read.substituted(&|at| {
+        read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
@@ -649,7 +686,15 @@ impl<'a> Typer<'a> {
                     Argument::Constant(given) => Some(given.value.clone()),
                     Argument::Type(_) | Argument::NoResult => None,
                 })
-        }))
+        })
+    }
+
+    /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
+    pub(super) fn range_bound(&self, domain: &SourceUse, slot: Operand) -> Option<ConstantValue> {
+        let read = self
+            .checked_value(domain.operand(slot)?.view(), Some(INTEGER))
+            .ok()?;
+        Some(self.substitute_given(read))
     }
 
     /// The passes of a loop over the range `domain`, both of whose bounds are
@@ -657,10 +702,7 @@ impl<'a> Typer<'a> {
     /// does not work a bound out.
     pub(super) fn range_bounds(&self, domain: &SourceUse) -> Option<RangePasses> {
         let domain = ungrouped(domain.clone());
-        let bound = |slot| {
-            self.given_constant(&domain.operand(slot)?, Some(INTEGER))
-                .ok()
-        };
+        let bound = |slot| self.range_bound(&domain, slot);
         let (lower, upper) = (bound(Operand::Lower)?, bound(Operand::Upper)?);
         match (&lower, &upper) {
             (ConstantValue::Int(lower), ConstantValue::Int(upper)) => {
@@ -1118,7 +1160,7 @@ impl<'a> Typer<'a> {
                     && !self.defer_value_check(&value, node)
                     && report
                 {
-                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
+                    self.report_failed_computation(node, INTEGER, index.at, "the index of a tuple");
                 }
                 return Type::Unknown;
             }
@@ -1222,7 +1264,7 @@ impl<'a> Typer<'a> {
             _ => self
                 .index_source(index, written)
                 .map_or(Err(Fault::Reported), |node| {
-                    self.read_value(node, Some(INTEGER))
+                    self.checked_value(node, Some(INTEGER))
                 }),
         }
     }
