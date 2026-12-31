@@ -1499,3 +1499,147 @@ fn only_the_application_with_custom_equality_refuses_compared_boxes() {
         }
     }
 }
+
+/// TYPE-8, TYPE-14, TYPE-9, TST-5, RUN-1 (#2082): a temporal `any` or `any?`
+/// has no form on the target yet. Each eval and application that needs one is
+/// refused by the type's name, before any C++ is compiled.
+#[test]
+fn temporal_boxes_are_refused_at_each_boundary() {
+    for ty in ["any", "any?"] {
+        let reason = format!(" of `{ty}`");
+        let source = format!(
+            "module m\n\
+             fn taken(x: {ty}) -> i64 {{ when {{ return 1 }} }}\n\
+             fn given(x: i64) -> {ty} {{ when {{ return x }} }}\n\
+             fn source() -> {ty} {{ yield 1us: 1 }}\n\
+             const fn seen(x: i64, p: {ty}) -> i64 => x\n\
+             fn plain(x: i64) -> i64 => x\n\
+             test input {{ assert eval taken(x: [1]) == [1] }}\n\
+             test output {{ assert eval given(x: [1]) == [1] }}\n\
+             test yielded {{ assert eval source() == [1us: 1] }}\n\
+             test lifted {{ assert eval seen(x: [1], p: [1]) == [1] }}\n\
+             test other {{ assert eval plain(x: [1]) == [1] }}\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        for test in ["input", "output", "yielded", "lifted"] {
+            assert!(
+                emitted
+                    .blocked(test)
+                    .is_some_and(|message| message.contains(&reason)),
+                "{ty} {test}: {:?}",
+                emitted.reported
+            );
+        }
+        assert_eq!(emitted.blocked("other"), None);
+
+        let source =
+            format!("application m\nfn entry() -> {ty} {{ yield 1us: 1 }}\neval entry()\n");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert!(
+            emitted.output.applications[0]
+                .blocked
+                .as_ref()
+                .is_some_and(|report| report.message.contains(&reason)),
+            "{ty}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// FN-14, RED-5, TYPE-8, TYPE-14 (#2082): an ordered fold's callback holds a
+/// captured box as the configuration it is. A connection of one has no form.
+#[test]
+fn an_ordered_fold_captures_a_box_as_configuration() {
+    for (ty, held) in [
+        ("any", "::hglrt::any"),
+        ("any?", "::std::optional<::hglrt::any>"),
+    ] {
+        let fold = |mark: &str| {
+            format!(
+                "module m\n\
+                 const fn weigh(acc: i64, member: i64, p: {ty}) -> i64 => acc + member\n\
+                 fn fold(xs: list<i64>, {mark}p: {ty}) -> i64 =>\n    \
+                 reduce(fn(acc: i64, member: i64) => weigh(acc, member, p), xs, 0)\n"
+            )
+        };
+        let unit = module(&fold("const "));
+        assert!(
+            unit.contains(&format!("::hglrt::captures<{held}>")),
+            "{unit}"
+        );
+        let emitted = emit_with(&[("m.hgl", &fold(""))], &hgl_hgraph::runtime::provides);
+        let reason = format!("a temporal value of `{ty}`");
+        assert!(
+            emitted
+                .reported
+                .iter()
+                .any(|report| report.contains(&reason)),
+            "{:?}",
+            emitted.reported
+        );
+    }
+}
+
+/// RUN-1, RUN-6, TYPE-8, TYPE-14, GEN-5k (#2082): a field of `run_config` is
+/// a `T?`, which an `any` boxes whole, wired inline or held first.
+#[test]
+fn an_application_boxes_a_run_configuration_field_whole() {
+    for argument in [
+        "run_config.length",
+        "{ let length = run_config.length\n length }",
+    ] {
+        let source = format!(
+            "application m\n\
+             fn ticks(const len: any) -> i64 {{ yield 1s: 1 }}\n\
+             inject run_config{{length: 3s}}\n\
+             eval ticks(len: {argument})\n"
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new(), "{argument}");
+        assert!(emitted.output.applications[0].blocked.is_none());
+        let unit = emitted.module_cpp("m");
+        assert!(unit.contains("::hglrt::any::box_nullable("), "{unit}");
+    }
+}
+
+/// TYPE-8, TYPE-14, EXPR-5, EXPR-20, RUN-6, UNIT-8 (#2082): the analyser
+/// refuses a box where a concrete configuration, a packed `bool` or a bound of
+/// the run is expected, and a `null` where an `any` is.
+#[test]
+fn boundaries_reject_boxes_during_analysis() {
+    let boolean = "fn f(x: bool, y: bool, const p: any) -> bool => ";
+    for (kind, declarations) in [
+        ("module", format!("{boolean}p && x && y")),
+        ("module", format!("{boolean}x && y && p")),
+        ("module", format!("{boolean}all_(p, x, y)")),
+        (
+            "module",
+            "fn g(x: i64, const n: i64) -> i64 => x\n\
+             test t { assert eval g(x: [1], n: boxed()) == [1] }"
+                .to_string(),
+        ),
+        (
+            "module",
+            "fn g(x: i64, const n: any) -> i64 => x\n\
+             test t { assert eval g(x: [1], n: null) == [1] }"
+                .to_string(),
+        ),
+        (
+            "module",
+            "fn g(x: i64, const n: any = null) -> i64 => x".to_string(),
+        ),
+        (
+            "application",
+            "fn g(const n: i64) -> i64 { yield 1s: n }\neval g(n: boxed())".to_string(),
+        ),
+        (
+            "application",
+            "fn g() -> i64 { yield 1s: 1 }\ninject run_config{length: boxed()}\neval g()"
+                .to_string(),
+        ),
+    ] {
+        let source = format!("{kind} m\nconst fn boxed() -> any => 1\n{declarations}\n");
+        let (_, _, diagnostics) = read_bundled_program(&[("m.hgl", &source)]);
+        assert!(diagnostics.has_errors(), "{declarations}");
+    }
+}

@@ -269,6 +269,11 @@ analyser: partial
   box through a required parameter still raises `value.null` when read,
   even after forwarding to another optional parameter (ERR-12).
   Generic boxing waits for atomic and delta types to settle (GEN-7).
+- A box is no `switch` selector, also where only an instance gives the
+  selector its type and a `default` leaves no value out (CTRL-12, GEN-7).
+  `delta<any>` is `any` and has no constructor (TYPE-16d). A box is refused
+  where a concrete configuration, a packed `bool` or a bound of a run is
+  expected (EXPR-5, RUN-6, #2082).
 - Left: typing of `any` (`any? == any?`, `any? == any`,
   `list<any> == list<any>`, rejecting
   `any == null` and non-callable operations), and empty-box syntax and
@@ -325,6 +330,10 @@ hgraph: partial
   of the same abstract parent are expanded along a path until a type repeats
   or the compiler refuses excessive growth (GEN-13d, OPS-2, TST-1, UNIT-14,
   #2083, #4393).
+- An ordered fold captures a box as configuration (FN-14, RED-5), and an
+  entry's `any` boxes a `run_config` field whole (RUN-6). An eval or an
+  application that needs a temporal box is refused by its type's name (#2082).
+  Tests include `audit.boxed_captures`.
 - Left: dispatch to custom `eq_` inside boxed values, `format` of `any`, and temporal
   `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed `any`.
 
