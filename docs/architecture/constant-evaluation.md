@@ -123,7 +123,7 @@ implementation, then add cases the old readers miss.
 | `constant.rs`, `parts`, `left_out`, `operator_calls` | Keep written admission and value operations. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
 | `constant/computed.rs` | Replace the restricted call interpreter and deferred choices with typed bodies and instance replay. | `analyser_values` module `constant_parts` including `a_computed_constant_is_its_value`, `a_conditional_waits_for_its_instance`, `following_a_call_ends` |
 | `known_constants.rs` | Generalise the frame runner. Route formatting, store keys, configured labels and const inputs through it. Retain each caller's eligibility checks. | Library tests `module_helper_read_budgets_do_not_depend_on_previous_checks`, `const_keys_compare_normalized_parts`, `core_comparison_defaults_require_core_answers` |
-| `expected_calls.rs` | Already calls `condition_value`. Keep call discovery, provider and parameter reads, line order and blame. Share argument, default and condition execution. | `analyser_declarations` module `expected_calls` including `a_condition_runs_the_functions_it_calls`, `the_first_false_line_rejects`, `a_generic_value_is_judged_in_each_instance`, `a_provider_is_found_in_the_defaults_left_out` |
+| `expected_calls.rs` | Shares argument, default and condition execution. Keeps call discovery, provider and parameter reads, line order and blame. | `analyser_declarations` module `expected_calls` including `a_condition_runs_the_functions_it_calls`, `the_first_false_line_rejects`, `a_generic_value_is_judged_in_each_instance`, `a_provider_is_found_in_the_defaults_left_out` |
 
 * **#4749 (UNIT-13).** Feed one canonical value to `same`, type identity
   and instance keys (TYPE-3, GEN-13). Replace name-only fallback for
@@ -198,6 +198,20 @@ Do not infer a speedup or extrapolate to a second typing pass. The trial
 excludes scheduling and any saving from removing source walks. Measure
 those by alternating old and new binaries on identical roots, counting
 bodies typed, evaluations, steps and cache hits as each caller moves.
+
+## Progress on #5049
+
+Steps 1 and 2 cover `expected_calls`. In layer 5,
+`known_constants/evaluation.rs` owns the frames and budget.
+`Reader::evaluate` runs each admitted argument, omitted default or
+condition with a fresh root. Nested calls and their defaults share that
+root. The recursive depth guard remains 64. FN-20 stops at either
+`ReaderLimit` or `Unsupported` and leaves the runtime guard in place.
+
+The source and computed readers remain. Formatting, store keys,
+configured labels and const inputs still use their existing bounded
+reads. Move formatting next, comparing the value, source span and
+helper budget before switching the pattern reader.
 
 ## Independently landable changes
 
