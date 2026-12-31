@@ -210,10 +210,12 @@ impl Parser<'_> {
             && self.nth_word(1, "in")
             && !self.nl_at(1)
             && !self.cut_at(2)
-            // LEX-10: a bare `arg_keys` can name an ordinary collection.
+            // LEX-10: only the complete single-name form denotes pack keys.
             && self.nth_word(2, "arg_keys")
             && self.nth(3) == LParen
             && !self.nl_at(3)
+            && self.nth(4) == Ident
+            && self.nth(5) == RParen
     }
 
     fn pack_key_membership(&mut self) {
@@ -222,15 +224,9 @@ impl Parser<'_> {
         self.bump(); // `in`
         self.bump(); // `arg_keys`
         self.attached(Bracket::Call);
-        self.bump();
-        self.nested(Context::PLAIN, |parser| {
-            if parser.at(Ident) {
-                parser.leaf(NameExpr);
-            } else {
-                parser.expected("a pack name");
-            }
-            parser.close(RParen);
-        });
+        self.bump(); // `(`
+        self.leaf(NameExpr);
+        self.bump(); // `)`
         self.finish();
     }
 

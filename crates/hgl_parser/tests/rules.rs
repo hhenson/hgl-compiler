@@ -4811,10 +4811,22 @@ fn membership_binds_as_a_comparison() {
         statements("!x in s"),
         r#"ExprStmt[BinaryExpr[UnaryExpr["!" NameExpr["x"]] "in" NameExpr["s"]]]"#
     );
-    assert!(statements("in in arg_keys(Ps)").contains("PackKeyMembership["));
-    assert!(statements("x in arg_keys").contains("BinaryExpr["));
     statements("for in in items { use_item(in) }");
     declarations("const fn f<T>(in: T) -> bool requires T in {i64} => in in {1, 2}");
+}
+
+/// LEX-10, GEN-17, EXPR-21: other calls of `arg_keys` supply the collection.
+#[test]
+fn pack_membership_requires_exactly_one_pack_name() {
+    assert!(statements("in in arg_keys(Ps)").contains("PackKeyMembership["));
+    assert!(statements("x in arg_keys").contains("BinaryExpr["));
+    for arguments in ["", "a, b", "1", "a + b"] {
+        let tree = statements(&format!("x in arg_keys({arguments})"));
+        assert!(
+            tree.contains(r#""in" CallExpr[NameExpr["arg_keys"]"#),
+            "{tree}"
+        );
+    }
 }
 
 /// EXPR-21, LEX-5, LEX-26: a leading name starts a new logical line.

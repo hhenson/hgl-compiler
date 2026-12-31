@@ -69,7 +69,7 @@ parser: done
 
 parser: partial
 
-- `in` between operands means membership (EXPR-21). `arg_keys(Ps)` after it retains its pack meaning (GEN-17), while a bare `arg_keys` can name the collection.
+- `in` between operands means membership (EXPR-21). Only `arg_keys(Ps)` with one identifier after `in` denotes pack keys (GEN-17). A bare `arg_keys` or a call with zero or multiple arguments can supply the collection.
 - `dispatch` and `mesh` introduce a name, including after `export`. At file scope one line break may precede the name. In a named test it must follow on the same line.
 - Inside a switch arm, `case` can start an assignment or call. A complete label ends the arm. The parser also recovers a missing colon when a value like `2` in `case 2` cannot continue a statement (CTRL-6).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.

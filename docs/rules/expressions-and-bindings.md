@@ -544,9 +544,10 @@ parser: done
 
 - Reads contextual `in` at comparison precedence. The formatter keeps it on the left operand's line (LEX-5). Pack keys, loop binders and constraints keep their own syntax.
 
-analyser: done
+analyser: partial
 
 - Resolves `x in c` as `in_(x, c)` with ordinary configuration, candidate selection and lifting (EXPR-10, GEN-5, FN-6). See `operator_symbols` and the [settlement example](../../examples/settlement-dates/README.md).
+- For `name: str`, `name in ["a": 1]` still admits the dictionary candidate with a warning. Brackets must give a list of pairs here, so the call must reject with `operator.no_candidate` (EXPR-9, #4064).
 
 ## EXPR-22
 
