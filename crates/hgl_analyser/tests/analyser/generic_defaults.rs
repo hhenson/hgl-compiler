@@ -1068,3 +1068,96 @@ fn a_type_test_in_a_default_does_not_make_its_parameter_a_value() {
         checked.report
     );
 }
+
+/// GEN-2, GEN-2e, GEN-8: a generic default can hold a call that is chosen by
+/// its result where a constructor's field or a written type argument gives
+/// that result. The call that leaves the default out chooses it, or is
+/// rejected for it.
+#[test]
+fn a_default_can_choose_a_call_by_a_result_that_the_call_decides() {
+    let head = "\
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => \"x\"
+struct Boxed<U> { v: U }
+struct Two<A, B> {
+    a: Boxed<A>
+    b: B
+}
+const fn pass<U>(v: U) -> U => v
+const fn size<U>(v: U) -> i64 => 3
+";
+    let lines = head.lines().count();
+    for (ty, default) in [
+        ("Boxed<T>", "Boxed(v: make())"),
+        ("Boxed<T>", "Boxed<T>(v: make())"),
+        ("Two<i64, T>", "Two(a: Boxed(v: 1), b: make())"),
+        ("T", "pass<T>(make())"),
+        ("T", "pass(pass<T>(make()))"),
+        ("i64", "size<T>(make())"),
+    ] {
+        let declared = format!("{head}const fn n<T, const x: {ty} = {default}>() -> {ty} => x\n");
+        let result = |given: &str| ty.replace('T', given).replace(&format!("{given}wo"), "Two");
+        let good = format!(
+            "const fn one() -> {} => n<i64>()\nconst fn two() -> {} => n<str>()\n",
+            result("i64"),
+            result("str")
+        );
+        let checked = module(&format!("{declared}{good}"));
+        assert!(checked.findings.is_empty(), "{default}\n{}", checked.report);
+        let bad = format!("const fn bad() -> {} => n<f64>()\n", result("f64"));
+        let checked = module(&format!("{declared}{bad}"));
+        assert_eq!(checked.findings.len(), 1, "{default}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        let line = format!("m.hgl:{}:", lines + 3);
+        assert!(
+            finding.at.starts_with(&line),
+            "{default}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-8, OPS-2: a written type argument, or a field's own type, that no
+/// call changes leaves nothing to decide: the default rejects as declared.
+#[test]
+fn a_default_with_a_fixed_result_rejects_where_it_is_declared() {
+    let head = "\
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => \"x\"
+struct Flagged<U> {
+    v: U
+    w: bool
+}
+const fn pass<U>(v: U) -> U => v
+const fn size<U>(v: U) -> i64 => 3
+";
+    let line = head.lines().count() + 2;
+    for (ty, default, code) in [
+        (
+            "i64",
+            "pass<bool>(make())",
+            "operator/operator.no_candidate",
+        ),
+        ("i64", "size(make())", "operator/operator.ambiguous"),
+        (
+            "Flagged<T>",
+            "Flagged<T>(v: make(), w: make())",
+            "operator/operator.no_candidate",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{head}const fn n<T, const x: {ty} = {default}>() -> i64 => 1\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{default}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, code, "{default}\n{}", checked.report);
+        assert!(
+            finding.at.starts_with(&format!("m.hgl:{line}:")),
+            "{default}\n{}",
+            checked.report
+        );
+    }
+}
