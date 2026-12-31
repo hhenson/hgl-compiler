@@ -466,6 +466,9 @@ fn a_build_input_that_is_not_there_yet_is_found() {
         r#"OpenOptions::new().read(true).open("../extra/new")"#,
         r#"File::options().read(true).open(concat!("../ext", "ra/new"))"#,
         r#"Path::new("../extra/new").exists()"#,
+        r#"Path::new("../extra/new").metadata()"#,
+        r#"let file = File::open("../extra/new")?; file.metadata()?"#,
+        r#"let mut file = File::options().open("../extra/new")?; file.metadata()?"#,
     ] {
         let script = format!("fn main() {{ {read}; }}");
         let (_root, tree) = crate_with("", &script);
@@ -484,6 +487,7 @@ fn a_build_input_that_cannot_be_told_is_refused() {
         r#"OpenOptions::new().read(true).open(name)"#,
         r#"names.map(fs::read_to_string)"#,
         r#"name.read_dir()"#,
+        r#"name.metadata()"#,
         r#"Command::new("cat").arg("../extra/in.txt")"#,
         r#"path.push(name)"#,
         r#"println!("{}", root.join(name).display())"#,

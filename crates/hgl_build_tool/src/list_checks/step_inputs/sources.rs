@@ -575,6 +575,8 @@ enum Value {
     Place(String),
     /// Below Cargo's output folder.
     Output,
+    /// A file that is open, so that its path has been taken already.
+    Opened,
 }
 
 struct Script<'a> {
@@ -618,6 +620,9 @@ impl Script<'_> {
                 let Expr::Path(function) = &*call.func else {
                     return None;
                 };
+                if last_name(&function.path) == "open" {
+                    return Some(Value::Opened);
+                }
                 let given = self.value(&call.args[0])?;
                 match (last_name(&function.path).as_str(), given) {
                     ("from" | "new", given) => Some(given),
@@ -637,7 +642,11 @@ impl Script<'_> {
                     }
                     Value::Place(folder) => joined(&folder, &name).map(Value::Place),
                     Value::Output => Some(Value::Output),
+                    Value::Opened => None,
                 }
+            }
+            Expr::MethodCall(call) if plain(&call.method) == "open" && !call.args.is_empty() => {
+                Some(Value::Opened)
             }
             Expr::MethodCall(call) if KEEPS.contains(&plain(&call.method).as_str()) => {
                 self.value(&call.receiver)
@@ -660,7 +669,7 @@ impl Script<'_> {
         let place = match self.value(made) {
             Some(Value::Text(name)) => joined(self.krate, &name),
             Some(Value::Place(place)) => Some(place),
-            Some(Value::Output) => return true,
+            Some(Value::Output | Value::Opened) => return true,
             None => None,
         };
         let Some(place) = place else {
@@ -710,12 +719,12 @@ impl<'ast> Visit<'ast> for Script<'_> {
     }
 
     /// A variable is followed where its function binds the name only here and
-    /// never changes it.
+    /// never changes it. An open file stays one, also where it is `mut`.
     fn visit_local(&mut self, local: &'ast syn::Local) {
         visit::visit_local(self, local);
         if let (Pat::Ident(name), Some(init)) = (&local.pat, &local.init)
-            && name.mutability.is_none()
             && let Some(value) = self.value(&init.expr)
+            && (name.mutability.is_none() || matches!(value, Value::Opened))
         {
             let name = plain(&name.ident);
             if self.bound.iter().filter(|bound| **bound == name).count() == 1 {
