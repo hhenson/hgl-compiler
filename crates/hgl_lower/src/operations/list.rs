@@ -221,4 +221,8 @@ pub const OPERATIONS: &[Operation] = &[
 
     // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
+
+    // SET-3 (#1338), in <core>/native/key_sets.hgl once hgl_core#282 lands.
+    Operation::new(Candidate, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]).ahead(),
+    Operation::new(Wired, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]).ahead(),
 ];

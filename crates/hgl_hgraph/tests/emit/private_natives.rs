@@ -43,6 +43,12 @@ fn read(core_part: &str, user: &str) -> (SourceMap, Program, Diagnostics) {
             "tenors",
             "native const fn rolling_number(value: Rolling) -> i64",
         ),
+        (
+            "key_sets",
+            "export operator difference<T>(a: set<T>, b: set<T>) -> set<T>
+native impl const fn difference<T>(a: set<T>, b: set<T>) -> set<T>
+native impl fn difference<T>(a: set<T>, b: set<T>) -> set<T>",
+        ),
     ] {
         let prefix = declaration.split(['<', '(']).next().unwrap();
         if core.iter().any(|(_, text)| text.contains(prefix)) {
@@ -200,4 +206,66 @@ test providers {
             .unwrap_or_else(|| panic!("missing write for {ty} in {writes:?}"));
         assert_eq!(write.contains("checked_store_key"), checked, "{write}");
     }
+}
+
+/// SET-3, GEN-5, FN-3: two ordinary sets select the value candidate, in a
+/// graph too. A connection selects the temporal one, and an ordinary set
+/// beside it is a constant of the type the call gives `set<T>`, also where the
+/// call is captured (ERR-7).
+#[test]
+fn a_difference_binds_its_value_and_its_temporal_provider() {
+    let (sources, program, mut diagnostics) = read(
+        "module core part private_checks\n",
+        r#"module m
+const fn apart(a: set<str>, b: set<str>) -> set<str> => difference(a, b)
+export fn both(a: set<str>, b: set<str>) -> set<str> => difference(a, b)
+export fn weekdays(a: set<str>) -> set<str> => difference(a, {"sat", "sun"})
+export fn missing(b: set<str>) -> set<str> => difference({"mon", "sat"}, b)
+export fn caught(a: set<str>) -> set<str> {
+    let held = capture(difference, a, {"sat",})
+    return held.value
+}
+fn kept(const days: set<str>, tick: i64) -> set<str> {
+    when modified(tick) { return days }
+}
+export fn ordinary(tick: i64) -> set<str> {
+    let left: set<str> = {"mon", "sat"}
+    let right: set<str> = {"sat",}
+    return kept(difference(left, right), tick)
+}
+test values { assert apart({"mon", "sat"}, {"sat",}) == {"mon",} }
+"#,
+    );
+    assert!(
+        !diagnostics.has_errors(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let lowered = hgl_lower::lower(
+        &program,
+        CALLABLE_LIMITS,
+        hgl_hgraph::RETURNING_PASSES,
+        &mut diagnostics,
+    );
+    let output = transpile_for(&lowered, &runtime::provides, None, &mut diagnostics);
+    assert!(
+        diagnostics.is_empty(),
+        "{}",
+        render::to_string(&sources, &diagnostics)
+    );
+    let text: String = output
+        .files
+        .iter()
+        .filter(|file| file.path.contains("mod-m"))
+        .map(|file| file.text.as_str())
+        .collect();
+    let count = |call: &str| text.matches(call).count();
+    assert_eq!(
+        count("::hglrt::wire_difference_set_T__set_T_("),
+        4,
+        "{text}"
+    );
+    assert_eq!(count("::hglrt::difference_set_T__set_T_"), 2, "{text}");
+    let constant = "::hglrt::constant<::hglrt::set<::hgraph::Str>, ::hgraph::TSS<::hgraph::Str>>";
+    assert_eq!(count(constant), 3, "{text}");
 }

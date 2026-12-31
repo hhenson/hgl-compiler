@@ -7,7 +7,7 @@ use std::rc::Rc;
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
     DeclarationKind, Detail, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT, Type,
-    interface_signature, omission_removed,
+    interface_signature, native_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
 
@@ -175,6 +175,25 @@ impl Builder<'_, '_> {
                             }))
                 {
                     return Ok(self.refused(expr, Unwritten::new(at, &reasons::WIRE_NATIVE)));
+                }
+                // FN-3, SET-3: an ordinary argument is a constant of the type
+                // that the call gives the parameter, not of the declared `set<T>`.
+                if matches!(kind, DeclarationKind::NativeCandidate(..)) {
+                    signature = native_signature(
+                        program,
+                        (module, declaration),
+                        callee.generics(),
+                        callee.type_packs(),
+                    )
+                    .ok_or_else(unknown)?;
+                    return self.call_with(
+                        expr,
+                        held,
+                        callee,
+                        &signature.parameters,
+                        arguments,
+                        Placed::Declared,
+                    );
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
