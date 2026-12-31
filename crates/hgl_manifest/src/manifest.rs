@@ -117,7 +117,7 @@ impl Requirement {
     /// This entry of the `path` library at `library`, as the project's own
     /// manifest would write it: a relative directory starts at the manifest
     /// that names it (LIB-7), and the lock's start at the project (LIB-10).
-    pub(crate) fn from_library(&self, library: &Path) -> Requirement {
+    pub(crate) fn rebased(&self, library: &Path) -> Requirement {
         let moved = |text: &str| {
             let base = library.to_string_lossy();
             if Path::new(text).has_root() || base.is_empty() {

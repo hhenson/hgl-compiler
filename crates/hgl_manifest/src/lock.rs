@@ -575,7 +575,7 @@ impl Graph<'_> {
                     .get(dependency)
                     .is_some_and(Wanted::decides);
                 let entry = match &row.source {
-                    Source::Path { path, .. } => entry.from_library(path),
+                    Source::Path { path, .. } => entry.rebased(path),
                     _ => entry.clone(),
                 };
                 if !decided && !self.serves(dependency, &entry, &locked.source) {

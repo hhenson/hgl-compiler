@@ -83,7 +83,7 @@ where
         for (dependency, requirement) in &manifest.dependencies {
             let mut next = Named {
                 requirement: match &entry.requirement {
-                    Requirement::Path { path } => requirement.from_library(path),
+                    Requirement::Path { path } => requirement.rebased(path),
                     _ => requirement.clone(),
                 },
                 file: manifest.file.clone(),
