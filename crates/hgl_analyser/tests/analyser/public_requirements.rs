@@ -1407,6 +1407,15 @@ fn repeated_nullable_output_uses_the_bare_occurrence() {
             ),
             true,
         );
+        for (bound, valid) in [("i64", true), ("str", false)] {
+            check_candidate_result(
+                &format!(
+                    "operator pair<T, R>(x: T) -> tuple<{pattern}>\n\
+                     impl const fn pair<A>(x: A) -> tuple<A?, i64?> requires A == {bound} => (null, null)\n"
+                ),
+                valid,
+            );
+        }
     }
 }
 

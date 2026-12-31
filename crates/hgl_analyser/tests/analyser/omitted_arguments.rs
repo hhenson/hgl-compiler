@@ -1276,21 +1276,27 @@ fn check_filtered_zero(extra: &str, offers: &str) {
 /// would exhaust the search while k still has its first sign.
 #[test]
 fn zero_offers_share_a_pending_input() {
-    for (source, alias) in [("j", false), ("j + 0.0", false), ("j + 0.0", true)] {
+    for (source, alias) in [
+        ("j", ""),
+        ("j + 0.0", ""),
+        ("j + 0.0", "m == j"),
+        ("j + 0.0", "m == j && m == j + 0.0"),
+        ("j + 0.0", "m == j + 0.0 && j == m + 0.0"),
+    ] {
         check_shared_zero_input(source, alias);
     }
 }
 
-fn check_shared_zero_input(source: &str, alias: bool) {
+fn check_shared_zero_input(source: &str, alias: &str) {
     let mut extra = String::from(", const j: f64");
     let mut leaves = String::new();
     for name in 'a'..='i' {
         extra.push_str(&format!(", const {name}: f64"));
         leaves.push_str(&format!(" && {name} == 0.0 && {name} == {source}"));
     }
-    if alias {
+    if !alias.is_empty() {
         extra.push_str(", const m: f64");
-        leaves.push_str(" && m == 0.0 && m == j");
+        leaves.push_str(&format!(" && m == 0.0 && {alias}"));
     }
     for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
         check_zero_guard(

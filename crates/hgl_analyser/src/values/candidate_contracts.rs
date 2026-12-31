@@ -209,6 +209,25 @@ fn core_read(
     )
 }
 
+/// TYPE-14: R? matching i64? permits both i64 and i64? for R.
+fn nullable_parameter(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Parameter { .. }))
+}
+
+/// Hide these positions during the first inference pass only.
+fn defer_nullable_outputs(ty: &mut Type) {
+    use crate::substitution::{TypePart, for_each_part};
+    if nullable_parameter(ty) {
+        *ty = Type::Unknown;
+        return;
+    }
+    for_each_part(ty, &mut |part| {
+        if let TypePart::Type(inner) | TypePart::Key(inner) = part {
+            defer_nullable_outputs(inner);
+        }
+    });
+}
+
 /// GEN-1.2, GEN-6d.1: infer each output slot once before projecting
 /// the result. Every occurrence and the public condition use that binding.
 fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Argument]) {
@@ -217,30 +236,15 @@ fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Arg
     if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
         let mut found = vec![None; public.generics.len()];
         let pattern = super::candidates::success_pattern(pattern, result);
-        super::unification::infer(pattern, result, &public.generics, &mut found);
-        // TYPE-14: R? matching i64? permits both i64 and i64? for R.
-        // A bare R matching i64? decides between them. Keep ordinary
-        // inference for all other slots and check the full projection below.
-        if pattern.any_part(
-            &|ty| matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Parameter { .. })),
-            &|_| false,
-        ) {
-            crate::substitution::infer_type_occurrences(
-                pattern,
-                result,
-                &public.generics,
-                &mut found.clone(),
-                &mut |at, ty| {
-                    if let Type::Nullable(inner) = ty
-                        && let Some(index) = public.generics.iter().position(|g| g.at == at)
-                        && let Some(Argument::Type(bound)) = &mut found[index]
-                        && bound == inner.as_ref()
-                    {
-                        *bound = ty.clone();
-                    }
-                },
-            );
+        // GEN-6d.1: prefer a bare occurrence even when its agreement
+        // with the nullable payload depends on candidate equalities.
+        // The full projection is checked under those equalities below.
+        if pattern.any_part(&nullable_parameter, &|_| false) {
+            let mut bare = pattern.clone();
+            defer_nullable_outputs(&mut bare);
+            super::unification::infer(&bare, result, &public.generics, &mut found);
         }
+        super::unification::infer(pattern, result, &public.generics, &mut found);
         for ((generic, argument), inferred) in public.generics.iter().zip(arguments).zip(found) {
             if !matches!(generic.kind, GenericKind::Pack { .. })
                 && !public

@@ -1513,7 +1513,7 @@ fn record_tied_call<'t>(
         }
         // GEN-6h.2: try a guard's values before a large product
         // exhausts the budget, including overrides of defaulted options.
-        if (!optional.is_empty() || !product_fits(&required))
+        if (!optional.is_empty() || !product_fits(required.iter(), required.len()))
             && let Some(condition) = candidate.written_condition(program)
         {
             // GEN-6h.2: one call can need an override from each of
@@ -1590,10 +1590,20 @@ fn record_tied_call<'t>(
         // GEN-6h.2: different guards can require different overrides
         // in the same call. Keep small products for the remaining budget
         // after calls that let each candidate use its own defaults.
-        if !optional.is_empty() && product_fits(required.iter().chain(&optional)) {
-            let product: Vec<_> = required.iter().chain(&optional).cloned().collect();
-            if !overrides.contains(&product) {
-                overrides.push(product);
+        if !optional.is_empty() {
+            let product = required.iter().chain(&optional);
+            // GEN-6f.3: omitting an option lets the candidates use
+            // different defaults. Keep the explicit product if adding
+            // omissions would take it beyond the trial limit.
+            let explicit = required.len() + optional.len();
+            if let Some(count) = [required.len(), explicit]
+                .into_iter()
+                .find(|&count| product_fits(product.clone(), count))
+            {
+                let schedule = (product.cloned().collect::<Vec<_>>(), count);
+                if !overrides.contains(&schedule) {
+                    overrides.push(schedule);
+                }
             }
         }
         if !singles.is_empty() || (!seeds.is_empty() && !optional.is_empty()) {
@@ -1607,9 +1617,11 @@ fn record_tied_call<'t>(
     // incomplete calls. Large products still get the remaining budget.
     let (complete, large): (Vec<_>, Vec<_>) = products
         .into_iter()
-        .partition(|product| product_fits(product.iter()));
+        .partition(|product| product_fits(product.iter(), product.len()));
     for product in complete {
-        if !option_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
+        if !option_combinations(declaration.at, &product, product.len(), |inputs| {
+            judge(typer, inputs)
+        }) {
             return outcome;
         }
     }
@@ -1629,8 +1641,14 @@ fn record_tied_call<'t>(
             }
         }
     }
-    for product in large.into_iter().chain(overrides) {
-        if !option_combinations(declaration.at, &product, |inputs| judge(typer, inputs)) {
+    let large = large.into_iter().map(|product| {
+        let count = product.len();
+        (product, count)
+    });
+    for (product, required_count) in large.chain(overrides) {
+        if !option_combinations(declaration.at, &product, required_count, |inputs| {
+            judge(typer, inputs)
+        }) {
             return outcome;
         }
     }
@@ -1640,11 +1658,19 @@ fn record_tied_call<'t>(
 /// GEN-6e: an option key, its declared type and the values to try.
 type OptionDomain<'a> = (Key, &'a Type, Vec<Constant>);
 
+/// GEN-6f.3: the last choice for each optional key is omission.
+fn choices(values: &[Constant], index: usize, required: usize) -> usize {
+    values.len() + usize::from(index >= required)
+}
+
 /// Whether the entire product fits the GEN-6h trial budget.
-fn product_fits<'a, 't: 'a>(product: impl IntoIterator<Item = &'a OptionDomain<'t>>) -> bool {
+fn product_fits<'a, 't: 'a>(
+    product: impl Iterator<Item = &'a OptionDomain<'t>>,
+    required: usize,
+) -> bool {
     let mut size = 1usize;
-    for (_, _, values) in product {
-        size = size.saturating_mul(values.len());
+    for (index, (_, _, values)) in product.enumerate() {
+        size = size.saturating_mul(choices(values, index, required));
         if size == 0 || size > MAX_CONFIG_TRIALS {
             return false;
         }
@@ -1761,19 +1787,22 @@ fn guarded_options(
 fn option_combinations(
     at: Location,
     product: &[OptionDomain<'_>],
+    required: usize,
     mut judge: impl FnMut(&[Given]) -> bool,
 ) -> bool {
     for mut trial in 0..MAX_CONFIG_TRIALS {
         let mut inputs = Vec::new();
-        for (key, ty, values) in product {
-            let index = trial % values.len();
-            trial /= values.len();
-            inputs.push(generic_input(at, key.clone(), ty, values[index].clone()));
+        for (index, (key, ty, values)) in product.iter().enumerate() {
+            let count = choices(values, index, required);
+            if let Some(value) = values.get(trial % count) {
+                inputs.push(generic_input(at, key.clone(), ty, value.clone()));
+            }
+            trial /= count;
         }
         if trial != 0 {
             break;
         }
-        if !judge(&inputs) {
+        if !inputs.is_empty() && !judge(&inputs) {
             return false;
         }
     }

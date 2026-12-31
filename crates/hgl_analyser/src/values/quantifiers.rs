@@ -940,6 +940,83 @@ impl Witnesses<'_, '_> {
         }
     }
 
+    /// GEN-3c.3, GEN-15a.1: settle mutually dependent zero offers
+    /// together before exploring permutations of their downstream uses.
+    fn select_zero_sources(
+        &self,
+        terms: &[SourceUse],
+        state: &[Option<Argument>],
+        offers: &mut Vec<(usize, Argument)>,
+    ) {
+        let (Some(typer), Some(&(first, _))) = (self.typer, offers.first()) else {
+            return;
+        };
+        if offers.iter().all(|(slot, _)| *slot == first) {
+            return;
+        }
+        // Bare equalities pass either sign both ways. Computed offers
+        // pass information from their inputs to their target only.
+        let mut graph = petgraph::graph::DiGraph::new();
+        let nodes: Vec<_> = (0..state.len()).map(|_| graph.add_node(())).collect();
+        for term in terms {
+            if let Some((i, j)) = typer.open_value_pair(self.generics, term, state) {
+                graph.add_edge(nodes[i], nodes[j], false);
+                graph.add_edge(nodes[j], nodes[i], false);
+            } else if let Some((slot, None, source)) =
+                typer.value_equality(self.declaration, self.generics, term, state, &[])
+            {
+                for input in self.open_slots(&source, state) {
+                    graph.add_edge(nodes[input], nodes[slot], true);
+                }
+            }
+        }
+        let mut group = vec![0; state.len()];
+        for (id, members) in petgraph::algo::kosaraju_scc(&graph).into_iter().enumerate() {
+            for member in members {
+                group[member.index()] = id;
+            }
+        }
+        let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
+        let mut waits = vec![false; state.len()];
+        let mut computed = vec![false; state.len()];
+        for edge in graph.raw_edges() {
+            let from = group[edge.source().index()];
+            let to = group[edge.target().index()];
+            links.union(from, to);
+            waits[to] |= from != to;
+            computed[to] |= edge.weight;
+        }
+        // Independent components need no permutations. A cycle within
+        // the selected source can still supply a new sign, so preserve
+        // every starting offer there.
+        offers.retain(|(slot, _)| links.find(group[*slot]) == links.find(group[first]));
+        let Some(&(source, _)) = offers.iter().find(|(slot, _)| !waits[group[*slot]]) else {
+            return;
+        };
+        offers.retain(|(slot, _)| group[*slot] == group[source]);
+        if computed[group[source]] || offers.iter().all(|(slot, _)| *slot == source) {
+            return;
+        }
+        // GEN-3c.3: bare links only copy identities. If a
+        // slot already offers every identity in the group,
+        // settle it first, keeping every one of its choices.
+        let mut identities = Vec::new();
+        let mut counts = vec![0; state.len()];
+        for (slot, value) in offers.iter() {
+            if !identities.contains(&value) {
+                identities.push(value);
+            }
+            // offer_deferred_zeros deduplicates per slot.
+            counts[*slot] += 1;
+        }
+        if let Some(&(source, _)) = offers
+            .iter()
+            .find(|(slot, _)| counts[*slot] == identities.len())
+        {
+            offers.retain(|(slot, _)| *slot == source);
+        }
+    }
+
     /// GEN-10b.5: explore in view order and deliver each complete trial
     /// immediately. A strict branch must supply its one unresolved slot.
     fn explore(
@@ -1023,64 +1100,8 @@ impl Witnesses<'_, '_> {
             if strict.is_none() && (anys.is_empty() || slots.iter().any(|&i| state[i].is_none())) {
                 let before = other.len();
                 self.offer_deferred_zeros(terms, &state, &mut other);
-                // GEN-3c.3: independent slots need no permutations.
-                // For k == j, binding j first can give k another sign.
-                // Keep every starting offer linked by open equalities.
-                if anys.is_empty()
-                    && let Some(typer) = self.typer
-                    && let Some(&(first, _)) = other.first()
-                    && other.iter().any(|(slot, _)| *slot != first)
-                {
-                    let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
-                    let mut pending = Vec::new();
-                    let mut bare = links.clone();
-                    for term in terms {
-                        if let Some((i, j)) = typer.open_value_pair(self.generics, term, &state) {
-                            bare.union(i, j);
-                            links.union(i, j);
-                        } else if let Some((slot, None, source)) =
-                            typer.value_equality(self.declaration, self.generics, term, &state, &[])
-                        {
-                            // GEN-3c.3, GEN-15a.1: k == j + 0.0 can supply
-                            // another sign for k only after j is bound.
-                            pending.push(slot);
-                            for input in self.open_slots(&source, &state) {
-                                links.union(slot, input);
-                            }
-                        }
-                    }
-                    let connected = |slot| links.find(first) == links.find(slot);
-                    other.retain(|(slot, _)| connected(*slot));
-                    // GEN-3c.3, GEN-15a.1: settle a group of bare
-                    // aliases before the expressions that read it. Only
-                    // an incoming computed offer can add a new identity.
-                    let mut waits = vec![false; state.len()];
-                    for slot in pending {
-                        waits[bare.find(slot)] = true;
-                    }
-                    if let Some(&(source, _)) =
-                        other.iter().find(|(slot, _)| !waits[bare.find(*slot)])
-                    {
-                        other.retain(|(slot, _)| bare.find(*slot) == bare.find(source));
-                        // GEN-3c.3: bare links only copy identities. If a
-                        // slot already offers every identity in the group,
-                        // settle it first, keeping every one of its choices.
-                        let mut identities = Vec::new();
-                        let mut counts = vec![0; state.len()];
-                        for (slot, value) in &other {
-                            if !identities.contains(&value) {
-                                identities.push(value);
-                            }
-                            // offer_deferred_zeros deduplicates per slot.
-                            counts[*slot] += 1;
-                        }
-                        if let Some(&(source, _)) = other
-                            .iter()
-                            .find(|(slot, _)| counts[*slot] == identities.len())
-                        {
-                            other.retain(|(slot, _)| *slot == source);
-                        }
-                    }
+                if anys.is_empty() {
+                    self.select_zero_sources(terms, &state, &mut other);
                 }
                 unchanged &= other.len() == before;
             }

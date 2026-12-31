@@ -4049,14 +4049,23 @@ fn a_tie_can_require_two_disjunctions_to_override_defaults_together() {
     );
 }
 
-/// GEN-6h.2. Each candidate needs an override from a separate guard.
+/// GEN-6f.3, GEN-6h.2. Each candidate needs an override from a separate
+/// guard. Opposite defaults for t must both survive the joint override.
 #[test]
 fn separate_guards_can_require_joint_overrides() {
     let options = "const z: bool = false, const w: bool = false, const p: bool = false, const q: bool = false";
-    let left = (options, " requires z || w");
-    let right = (options, " requires p || q");
-    for (one, two) in [(left, right), (right, left)] {
-        check_guarded_tie(one, two, "z: true, p: true");
+    let with_true = format!("{options}, const t: bool = true");
+    let with_false = format!("{options}, const t: bool = false");
+    for (left, right) in [
+        ((options, " requires z || w"), (options, " requires p || q")),
+        (
+            (with_true.as_str(), " requires t && (z || w)"),
+            (with_false.as_str(), " requires !t && (p || q)"),
+        ),
+    ] {
+        for (one, two) in [(left, right), (right, left)] {
+            check_guarded_tie(one, two, "z: true, p: true");
+        }
     }
 }
 
