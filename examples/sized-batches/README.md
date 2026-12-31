@@ -197,7 +197,12 @@ The second call supplies an optional batch, so the nullable candidate
 handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
 `observations` counts as one reading.
 
+The checker also selects the nullable candidate for an optional pair.
+Running that conversion on HGraph is still [open](https://github.com/hhenson/hgl-compiler/issues/2467).
+
 ```hgl
+const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
+
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
@@ -228,7 +233,8 @@ impl const fn batch_kind<const N: i64>(values: list<f64, N>) -> str => "series"
 
 For one or two readings, `reading_kind` uses the second key to distinguish
 an interval from a point. A single reading skips the arm that needs two
-types for `ReadingBounds`.
+types for `ReadingBounds`. For a pair, `closing_position` can ask for the
+position after the opening reading because both positions exist.
 
 ```hgl
 # CTRL-16, GEN-10c. Only an interval needs opening and closing types.
@@ -243,9 +249,16 @@ const fn reading_kind<...Ts>(values: ...Ts) -> str {
     return "point"
 }
 
+# GEN-3, GEN-7c, GEN-10a. The closing reading follows the opening one.
+const fn next_position<...Ts, const Start: i64 = 0>(readings: tuple<...Ts>) -> i64
+    requires any k in arg_keys(Ts) { k == Start + 1 } => Start + 1
+
+const fn closing_position<...Us{2}>(pair: tuple<...Us>) -> i64 => next_position(pair)
+
 test a_pair_of_readings_has_its_own_candidate {
+    assert closing_position((2.0, 5.0)) == 1
     assert reading_kind(2.0) == "point"
-    assert reading_kind(2.0, 5.0) == "interval"
+    assert reading_kind(2.0, 5.0) == "interval" && reading_kind(2.0, 5) == "interval"
     assert batch_kind([2.0, 5.0]) == "open and close"
     assert batch_kind([1.0, 2.0, 6.0]) == "series"
     # GEN-5h. The second candidate widens the differing literal in closing.
@@ -384,7 +397,8 @@ test a_ratio_check_runs_alongside_raw_fills {
 
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
-([GEN-8][generics]):
+([GEN-8][generics]). The same calculation inside `ok` supplies a fixed
+result to `usable_size`.
 
 ```hgl
 /** How many readings a batch holds for so many venues, two from each. */
@@ -395,7 +409,12 @@ const VENUES: i64 = 2
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
+/** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
+const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
+const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
+
 test a_batch_size_is_computed_from_the_venues {
+    assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
 }

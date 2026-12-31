@@ -240,7 +240,10 @@ hgraph: partial
 hgl-rust: partial
 
 - What follows an early `return` is wired in each branch that goes on. A failure there comes
-  after one in the work of a later branch (ERR-17).
+  after one in the work of a later branch (ERR-17). Later branches skip the
+  failed continuation when they reach it, even inside another selection.
+  Tested in `a_failed_continuation_is_not_wired_twice` and
+  `a_nested_branch_stops_at_the_failed_continuation`.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-6
