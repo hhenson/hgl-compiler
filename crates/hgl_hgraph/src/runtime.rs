@@ -27,6 +27,9 @@ pub static FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/runtime
 /// driver precompiles.
 pub const HEADER: &str = "hglrt/hglrt.h";
 
+/// The extra runtime header for units that define tests (TST-2 to TST-11).
+pub const TEST_HEADER: &str = "hglrt/testing.h";
+
 /// The header an entry unit includes, and no other: the test host's
 /// registration and `main`, with nothing of hgraph's, so that the build
 /// driver compiles an entry unit with no precompiled header, in a
