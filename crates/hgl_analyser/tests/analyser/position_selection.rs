@@ -70,6 +70,25 @@ fn a_whole_function_reaches_its_function_parameter() {
     );
 }
 
+/// MAP-2, TYPE-14 (hgl-compiler#1564): a parameter of `T?` takes a `T` whole
+/// and an entry of a `list<T, N>`, a fixed list among the Ts. Core's own
+/// candidates select neither.
+#[test]
+fn a_nullable_parameter_takes_a_whole_value_and_an_entry() {
+    let checked = with_fixture(
+        false,
+        concat!(
+            "const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a\n",
+            "const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a\n",
+            "fn whole(pair: tuple<i64, i64>) -> i64 => first(pair_or, 1, pair)\n",
+            "fn split(pairs: list<tuple<i64, i64>, 2>) -> i64 => first(pair_or, 1, pairs)\n",
+            "fn row(row: list<i64, 2>) -> i64 => first(row_or, 1, row)\n",
+            "fn rows(rows: list<list<i64, 2>, 3>) -> i64 => first(row_or, 1, rows)\n",
+        ),
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// MAP-7 and MAP-2: the fixed-size form with no result gives the whole
 /// function to each child the same way.
 #[test]
