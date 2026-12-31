@@ -3,10 +3,12 @@
 
 #include "map_entries.h"
 
+#include <hglrt/service_ids.h>
 #include <hglrt/windows.h>
 
 #include <hgraph/types/value/value_builder.h>
 
+#include <type_traits>
 #include <unordered_set>
 
 namespace hglrt::services::detail {
@@ -164,10 +166,39 @@ bool keys_behind_within(const hgraph::TSInputView& near, Far far) {
     return false;
 }
 
+/// SVC-53, CSVC-46: visit the whole dictionary on a sample. Otherwise
+/// include clients whose keys changed silently (SET-1) once, even if they
+/// ticked too. Only the outer dictionary has client ids.
+template <class Take>
+void visit_clients(const hgraph::TSInputView& near, bool sampled, const std::set<std::uint64_t>& rekeyed,
+                   Take take) {
+    const auto entries = near.as_dict();
+    if (sampled) {
+        for (const auto& [key, child] : entries.items()) {
+            take(key, child);
+        }
+        return;
+    }
+    if (near.modified()) {
+        for (const auto& [key, child] : entries.modified_items()) {
+            if (rekeyed.empty() || !rekeyed.contains(key.checked_as<requestor_id>().number)) {
+                take(key, child);
+            }
+        }
+    }
+    for (const auto number : rekeyed) {
+        const hgraph::Value key{requestor_id{number}};
+        if (entries.contains(key.view())) {
+            take(key.view(), entries.at(key.view()));
+        }
+    }
+}
+
 /// `clients`: this is the whole dictionary. Each of its entries has a value
 /// (CSVC-45), so its keys change with a tick alone.
+template <class OnVisit = std::nullptr_t>
 std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far far, bool sampled,
-                                           const std::set<std::uint64_t>* clients) {
+                                           const std::set<std::uint64_t>* clients, OnVisit on_visit = nullptr) {
     const bool ticked = sampled || near.modified();
     const bool rows = !clients && keyed_detail::holds_dictionary(*near.schema()->element_ts());
     const bool behind = !clients && (far == nullptr || keys_behind(near, far));
@@ -178,6 +209,11 @@ std::optional<Crossing> capture_dictionary(const hgraph::TSInputView& near, Far 
     const auto entries = near.as_dict();
     bool left_by_age = false;
     const auto take = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
+        // Only the counting instantiation observes visits. Recursive captures
+        // and the runtime feedback have no counter.
+        if constexpr (!std::is_same_v<OnVisit, std::nullptr_t>) {
+            on_visit();
+        }
         std::optional<Crossing> crossing;
         if (far != nullptr && far->as_dict().contains(key)) {
             const auto before = far->as_dict();
@@ -379,6 +415,13 @@ void deliver_entries(const hgraph::TSOutputView& far, const Crossing& crossing) 
 std::optional<Crossing> captured(const hgraph::TSInputView& near, const hgraph::TSInputView& far,
                                  const std::set<std::uint64_t>& rekeyed) {
     return near.valid() ? capture_dictionary(near, &far, near.delta_is_sampled_rebind(), &rekeyed) : std::nullopt;
+}
+
+std::size_t capture_visits(const hgraph::TSInputView& near, const hgraph::TSInputView& far,
+                           const std::set<std::uint64_t>& rekeyed, bool sampled) {
+    std::size_t visits = 0;
+    static_cast<void>(capture_dictionary(near, &far, sampled, &rekeyed, [&] { ++visits; }));
+    return visits;
 }
 
 void deliver(const hgraph::TSOutputView& far, const Crossing& crossing) {
