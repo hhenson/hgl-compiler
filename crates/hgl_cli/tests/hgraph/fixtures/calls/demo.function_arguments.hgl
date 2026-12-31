@@ -613,7 +613,7 @@ test bare_callback_results_from_requirements {
     assert eval equality_choices(items: [[1, 2]]) == [243]
     assert eval candidate_result(value: [5]) == [83]
 }
-# eval-run: compiler, 13 tests: baseline 2026-12-06
+# eval-run: compiler, 14 tests: baseline 2026-12-06
 
 # CTRL-5, CTRL-10, FN-17c (#4425): the 0 after the return is not reached, so
 # the callback gives 3 or null.
@@ -626,3 +626,11 @@ const fn before_dead_tail(x: i64) -> i64? =>
         }
     }, x)
 test a_dead_tail_after_a_return { assert eval before_dead_tail(x: [1, 0]) == [3, null] }
+
+# CTRL-5, CTRL-10, FN-17c (#4425): each arm returns, so the outer return has no
+# value and the two inner ones give the callback its type.
+const fn in_each_arm(x: i64) -> i64 =>
+    open_result(fn(v) {
+        return if v > 0 { return 3 } else { return 4 }
+    }, x)
+test a_return_in_each_arm { assert eval in_each_arm(x: [1, 0]) == [3, 4] }

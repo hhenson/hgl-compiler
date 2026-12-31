@@ -117,6 +117,12 @@ fn a_dead_tail_is_no_value_of_a_returned_branch() {
             "i64?",
         ),
         ("return if v > 0 { return 3\nnull } else { 4 }", "i64"),
+        // Every path returns before the outer `return` has a value.
+        ("return if v > 0 { return 3 } else { return 4 }", "i64"),
+        (
+            "if v > 1 { return null }\nreturn if v > 0 { return 3 } else { return 4 }",
+            "i64?",
+        ),
     ] {
         let sample = |result: &str| {
             module(&format!(

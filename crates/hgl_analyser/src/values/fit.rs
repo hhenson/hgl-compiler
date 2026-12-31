@@ -1628,6 +1628,20 @@ pub(super) fn null_alone(value: &Expr) -> Option<Location> {
     null_site(value, true)
 }
 
+/// CTRL-5, CTRL-10: whether every path through `value` returns from the
+/// function, so that it gives no value and says nothing of a type.
+pub(super) fn only_returns(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block { returns, .. } => *returns,
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            ..
+        } => only_returns(then) && only_returns(otherwise),
+        _ => false,
+    }
+}
+
 /// FN-17c, TYPE-14: the null returns of one callback. The walk visits
 /// an outer return before its branches, so compare literal positions
 /// within the body and use an implicit null only as a fallback.
