@@ -21,7 +21,8 @@ exec "$HGL_TEST_REAL_TOOL" "$@"
 "#;
 
 /// The first run compiles the library and keeps it. The second has another
-/// cache, compiles no library, and its program runs.
+/// cache, compiles no library, and its program runs. The records for the
+/// log of a step tell the two apart (#4138).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_second_cache_takes_the_kept_runtime_library() {
@@ -49,6 +50,9 @@ fn a_second_cache_takes_the_kept_runtime_library() {
     // CMake quotes the run paths of a cache with a space in its path.
     for name in ["first", "second cache"] {
         let cache = argument(&root.join(name));
+        let records = root.join(format!("{name} records"));
+        fs::create_dir(&records).unwrap();
+        let timing = argument(&records);
         let output = hgl_in(
             &["test", &source, "--target", "hgraph"],
             &[
@@ -57,6 +61,7 @@ fn a_second_cache_takes_the_kept_runtime_library() {
                 ("HGL_TEST_CMAKE_TRACE", &traced),
                 ("HGL_NATIVE_CACHE", &cache),
                 ("HGL_NATIVE_LIBRARIES", &libraries),
+                ("HGL_PACKED_SDK_TIMING", &timing),
             ],
             &[],
         );
@@ -71,5 +76,16 @@ fn a_second_cache_takes_the_kept_runtime_library() {
         let builds = fs::read_to_string(&trace).unwrap();
         assert_eq!(builds.lines().count(), 1, "{name}: {builds}");
         assert_eq!(fs::read_dir(&store).unwrap().count(), 1, "{name}");
+        let recorded: String = fs::read_dir(&records)
+            .unwrap()
+            .map(|record| fs::read_to_string(record.unwrap().path()).unwrap())
+            .collect();
+        for (record, wanted) in [("built", name == "first"), ("taken", name != "first")] {
+            assert_eq!(
+                recorded.contains(&format!("runtime-{record}\t")),
+                wanted,
+                "{name}: {recorded}"
+            );
+        }
     }
 }

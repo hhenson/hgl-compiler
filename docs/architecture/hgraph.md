@@ -1100,7 +1100,10 @@ suite's folder is still the program, so companion modules resolve, and only
 that file's cases are built and run. A file with cases in a folder that no
 suite runs fails the step. The step's log names as "not run here" a file with
 no case of its own, and one that does not fit in ten minutes. It also gives
-the time of each file and the number of runtime libraries built.
+the time of each file and the number of runtime libraries built. The report,
+which the gate steps print too, also says how many libraries were built and
+how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
+took, from the key to the last copy.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and fails if one does not fit or if the pack has no comparison
