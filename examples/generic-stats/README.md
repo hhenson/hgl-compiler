@@ -88,6 +88,8 @@ function compares two values of any struct field by field.
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
+- A generic node, `first_venue<T>`, that names a child of its input and gives
+  the name to an operator ([ERR-14][errors], [GEN-7][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
@@ -391,6 +393,30 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 }
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
+`first_venue` names one child of its input, `let first = venues[0]`. The
+name holds the endpoint and reads nothing ([ERR-14][errors]). The operator
+call reads it, and each instance selects the candidate for its own `T`
+([GEN-7][generics]).
+
+```hgl
+/** The reading that leads a batch. */
+operator lead_reading<T>(readings: list<T>) -> T
+impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
+
+/** Publish the first venue's reading of each pair, whatever its type. */
+fn first_venue<T>(venues: list<T, 2>) -> T requires T in {i64, f64} {
+    when all_valid(venues) {
+        let first = venues[0]
+        return lead_reading([first])
+    }
+}
+
+test the_first_venue_leads {
+    assert eval first_venue(venues: [[3, 5], _, [4, 6]]) == [3, _, 4]
+    assert eval first_venue(venues: [[2.5, 1.0]]) == [2.5]
+}
 ```
 
 Value tests check `Money`'s operator candidates and `larger` directly

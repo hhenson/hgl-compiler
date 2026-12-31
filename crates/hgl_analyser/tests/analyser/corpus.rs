@@ -209,11 +209,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
     ),
     (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.held_endpoints",
-        "ERR-14, FN-16, TYPE-12: a `let` that holds a whole `ref` parameter or a `signal` (#2463)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.generic_requires_in_pass",
         "GEN-7c, GEN-7j: what a callee requires of a loop's name (#2787)",
