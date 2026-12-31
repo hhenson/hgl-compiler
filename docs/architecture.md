@@ -102,8 +102,9 @@ under `constraint` (TST-12). Every lexical code is catalogued. The parser
 reports the catalogue's one code for the grammar, `syntax.expected_token`,
 and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
-the compiler bounds nesting. Source loading has `module.owner` (LIB-16),
-the [module names of a library](architecture/cli.md#project-roots). The analyser lists its local codes in
+the compiler bounds nesting. Source loading has `module.owner` (LIB-16)
+and `import.undeclared_library` (LIB-12), for the
+[module names of a library and the libraries a `use` may name](architecture/cli.md#project-roots). The analyser lists its local codes in
 `hgl_analyser::codes::local`. They are `schemas.form` (GEN-10), `requirement.callee` (GEN-3, GEN-16),
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of

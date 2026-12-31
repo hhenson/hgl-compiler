@@ -19,6 +19,55 @@ fn read(text: &str) -> Lock {
     lock
 }
 
+/// LIB-7, LIB-14: the entry a library's source is named by, which the
+/// manifest reads as the same source.
+#[test]
+fn a_library_gives_the_entry_that_names_its_source() {
+    let git = |git: &str| Source::Release {
+        release: release("2026.12.1"),
+        git: git.to_owned(),
+        commit: commit('a'),
+    };
+    let rev = Source::Rev {
+        rev: commit('b'),
+        git: "https://e.org/x".to_owned(),
+        commit: commit('b'),
+    };
+    let path = Source::Path {
+        path: "local/../x".into(),
+        dependencies: Default::default(),
+    };
+    for (name, source, wanted) in [
+        (
+            "std",
+            git(crate::STD_ADDRESS),
+            "std = \"2026.12.1\"".to_owned(),
+        ),
+        (
+            "x",
+            git("https://e.org/x"),
+            "x = { git = \"https://e.org/x\", release = \"2026.12.1\" }".to_owned(),
+        ),
+        (
+            "std",
+            rev,
+            format!(
+                "std = {{ git = \"https://e.org/x\", rev = \"{}\" }}",
+                commit('b')
+            ),
+        ),
+        ("std", path, "std = { path = \"local/../x\" }".to_owned()),
+    ] {
+        let library = Library {
+            name: name.to_owned(),
+            source,
+            test: false,
+        };
+        assert_eq!(library.entry(), wanted);
+        manifest(&format!("[dependencies]\n{wanted}\n"));
+    }
+}
+
 /// A lock holding every kind of entry.
 fn full_lock() -> Lock {
     let project = manifest(&format!(

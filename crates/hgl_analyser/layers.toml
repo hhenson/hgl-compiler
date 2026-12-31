@@ -39,8 +39,8 @@ reason = "R3: a constant argument can hold `type(e)`, whose type depends on the 
 
 [[doors]]
 from = "values/operands"
-function = "Typer::read_source_with_fit"
-to = "values/expressions"
+function = "Typer::read_source_use"
+to = "values/expression_reader"
 call = "Typer::expression_with_fit"
 uses = 1
 reason = "R1: a form reads an expression written inside it, a literal its parts with the fit of the place around them, and a call its operand again for each candidate (EXPR-5, GEN-5)"
@@ -107,8 +107,8 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 80
 functions_over_400 = 0
-largest_cycle = 105
-largest_cycle_without_doors = 56
+largest_cycle = 106
+largest_cycle_without_doors = 57
 modes_writers = 1
 program_writers = 21
 results_writers = 1
@@ -225,16 +225,17 @@ results_writers = 1
 "values/traces" = 11
 "values/publications" = 11
 "values/attribute_reads" = 11
-"values/call_reads" = 11
-"values/callback_targets" = 11
 "values/members" = 11
 "values/slices" = 11
 "values/results" = 11
-"values/anonymous" = 11
 "values/member_captures" = 11
 "values/endpoints" = 11
 "values/receiving" = 11
 # 12 Typing: statements and flow
+"values/expression_reader" = 12
+"values/call_reads" = 12
+"values/callback_targets" = 12
+"values/anonymous" = 12
 "values/statements" = 12
 "values/control" = 12
 "values/node" = 12
@@ -286,17 +287,8 @@ results_writers = 1
 [exceptions."substitution"]
 "values/type_queries" = 2
 
-[exceptions."values/anonymous"]
-"values/control" = 1
-"values/expectations" = 1
-"values/statements" = 1
-
 [exceptions."values/callback_evidence"]
 "values/callback_targets" = 1
-
-[exceptions."values/expressions"]
-"values/control" = 4
-"values/evals" = 2
 
 [exceptions."values/instance_requests"]
 "instance" = 1
@@ -309,7 +301,7 @@ results_writers = 1
 "values/symbols" = 1
 
 [exceptions."values/operands"]
-"values/expressions" = 1
+"values/expression_reader" = 1
 
 [exceptions."values/requirements"]
 "const_inputs" = 1

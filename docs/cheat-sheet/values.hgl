@@ -16,6 +16,17 @@ test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
 }
 
+struct WeekRow { marks: list<i64, 5> }
+
+# GEN-10b: the field that fits binds the size before its default.
+struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }
+
+const fn resolved_size(s: Sized) -> Sized<5> => s
+
+test a_size_from_a_field {
+    assert resolved_size(Sized<5>(v: 7)).v == 7
+}
+
 struct LimitsByRule {
     if: i64
     max: i64
