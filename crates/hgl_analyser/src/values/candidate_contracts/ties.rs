@@ -10,7 +10,7 @@ use crate::values::SourceUse;
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
@@ -1479,7 +1479,8 @@ fn record_tied_call<'t>(
     };
     let mut fallbacks = Vec::new();
     let mut overrides = Vec::new();
-    let mut guards = VecDeque::new();
+    let mut guards = Vec::new();
+    let mut individual = Vec::new();
     let mut proposals = Vec::new();
     let mut try_guard =
         |typer: &mut Typer<'t>,
@@ -1584,7 +1585,7 @@ fn record_tied_call<'t>(
             }
             let arms = proposal_arms(&condition);
             if arms.len() > 1 {
-                guards.push_back((
+                guards.push((
                     owner,
                     condition,
                     required.clone(),
@@ -1593,7 +1594,7 @@ fn record_tied_call<'t>(
                 ));
             }
         }
-        let mut seeds = option_seed(declaration.at, &required);
+        let seeds = option_seed(declaration.at, &required);
         // GEN-3c, GEN-6h.2: each candidate may require a key the
         // other infers. Try their union before either product exhausts
         // the budget. Keys inferred by both stay omitted.
@@ -1621,40 +1622,33 @@ fn record_tied_call<'t>(
                 prior.len() == required.len()
                     && required.iter().all(|option| prior.contains(option))
             });
-        // GEN-6h.2: try changes to each option before combinations.
-        if new_product {
-            if !judge(typer, &seeds) {
-                return outcome;
-            }
-            for (slot, (key, ty, values)) in required.iter().enumerate() {
-                for value in &values[1..] {
-                    let input = generic_input(declaration.at, key.clone(), ty, value.clone());
-                    let previous = std::mem::replace(&mut seeds[slot], input);
-                    if !judge(typer, &seeds) {
-                        return outcome;
-                    }
-                    seeds[slot] = previous;
-                }
-            }
+        if new_product && !judge(typer, &seeds) {
+            return outcome;
         }
         // A guard or an input may already supply the siblings. Keep
         // those single-option probes for after the complete calls.
         let mut singles = Vec::new();
-        for (key, ty, values) in required.iter().chain(&optional) {
+        for option @ (key, ty, values) in required.iter().chain(&optional) {
             if tried.contains(&(key.clone(), *ty)) {
                 continue;
             }
             tried.push((key.clone(), *ty));
+            if required.len() <= 1 {
+                if !values.is_empty() {
+                    individual.push(vec![option.clone()]);
+                }
+                continue;
+            }
             for value in values {
                 if singles.len() == MAX_CONFIG_TRIALS {
                     break;
                 }
-                let input = generic_input(declaration.at, key.clone(), ty, value.clone());
-                if required.len() > 1 {
-                    singles.push(input);
-                } else if !judge(typer, &[input]) {
-                    return outcome;
-                }
+                singles.push(generic_input(
+                    declaration.at,
+                    key.clone(),
+                    ty,
+                    value.clone(),
+                ));
             }
         }
         // GEN-6h.2: different guards can require different overrides
@@ -1683,22 +1677,54 @@ fn record_tied_call<'t>(
             products.push(required);
         }
     }
-    // GEN-6h.2: try every whole guard before its alternatives. Then
-    // take one arm per candidate per round so a long disjunction
-    // cannot spend the shared budget before another guard gets a turn.
-    while let Some((owner, condition, required, optional, mut arms)) = guards.pop_front() {
-        if let Some(arm) = arms.next() {
-            if !try_guard(
-                typer,
-                owner,
-                &required,
-                &optional,
-                (&condition, Some(&arm)),
-                &mut judge,
-            ) {
-                return outcome;
+    // GEN-6h.2: give each guard and each set of single-key changes
+    // one turn per round. Neither a large domain nor a long disjunction
+    // should consume every trial before the other gets a turn.
+    let mut changes = products
+        .iter()
+        .chain(&individual)
+        .map(|product| {
+            // Multi-key seeds were already judged with their siblings supplied.
+            let skip = usize::from(product.len() > 1);
+            let values = product
+                .iter()
+                .enumerate()
+                .flat_map(move |(slot, (_, _, values))| {
+                    values.iter().skip(skip).map(move |value| (slot, value))
+                });
+            (option_seed(declaration.at, product), values)
+        })
+        .collect::<Vec<_>>();
+    loop {
+        let mut active = false;
+        for (owner, condition, required, optional, arms) in &mut guards {
+            if let Some(arm) = arms.next() {
+                active = true;
+                if !try_guard(
+                    typer,
+                    *owner,
+                    required,
+                    optional,
+                    (condition, Some(&arm)),
+                    &mut judge,
+                ) {
+                    return outcome;
+                }
             }
-            guards.push_back((owner, condition, required, optional, arms));
+        }
+        for (seed, values) in &mut changes {
+            if let Some((slot, value)) = values.next() {
+                active = true;
+                let previous = seed[slot].constant.take();
+                supply_constant(&mut seed[slot], value.clone());
+                if !judge(typer, seed) {
+                    return outcome;
+                }
+                seed[slot].constant = previous;
+            }
+        }
+        if !active {
+            break;
         }
     }
     // GEN-6h.2: finish products that fit before spending trials on

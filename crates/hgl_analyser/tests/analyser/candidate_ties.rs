@@ -4144,6 +4144,28 @@ fn whole_guards_precede_unrelated_alternatives() {
     check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
 }
 
+/// GEN-6h.2. The integer seed and its 16 × 16 changes alone exceed
+/// the budget. The first Boolean branch supplies both z and w.
+#[test]
+fn guard_alternatives_share_trials_with_single_key_changes() {
+    let tied = [(
+        "const z: bool, const w: bool, const y: bool",
+        " requires z && (w || y)",
+    ); 2];
+    let options = (1..=16)
+        .map(|index| format!("const k{index}: i64"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let membership = "k1 in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}";
+    let yes = format!(" requires {membership}");
+    let no = format!(" requires !({membership})");
+    let disjoint = [
+        (options.as_str(), yes.as_str()),
+        (options.as_str(), no.as_str()),
+    ];
+    check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true, y: false");
+}
+
 /// GEN-6h.2. Both products fit separately, but the 128 unrelated
 /// calls would leave too few trials to reach g and h together.
 #[test]
