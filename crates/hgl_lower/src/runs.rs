@@ -446,6 +446,7 @@ fn trace_tail(mut value: &Expr) -> &Expr {
     while let ExprKind::Block {
         statements,
         value: Some(inner),
+        ..
     } = &value.kind
         && statements.is_empty()
     {
