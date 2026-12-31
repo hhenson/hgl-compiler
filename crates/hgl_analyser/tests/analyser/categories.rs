@@ -469,6 +469,14 @@ fn ordinary_iterables_keep_values_and_size_connections() {
 fn a_constant_collection_call_has_a_count() {
     let checked = module(concat!(
         "const fn items() -> list<i64> => [1, 2]\n",
+        // FN-18, GEN-8c.3: named configuration leaves position zero free.
+        "const fn configured{n: i64}() -> list<i64> => [n, 2]\n",
+        "fn shifted(x: i64) -> list<i64, 2> => [for v in configured{n: 1}(): x + v]\n",
+        "const fn mixed{both: bool = true}(x: i64) -> list<i64> =>\n",
+        "    if both { [x, 2] } else { [x] }\n",
+        "const SHORT: list<i64> = mixed{both: false}(1)\n",
+        "const fn single() -> list<i64, 1> => [for v in SHORT: v]\n",
+        "const fn defaulted() -> list<i64, 2> => [for v in mixed(x: 1): v]\n",
         "const L: list<i64> = items()\n",
         "const fn copy() -> list<i64, 2> => [for n in items(): n]\n",
         "const fn copied() -> list<i64, 2> => [for n in L: n]\n",

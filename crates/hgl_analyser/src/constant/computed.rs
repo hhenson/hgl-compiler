@@ -6,11 +6,11 @@
 //! where a call needs a constant, `sized<f64, double(K)>(1.0)`, "so long as
 //! it can be computed using a const function". [`computed`] reads such an
 //! argument, and [`of_constant`] the expression a constant is declared with,
-//! so a constant and what it is computed by are one value. A size, a `switch`
-//! label and a struct's application written so are read as before.
+//! so a constant and what it is computed by are one value. GEN-8c also
+//! allows the computation in a struct's generic value argument.
 //!
-//! It follows a function that is not generic and has neither configuration,
-//! `requires` nor `expect`, through its `let`s, its `if`s and its `return`s.
+//! It follows non-generic functions without `requires` or `expect`,
+//! binding configuration and ordinary arguments before reading the body.
 //! What it does not follow, a loop or a native function among them, is a
 //! constant whose value this compiler does not work out. An `if` whose guard
 //! waits for a generic value parameter is held with both its values
@@ -25,7 +25,7 @@ use super::{
     parts, value, worked_out, written_type,
 };
 use crate::body::terms::{
-    Arm, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
+    Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
@@ -391,9 +391,8 @@ pub(crate) fn fails_in_part(
 fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
     let (function, inputs) = Function::called(at, scope)?;
     let given = function.given(inputs).ok()?;
-    let parameters = function.body.declaration.parameters.iter();
     Some(
-        (parameters.zip(given))
+        given
             .filter_map(|(parameter, given)| {
                 Some((at.to(given?), function.type_of(parameter.annotation, scope)))
             })
@@ -685,7 +684,7 @@ impl<'b> Function<'b> {
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
         let followed = body.declaration.generics.is_empty()
-            && body.declaration.configuration.is_empty()
+            && body.declaration.recovered_configuration.is_empty()
             && !body.roots.iter().any(conditional);
         followed.then_some((function, call.inputs))
     }
@@ -700,32 +699,39 @@ impl<'b> Function<'b> {
         )
     }
 
-    /// EXPR-2: which of `inputs` each parameter is given, by position or by
-    /// its name. `None` for one the call leaves to its default.
-    fn given(&self, inputs: &[Input]) -> Result<Vec<Option<Use>>, Fault> {
+    /// EXPR-2, FN-18: configuration entries bind by name in braces.
+    /// Only ordinary arguments consume positions in parentheses.
+    fn given(
+        &self,
+        inputs: &[Input],
+    ) -> Result<impl Iterator<Item = (&'b Binder, Option<Use>)>, Fault> {
+        let configuration = &self.body.declaration.configuration;
         let parameters = &self.body.declaration.parameters;
-        let mut given: Vec<Option<Use>> = vec![None; parameters.len()];
-        let mut positional = 0;
+        let mut given = vec![None; configuration.len() + parameters.len()];
+        let named = |binders: &[Binder], label: &str| {
+            binders.iter().position(|binder| {
+                binder
+                    .parameter_name()
+                    .is_some_and(|name| name.text.as_ref() == label)
+            })
+        };
+        let mut positional = configuration.len()..given.len();
         for input in inputs {
             let slot = match &input.role {
-                Role::Positional => {
-                    positional += 1;
-                    positional - 1
+                Role::Configuration(label) => named(configuration, &label.text),
+                Role::Labelled(label) => {
+                    named(parameters, &label.text).map(|index| configuration.len() + index)
                 }
-                Role::Labelled(label) => parameters
-                    .iter()
-                    .position(|parameter| {
-                        (parameter.name.as_ref()).is_some_and(|name| name.text == label.text)
-                    })
-                    .ok_or(Fault::NotConstant)?,
-                _ => return Err(Fault::NotConstant),
+                Role::Positional => positional.next(),
+                _ => None,
             };
-            let Some(place) = given.get_mut(slot).filter(|place| place.is_none()) else {
+            let place = slot.and_then(|index| given.get_mut(index));
+            let Some(place) = place.filter(|place| place.is_none()) else {
                 return Err(Fault::NotConstant);
             };
             *place = Some(input.value);
         }
-        Ok(given)
+        Ok(configuration.iter().chain(parameters).zip(given))
     }
 }
 
@@ -861,8 +867,8 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
-    for (parameter, given) in (body.declaration.parameters.iter()).zip(function.given(inputs)?) {
-        if parameter.policy != Policy::Parameter
+    for (parameter, given) in function.given(inputs)? {
+        if !matches!(parameter.policy, Policy::Parameter | Policy::Configuration)
             || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
         {
             return Err(Fault::NotConstant);

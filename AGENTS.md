@@ -18,7 +18,9 @@
 - Cite the specification rule (for example `LEX-8`) where code implements one
   and where a test checks one. A diagnostic uses the catalogued category and
   code when the specification has one, and is marked local when it has not.
-- Keep `docs/rules.md` and its chapter files under `docs/rules/` current.
+- Keep `docs/rules.md` and the files under `docs/rules/` current: a rule is in
+  `docs/rules/CHAPTER/RULE.md`, a core rule in `docs/rules/core/FAMILY.md`, and
+  a rule of a chapter with no folder in `docs/rules/CHAPTER.md`.
   They list each rule of the pinned specification and core against the stage
   that implements it. Mark an entry `done` in the change that implements the
   rule and tests it, or `partial`, saying what is left, in one that

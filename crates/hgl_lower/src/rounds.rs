@@ -75,8 +75,11 @@ pub(crate) fn mark(
             each_call(program, instances, &mut body.graph, &mut |call| {
                 mark_call(program, call, caller.as_ref());
                 if let Some(dispatch) = &call.dispatch {
+                    // TST-1, GEN-39e.7: only test instances may have plans.
+                    // The unused ordinary body still needs a program to wire it.
+                    let programs = views.entry(id).or_default();
                     for plan in &dispatch.plans {
-                        views.entry(id).or_default().extend(&plan.programs);
+                        programs.extend(&plan.programs);
                     }
                 } else if let Some(target) = call.callee.declaration() {
                     let body = call
@@ -94,10 +97,12 @@ pub(crate) fn mark(
         };
         let programs = views[&callee].clone();
         for &parent in parents {
+            // Propagate even an empty set once through the calling graphs.
+            let unseen = !views.contains_key(&parent);
             let reached = views.entry(parent).or_default();
             let before = reached.len();
             reached.extend(&programs);
-            if reached.len() != before {
+            if unseen || reached.len() != before {
                 pending.push(parent);
             }
         }

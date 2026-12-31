@@ -160,7 +160,7 @@ struct Count<'a> {
     /// else in the adaptor's.
     reported: BTreeSet<Id>,
     /// SVC-13: a hoisted member is read where the callback captures it.
-    captures: HashMap<LocalId, (Id, Location)>,
+    captures: HashMap<LocalId, Id>,
     /// Includes calls on paths that wiring may still select.
     possible: BTreeSet<Id>,
 }
@@ -275,7 +275,7 @@ impl<'a> Count<'a> {
             && let Some((local, value)) = statement.channel_capture(self.locals)
             && let ExprKind::ServiceMember { interface, .. } = value.kind
         {
-            self.captures.insert(local, (interface, value.at));
+            self.captures.insert(local, interface);
             return false;
         }
         match node {
@@ -528,8 +528,9 @@ impl<'a> Count<'a> {
     fn capture_reads(&self, callee: &Callee, sites: &mut Sites) {
         if let Callee::Anonymous(function) = callee {
             for local in &function.captures {
-                if let Some(&(channel, at)) = self.captures.get(local) {
-                    sites.reads.entry(channel).or_insert(at);
+                if let Some(&channel) = self.captures.get(local) {
+                    // Several callbacks can share a single hoisted binding.
+                    sites.reads.entry(channel).or_insert(function.at);
                 }
             }
         }

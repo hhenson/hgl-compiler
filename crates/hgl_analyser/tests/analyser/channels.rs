@@ -915,7 +915,7 @@ adaptor first_test serves heard {
     heard = wire(2) #! local:type/channel.call SVC-13
 }
 adaptor configured{enabled: bool} serves heard {
-    while enabled { let skipped = wire(1) }
+    while enabled { let received = wire(1) }
     heard = wire(2)
 }
 "#,
@@ -1913,7 +1913,11 @@ adaptor skipped serves heard {
 }
 adaptor selected serves heard {
     if false { sink(1) }
-    heard = invoke(fn() => state_of(sink.status)) #! local:type/channel.call SVC-13
+    heard = if false {
+        invoke(fn() => state_of(sink.status))
+    } else {
+        invoke(fn() => state_of(sink.status)) #! local:type/channel.call SVC-13
+    }
 }
 "#,
     );
