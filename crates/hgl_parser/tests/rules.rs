@@ -4467,12 +4467,26 @@ fn field_defaults_stop_before_keyword_member_names() {
 #[test]
 fn a_missing_initializer_leaves_a_named_function() {
     // UNIT-13, FN-10: the next fn starts a declaration if a name follows it.
-    let outcome = run(Entry::Declarations, "const X: i64 =\nfn keep() {}");
-    assert!(!outcome.findings.is_empty());
-    assert!(outcome.tree.children().any(|node| {
-        node.kind() == SyntaxKind::FnDecl && node.text().to_string().contains("fn keep() {}")
-    }));
-    assert!(!outcome.outline().contains("FnExpr["));
+    for function in ["fn keep() {}", "const fn keep() {}"] {
+        let input = format!("const X: i64 =\n{function}");
+        let outcome = run(Entry::Declarations, &input);
+        assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
+        assert_eq!(outcome.findings[0].at, "1:15");
+        assert_eq!(
+            outcome.findings[0].message,
+            "expected an expression, found end of line"
+        );
+        assert!(
+            outcome.tree.children().any(|node| {
+                node.kind() == SyntaxKind::FnDecl && node.text().to_string().trim() == function
+            }),
+            "{}",
+            outcome.outline()
+        );
+        assert!(!outcome.outline().contains("FnExpr["));
+    }
+    // LEX-10: a standalone `const` is still an identifier.
+    declarations("const X: i64 =\nconst\nfn keep() {}");
     assert!(declarations("fn make() =>\nfn(x) => x").contains("FnExpr["));
 }
 

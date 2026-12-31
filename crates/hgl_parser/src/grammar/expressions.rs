@@ -537,6 +537,17 @@ impl Parser<'_> {
                 });
                 self.finish();
             }
+            // UNIT-13, LEX-10: keep the modifier of a following named
+            // function. Across a break before `fn`, `const` can be the value.
+            Ident
+                if self.broken()
+                    && self.at_word("const")
+                    && !self.broken_at(1)
+                    && self.nth(1) == KwFn
+                    && self.nth(2) == Ident =>
+            {
+                self.expected("an expression")
+            }
             Ident => self.name_expr(),
             // `delta` is a reserved word. In an expression it begins a
             // delta constructor and nothing else.

@@ -592,13 +592,19 @@ fn an_anonymous_function_uses_only_what_fn_14_admits() {
     assert_eq!(
         checked.summary(),
         [
+            // FN-17: a local holds no function, and a body is read all the same.
+            "m.hgl:10:24 type/function.value FN-17",
+            "m.hgl:12:19 type/function.value FN-17",
             "m.hgl:12:32 name/name.captured FN-14",
             "m.hgl:12:41 name/name.captured FN-14",
             "m.hgl:12:48 name/name.captured FN-14",
+            "m.hgl:13:21 type/function.value FN-17",
             "m.hgl:13:29 name/name.captured FN-14",
+            "m.hgl:14:21 type/function.value FN-17",
             "m.hgl:14:24 name/name.duplicate UNIT-12",
             "m.hgl:14:31 name/name.duplicate UNIT-12",
-            // FN-17: a function is no result.
+            "m.hgl:15:22 type/function.value FN-17",
+            // A function is no result either.
             "m.hgl:15:31 type/function.value FN-17",
             "m.hgl:15:48 name/name.captured FN-14",
         ]
@@ -2630,6 +2636,7 @@ fn angle_reading_keeps_unrelated_diagnostics_in_order() {
             ("missing_x", "name/name.unknown"),
             ("unknown_a", "name/name.unknown"),
             ("missing_y", "name/name.unknown"),
+            ("fn() => x + y<b>(c)", "type/function.value"),
             ("x", "name/name.captured"),
             ("y", "name/name.captured"),
             (">", "operator/operator.no_candidate"),
