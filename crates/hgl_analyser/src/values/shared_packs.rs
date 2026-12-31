@@ -300,18 +300,45 @@ impl Shape {
         agrees: impl Fn(&Type, &Type) -> bool,
         lengths: &mut Lengths,
     ) -> Result<(), ShapeConflict> {
-        let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || agrees(left, right);
-        let agree = |left: &[(u64, Type)], right: &[(u64, Type)]| {
-            left.iter()
-                .all(|(position, ty)| at(right, *position).is_none_or(|other| same(ty, other)))
-        };
-        if !agree(&self.front, &other.front) || !agree(&self.back, &other.back) {
+        if !self.aligned(other, &agrees) {
             return Err(ShapeConflict::Types);
         }
-        // A position from the start and one from the end are the same
-        // position at one length alone, which two types that differ there
-        // rule out. Some admitted length has to be left (#1769).
-        for (front, back) in [(&self.front, &other.back), (&other.front, &self.back)] {
+        self.crossings(other, agrees, lengths)
+    }
+
+    /// GEN-10: positions counted from the same end agree at every
+    /// possible length, so they can constrain the rest of the argument.
+    fn aligned(&self, other: &Shape, mut agrees: impl FnMut(&Type, &Type) -> bool) -> bool {
+        let mut agree = |left: &[(u64, Type)], right: &[(u64, Type)]| {
+            left.iter().all(|(position, ty)| {
+                at(right, *position)
+                    .is_none_or(|other| !whole(ty) || !whole(other) || agrees(ty, other))
+            })
+        };
+        agree(&self.front, &other.front) && agree(&self.back, &other.back)
+    }
+
+    /// GEN-10d: positions counted from opposite ends meet at just one
+    /// length. Keep the supplied type first for directional fits (TYPE-10).
+    fn crossings(
+        &self,
+        other: &Shape,
+        agrees: impl Fn(&Type, &Type) -> bool,
+        lengths: &mut Lengths,
+    ) -> Result<(), ShapeConflict> {
+        for (front, back, reversed) in [
+            (&self.front, &other.back, false),
+            (&other.front, &self.back, true),
+        ] {
+            let same = |left: &Type, right: &Type| {
+                !whole(left)
+                    || !whole(right)
+                    || if reversed {
+                        agrees(right, left)
+                    } else {
+                        agrees(left, right)
+                    }
+            };
             for (position, left) in front {
                 // With a single length, look up the opposite index directly.
                 let (low, high) = lengths.range;
@@ -1084,6 +1111,11 @@ impl Typer<'_> {
 
     /// Known positions and widths in a tuple capture (GEN-10).
     fn tuple_shape(&self, pack: &TypePackArgument) -> Shape {
+        self.tuple_shape_with_widths(pack, &[])
+    }
+
+    /// GEN-10: a sibling tuple can fix a splice width without fixing its types.
+    fn tuple_shape_with_widths(&self, pack: &TypePackArgument, widths: &[Option<u64>]) -> Shape {
         let normalized;
         let pack = if let Some(types) = self.known_tuple_entries(&pack.types) {
             normalized = TypePackArgument::positional(pack.parameter, types);
@@ -1099,6 +1131,11 @@ impl Typer<'_> {
         let width = |ty: &Type| -> Option<u64> {
             if !splice(ty) {
                 return Some(1);
+            }
+            if let Some(index) = expanded_pack(ty, enclosing)
+                && let Some(&Some(count)) = widths.get(index)
+            {
+                return Some(count);
             }
             let sequence = TypePackArgument::positional(0, vec![ty.clone()]);
             match tuple_pack_cardinality(&sequence, enclosing, self.env.program) {
@@ -1128,7 +1165,15 @@ impl Typer<'_> {
             }
             found
         };
-        let range = self.call_pack_widths(pack);
+        let mut range = self.call_pack_widths(pack);
+        if !widths.is_empty()
+            && let Some(total) = pack
+                .types
+                .iter()
+                .try_fold(0u64, |n, ty| n.checked_add(width(ty)?))
+        {
+            range = intersect(range, (total, Some(total)));
+        }
         Shape {
             front: settled(&mut pack.types.iter()),
             back: settled(&mut pack.types.iter().rev()),
@@ -1295,10 +1340,28 @@ impl Typer<'_> {
         })
     }
 
+    /// GEN-7, GEN-10: all occurrences in this argument share the caller's
+    /// widths. Revisit earlier positions if a later sibling fixed a width.
+    fn symbolic_value_fault(&self, value: &Typed, expected: &Type) -> Option<(Fault, Type)> {
+        let mut widths = vec![None; self.env.signature.generics.len()];
+        loop {
+            let before = widths.iter().flatten().count();
+            let fault = self.symbolic_entry_fault(value, expected, &mut widths);
+            if fault.is_some() || widths.iter().flatten().count() == before {
+                return fault;
+            }
+        }
+    }
+
     /// EXPR-5, TYPE-7, TYPE-14: a literal takes context at each known
     /// position. Keep that position's type for diagnostics such as a
     /// missing enum member, even when the outer tuple is still open.
-    fn symbolic_value_fault(&self, value: &Typed, expected: &Type) -> Option<(Fault, Type)> {
+    fn symbolic_entry_fault(
+        &self,
+        value: &Typed,
+        expected: &Type,
+        widths: &mut [Option<u64>],
+    ) -> Option<(Fault, Type)> {
         let fit = || {
             crate::constant::fit(value.clone(), Some(expected), self.env.program)
                 .err()
@@ -1336,13 +1399,16 @@ impl Typer<'_> {
         let parts = &value.parts;
         match (given, target) {
             (Type::Tuple(types), Type::Tuple(wanted)) if !parts.is_empty() => {
-                if self.symbolic_widths_differ(types, wanted) {
+                if self.symbolic_widths_differ(types, wanted, widths) {
                     return Some(mismatch());
                 }
-                let shape = self.tuple_shape(&TypePackArgument::positional(0, wanted.clone()));
+                let shape = self.tuple_shape_with_widths(
+                    &TypePackArgument::positional(0, wanted.clone()),
+                    widths,
+                );
                 parts.iter().enumerate().find_map(|(index, part)| {
                     let place = shape.known(index as u64, parts.len() as u64)?;
-                    self.symbolic_value_fault(part, place)
+                    self.symbolic_entry_fault(part, place, widths)
                 })
             }
             (Type::List { element: own, .. }, Type::List { element, size })
@@ -1361,11 +1427,11 @@ impl Typer<'_> {
                 }
                 parts
                     .iter()
-                    .find_map(|part| self.symbolic_value_fault(part, element))
+                    .find_map(|part| self.symbolic_entry_fault(part, element, widths))
             }
             (Type::Set(_), Type::Set(element)) if !parts.is_empty() => parts
                 .iter()
-                .find_map(|part| self.symbolic_value_fault(part, element)),
+                .find_map(|part| self.symbolic_entry_fault(part, element, widths)),
             (Type::Dict { .. }, Type::Dict { key, value: item }) if !parts.is_empty() => {
                 // GEN-10, EXPR-9: even a concrete destination can receive
                 // a key with a splice. Check its fixed positions without
@@ -1379,7 +1445,7 @@ impl Typer<'_> {
                     let source = entry.parts.first()?;
                     let ready = fixed_key && !source.ty().is_some_and(|ty| self.symbolic_type(ty));
                     if (!ready || check_arguments)
-                        && let Some(fault) = self.symbolic_value_fault(source, key)
+                        && let Some(fault) = self.symbolic_entry_fault(source, key, widths)
                     {
                         return Some(fault);
                     }
@@ -1402,10 +1468,10 @@ impl Typer<'_> {
                 }
                 parts
                     .iter()
-                    .find_map(|entry| self.symbolic_value_fault(entry.parts.get(1)?, item))
+                    .find_map(|entry| self.symbolic_entry_fault(entry.parts.get(1)?, item, widths))
             }
             _ => self
-                .symbolic_part_differs(given, target, false)
+                .symbolic_part_differs(given, target, false, widths)
                 .then(mismatch),
         }
     }
@@ -1414,7 +1480,13 @@ impl Typer<'_> {
     /// position even if a sequence inside it has a variable width.
     /// TYPE-10: once a container requires identity, its descendants
     /// cannot drop a list extent, even through an intervening tuple.
-    fn symbolic_part_differs(&self, actual: &Type, expected: &Type, invariant: bool) -> bool {
+    fn symbolic_part_differs(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        invariant: bool,
+        widths: &mut [Option<u64>],
+    ) -> bool {
         if !self.symbolic_type(actual) && !self.symbolic_type(expected) {
             if invariant {
                 return crate::declared::same_type(actual, expected) == Some(false);
@@ -1426,10 +1498,11 @@ impl Typer<'_> {
                 true,
             );
         }
-        let differs = |left: &Type, right: &Type| self.symbolic_part_differs(left, right, true);
+        let mut differs =
+            |left: &Type, right: &Type| self.symbolic_part_differs(left, right, true, widths);
         match (actual, expected) {
             (Type::Tuple(given), Type::Tuple(wanted)) => {
-                self.symbolic_sequence_differs(given, wanted, invariant)
+                self.symbolic_sequence_differs(given, wanted, invariant, widths)
             }
             (
                 Type::Named {
@@ -1469,7 +1542,7 @@ impl Typer<'_> {
                         })
                         .collect::<Vec<_>>()
                 };
-                self.symbolic_sequence_differs(&types(arguments), &types(wanted), true)
+                self.symbolic_sequence_differs(&types(arguments), &types(wanted), true, widths)
             }
             (
                 Type::List { element, size },
@@ -1491,9 +1564,11 @@ impl Typer<'_> {
                         true,
                     )
                 };
-                sizes_differ || self.symbolic_part_differs(element, wanted, invariant)
+                sizes_differ || self.symbolic_part_differs(element, wanted, invariant, widths)
             }
-            (Type::Nullable(a), Type::Nullable(b)) => self.symbolic_part_differs(a, b, invariant),
+            (Type::Nullable(a), Type::Nullable(b)) => {
+                self.symbolic_part_differs(a, b, invariant, widths)
+            }
             (Type::Set(a), Type::Set(b))
             | (Type::Atomic(a), Type::Atomic(b))
             | (Type::Endpoint(a), Type::Endpoint(b))
@@ -1536,7 +1611,13 @@ impl Typer<'_> {
 
     /// GEN-10: compare fixed sequences once, without visiting the same
     /// nested element from both ends of each shape.
-    fn symbolic_sequence_differs(&self, given: &[Type], wanted: &[Type], invariant: bool) -> bool {
+    fn symbolic_sequence_differs(
+        &self,
+        given: &[Type],
+        wanted: &[Type],
+        invariant: bool,
+        widths: &mut [Option<u64>],
+    ) -> bool {
         let enclosing = &self.env.signature.generics;
         if !given
             .iter()
@@ -1547,13 +1628,14 @@ impl Typer<'_> {
                 || given
                     .iter()
                     .zip(wanted)
-                    .any(|(a, b)| self.symbolic_part_differs(a, b, invariant));
+                    .any(|(a, b)| self.symbolic_part_differs(a, b, invariant, widths));
         }
-        let shape =
-            |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
-        if self.symbolic_widths_differ(given, wanted) {
+        if self.symbolic_widths_differ(given, wanted, widths) {
             return true;
         }
+        let shape = |types: &[Type]| {
+            self.tuple_shape_with_widths(&TypePackArgument::positional(0, types.to_vec()), widths)
+        };
         let (given, wanted) = (shape(given), shape(wanted));
         let (low, high) = intersect(given.range, wanted.range);
         if high == Some(low) {
@@ -1570,20 +1652,41 @@ impl Typer<'_> {
                 wanted.known(position, low).is_some_and(|expected| {
                     whole(actual)
                         && whole(expected)
-                        && self.symbolic_part_differs(actual, expected, invariant)
+                        && self.symbolic_part_differs(actual, expected, invariant, widths)
                 })
             });
         }
-        !given.meets(&wanted, |a, b| !self.symbolic_part_differs(a, b, invariant))
+        let mut lengths = Lengths::default();
+        if !lengths.include((low, high))
+            || !given.aligned(&wanted, |a, b| {
+                !self.symbolic_part_differs(a, b, invariant, widths)
+            })
+        {
+            return true;
+        }
+        // A crossing constrains only its trial length. Do not bind
+        // siblings to a width learned from a position that may move.
+        given
+            .crossings(
+                &wanted,
+                |a, b| !self.symbolic_part_differs(a, b, invariant, &mut widths.to_vec()),
+                &mut lengths,
+            )
+            .is_err()
     }
 
     /// GEN-10: cancel shared splice occurrences before comparing widths.
-    fn symbolic_widths_differ(&self, given: &[Type], wanted: &[Type]) -> bool {
+    fn symbolic_widths_differ(
+        &self,
+        given: &[Type],
+        wanted: &[Type],
+        widths: &mut [Option<u64>],
+    ) -> bool {
         let enclosing = &self.env.signature.generics;
         // A single pack left after cancellation contributes a multiple
         // of its occurrence count, even when its width is unbounded.
-        let mut occurrences = vec![0isize; enclosing.len()];
-        let mut fixed = 0isize;
+        let mut occurrences = vec![0i128; enclosing.len()];
+        let mut fixed = 0i128;
         for (types, direction) in [(given, 1), (wanted, -1)] {
             for ty in types {
                 if let Some(index) = expanded_pack(ty, enclosing) {
@@ -1593,42 +1696,46 @@ impl Typer<'_> {
                 }
             }
         }
-        let mut unmatched = occurrences.into_iter().filter(|&count| count != 0);
-        if let Some(count) = unmatched.next()
-            && unmatched.next().is_none()
-            && fixed % count != 0
-        {
+        // GEN-10: the signed length difference must be zero. Substitute
+        // known widths and bound the contribution of each remaining pack.
+        let (mut low, mut high) = (fixed, fixed);
+        let mut free = Vec::new();
+        for (index, count) in occurrences.into_iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let (minimum, maximum) = if let Some(width) = widths[index] {
+                (width, Some(width))
+            } else {
+                let generic = &enclosing[index];
+                let GenericKind::Pack { minimum, maximum } = generic.kind else {
+                    unreachable!("expanded_pack selects a pack")
+                };
+                super::pack_lengths::pack_lengths(self.env.program, generic.at)
+                    .unwrap_or((minimum, maximum))
+            };
+            let first = count * i128::from(minimum);
+            let last = count * i128::from(maximum.unwrap_or(u64::MAX));
+            low += first.min(last);
+            high += first.max(last);
+            if first == last {
+                fixed += first;
+            } else {
+                free.push((index, count));
+            }
+        }
+        if low > 0 || high < 0 {
             return true;
         }
-        let remaining_width = |types: &[Type], other: &[Type]| {
-            let mut shared = vec![0usize; enclosing.len()];
-            for index in other.iter().filter_map(|ty| expanded_pack(ty, enclosing)) {
-                shared[index] += 1;
+        // A single unknown has at most one solution. The bounds above
+        // ensure that an integral solution is an admitted width.
+        if let &[(index, count)] = free.as_slice() {
+            if fixed % count != 0 {
+                return true;
             }
-            let remaining = types
-                .iter()
-                .filter(|ty| {
-                    let Some(index) = expanded_pack(ty, enclosing) else {
-                        return true;
-                    };
-                    let count = &mut shared[index];
-                    let unmatched = *count == 0;
-                    *count = count.saturating_sub(1);
-                    unmatched
-                })
-                .cloned()
-                .collect();
-            tuple_pack_cardinality(
-                &TypePackArgument::positional(0, remaining),
-                enclosing,
-                self.env.program,
-            )
-        };
-        let (low, high) = intersect(
-            remaining_width(given, wanted),
-            remaining_width(wanted, given),
-        );
-        high.is_some_and(|high| high < low)
+            widths[index] = Some((-fixed / count) as u64);
+        }
+        false
     }
 
     /// What each function argument that read as one says of the pack.

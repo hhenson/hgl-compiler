@@ -936,6 +936,75 @@ const fn odd_width<const N: tuple<...Us, ...Us, ...Us>, ...Us>(tag: tuple<...Us>
     }
 }
 
+/// GEN-10, TYPE-10: where prefixes meet suffixes, a fixed list fits
+/// a growing slot. The opposite conversion fails at every possible length.
+#[test]
+fn crossing_pack_positions_keep_the_list_conversion_direction() {
+    for (given, wanted) in [
+        ("...Us, G, G", "W, W, ...Ps"),
+        ("G, G, ...Us", "...Ps, W, W"),
+    ] {
+        let lists = |pattern: &str, slot: char, pack: &str, size: &str| {
+            pattern.replace(slot, &format!("list<tuple<...{pack}>{size}>"))
+        };
+        let checked = findings(&format!(
+            "const fn fixed<const M: tuple<{}>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn growing<const M: tuple<{}>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<{}>, ...Us{{0:1}}>(xs: tuple<...Us>) -> bool => fixed<N, ...Us>(xs)
+const fn good<const N: tuple<{}>, ...Us{{0:1}}>(xs: tuple<...Us>) -> bool => growing<N, ...Us>(xs)
+",
+            lists(wanted, 'W', "Ps", ", 2"),
+            lists(wanted, 'W', "Ps", ""),
+            lists(given, 'G', "Us", ""),
+            lists(given, 'G', "Us", ", 2"),
+        ));
+        assert_eq!(checked.len(), 1, "{checked:?}");
+        assert!(
+            checked[0].starts_with("3:") && checked[0].ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-7, GEN-10: every use of Us in one constant must have one
+/// width, whether the constant is forwarded or written as a literal.
+#[test]
+fn sibling_tuples_share_the_required_pack_width() {
+    let checked = findings(
+        r#"const fn take<const M: tuple<tuple<...Ps>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<tuple<i64>, tuple<i64, str>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn literal<...Us>(xs: tuple<...Us>) -> bool => take<((1, "x"), (1,)), ...Us>(xs)
+const fn good<const N: tuple<tuple<i64>, tuple<i64>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn matching<...Us>(xs: tuple<...Us>) -> bool => take<((1,), (2,)), ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.len(), 2, "{checked:?}");
+    for (diagnostic, line) in checked.iter().zip([2, 3]) {
+        assert!(
+            diagnostic.starts_with(&format!("{line}:"))
+                && diagnostic.ends_with(" type/type.mismatch"),
+            "{checked:?}"
+        );
+    }
+}
+
+/// GEN-10: the second tuple fixes whether opposite ends of the first
+/// meet. Its empty pack makes str and i64 occupy the same position.
+#[test]
+fn later_siblings_can_force_a_crossing_in_an_earlier_tuple() {
+    let checked = findings(
+        "const fn take<const M: tuple<tuple<i64, ...Ps>, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn bad<const N: tuple<tuple<...Us, str>, tuple<>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+const fn good<const N: tuple<tuple<...Us, i64>, tuple<i64>>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert_eq!(checked.len(), 1, "{checked:?}");
+    assert!(
+        checked[0].starts_with("2:") && checked[0].ends_with(" type/type.mismatch"),
+        "{checked:?}"
+    );
+}
+
 /// GEN-10, EXPR-5: an integer literal can take the type of a fixed
 /// tuple position once the forwarded pack is instantiated.
 #[test]
