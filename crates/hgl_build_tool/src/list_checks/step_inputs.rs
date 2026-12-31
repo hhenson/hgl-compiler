@@ -342,6 +342,117 @@ fn the_runtime_steps_start_for_each_file_they_read() {
     }
 }
 
+/// #5141: keep the native gates and their integration step on the same inputs.
+#[test]
+fn the_native_gates_only_exclude_standalone_rust_tests() {
+    let tree = Tree::repository();
+    let (build, tests) = (tree.table("recipe.toml"), tree.table("tests.toml"));
+    let paths = &step(&tests, "gate-core")["paths"];
+    let gate = Filter::new(paths);
+    for prefix in ["", "macos-"] {
+        for name in ["gate-core", "gate-sdk", "sdk-integration"] {
+            let name = format!("{prefix}{name}");
+            assert_eq!(&step(&tests, &name)["paths"], paths, "{name}");
+        }
+        for name in ["sdk-full", "sdk-integration-full", "sdk-sanitize-full"] {
+            assert!(
+                step(&tests, &format!("{prefix}{name}"))
+                    .get("paths")
+                    .is_none()
+            );
+        }
+    }
+    assert!(step(&tests, "check-lists").get("paths").is_none());
+    assert!(
+        step(&tests, "macos-core-cases-sanitize")
+            .get("paths")
+            .is_none()
+    );
+
+    let inert = Filter::new(&build["inert"]);
+    let excluded: BTreeSet<_> = build["inert"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|path| path.starts_with("runtime/rust/"))
+        .collect();
+    assert!(!excluded.is_empty());
+    for path in &excluded {
+        assert!(
+            path.starts_with("runtime/rust/tests/")
+                && !path.starts_with("runtime/rust/tests/baseline/")
+                && !path.starts_with("runtime/rust/tests/common/")
+                && !path.contains('*'),
+            "{path}"
+        );
+        assert!(tree.exists(path) && !tree.is_folder(path), "{path}");
+        assert!(
+            !gate.has(path),
+            "{path} is both a gate input and an exclusion"
+        );
+    }
+    for path in tree.files("runtime/rust") {
+        assert!(
+            gate.has(&path) || excluded.contains(path.as_str()),
+            "{path}"
+        );
+    }
+
+    let steps = [&build, &tests].map(|plan| plan["step"].as_array().unwrap());
+    let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
+    let known: Vec<_> = filters.map(Filter::new).collect();
+    for path in [
+        "runtime/rust/tests/graph/new_test.rs",
+        "unknown-input/new-file",
+    ] {
+        assert!(
+            !inert.has(path) && !known.iter().any(|filter| filter.has(path)),
+            "{path}"
+        );
+    }
+
+    // The Rust pack embeds what its build script names, including whole folders.
+    let carried =
+        sources::named_by_build_script(&tree, "crates/hgl_rust", "crates/hgl_rust/build.rs");
+    assert!(carried.contains("runtime/rust/tests/common/mod.rs"));
+    gate.covers("native gates", &carried);
+
+    // Check Rust test paths named by the native pack readers and their scripts.
+    // Treat a named folder as reading everything below it, as records.rs does.
+    let readers = [
+        "crates/hgl_cli/tests/hgraph.rs",
+        "crates/hgl_cli/tests/hgraph",
+        "crates/hgl_build_tool/src/packed.rs",
+        "crates/hgl_build_tool/src/packed",
+        "crates/hgl_build_tool/src/test_pack/sdk_fixtures.rs",
+        "scripts",
+    ];
+    let named = Regex::new(r"runtime/(?:rust|engine)/tests(?:/[\w.-]+)*").unwrap();
+    for reader in readers.into_iter().flat_map(|path| tree.files(path)) {
+        let Ok(source) = fs::read_to_string(tree.0.join(&reader)) else {
+            continue;
+        };
+        for line in source.lines().map(str::trim_start) {
+            if line.starts_with("//") || line.starts_with('#') {
+                continue;
+            }
+            for path in named.find_iter(line) {
+                let path = path
+                    .as_str()
+                    .replacen("runtime/engine/", "runtime/rust/", 1);
+                let folder = format!("{path}/");
+                assert!(
+                    excluded.iter().all(
+                        |&excluded| excluded != path.as_str() && !excluded.starts_with(&folder)
+                    ),
+                    "{reader} names {path}, which reaches a native gate exclusion"
+                );
+            }
+        }
+    }
+}
+
 /// A path that no filter knows starts every step, so each of these also has to
 /// be known.
 #[test]
@@ -369,6 +480,7 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
         "crates/hgl_rust/src/maps_tests.rs",
         "examples/pricing/README.md",
         "runtime/rust/net/src/lib.rs",
+        "runtime/rust/tests/baseline/activity.hgl",
         "runtime/rust/tests/graph/main.rs",
         "scripts/check-doc-browser.mjs",
         "scripts/pack/keep-runtime",

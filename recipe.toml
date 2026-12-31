@@ -23,11 +23,11 @@ env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "HGRAPH_TAG", HGL_HGRA
 # For path-filtered steps only. The other steps still pack and test these
 # sources. With inert present, any change neither file names runs all
 # eligible steps (hgl-ai#1742). Release notes select the night in tests.toml.
-# Each script and build script here is one that no path-filtered step runs. They are named
-# one by one, so that a new one still starts every step (#4899).
+# Scripts and build scripts are named one by one so a new one still starts
+# every eligible step (#4899).
 inert = [
     "README.md", "docs/**", "examples/**", "crates/*/src/**", "crates/*/tests/**",
-    "crates/*/ci/**", "runtime/rust/**",
+    "crates/*/ci/**",
     "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph_driver/build.rs",
     "scripts/check-compare-emit.sh", "scripts/check-debug-release.sh",
     "scripts/check-doc-browser.mjs", "scripts/check-hgraph-sdk.sh", "scripts/check-python.sh",
@@ -36,6 +36,47 @@ inert = [
     "scripts/release-tap.sh", "scripts/tap-app-token.sh", "scripts/test-workspace.sh",
     "scripts/tests/**",
     "scripts/pack/keep-doc-test", "scripts/pack/keep-runtime",
+    # #5141: standalone Rust engine tests. Name files so additions still run the native gates.
+    "runtime/rust/tests/counts.rs",
+    "runtime/rust/tests/counts/activity.rs",
+    "runtime/rust/tests/counts/alarms.rs",
+    "runtime/rust/tests/counts/branches.rs",
+    "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/reduce.rs",
+    "runtime/rust/tests/graph/activity.rs",
+    "runtime/rust/tests/graph/branch_parts.rs",
+    "runtime/rust/tests/graph/branches.rs",
+    "runtime/rust/tests/graph/capture.rs",
+    "runtime/rust/tests/graph/composites.rs",
+    "runtime/rust/tests/graph/drivers.rs",
+    "runtime/rust/tests/graph/ending.rs",
+    "runtime/rust/tests/graph/given.rs",
+    "runtime/rust/tests/graph/hooks.rs",
+    "runtime/rust/tests/graph/keys.rs",
+    "runtime/rust/tests/graph/main.rs",
+    "runtime/rust/tests/graph/map_ends.rs",
+    "runtime/rust/tests/graph/maps.rs",
+    "runtime/rust/tests/graph/mesh.rs",
+    "runtime/rust/tests/graph/misuse.rs",
+    "runtime/rust/tests/graph/nodes.rs",
+    "runtime/rust/tests/graph/order.rs",
+    "runtime/rust/tests/graph/panics.rs",
+    "runtime/rust/tests/graph/programs.rs",
+    "runtime/rust/tests/graph/reduce.rs",
+    "runtime/rust/tests/graph/refs.rs",
+    "runtime/rust/tests/graph/rewalk.rs",
+    "runtime/rust/tests/graph/selections.rs",
+    "runtime/rust/tests/graph/sources.rs",
+    "runtime/rust/tests/graph/timed.rs",
+    "runtime/rust/tests/graph/timers.rs",
+    "runtime/rust/tests/graph/traces.rs",
+    "runtime/rust/tests/graph/unused.rs",
+    "runtime/rust/tests/graph/waits.rs",
+    "runtime/rust/tests/graph/waking.rs",
+    "runtime/rust/tests/graph/windows.rs",
+    "runtime/rust/tests/stored.rs",
+    "runtime/rust/tests/types.rs",
+    "runtime/rust/tests/window.rs",
 ]
 
 # The only authorized SDK installer and its helper scripts.
@@ -162,6 +203,7 @@ paths = [
     "crates/hgl_analyser/src/values.rs", "crates/hgl_analyser/src/warnings.rs",
     "crates/hgl_analyser/src/written.rs", "crates/hgl_analyser/src/written_use.rs",
     "crates/hgl_analyser/src/constant/computed.rs",
+    "crates/hgl_analyser/src/constant/configuration.rs",
     "crates/hgl_analyser/src/constant/left_out.rs",
     "crates/hgl_analyser/src/constant/operator_calls.rs",
     "crates/hgl_analyser/src/constant/parts.rs", "crates/hgl_analyser/src/cycles/**",
@@ -196,6 +238,7 @@ paths = [
     "crates/hgl_analyser/src/values/dispatch/**",
     "crates/hgl_analyser/src/values/forwarded_packs/**",
     "crates/hgl_analyser/src/values/inference/**",
+    "crates/hgl_analyser/src/values/quantifiers/alternatives.rs",
     "crates/hgl_analyser/src/values/requirements/**", "crates/hgl_analyser/src/written/**",
     "crates/hgl_driver/src/*.rs", "crates/hgl_driver/src/launch/**",
     "crates/hgl_lower/src/body.rs", "crates/hgl_lower/src/calls.rs",
@@ -239,8 +282,10 @@ paths = [
     "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
     "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_test_paths/src/**",
     "crates/hgl_value_rules/src/**",
+    # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
     "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
-    "runtime/rust/tests/common/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**",
+    "runtime/rust/tests/baseline/hgraph.txt", "runtime/rust/tests/baseline/windows.hgl",
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "examples/pricing/pricing.hgl",
