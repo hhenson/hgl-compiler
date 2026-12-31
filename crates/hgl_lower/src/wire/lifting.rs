@@ -9,7 +9,7 @@ use super::{
     anonymous_signature, reader_inner, reader_operand,
 };
 use crate::calls::{LeftOut, left_out_with_parameter, may_fail};
-use crate::instances::NativePack;
+use crate::instances::{Instances, NativePack};
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
@@ -52,6 +52,69 @@ pub struct Lifted {
     pub body: Body,
     /// FN-7: absent for a sink.
     pub result: Option<Type>,
+}
+
+impl Lifted {
+    /// FN-3, FN-6, FN-17: the selected body, including static functions and
+    /// ordered packs. Lowering positions and analyser IDs are different.
+    pub fn identity(&self, program: &Program, instances: &Instances) -> String {
+        let call = &self.call;
+        let mut key = match call.instance.and_then(|index| instances.at(index)) {
+            Some(instance) => format!("instance {}", instance.id.index()),
+            None => match &call.callee {
+                Callee::Anonymous(function) => {
+                    // FN-17: include the static targets closed over by the
+                    // function. An open adapter still has a local identity.
+                    hgl_analyser::instance_set::FunctionKey::of(program, &call.callee)
+                        .text()
+                        .map(|(text, _)| text)
+                        .unwrap_or_else(|| {
+                            format!("anonymous {:?} {:?}", function.at, function.specialization)
+                        })
+                }
+                callee => {
+                    let declaration = callee.declaration().expect("a named lift");
+                    hgl_analyser::instance_set::bounded_instance_key(
+                        declaration,
+                        callee.generics(),
+                        callee.type_packs(),
+                        callee.requirements(),
+                    )
+                    .unwrap_or_else(|| format!("{callee:?}"))
+                }
+            },
+        };
+        // GEN-21h: brackets and a named slice can have the same arguments
+        // but disagree on whether a missing end or step holds the call back.
+        let mut fallbacks = Vec::new();
+        for ((_, input), admit) in call.evaluation_order().iter().zip(&self.admits) {
+            if admit.as_ref().is_some_and(|a| a.fallback.is_some()) {
+                fallbacks.push(input.parameter);
+            }
+        }
+        fallbacks.sort_unstable();
+        key.push_str(&format!(" fallback {fallbacks:?}"));
+        // FN-3, UNIT-8: a compact binding vector can skip nullable
+        // parameters. Keep the expanded slots, including scalar arguments.
+        for input in &call.inputs {
+            key.push_str(&format!(" slot {}", input.parameter));
+            for read in &input.reads {
+                key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
+            }
+        }
+        key
+    }
+}
+
+/// FN-3, TYPE-14: bind a scalar payload and its nullable spelling alike.
+/// A literal null can still carry the generic declaration's type.
+fn scalar_type(parameter: &Type, value: &Expr) -> Type {
+    if let Type::Nullable(payload) = parameter
+        && (**payload == value.ty || matches!(value.kind, ExprKind::Literal(Value::Null)))
+    {
+        return parameter.clone();
+    }
+    value.ty.clone()
 }
 
 /// FN-6, TST-8: lift a call with replayed or child inputs. Positions
@@ -249,6 +312,8 @@ impl Builder<'_, '_> {
                 bind_expression(&mut self.bound, arg);
             }
             let mut input = Input::new(index, parameter, from, Some(position));
+            let (taken, omitted) =
+                left_out_with_parameter(program, callee, original(index), parameter);
             let mut read_local = false;
             let (ty, read) = if let Some(ty) = input_ty {
                 if *ty == raw.ty {
@@ -261,8 +326,6 @@ impl Builder<'_, '_> {
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
-                let (taken, omitted) =
-                    left_out_with_parameter(program, callee, original(index), parameter);
                 // GEN-21h, condition 4: brackets wait for an end and a step of
                 // a type with no `?`. Neither a default nor a null stands in.
                 // What is sliced, the first ordinary parameter, follows FN-11.
@@ -318,7 +381,8 @@ impl Builder<'_, '_> {
             } else {
                 admits.push(None);
                 input.note_held(arg);
-                (arg.ty.clone(), arg.ty.clone())
+                let ty = scalar_type(&taken.ty, arg);
+                (ty.clone(), ty)
             };
             inputs[index] = Some(input);
             let local = Expr {
@@ -345,8 +409,8 @@ impl Builder<'_, '_> {
                 category: ValueCategory::Value,
             });
         }
-        // UNIT-8, EXPR-14: a non-failing nullable default may remain in
-        // the ordinary call. Evaluate other defaults during composition.
+        // FN-3, FN-6: a nullable default, even a literal null, is
+        // configuration just like the same value supplied explicitly.
         let held = held_defaults(defaults);
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if inputs[index].is_some() || matches!(parameter.ty, Type::Function(_)) {
@@ -357,14 +421,24 @@ impl Builder<'_, '_> {
             }
             let declared = original(index);
             let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
-            let default = match omitted {
-                Some(LeftOut::Null) => continue,
-                Some(LeftOut::Default(default))
-                    if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
-                {
-                    continue;
+            let configuration = |from| Input::new(index, &taken, Ok(from), None);
+            let (ty, input) = match omitted {
+                Some(LeftOut::Null) => (taken.ty.clone(), configuration(Operand::Null {})),
+                Some(LeftOut::Default(default)) => {
+                    let ty = scalar_type(&taken.ty, &default);
+                    let input = if let Some(&slot) = held.get(&declared) {
+                        let mut input = configuration(Operand::Input {
+                            index: given.len() + slot,
+                        });
+                        // FN-6: a held default may still need widening to the selected type.
+                        input.note_held(&default);
+                        input
+                    } else {
+                        order.failing += usize::from(may_fail(&default));
+                        configuration(default_operand(declared, default))
+                    };
+                    (ty, input)
                 }
-                Some(LeftOut::Default(default)) => default,
                 None => {
                     return Err(Unwritten {
                         parameter: Some(parameter.name.clone()),
@@ -372,20 +446,7 @@ impl Builder<'_, '_> {
                     });
                 }
             };
-            let ty = default.ty.clone();
-            // FN-6: the default may still need widening to the selected type.
-            inputs[index] = Some(if let Some(&slot) = held.get(&declared) {
-                let from = Operand::Input {
-                    index: given.len() + slot,
-                };
-                let mut input = Input::new(index, &taken, Ok(from), None);
-                input.note_held(&default);
-                input
-            } else {
-                order.failing += usize::from(may_fail(&default));
-                let from = default_operand(declared, default);
-                Input::new(index, &taken, Ok(from), None)
-            });
+            inputs[index] = Some(input);
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),

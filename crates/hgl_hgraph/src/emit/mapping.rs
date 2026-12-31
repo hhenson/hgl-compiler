@@ -48,6 +48,7 @@ impl Emitter<'_> {
         let mut runtime_parameters = Vec::new();
         let mut scalar_parameters = Vec::new();
         let mut input_ports = Vec::new();
+        let mut origins = Vec::new();
         let mut scalars = Vec::new();
         let mut captures = Vec::new();
         let mut key_parameter = None;
@@ -140,6 +141,7 @@ impl Emitter<'_> {
                 MapSource::Split(source) | MapSource::Whole(source) => {
                     parents.push((source, "auto".into(), position));
                     let mut port = parent_name(source.position);
+                    origins.push(format!("{port}.erased()"));
                     let split_source = matches!(input.source, MapSource::Split(_));
                     port = match (preserved, split_source) {
                         (true, false) => self.preserved_port(&schema, &port),
@@ -181,6 +183,7 @@ impl Emitter<'_> {
                     let parent = format!("{name}capture_{position}_");
                     captures.push((capture, "auto".into(), parent.clone(), position));
                     runtime_parameters.push(parameter);
+                    origins.push(format!("{parent}.erased()"));
                     input_ports.push(if preserved {
                         self.preserved_port(&schema, &parent)
                     } else {
@@ -192,6 +195,7 @@ impl Emitter<'_> {
             given.push((position, read));
         }
         for (port, parameter) in designations {
+            origins.push(format!("{name}inputs_[{}]", input_ports.len()));
             input_ports.push(port);
             runtime_parameters.push(parameter);
         }
@@ -331,7 +335,14 @@ impl Emitter<'_> {
         }
         // FN-3, FN-9, MAP-7: the child is wired once, here, whether or not a
         // member is ever made. Each member starts from that wiring.
-        let compiled = std::iter::once(WIRING.to_string())
+        let origins = format!(
+            "::hglrt::Calls::inputs(::std::array<::hgraph::WiringPortRef, {}>{{{}}}, {}, {name}split_)",
+            origins.len(),
+            origins.join(", "),
+            key_policy == "First"
+        );
+        let compiled = [WIRING.to_string(), origins]
+            .into_iter()
             .chain(scalars)
             .collect::<Vec<_>>()
             .join(", ");
@@ -348,7 +359,7 @@ impl Emitter<'_> {
                 .join(", "),
         ));
         let arguments = format!(
-            "{WIRING}, {name}inputs_, {name}split_, ::hgraph::compile_subgraph<{child}>({compiled}), \
+            "{WIRING}, {name}inputs_, {name}split_, ::hglrt::compile_child<{child}>({compiled}), \
              ::hgraph::MapKeyArg::{key_policy}, {keys}"
         );
         let Some(result) = result else {

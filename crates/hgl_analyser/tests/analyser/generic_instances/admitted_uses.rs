@@ -50,6 +50,52 @@ fn a_general_candidate_admits_a_use_a_narrower_one_may_take() {
     }
 }
 
+/// GEN-7b, GEN-7e, TYPE-8, TYPE-14: a nullable constant given on to an
+/// `any?` parameter may be absent, so a candidate that asks whether it is
+/// `null`, or whether it equals another, is not told of in the body, and
+/// each instance selects (#4551).
+#[test]
+fn a_nullable_constant_given_on_to_an_optional_box_selects_in_each_instance() {
+    let checked = module(concat!(
+        "operator pick<T, const A: any?>(x: T) -> i64\n",
+        "impl const fn pick<T, const A: any?>(x: T) -> i64 => 1\n",
+        "impl const fn pick<const A: any?>(x: i64) -> i64 requires A == null => 2\n",
+        "impl const fn pick<const A: any?>(x: str) -> i64 requires A != null => 3\n",
+        "const fn chosen<const N: i64?>() -> i64 => pick<i64, N>(0)\n",
+        "const fn chosen_text<const N: i64?>() -> i64 => pick<str, N>(\"a\")\n",
+        "const fn null_given_on() -> i64 => chosen<null>()\n",
+        "const fn value_given_on() -> i64 => chosen<7>()\n",
+        "const fn text_null() -> i64 => chosen_text<null>()\n",
+        "const fn text_value() -> i64 => chosen_text<7>()\n",
+        "operator both<T, const A: any?, const B: any?>(x: T) -> i64\n",
+        "impl const fn both<T, const A: any?, const B: any?>(x: T) -> i64 => 1\n",
+        "impl const fn both<const A: any?, const B: any?>(x: i64) -> i64 requires A == B => 2\n",
+        "const fn pair<const N: i64?, const S: str?>() -> i64 => both<i64, N, S>(0)\n",
+        "const fn both_null() -> i64 => pair<null, null>()\n",
+        "const fn left_null() -> i64 => pair<null, \"a\">()\n",
+        "const fn right_null() -> i64 => pair<7, null>()\n",
+        "const fn neither_null() -> i64 => pair<7, \"a\">()\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, selected) in [
+        ("null_given_on", "pick(i64)"),
+        ("value_given_on", "pick(T)"),
+        ("text_null", "pick(T)"),
+        ("text_value", "pick(str)"),
+        ("both_null", "both(i64)"),
+        ("left_null", "both(T)"),
+        ("right_null", "both(T)"),
+        ("neither_null", "both(T)"),
+    ] {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        let calls = called(&checked, &instance);
+        assert!(
+            matches!(&calls[..], [call] if call.starts_with(selected)),
+            "{caller}: {calls:?}"
+        );
+    }
+}
+
 /// GEN-7b, GEN-7e, GEN-16: a candidate that takes all the body admits meets
 /// a callee's operator requirement, though the `requires` of a narrower one
 /// asks an operator of an open type. The instance answers it with its own

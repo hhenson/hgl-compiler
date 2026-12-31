@@ -2171,8 +2171,8 @@ impl<'a> Typer<'a> {
         let options = &requirement.asking.options;
         let mut found = options_of_operator(public, options);
         let said = found.iter().any(Option::is_some);
-        from_place(public, arrow, &mut found);
         let supplied = requirement_inputs(public, &requirement.operands, options);
+        from_place(public, arrow, &supplied, &mut found);
         let Requested { place, unfit, .. } =
             self.output_requested(operator, public, found, &supplied, said);
         if unfit.is_some() {

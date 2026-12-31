@@ -193,6 +193,23 @@ struct hglrt::parents<Square> {
     using type = std::tuple<Shape>;
 };
 
+TEST_CASE("FN-3, NUM-2: configuration identity follows fields and keys through a box") {
+    using hglrt::detail::identical;
+    using hglrt::detail::identity_hash;
+    using Book = hglrt::dict<i64, std::array<Point, 1>>;
+    const auto nan = std::numeric_limits<f64>::quiet_NaN();
+    Book left{{1, std::array{Point{nan, 0.0}}}, {2, std::array{Point{1.0, 2.0}}}};
+    Book right{{2, std::array{Point{1.0, 2.0}}}, {1, std::array{Point{-nan, 0.0}}}};
+    CHECK(identical(hglrt::any{left}, hglrt::any{right}));
+    CHECK(identity_hash(hglrt::any{left}) == identity_hash(hglrt::any{right}));
+    right.at(1)[0].y = -0.0;
+    CHECK(identity_hash(hglrt::any{left}) != identity_hash(hglrt::any{right}));
+    CHECK(identity_hash(hglrt::list<i64>{1, 2}) != identity_hash(hglrt::list<i64>{2, 1}));
+    CHECK_FALSE(identical(hglrt::any{left}, hglrt::any{right}));
+    CHECK(identical(hglrt::set<f64>{nan, 1.0}, hglrt::set<f64>{1.0, -nan}));
+    CHECK_FALSE(identical(hglrt::set<f64>{0.0}, hglrt::set<f64>{-0.0}));
+}
+
 TEST_CASE("a set holds each member once and is equal whatever the order (TYPE-14, OPS-2)") {
     const hglrt::set<i64> made{3, 1, 2, 1};
     CHECK(made.size() == 3);

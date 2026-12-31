@@ -1526,8 +1526,8 @@ impl<'a> Typer<'a> {
         // entry is checked against those types (FN-18), so it cannot
         // redefine the generic type of an ordinary operand.
         let mut inferred = vec![None; public.generics.len()];
-        from_place(public, result, &mut inferred);
         let supplied = requirement_inputs(public, operands, &[]);
+        from_place(public, result, &supplied, &mut inferred);
         if implicit_configuration {
             // A symbol has no written generic arguments. Resolve defaults
             // in the public signature with the requirement's operand types.
