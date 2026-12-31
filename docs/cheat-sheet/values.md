@@ -37,7 +37,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `is_on<TIGHT<3>()`, `is_on<(TIGHT > 3)>()`, `flag_count<TIGHT<3>() + 1 >(1)` | A comparison of constants as a generic argument. The first `>` closes the list, so put a greater-than comparison in parentheses. After the call, `>(1)` compares the sum with one | [GEN-14][gen] |
 | `price_of<{"bid": 3, "ask": 4}>("ask")`, `levels<{1, 2}>()` | A dictionary or a set in braces is a constant for `const book: dict<str, i64>` or `const sizes: set<i64>`, by name too. `{1,}` is a set of one | [GEN-8][gen], [EXPR-9][expr] |
 | `struct W<const A: i64 = B + 1, const B: i64 = C, const C: i64 = 2> { v: i64 }` | A default can name a later parameter. The bare type `W` resolves to `W<3, 2, 2>` | [GEN-2d][gen] |
-| `const x: Boxed<T> = Boxed(v: make())`, `const x: T = pass<T>(make())` | A generic default with a call chosen by its result: `boxed_default<i64>()` takes the `make` for `i64`. **Not yet** run ([4747][i4747]) | [GEN-2d][gen], [GEN-5][gen] |
+| `const x: Boxed<T> = Boxed(value: make())`, `const x: T = pass<T>(make())` | With `x` omitted, `boxed_default<i64>()` gives `1` and `passed_default<str>()` gives `"x"`. The result type selects `make` | [GEN-2d][gen], [GEN-5][gen] |
+| `tag_present()`, `tag_present<null>()` | The default `whole_number()` gives a present box holding a null `i64?`, so the first call gives `true`. An explicit `null` gives `false` | [GEN-2d][gen], [GEN-5k][gen], [TYPE-8][types], [TYPE-14][types] |
+| `pick(0)`, `outer()` | Both give `3`. The implementation inherits `x = three()` from its operator. The default `y = called()` takes the same value through a nested call | [GEN-2d][gen], [GEN-6g][gen] |
 | `struct Sized<const N: i64 = 2> requires any T in field_types(WeekRow) { T == list<i64, N> } { v: i64 }` | The bare type `Sized` takes N from the first field of `WeekRow` that fits, before the default. With a `marks: list<i64, 5>` it is `Sized<5>` | [GEN-2d][gen], [GEN-10b][gen] |
 | `one_order<ORDERS>()` | With `ORDERS: list<Order>` holding one order, `const X: list<Order, 1>` gives the instance that order in a fixed list. A different length gives `type.mismatch`, even under `?`. No default | [TYPE-10][types], [GEN-13][gen] |
 | `missing_batch(pair)` | A `list<i64, 2>?` fits a `list<i64>?` parameter without widening. The checker keeps null intact. HGraph still needs the conversion ([2467][i2467]) | [TYPE-10][types], [GEN-5][gen] |
@@ -63,8 +65,11 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `sides: atomic<tuple<i64, i64>>?`, `sides[0]`, `sides[-1]` | The input may be omitted. A position of the tuple or of an `atomic<list<T>>` ticks with every whole publication. Negative positions count from the end | [TYPE-9][types], [TYPE-14][types], [EXPR-7][expr] |
 | `lots: atomic<dict<str, Order>>`, `lots[name].lots` | An entry of an atomic dictionary, or a field of one, in a graph. The key may be a connection. It ticks with every whole publication and with the key. A key that is not there raises `value.missing_key` | [TYPE-9][types], [EXPR-7][expr], [GEN-21][gen] |
 | `let order = lots[name]`, `order.lots` | The entry kept as a connection of its own, which follows the key. Its struct may have a field `atomic<S?>` or `atomic<S>?` | [TYPE-9][types], [EXPR-7][expr] |
+| `Boxed<list<i64, unbounded>>`, `Boxed<list<i64>>` | Both give the same type. A list grows by default when you omit its size | [TYPE-10][types] |
 | `struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }` | `entry.part[1].value` is a whole order | [TYPE-9][types] |
-| `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
+| `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, levels: null, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
+| `levels: atomic<list<i64>?>`, `Depth<i64>(bid: bid, levels: null)` | The field is required. A written `null` makes it valid from the start | [TYPE-5][types], [TYPE-9][types], [TYPE-14][types] |
+| `next: atomic<Node<T>?> = null` | One tick carries the rest of the chain. The default `null` marks its end | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `book: dict<str, atomic<Chain>>` | Each updated key carries a whole chain. An omitted link defaults to `null` | [TYPE-6][types], [TYPE-9][types], [TYPE-16][types] |
 | `struct BidLevels<T> { levels: atomic<list<T>> }` | Each update supplies the whole list, even when empty. The field is required | [TYPE-5][types], [TYPE-9][types] |
@@ -173,4 +178,3 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i4746]: https://github.com/hhenson/hgl-compiler/issues/4746
-[i4747]: https://github.com/hhenson/hgl-compiler/issues/4747

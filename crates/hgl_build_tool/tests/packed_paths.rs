@@ -69,6 +69,10 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
 /// relocating it, even when the manifest is otherwise readable.
 #[test]
 fn train_refuses_a_pull_request_pack() -> std::io::Result<()> {
+    // The relocated probe reuses this harness with only a dummy tool.
+    if env::var_os("HGL_PATH_PROBE").is_some() {
+        return Ok(());
+    }
     let scratch = tempfile::tempdir()?;
     let root = scratch.path();
     let debug = root.join("tree/target/debug");

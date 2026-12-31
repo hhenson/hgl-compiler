@@ -1,3 +1,4 @@
+# eval-run: compiler, 1 test: RED-2 and RED-3 nullable reduction tree wiring on the SDK.
 module demo.nullable_tree
 
 fn discard(left: i64?, right: i64?) -> i64? {
