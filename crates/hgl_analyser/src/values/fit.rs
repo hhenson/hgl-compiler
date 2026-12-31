@@ -261,7 +261,7 @@ impl<'a> Typer<'a> {
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
         let written_place = expected;
-        let ordinary = (!self.modes.graph() && !self.admits(expected, &value.ty))
+        let ordinary = (!self.in_composition() && !self.admits(expected, &value.ty))
             .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         // ERR-12, ERR-15: try the type as written before its singleton bound.
@@ -789,6 +789,16 @@ impl<'a> Typer<'a> {
         if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
             return true;
         }
+        // GEN-7a.1, EXPR-7: fitting the argument must retain the evidence
+        // used to settle a shared pack, including a rebuilt tuple's members.
+        if let (Type::Tuple(places), Type::Tuple(entries)) = (expected, ty)
+            && self.stated_tuple_agrees(places, entries)
+        {
+            return true;
+        }
+        if self.stated_projection_agrees(expected, ty) {
+            return true;
+        }
         // GEN-10: a forwarded pack bounded to no type is no place in a tuple.
         // The rewrite leaves none, so the second reading does not return here.
         if matches!((expected, ty), (Type::Tuple(_), Type::Tuple(_)))
@@ -841,10 +851,12 @@ impl<'a> Typer<'a> {
             // is expected".
             Type::Delta(of) => match &**of {
                 Type::Nullable(payload) => self.admits(&Type::delta((**payload).clone()), ty),
-                Type::Atomic(inner) => match &**inner {
-                    Type::Nullable(payload) => self.admits(payload, ty),
-                    _ => false,
-                },
+                // GEN-7d: equality with W alone does not exclude a null
+                // when an instance can still choose a nullable W.
+                Type::Atomic(_) => atomic_delta_payload(of).is_some_and(|payload| {
+                    super::requirements::non_null_payload(self.env.program, payload)
+                        && self.admits(payload, ty)
+                }),
                 // TYPE-16d: "A held tuple must already have that type", the
                 // one of the delta's `updated`.
                 Type::Tuple(positions) => {
@@ -1868,6 +1880,27 @@ pub(super) fn nullable(ty: Type) -> Type {
     }
 }
 
+/// TYPE-16: the W that a delta of `atomic<W?>` takes whole.
+fn atomic_delta_payload(of: &Type) -> Option<&Type> {
+    if let Type::Atomic(inner) = of
+        && let Type::Nullable(payload) = inner.as_ref()
+    {
+        Some(payload)
+    } else {
+        None
+    }
+}
+
+/// GEN-2b, GEN-2e, TYPE-16: a constructor or named result takes its
+/// arguments from the struct that the place accepts whole.
+pub(super) fn named_place(place: &Type) -> &Type {
+    let place = not_null(Some(place)).unwrap_or(place);
+    match place {
+        Type::Delta(of) => atomic_delta_payload(of).unwrap_or(place),
+        _ => place,
+    }
+}
+
 /// TYPE-16: a contextual literal in a nullable delta is read as the
 /// non-null delta. An atomic payload publishes the value itself. One in a
 /// tuple's delta is its `updated` (TYPE-16d).
@@ -1875,10 +1908,7 @@ pub(super) fn delta_payload(ty: &Type) -> Option<Type> {
     let Type::Delta(of) = ty else { return None };
     match of.as_ref() {
         Type::Nullable(payload) => Some(Type::delta((**payload).clone())),
-        Type::Atomic(inner) => match inner.as_ref() {
-            Type::Nullable(payload) => Some((**payload).clone()),
-            _ => None,
-        },
+        Type::Atomic(_) => atomic_delta_payload(of).cloned(),
         Type::Tuple(positions) => Some(Type::updated_positions(positions)),
         _ => None,
     }

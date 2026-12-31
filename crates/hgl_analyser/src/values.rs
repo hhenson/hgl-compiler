@@ -183,6 +183,7 @@ mod members;
 mod operands;
 // The entries of a pack that a call passes on, read one by one (FN-19).
 mod pack_entries;
+pub(crate) use pack_entries::pack_guard_inputs;
 // How many types a type pack has in the body of its declaration (GEN-10).
 mod pack_lengths;
 pub(crate) use pack_lengths::resolved_tuple_position;
@@ -230,6 +231,7 @@ pub(crate) mod part_orders;
 mod slots;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
 mod position_selection;
+pub(crate) use position_selection::{collection_callback, fixed_map_bindings, map_bindings};
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
