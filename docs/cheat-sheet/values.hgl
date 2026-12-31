@@ -73,7 +73,7 @@ const fn default_book() -> dict<str, i64> => {"bid": 3}
 const fn default_bid<const book: dict<str, i64> = default_book()>() -> i64 => book["bid"]
 
 test composite_generic_defaults {
-    assert default_tag() == 3
+    assert default_tag() == 3 && default_tag<3>() == 3
     assert default_side() == Side.buy
     assert default_bid() == 3
 }

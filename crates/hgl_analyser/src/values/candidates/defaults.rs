@@ -1739,7 +1739,7 @@ pub(crate) fn instance_default(
     callee: &Callee,
     arguments: &[Argument],
     index: usize,
-) -> Option<Expr> {
+) -> Option<(Expr, Type)> {
     let (module, declaration) = callee.declaration()?;
     let module = &program.modules[module];
     let owner = &module.declarations[declaration];
@@ -1795,7 +1795,7 @@ pub(crate) fn instance_default(
             map,
         )
     };
-    projected_default(
+    let expression = projected_default(
         program,
         scope,
         &default,
@@ -1807,5 +1807,6 @@ pub(crate) fn instance_default(
             let fitted = reader.fit(read, &expected, "a generic default");
             (!reader.results.diagnostics.has_errors()).then_some(fitted)
         },
-    )
+    )?;
+    Some((expression, expected))
 }
