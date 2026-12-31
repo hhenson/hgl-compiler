@@ -77,6 +77,11 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     /// An exception of the raise `sequence` is no more. The SDK replaces one
     /// that leaves a node, so that one ends while its successor unwinds. One
     /// that a handler took to its end does so with nothing in flight.
+    ///
+    /// Native code that keeps a caught one, or throws from its handler, can end
+    /// it as a later exception unwinds. It then counts as having left. Only an
+    /// equal text can confuse the two, and to end the run for a failure of
+    /// HGL's would be worse than to capture an exception of the host.
     void destroyed(std::uint64_t sequence) noexcept {
         const auto event = std::ranges::find(raised, sequence, &Raised::sequence);
         if (event == raised.end()) {

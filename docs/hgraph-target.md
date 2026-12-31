@@ -107,8 +107,9 @@ C++ does not check what Rust would. Three rules stand in for it.
   equals one that left its node, one with a code, and one that follows a
   `count_failure` in the same evaluation. It ends the run for any other
   (`src/capture_run.h`). So it still takes an exception of the host
-  - that native code throws from the handler of an uncoded `Failure`, with the
-    same text;
+  - with the text of an uncoded `Failure` that native code caught in the same
+    evaluation, where it throws from that handler or still holds the caught
+    exception, as in a `std::exception_ptr`;
   - after native code called `count_failure` and caught that failure itself,
     earlier in the evaluation;
   - under an SDK executor driven directly, and not by `libhglrt`'s host.
