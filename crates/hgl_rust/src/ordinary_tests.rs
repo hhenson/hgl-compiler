@@ -305,3 +305,17 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
     assert_eq!(blocked, [None, Some(BACK.to_owned())]);
     assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
 }
+
+/// OPS-12, GEN-5. An ordinary call reads the selected comparison's outcome
+/// even when both operands have a native Boolean representation.
+#[test]
+fn boolean_equality_reads_the_programs_comparison_outcome() {
+    let (text, said) = module(
+        "module m
+impl const fn compare_(lhs: bool, rhs: bool) -> CmpResult => .equivalent
+const fn same(a: bool, b: bool) -> bool => a == b
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(&text, &["crate::compare_(", "CmpResult::number("]);
+}

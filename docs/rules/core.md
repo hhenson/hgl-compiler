@@ -505,6 +505,9 @@ hgl-rust: partial
 - The shared text, byte and temporal cases check that equality agrees with the
   `equivalent` comparison outcome.
   Scalar comparisons use core’s ordered defaults and the concrete comparison operation.
+- Boolean equality in handlers and lifted calls uses Rust equality only when
+  core's native `compare_` answers the requirement. Otherwise the caller
+  evaluates core's specialised equality expression (#4881).
 - A part's own `compare_` or `eq_` decides the `==` of the whole in value code (#4683).
 - Left: the order of composites, and all of these as lifted calls.
 

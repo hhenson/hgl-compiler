@@ -38,6 +38,37 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// OPS-12, GEN-16. Emit the specialised core expression in the caller's
+/// crate so that a program comparison does not make core depend on that
+/// crate. Bind both arguments before entering the expression's local scope.
+pub(crate) fn boolean_equality(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    module: usize,
+    function: &Function,
+    arguments: &str,
+) -> Piece {
+    use hgl_lower::code::StatementKind;
+
+    let mut writer = Writer::ordinary(lowered, names, module, &function.locals);
+    if function.checks.is_empty()
+        && function.parameters == 2
+        && let [statement] = function.body.statements.as_slice()
+        && let StatementKind::Give(Some(value)) = &statement.kind
+    {
+        let result = writer.value(value, 2);
+        writer.piece.text = format!(
+            "{{ let ({}, {}) = ({arguments}); {result} }}",
+            writer.locals[0], writer.locals[1]
+        );
+        return writer.finish();
+    }
+    Piece::left_out(
+        function.at,
+        "a non-expression body of core Boolean equality",
+    )
+}
+
 /// Write one concrete lowered value function, with its own failure sites.
 pub(crate) fn function(
     lowered: &Lowered,

@@ -561,8 +561,12 @@ impl<'a> Writer<'a> {
             let selected = self.lowered.operations.get(module, declaration);
             if selected.is_some_and(|id| {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
-            }) || natives::boolean_equality(program, module, declaration, call.callee.generics())
-            {
+            }) || natives::native_boolean_equality(
+                self.lowered,
+                (module, declaration),
+                call.callee.generics(),
+                call.instance,
+            ) {
                 return self.native(name, signature, selected, lifted, at);
             }
         }
