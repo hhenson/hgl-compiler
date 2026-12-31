@@ -1096,6 +1096,9 @@ pub enum ConstantValue {
     /// however it is written (TYPE-7): `.nan`, `Zero.nan`, `(Zero.nan)`,
     /// `Zero("nan")` and `Zero(2)` may all come to `nan` of `Zero`.
     Member(MemberOf),
+    /// TYPE-5, GEN-8: an inline struct, with its applied type and
+    /// each field in declaration order, independent of argument order.
+    Struct(Box<Type>, Vec<(String, ConstantValue)>),
     /// A `list<T>`, its elements in order.
     List(Vec<ConstantValue>),
     /// A resolved `set<str>`, including a set of names for FN-8. The

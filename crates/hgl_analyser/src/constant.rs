@@ -1169,6 +1169,7 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
                     .zip(right)
                     .all(|(left, right)| fits_part(left, right))
         }
+        // GEN-8, TYPE-3: applied arguments are invariant in a collection.
         (
             Type::Named {
                 module,
@@ -1180,7 +1181,13 @@ fn fits_part(ty: &Type, expected: &Type) -> bool {
                 declaration: other_declaration,
                 ..
             },
-        ) => (module, declaration) == (other_module, other_declaration),
+        ) => {
+            (module, declaration) == (other_module, other_declaration)
+                && ty
+                    .identity()
+                    .zip(expected.identity())
+                    .is_none_or(|(a, b)| a == b)
+        }
         // A generic parameter's type is known once the parameter is
         // given a value: here it is not.
         (Type::Parameter { .. } | Type::PackMember { .. }, _)
@@ -1257,6 +1264,10 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     // A child the parser found missing has been reported there.
     if at.missing() {
         return Err(Fault::Reported);
+    }
+    // TYPE-5, GEN-8: a constructor can itself be a generic argument.
+    if let Some(read) = parts::inline_struct(parts::constructor(at), expected, scope) {
+        return read;
     }
     if let Term::Select {
         subject: None,
@@ -2259,6 +2270,9 @@ fn constant_expression(
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
         Ok(read) => match fit_or_inherit(read, ty.as_ref(), program) {
+            // TYPE-3, TYPE-14: a named constant can expose only its
+            // declared parent or nullable type, even when all fields fold.
+            Ok(ConstantValue::Struct(actual, _)) if ty.as_ref() != Some(&*actual) => Ok(named(ty)),
             // A dictionary that is not worked out is held by its name
             // (UNIT-13): its entries are of its type.
             Ok(value)
@@ -2314,7 +2328,7 @@ fn constant_expression(
 
 /// The type a constant's declaration, or a generic value parameter's,
 /// writes, as far as it can be read before the program's types are:
-/// a scalar, an enum, a plain struct, a parameter, and a nullable, list, set,
+/// a scalar, an enum, a struct with explicit arguments, a parameter, and a nullable, list, set,
 /// dictionary or tuple of those. `None` for any other. A constant's place is given
 /// such a type; another is read when the types are. `written` is the
 /// written type: its owner, that owner's body and its use there.
@@ -2398,7 +2412,7 @@ pub(crate) fn written_type(
             .map(Type::Tuple),
         WrittenForm::NamedType => {
             if !matches!(at.term(), Term::Ref(_)) {
-                return None;
+                return parts::applied_struct(at, &parts::plain_scope(program, file, constants));
             }
             let path = walk::written_path(body, at.used)?;
             let name = walk::path_name(path)?;
@@ -2501,6 +2515,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
     Some(match value {
         ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
+        ConstantValue::Struct(ty, _) => (**ty).clone(),
         ConstantValue::Tuple(values) => Type::Tuple(
             values
                 .iter()
@@ -4112,6 +4127,7 @@ fn needs_evaluation(value: &ConstantValue) -> bool {
         | V::Binary(..)
         | V::Field(..)
         | V::Entry(..) => true,
+        V::Struct(_, fields) => fields.iter().any(|(_, value)| needs_evaluation(value)),
         V::Boxed(_, value, _) => needs_evaluation(value),
         V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
             values.iter().any(needs_evaluation)
@@ -4598,6 +4614,9 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Boxed(ty, value, _) => !type_has_deferred_query(ty) && part(value),
+        ConstantValue::Struct(ty, fields) => {
+            !type_has_deferred_query(ty) && fields.iter().all(|(_, value)| part(value))
+        }
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
@@ -4641,6 +4660,7 @@ pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
             contains_unknown(value)
         }
         ConstantValue::Unknown => true,
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| contains_unknown(value)),
         ConstantValue::List(values)
         | ConstantValue::Tuple(values)
         | ConstantValue::Set(values, _)
@@ -5000,6 +5020,9 @@ pub(crate) fn repeated_when_given(
     let (kind, parts, places) = match value {
         ConstantValue::Set(parts, places) => (Keyed::Member, parts, places),
         ConstantValue::Dict(parts, places) => (Keyed::Key, parts, places),
+        ConstantValue::Struct(_, fields) => {
+            return fields.iter().find_map(|(_, value)| within(value));
+        }
         ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
             return parts.iter().find_map(within);
         }
@@ -5126,6 +5149,9 @@ pub(crate) fn fails_when_given(
             fails_when_given(from, given)
                 || matches!(constructed(members, &from.substituted(given)), Some(None))
         }
+        ConstantValue::Struct(_, fields) => fields
+            .iter()
+            .any(|(_, value)| fails_when_given(value, given)),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().any(|value| fails_when_given(value, given))
         }
@@ -5172,6 +5198,7 @@ impl ConstantValue {
                 | ConstantValue::Tenor(_)
                 | ConstantValue::Temporal(_)
                 | ConstantValue::Member(_) => true,
+                ConstantValue::Struct(_, fields) => fields.iter().all(|(_, value)| known(value)),
                 ConstantValue::Boxed(_, value, _) => known(value),
                 ConstantValue::List(items)
                 | ConstantValue::Tuple(items)
@@ -5275,6 +5302,18 @@ impl ConstantValue {
                     return ConstantValue::Unevaluated;
                 };
                 box_value(ty, part(value), *lifted)
+            }
+            ConstantValue::Struct(ty, fields) => {
+                let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
+                    return ConstantValue::Unevaluated;
+                };
+                ConstantValue::Struct(
+                    ty,
+                    fields
+                        .iter()
+                        .map(|(name, value)| (name.clone(), part(value)))
+                        .collect(),
+                )
             }
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),

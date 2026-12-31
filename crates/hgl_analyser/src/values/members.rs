@@ -1018,12 +1018,17 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
             return unread;
         }
+        let missing = |typer: &mut Self| {
+            if let Some(report) = typer.missing_read(&base, name, at) {
+                typer.results.diagnostics.emit(report);
+            }
+            (ExprKind::Unread, Type::Unknown)
+        };
         let Some(operator) = self
             .selection
             .identity(self.env.program, CoreName::GetAttr.identity())
         else {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         };
         let operands = origin.and_then(|(owner, used)| {
             let source = self.env.program.operand_use(owner, used);
@@ -1038,12 +1043,10 @@ impl<'a> Typer<'a> {
             Some((base, key, source.at()))
         });
         let Some((value_source, name_source, projection_at)) = operands else {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         };
         if self.value_candidates(operator).is_empty() {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         }
         let name = Expr {
             kind: ExprKind::Literal(Value::Str(name.to_owned())),

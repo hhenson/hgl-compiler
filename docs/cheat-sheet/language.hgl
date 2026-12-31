@@ -91,6 +91,10 @@ test depths {
 feed rate() -> f64
 impl fn price(id: str) -> result<f64, error> => ok(rate())
 
+# GEN-8, GEN-40. The key binds the implementation's size.
+mesh by_size<const N: i64>(ids: atomic<list<i64, N>>) -> result<i64, error>
+impl fn by_size<const M: i64>(ids: atomic<list<i64, M>>) -> result<i64, error> => ok(M)
+
 # GEN-40. This key is a `str`, so only the generic arguments choose.
 mesh latest_of<T>(id: str) -> result<T, error>
 impl fn latest_of(id: str) -> result<f64, error> => ok(1.0)

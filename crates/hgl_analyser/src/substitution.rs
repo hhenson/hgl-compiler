@@ -824,6 +824,8 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
         ConstantValue::Boxed(ty, value, _) => {
             sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
         }
+        ConstantValue::Struct(ty, fields) => sum(&mut std::iter::once(weight_with(ty, sizes))
+            .chain(fields.iter().map(|(_, value)| constant_weight(value)))),
         ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()

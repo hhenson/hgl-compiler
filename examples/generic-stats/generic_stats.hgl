@@ -89,6 +89,10 @@ export const fn add_amounts<const Currency: str>(
     b: Amount<Currency>,
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 
+# GEN-8, TYPE-5. A fixed charge in pounds.
+const fn minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => minor_units<Amount<"GBP">(minor: 25)>()
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
     assert pounds.minor == 400

@@ -30,7 +30,7 @@ fn needs_signature(read: &Typed, expected: Option<&Type>) -> bool {
         return false;
     };
     match &read.value {
-        ConstantValue::Named { .. } => awaits_parents(actual, expected),
+        ConstantValue::Named { .. } | ConstantValue::Struct(..) => awaits_parents(actual, expected),
         ConstantValue::Parameter { .. } => {
             awaits_parents(actual, expected) || unresolved_set(actual, expected)
         }

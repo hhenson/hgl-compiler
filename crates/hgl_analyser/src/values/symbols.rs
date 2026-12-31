@@ -2752,15 +2752,16 @@ impl<'a> Typer<'a> {
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
         }
-        let missing = if symbol.text == CoreName::GetAttr.identity()
+        let missing = if selected.is_empty()
+            && symbol.text == CoreName::GetAttr.identity()
             && let [base, name] = given.as_slice()
             && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
         {
-            super::places::missing_member(&base.value.ty, name, symbol.at)
+            self.missing_read(&base.value, name, symbol.at)
         } else {
             None
         };
-        if let Some(missing) = missing.filter(|_| selected.is_empty()) {
+        if let Some(missing) = missing {
             self.results.diagnostics.emit(missing);
             return (ExprKind::Unread, Type::Unknown);
         }

@@ -251,6 +251,14 @@ export const fn add_amounts<const Currency: str>(
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 ```
 
+A fixed booking fee can supply the entire amount as a constant argument.
+The currency must match the one in the signature ([GEN-8][generics]).
+
+```hgl
+const fn minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => minor_units<Amount<"GBP">(minor: 25)>()
+```
+
 ```hgl
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))

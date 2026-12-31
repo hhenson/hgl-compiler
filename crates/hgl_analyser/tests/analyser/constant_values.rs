@@ -3617,3 +3617,37 @@ fn failed_calls_in_required_positions() {
         &["3 constant.failure", "4 constant.failure"],
     );
 }
+
+/// GEN-8, TYPE-5, UNIT-13: the field key names no module constant.
+#[test]
+fn struct_values_in_generic_calls() {
+    let shared = concat!(
+        "struct Limits { lot: i64 }\n",
+        "const fn get_lot<const L: Limits>() -> i64 => L.lot\n",
+        "const lot: i64 = get_lot<{lot: 5}>()\n",
+        "struct Boxv<T> { v: T }\n",
+        "const TEXT: Boxv<str> = Boxv<str>(v: \"x\")\n",
+        "const TEXTS: list<Boxv<str>> = [TEXT]\n",
+        "const fn take_box<const V: Boxv<i64>>() -> i64 => V.v\n",
+        "const fn boxes<const V: list<Boxv<i64>>>() -> i64 => 0\n",
+        "const fn ints<const V: list<i64>>() -> i64 => 0\n",
+        "const fn good() -> i64 => take_box<Boxv<i64>(v: 1)>()\n",
+    );
+    expect(shared, &[]);
+    // GEN-8, EXPR-5: retain the applied type through a collection.
+    for call in [
+        "boxes<[3]>()",
+        "boxes<TEXTS>()",
+        "boxes<[TEXT]>()",
+        "ints<[TEXT]>()",
+        "ints<[Boxv<i64>(v: 1)]>()",
+        "take_box<Boxv<i64>(v: \"x\")>()",
+        "take_box<Limits(lot: 1)>()",
+        "take_box<Boxv<str>(v: \"x\")>()",
+    ] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {call}\n"),
+            &["12 type.mismatch"],
+        );
+    }
+}

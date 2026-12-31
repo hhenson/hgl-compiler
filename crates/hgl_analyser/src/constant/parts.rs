@@ -6,7 +6,7 @@
 //! constant, a generic value parameter" in a constant expression, and
 //! GEN-19a has such a read stand in one.
 //!
-//! The value of a struct is not held as a [`ConstantValue`], nor that of a
+//! A named struct may have no computed value here, as may a
 //! dictionary with an entry that has none: the constant is held by its name. A read of one is
 //! worked out from what the constant's declaration writes. It goes from
 //! the constant the read names to its expression, takes the argument, the
@@ -140,7 +140,11 @@ impl<'b> Supplied<'b> {
 }
 
 /// The scope of an expression that names no generic parameter that is given.
-fn plain_scope<'s>(program: &'s Program, file: FileId, constants: &'s Constants) -> Scope<'s> {
+pub(super) fn plain_scope<'s>(
+    program: &'s Program,
+    file: FileId,
+    constants: &'s Constants,
+) -> Scope<'s> {
     fn none(_: Location) -> Option<Type> {
         None
     }
@@ -521,6 +525,15 @@ pub(super) fn read_out(
                 members: members.clone(),
                 from: boxed(from),
             };
+        }
+        ConstantValue::Struct(ty, fields) => {
+            return ConstantValue::Struct(
+                ty.clone(),
+                fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), part(value)))
+                    .collect(),
+            );
         }
         ConstantValue::List(values) => {
             return ConstantValue::List(values.iter().map(part).collect());
@@ -1177,6 +1190,131 @@ fn keyed_fields<'s>(at: At<'s>) -> Option<Vec<(&'s str, Use)>> {
         .then(|| written_inputs(at).into_iter().filter_map(fields).collect())
 }
 
+/// GEN-2, GEN-8: an explicitly applied struct keeps its arguments, in a
+/// type annotation as well as in a constructor. Defaults need the full reader.
+pub(super) fn applied_struct<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<Type> {
+    let program = scope.program;
+    let of = struct_of(at, program).or_else(|| match at.term() {
+        Term::Apply {
+            head: Head::Callable(callee),
+            ..
+        } => struct_of(at.to(*callee), program),
+        _ => None,
+    })?;
+    let declared = &program.modules[of.0].declarations[of.1];
+    let body = super::body_of(program, declared.owner?)?;
+    let supplied = Place::new(at, scope.file).supplied(of, program);
+    if supplied.len() != body.declaration.generics.len() {
+        return None;
+    }
+    let arguments = supplied
+        .iter()
+        .map(|one| one.argument(scope))
+        .collect::<Option<_>>()?;
+    Some(Type::Named {
+        name: declared.name.clone(),
+        module: of.0,
+        declaration: of.1,
+        kind: NamedKind::Struct,
+        arguments,
+        widths: None,
+    })
+}
+
+/// TYPE-5, EXPR-5: read the fields in declaration order so two spellings
+/// of the same complete constructor give one generic argument (UNIT-13).
+pub(super) fn inline_struct<'s>(
+    at: At<'s>,
+    expected: Option<&Type>,
+    scope: &Scope<'s>,
+) -> Option<Result<Typed, Fault>> {
+    let (ty, mut inputs) = match at.term() {
+        Term::Apply {
+            head: Head::Callable(_),
+            inputs,
+        } => {
+            let ty = applied_struct(at, scope)?;
+            let mut fields = Vec::new();
+            for input in inputs {
+                match &input.role {
+                    Role::Generic => {}
+                    Role::Labelled(label) => fields.push((&*label.text, input.value)),
+                    _ => return None,
+                }
+            }
+            (ty, fields)
+        }
+        _ if at.form() == WrittenForm::Keyed => {
+            let fields = keyed_fields(at)?;
+            if fields.len() != written_inputs(at).len() {
+                return None;
+            }
+            (expected?.clone(), fields)
+        }
+        _ => return None,
+    };
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        arguments,
+        ..
+    } = &ty
+    else {
+        return None;
+    };
+    let unit = &scope.program.modules[*module];
+    let declared = &unit.declarations[*declaration];
+    let body = super::body_of(scope.program, declared.owner?)?;
+    if body.declaration.abstract_struct
+        || body
+            .roots
+            .iter()
+            .any(|(slot, _)| matches!(slot, Slot::Base(_)))
+    {
+        return None;
+    }
+    let file = unit.files[declared.file].file;
+    let bindings: Vec<_> = generic_forms(body)
+        .into_iter()
+        .zip(arguments)
+        .map(|((_, name, _), arg)| (Location::new(file, name.span), arg))
+        .collect();
+    let mut fields = Vec::new();
+    for member in body
+        .declaration
+        .members
+        .iter()
+        .filter(|member| member.policy == Policy::Field)
+    {
+        let name = &*member.name.as_ref()?.text;
+        let index = inputs.iter().position(|(key, _)| *key == name)?;
+        let (_, used) = inputs.swap_remove(index);
+        let annotation = crate::constant_terms::written_type(body, member.annotation)?;
+        let written = written_type(
+            (declared.owner?, body, annotation),
+            scope.program,
+            file,
+            scope.constants,
+        )?;
+        let place = substitute_within(&written, &bindings);
+        let place = substitute_within(&place, scope.arguments);
+        let read = super::placed_value(at.to(used), Some(&place), scope)
+            .and_then(|read| fit(read, Some(&place), scope.program));
+        match read {
+            Ok(value) => fields.push((name.to_string(), value)),
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    if !inputs.is_empty() {
+        return None;
+    }
+    Some(Ok(Typed::of(
+        ConstantValue::Struct(Box::new(ty.clone()), fields),
+        Some(ty),
+    )))
+}
+
 /// What is written inside a value, with the type of its place where that is
 /// known here.
 pub(super) type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
@@ -1735,6 +1873,11 @@ impl ConstantValue {
         name: &str,
         projection: ProjectionType,
     ) -> ConstantValue {
+        if let ConstantValue::Struct(_, fields) = of
+            && let Some((_, field)) = fields.iter().find(|(key, _)| key == name)
+        {
+            return field.clone();
+        }
         if let Some(value) = property_of(of, name) {
             return value;
         }

@@ -1022,6 +1022,7 @@ fn constants_read_selected_defaults_and_enum_numbers() {
         "const depth: i64 = width()\n\
          const fn width<const n: i64 = first()>() -> i64 => n\n\
          const fn first() -> i64 => depth",
+        "const depth: i64 = convert<i64>(Side(identity(\"buy\")))\nenum Side { buy = depth }\nconst fn identity(s: str) -> str => s",
         "const depth: i64 = convert<i64>(Side.buy)\nenum Side { buy = depth, sell }",
         "const depth: i64 = convert<i64>(Side.sell)\nenum Side { buy = first(), sell }\n\
          const fn first() -> i64 => depth",

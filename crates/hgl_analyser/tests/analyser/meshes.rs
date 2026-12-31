@@ -946,3 +946,22 @@ fn a_mesh_that_asks_for_ever_new_arguments_rejects() {
         }
     }
 }
+
+/// GEN-8, GEN-40.3, GEN-3e.3: the key binds a size by position. Only
+/// an abstract struct can leave room for another type under an is bound.
+#[test]
+fn inferred_sizes_and_exact_struct_bounds_cover_the_block() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh quote<const N: i64>(ids: atomic<list<i64, N>>) -> result<i64, error> requires N in {1, 2} => ok(0)
+impl fn quote<const M: i64>(ids: atomic<list<i64, M>>) -> result<i64, error> requires M == 1 || M == 2 => ok(1) #! operator/impl.default GEN-40
+mesh source<R>(id: str) -> result<R, error>
+mesh sized<const N: i64>(id: str) -> result<list<i64, N>, error> requires N in {1, 2} => source<list<i64, N>>(id)
+impl fn sized<const M: i64>(id: str) -> result<list<i64, M>, error> requires M == 1 || M == 2 => source<list<i64, M>>(id) #! operator/impl.default GEN-40
+struct Leaf { x: i64 }
+mesh item<T>(id: atomic<T>) -> result<i64, error> requires T is Leaf => ok(0)
+impl fn item<U>(id: atomic<U>) -> result<i64, error> requires U == Leaf => ok(1) #! operator/impl.default GEN-40
+"#,
+    )]);
+}

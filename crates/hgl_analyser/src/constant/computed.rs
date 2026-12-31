@@ -98,6 +98,9 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
             ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
+            ConstantValue::Struct(_, fields) => {
+                waiting.extend(fields.iter().map(|(_, value)| value))
+            }
             ConstantValue::List(values)
             | ConstantValue::Tuple(values)
             | ConstantValue::Set(values, _)
@@ -343,6 +346,7 @@ fn may_fail(value: &ConstantValue) -> bool {
         | ConstantValue::Octets { .. }
         | ConstantValue::RangeLength(..) => symbolic(value),
         ConstantValue::Choice(parts) => parts.iter().any(may_fail),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| may_fail(value)),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(may_fail),
         // EXPR-9: an instance may make two members or two keys the same.
         ConstantValue::Set(..) | ConstantValue::Dict(..) => symbolic(value),

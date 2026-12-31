@@ -738,7 +738,15 @@ fn materialize_operator(
             {
                 continue;
             }
-            let test = candidate_test(operator, public, &bound.public, at, candidate_target);
+            let temporal = super::requirements::asks_as_graph(program, candidate_target);
+            let test = candidate_test(
+                operator,
+                public,
+                &bound.public,
+                at,
+                candidate_target,
+                temporal,
+            );
             let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
@@ -768,6 +776,7 @@ fn candidate_test(
     arguments: &[Argument],
     at: Location,
     candidate_target: (usize, usize),
+    temporal: bool,
 ) -> Testing {
     let map: Vec<_> = public
         .generics
@@ -775,16 +784,24 @@ fn candidate_test(
         .map(|generic| generic.at)
         .zip(arguments)
         .collect();
+    // GEN-3d, GEN-16d: compare the same resolved types as answers_at.
+    let resolved =
+        |ty: &Type| crate::substitution::strip_null_where_resolved(substitute_within(ty, &map));
     Testing {
         operator,
         operands: public
             .parameters
             .iter()
             .filter(|parameter| !parameter.configuration)
-            .map(|parameter| substitute_within(&parameter.ty, &map))
+            .map(|parameter| resolved(&parameter.ty))
             .collect(),
-        result: public.result.as_ref().map(|ty| substitute_within(ty, &map)),
-        asking: Default::default(),
+        result: public.result.as_ref().map(resolved),
+        // GEN-16: Asking records only written options. An instantiate
+        // declaration supplies no configuration arguments.
+        asking: super::requirement_solver::Asking {
+            temporal,
+            ..Default::default()
+        },
         site: at,
         through_fields: false,
         negated: false,
