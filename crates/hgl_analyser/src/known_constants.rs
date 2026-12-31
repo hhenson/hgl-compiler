@@ -3011,7 +3011,7 @@ const OK: bool = 1.0 == 1
             &program,
             core,
             eq_impl,
-            &[user_answer.clone()],
+            std::slice::from_ref(&user_answer),
             Some(BinaryOperator::Equal),
             &[],
         ));
