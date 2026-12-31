@@ -6,8 +6,8 @@
 //! where a call needs a constant, `sized<f64, double(K)>(1.0)`, "so long as
 //! it can be computed using a const function". [`computed`] reads such an
 //! argument, and [`of_constant`] the expression a constant is declared with,
-//! so a constant and what it is computed by are one value. A size, a `switch`
-//! label and a struct's application written so are read as before.
+//! so a constant and what it is computed by are one value. GEN-8c also
+//! allows the computation in a struct's generic value argument.
 //!
 //! It follows a function that is not generic and has neither configuration,
 //! `requires` nor `expect`, through its `let`s, its `if`s and its `return`s.

@@ -55,6 +55,17 @@ export fn summary<T>(value: atomic<T>) -> atomic<Summary<T>> requires add_(T, T)
     }
 }
 
+# GEN-2d, GEN-5. The total starts at the zero of its own type.
+operator starting_total<T>() -> T
+impl const fn starting_total() -> i64 => 0
+impl const fn starting_total() -> Money => Money(currency: "GBP", minor: 0)
+const fn empty_total<T, const initial: T = starting_total()>() -> T => initial
+
+test totals_start_at_zero {
+    assert empty_total<i64>() == 0
+    assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
+}
+
 # GEN-5b, FN-15. Advance a local counter in place. A graph can only
 # lift the candidate that leaves its input alone.
 operator advance<T>(count: T) -> i64
@@ -142,8 +153,13 @@ const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
 const fn minor_units<T>(amount: T) -> i64
     requires !(T != Money && T != Amount<"GBP">) => amount.minor
 
+# GEN-8c, GEN-13. A computed currency gives the same type as its literal.
+const fn base_currency() -> str => "GBP"
+const fn in_base_units(amount: Amount<base_currency()>) -> i64 => amount.minor
+
 test amounts_carry_their_currency {
     let pounds = add_amounts(Amount<"GBP">(minor: 150), Amount<"GBP">(minor: 250))
+    assert in_base_units(pounds) == 400
     assert pounds.minor == 400
     assert minor_units(pounds) == 400
     assert minor_units(Money(currency: "GBP", minor: 150)) == 150

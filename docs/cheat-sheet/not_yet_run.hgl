@@ -72,17 +72,3 @@ fn outcome_count(outcomes: set<Outcome>) -> i64 {
 test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
-
-# GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
-struct Boxed<T> { v: T }
-operator make<T>() -> T
-impl const fn make() -> i64 => 1
-impl const fn make() -> str => "x"
-const fn pass<T>(v: T) -> T => v
-const fn boxed_default<T, const x: Boxed<T> = Boxed(v: make())>() -> T => x.v
-const fn passed_default<T, const x: T = pass<T>(make())>() -> T => x
-
-test defaults_chosen_by_their_result {
-    assert boxed_default<i64>() == 1 && boxed_default<str>() == "x"
-    assert passed_default<i64>() == 1 && passed_default<str>() == "x"
-}
