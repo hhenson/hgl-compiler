@@ -18,7 +18,9 @@ declaration names at their binding site, parameter and generic bindings,
 strings and local initializer names stay plain. Both names of a dictionary
 iteration and list/pack comprehension bindings are local. Without an authored
 `Args:` section, the argument tables precede
-the comment's headed sections, including examples and rules. Exported declarations
+the comment's headed sections, including examples and rules. An `Args:` entry
+with no table row, such as the `path` of a service, is listed under its key
+before the section's prose. Exported declarations
 appear by default. Use `--private` to include the rest, named tests and any
 module or application `errors` block codes (ERR-16, SDOC-1, SDOC-10).
 

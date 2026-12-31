@@ -24,6 +24,17 @@ impl const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
 # The case report gives the module and test name separately (TST-15).
 test whole { assert 7 // 2 == 3 }
 
+# TST-3, EXPR-3: ordinary statements work out what the test compares.
+test worked_out {
+    var lots: list<i64> = [1, 2]
+    lots[0] += 4
+    var total = 0
+    for size in lots { total += size }
+    let double = if total > 5 { total * 2 } else { 0 }
+    assert double == 14
+    assert eval doubled(value: [total]) == [double]
+}
+
 const fn whole_lot(items: i64) -> bool {
     # TST-3: only a test's own statements assert.
     # expect-error(phase, "assert.position")
@@ -70,6 +81,22 @@ export const fn documented_count(items: i64) -> i64 => lots(items)
 test documented_lots {
     const whole_lots: i64 = 3
     assert lots(7) == whole_lots
+}
+
+operator lot_size<T>(item: T) -> i64
+impl const fn lot_size<T>(item: T) -> i64 => 100
+
+const fn filled(lots: i64, size: i64 = lot_size("tea")) -> i64 => lots * size
+
+const TEA_LOT: i64 = lot_size("tea")
+
+test omitted_argument {
+    # TST-1, UNIT-8: the default of `size` uses this test's candidate.
+    impl const fn lot_size(item: str) -> i64 => 10
+    assert filled(3) == 30
+    assert filled(3, 5) == 15
+    # UNIT-13: a module constant is no part of what the test calls.
+    assert TEA_LOT == 100
 }
 
 test private_type {

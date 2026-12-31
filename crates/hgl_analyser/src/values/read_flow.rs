@@ -7,11 +7,14 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::equal_types::EqualTypes;
 use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,
-    hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
+    hir::{
+        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, Local, LocalId, PackKey, Stmt, ValueCategory,
+    },
     program::LocalKind,
     substitution::EqualConstants,
     types::{Argument, Type},
@@ -132,7 +135,7 @@ pub(super) struct Flow {
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
     /// Exact type relationships used in declaration-time conversions (GEN-7d).
-    conversion_types: Rc<[(Location, Argument)]>,
+    equal_types: Rc<EqualTypes>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
@@ -203,7 +206,7 @@ pub(super) struct LoopMark {
     pending_ranges: usize,
     fields: usize,
     stated_trials: Rc<[Vec<Trial>]>,
-    conversion_types: Rc<[(Location, Argument)]>,
+    equal_types: Rc<EqualTypes>,
     nothing_left: bool,
 }
 
@@ -288,6 +291,13 @@ impl Flow {
     /// Where each `let` that holds a child endpoint comes from (ERR-14).
     pub(super) fn bound_children(&self) -> &HashMap<LocalId, ChildOrigin> {
         &self.bound_children
+    }
+
+    /// Whether `local` is a `let` that holds a child endpoint (ERR-14). The
+    /// locals of an instance say so themselves: where the child comes from is
+    /// known only while the body is read (GEN-7).
+    pub(super) fn holds_child(&self, local: LocalId) -> bool {
+        self.locals[local].holds == Some(Held::Child) || self.bound_children.contains_key(&local)
     }
 
     /// What the `.value` of each bound capture is (ERR-7).
@@ -390,16 +400,28 @@ impl Flow {
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
-        if self.nothing_left {
-            return &[];
-        }
-        &self.conversion_types
+    pub(super) fn equal_types(&self) -> Option<&EqualTypes> {
+        (!self.nothing_left).then_some(&self.equal_types)
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
     pub(super) fn nothing_left(&self) -> bool {
         self.nothing_left
+    }
+
+    /// The type of the parameter `at` in each combination that is left
+    /// (GEN-3b.5), none where the `requires` lists none for it.
+    pub(super) fn types_left(&self, at: Location) -> Vec<Type> {
+        let mut types: Vec<Type> = Vec::new();
+        for (of, given) in self.stated_trials.iter().flatten().flatten() {
+            if let Argument::Type(ty) = given
+                && *of == at
+                && !types.contains(ty)
+            {
+                types.push(ty.clone());
+            }
+        }
+        types
     }
 
     /// The type of the parameter `at` in every combination that is left,
@@ -566,15 +588,19 @@ impl Flow {
         self.aliases.insert(local, capability);
     }
 
-    /// The local holds the child endpoint `origin` (ERR-14).
+    /// The local holds the child endpoint `origin` (ERR-14). A second name of
+    /// a whole input that is recorded here has that input's own type.
     pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
+        if matches!(self.locals[local].ty, Type::Endpoint(_)) {
+            self.locals[local].holds = Some(Held::Child);
+        }
         self.bound_children.insert(local, origin);
     }
 
     /// The local holds the endpoint of the temporal input declared at
     /// `input` (ERR-14).
     pub(super) fn record_held_input(&mut self, local: LocalId, input: Location) {
-        self.locals[local].holds = Some(input);
+        self.locals[local].holds = Some(Held::Input(input));
     }
 
     /// The local holds a capture whose `.value` is `output` (ERR-7).
@@ -630,6 +656,11 @@ impl Flow {
     /// The surrounding speculative read restores the enclosing bindings.
     pub(super) fn bind_symbolic_key(&mut self, key: Location, pack: Location) {
         self.symbolic_keys.push((key, pack));
+    }
+
+    /// GEN-7c.5: the key bindings whose values a pass will supply.
+    pub(super) fn symbolic_key_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.symbolic_keys.iter().map(|&(key, _)| key)
     }
 
     /// The pack whose key this iteration binding represents (GEN-17).
@@ -809,8 +840,8 @@ impl Flow {
     }
 
     /// Sets the exact relationships used to check conversions (GEN-7d).
-    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
-        self.conversion_types = types.into();
+    pub(super) fn state_equal_types(&mut self, types: EqualTypes) {
+        self.equal_types = Rc::new(types);
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
@@ -853,7 +884,7 @@ impl Flow {
             fields: self.fields.len(),
             // Share the outer conversion bounds until a field loop replaces them.
             stated_trials: Rc::clone(&self.stated_trials),
-            conversion_types: Rc::clone(&self.conversion_types),
+            equal_types: Rc::clone(&self.equal_types),
             nothing_left: self.nothing_left,
         }
     }
@@ -906,7 +937,7 @@ impl Flow {
         self.pending_ranges.truncate(outer.pending_ranges);
         self.fields.truncate(outer.fields);
         self.stated_trials = outer.stated_trials;
-        self.conversion_types = outer.conversion_types;
+        self.equal_types = outer.equal_types;
         self.nothing_left = outer.nothing_left;
     }
 }
