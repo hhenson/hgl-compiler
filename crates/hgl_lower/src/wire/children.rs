@@ -133,7 +133,7 @@ pub enum Position {
         /// The key or index evaluated before the right hand side.
         key: Box<Result<Operand, Unwritten>>,
         /// Type of the key as given, which an atomic of it can be (GEN-21a).
-        ty: Type,
+        ty: Box<Type>,
         /// Location of the selector, also used for the intermediate read.
         at: Location,
         /// Which entries can receive the right hand side.
@@ -698,7 +698,7 @@ impl Builder<'_, '_> {
                         }
                         Position::Indexed {
                             key: Box::new(key),
-                            ty: index.ty.clone(),
+                            ty: Box::new(index.ty.clone()),
                             at: index.at,
                             source,
                         }

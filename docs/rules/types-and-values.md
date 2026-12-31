@@ -161,6 +161,13 @@ hgraph: partial
   field, optional or not, among them (#2871). Cold evaluation
   of failures is tracked separately (#240).
 
+hgl-rust: partial
+
+- A node puts a struct, a tuple or a fixed list together with every part
+  written, and each part of the result is a connection of its own (#4543).
+- Left: a field left to its default in a node, a generic or an abstract struct, and
+  a struct in a tuple or a list.
+
 ## TYPE-6
 
 analyser: done
@@ -469,6 +476,12 @@ hgraph: partial
   fixed list or a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
+hgl-rust: partial
+
+- An `atomic` struct or tuple is one value: an input and a result of a node, and a
+  trace. A graph reads a part of it at each publication (#4543).
+- Left: an `atomic` of any other type, and of a part that has parts itself in a graph.
+
 ## TYPE-10
 
 analyser: partial
@@ -532,6 +545,14 @@ hgraph: partial
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.
+
+hgl-rust: partial
+
+- A fixed list of scalars, tuples or fixed lists is a connection for each element,
+  up to 1024 values (#4543).
+  In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
+- Left: an empty fixed list, a growing one and one of structs, `len` of a fixed list, and
+  a list held in a local as a node's result.
 
 ## TYPE-11
 

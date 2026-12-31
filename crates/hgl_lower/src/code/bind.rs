@@ -30,12 +30,21 @@ pub trait Reads {
         super::Block {
             statements: statements
                 .iter()
-                .map(|stmt| super::Statement {
-                    at: crate::statement::statement_at(stmt, locals),
-                    kind: super::StatementKind::Typed(Box::new(stmt.clone())),
+                .map(|stmt| {
+                    super::Statement::new(
+                        crate::statement::statement_at(stmt, locals),
+                        super::StatementKind::Typed(Box::new(stmt.clone())),
+                    )
                 })
                 .collect(),
         }
+    }
+
+    /// Whether a typed read of a part and a typed construction get a plan beside
+    /// them ([`super::Part`], [`super::Make`]). Only a node's own hooks do: a
+    /// target that lowers one value in place writes these from the typed tree.
+    fn plans_parts(&self) -> bool {
+        false
     }
 
     /// FN-7. A call for effect, including an if arm's tail.

@@ -1,8 +1,9 @@
-//! Writes the struct connections of a graph (TYPE-5, TIME-9a, EXPR-34). Part
-//! of the hgl-rust transpiler.
+//! Writes the connections of a graph that have parts (TYPE-5, TIME-9a, EXPR-34):
+//! structs, tuples and lists of a fixed length. Part of the hgl-rust transpiler.
 //!
 //! ```text
 //! Wired::{Made, Child, View, Struct, ..}, Choice --[Writer]--> hgl_engine::StructWire
+//!                                                         or --> a wire for each part
 //! ```
 //!
 //! A connection of a struct is a `StructWire`: the leaf struct it carries and
@@ -10,14 +11,19 @@
 //! built, so a parameter of an abstract parent keeps the leaf's fields, and a
 //! cast or a presence check is a Rust condition there. It makes no node.
 //!
-//! A struct is carried where each field is an `i64`, `f64`, `bool`, `str` or
-//! such a struct. Nodes and value functions take none yet.
+//! A struct is carried where each field is a scalar or such a struct. A node gets
+//! the wires of its fields ([`given_apart`]), and what a node gives is put
+//! together from its parts ([`put_together`]). A tuple or a fixed list has no leaf
+//! to keep, so it is a Rust value of wires (`composites`). A part of an `atomic` is
+//! read by a node, at each publication of the whole (TYPE-9). Value functions take
+//! none of these yet.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use hgl_analyser::{Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
+use hgl_lower::Lowered;
 use hgl_lower::choice::Choice;
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::selection::{Form, Key};
@@ -28,12 +34,17 @@ use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Operand, Parts, Position, ReadKind, Selector, StructOp, Wired};
 
 use super::test_body::TraceUse;
-use super::{Writer, indent, keyword, scalar_type};
-use crate::names;
+use super::{Piece, Writer, indent, keyword, scalar_type};
+use crate::composites::{self, PATH, Shape, together};
+use crate::names::{self, ProgramNames};
+use crate::natives;
 use crate::program::place;
 
+/// What is said of a cell whose value is not written out.
+const NO_LITERAL: &str = "a cell of a trace that is no literal";
+
 /// The Rust type of a struct's connection.
-pub(super) const WIRE: &str = "::hgl_engine::StructWire";
+pub(crate) const WIRE: &str = "::hgl_engine::StructWire";
 
 /// The struct of a connection of `ty`, a struct or the nullable of one.
 /// The null of the second is known as the graph is built: only a cast, an
@@ -85,7 +96,70 @@ fn first_uncarried(
     })
 }
 
+/// TYPE-5, TIME-9a: the Rust that takes the connection `name` of the composite
+/// `ty` apart, into the wires that a node is given. A struct that is not there is
+/// one whose fields never tick.
+pub(crate) fn given_apart(
+    lowered: &Lowered<'_>,
+    names: &ProgramNames,
+    module: usize,
+    (name, ty, at): (&str, &Type, Location),
+) -> Piece {
+    let mut writer = Writer::new(lowered, names, module);
+    let text = if struct_of(ty).is_some() {
+        let silent = writer.silent_struct(ty, at);
+        let fields = writer.apart("whole", ty);
+        format!("{{ let whole = {name}.or_silent(|| {silent}); {fields} }}")
+    } else {
+        name.to_owned()
+    };
+    writer.piece.text = text;
+    writer.piece
+}
+
+/// TYPE-5: the connection of the composite `ty` whose parts are the wires of
+/// `name`, those of a node's output.
+pub(crate) fn put_together(
+    lowered: &Lowered<'_>,
+    names: &ProgramNames,
+    module: usize,
+    (name, ty, at): (&str, &Type, Location),
+) -> Piece {
+    let mut writer = Writer::new(lowered, names, module);
+    writer.piece.text = writer.joined(name, ty, at);
+    writer.piece
+}
+
 impl Writer<'_> {
+    /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`.
+    fn apart(&self, whole: &str, ty: &Type) -> String {
+        let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
+        let fields: Vec<_> = fields
+            .into_iter()
+            .map(|(field, ty)| match scalar_type(&ty) {
+                Some(leaf) => format!("{whole}.field::<{leaf}>({:?})", field.name),
+                None => self.apart(&format!("{whole}.struct_field({:?})", field.name), &ty),
+            })
+            .collect();
+        together(fields.into_iter())
+    }
+
+    /// The other way: a struct from the wires `parts`. A composite of another
+    /// kind is its wires.
+    fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
+        if struct_of(ty).is_none() {
+            return parts.to_owned();
+        }
+        let struct_type = self.struct_type(ty, at);
+        let mut fields = String::new();
+        let declared = fields_of(self.lowered.program, ty).unwrap_or_default();
+        for (place, (field, ty)) in declared.into_iter().enumerate() {
+            let part = self.joined(&format!("{parts}{}", composites::member(place)), &ty, at);
+            let _ = write!(fields, "({:?}, {part}.into()), ", field.name);
+        }
+        format!("{WIRE}::new({struct_type}, [{fields}])")
+    }
+
     /// Declines, at `at`, a struct whose connection is not written.
     pub(super) fn carries(&mut self, ty: &Type, at: Location) {
         let Type::Named {
@@ -181,10 +255,13 @@ impl Writer<'_> {
                         None => format!("{of}.field::<{}>({name:?})", self.scalar(ty, at)),
                     });
                 }
-                _ => return Err("a part of a connection"),
+                by => return self.part(parent, of, by, at),
             },
             Wired::Made { ty, parts, .. } if struct_of(ty).is_some() => {
                 return self.made(ty, parts, at);
+            }
+            Wired::Made { ty, parts, .. } if Shape::of(self.lowered.program, ty).is_some() => {
+                return self.made_of_wires(parts, at);
             }
             Wired::Made { .. } => return Err("a connection made of parts"),
             Wired::Silent { ty, .. } => return Ok(self.silent(ty, at)),
@@ -192,6 +269,121 @@ impl Writer<'_> {
             _ => return Err("this connection"),
         };
         Ok(self.taken(operand, at))
+    }
+
+    /// EXPR-7, TYPE-9: a position of a tuple or of a fixed list, or a part of the
+    /// whole value that an `atomic` publishes.
+    fn part(
+        &mut self,
+        parent: &Type,
+        of: &Result<Operand, hgl_lower::wire::Unwritten>,
+        by: &Selector,
+        at: Location,
+    ) -> Result<String, &'static str> {
+        const PART: &str = "a part of a connection";
+        let (whole, atomic) = match parent {
+            Type::Atomic(whole) => (&**whole, true),
+            parent => (parent, false),
+        };
+        let shape = Shape::of(self.lowered.program, whole).ok_or(PART)?;
+        match by {
+            Selector::Member {
+                save_parent: false,
+                index,
+                ..
+            } => {
+                let Shape::Members(members) = &shape else {
+                    return Err(PART);
+                };
+                let place = composites::member(*index);
+                let part = members.get(*index).ok_or(PART)?;
+                let of = self.taken(of, at);
+                if !atomic {
+                    return Ok(of + &place);
+                }
+                let Shape::Leaf(leaf) = part else {
+                    return Err("a part of an `atomic` that has parts itself");
+                };
+                Ok(self.part_node(&of, &shape.value(), (place.as_str(), *leaf), at))
+            }
+            Selector::At {
+                save_parent: false,
+                index,
+            } if !atomic => {
+                let Shape::List(_, length) = shape else {
+                    return Err(PART);
+                };
+                let Some(Simple::Int(index)) = index.simple() else {
+                    return Err("a part of a connection at an index that is no literal");
+                };
+                let length = i64::try_from(length).map_err(|_| PART)?;
+                let place = if index < 0 { index + length } else { index };
+                if !(0..length).contains(&place) {
+                    return Err("a part of a connection at an index outside the list");
+                }
+                Ok(format!("{}[{place}]", self.taken(of, at)))
+            }
+            _ => Err(PART),
+        }
+    }
+
+    /// TYPE-9: the node that publishes a part of the connection `of` at each
+    /// publication of the whole. Two reads of one part are one node (FN-3).
+    fn part_node(
+        &mut self,
+        of: &str,
+        whole: &str,
+        (place, leaf): (&str, &str),
+        at: Location,
+    ) -> String {
+        self.piece.engine.extend(natives::ENGINE);
+        let at = place_of(self, at);
+        let n = self.node_count;
+        self.node_count += 1;
+        let _ = writeln!(
+            self.nodes,
+            "    stored! {{ struct Part{n} {{}} }}
+    impl Piece for Part{n} {{
+        const DESC: &'static NodeDesc = &NodeDesc {{ name: \"part\", at: {at} }};
+        type Consts = ();
+        type In = ({whole},);
+        type Out = {leaf};
+        fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
+        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {whole}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+            match whole.value() {{
+                Some(whole) => out.write(whole{place}.clone()),
+                None => out.invalidate(),
+            }}
+            Ok(())
+        }}
+    }}"
+        );
+        format!(
+            "wiring.value_call::<Part{n}, _, _>({:?}, (), ({of},), [{of}.node()], ())",
+            format!("part{place}")
+        )
+    }
+
+    /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a
+    /// name, so where it is written changes nothing.
+    fn made_of_wires(&mut self, parts: &Parts, at: Location) -> Result<String, &'static str> {
+        match parts {
+            Parts::Members(members) => {
+                let mut wires = vec![String::new(); members.len()];
+                for member in members {
+                    let from = self.taken(&member.from, at);
+                    *wires
+                        .get_mut(member.index)
+                        .ok_or("a connection made of parts")? = from;
+                }
+                Ok(together(wires.into_iter()))
+            }
+            Parts::Entries(entries) => {
+                let entries: Vec<_> = entries.iter().map(|from| self.taken(from, at)).collect();
+                Ok(format!("[{}]", entries.join(", ")))
+            }
+            _ => Err("a write of a part of a connection"),
+        }
     }
 
     /// An operand, or nothing where lowering refused it.
@@ -274,7 +466,10 @@ impl Writer<'_> {
             self.carries(held, at);
             return format!("{WIRE}::default()");
         }
-        format!("wiring.replay::<{}>(vec![])", self.port(ty, at))
+        match Shape::of(self.lowered.program, ty) {
+            Some(shape) => silent_wires(&shape),
+            None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
+        }
     }
 
     /// FN-3: an ordinary value as a connection publishes once, at the start.
@@ -396,17 +591,33 @@ impl Writer<'_> {
         }
     }
 
-    /// CEVAL-1, TIME-9a.1: the trace of a struct is one of each field that its
-    /// declared type has. A cell gives each field that it names, at one time.
-    pub(super) fn struct_replay(&mut self, replayed: &Replayed, start: i64) -> String {
+    /// CEVAL-1, TIME-9a.1: the trace of a composite is one of each part that its
+    /// declared type has. A cell gives each part that it names, at one time.
+    pub(super) fn parts_replay(&mut self, replayed: &Replayed, start: i64) -> String {
         let (ty, at) = (&replayed.ty, replayed.at);
         if matches!(ty, Type::Nullable(_)) {
             self.decline(at, format!("the type `{ty}`"));
             return String::new();
         }
+        let cells = self.cells_of(replayed, ty, start);
+        let published: Vec<_> = cells
+            .into_iter()
+            .map(|(time, leaves, _)| (time, leaves))
+            .collect();
+        self.replayed(ty, at, &mut Vec::new(), &published)
+    }
+
+    /// CEVAL-1: the cells of the trace `replayed` that publish, each with its time,
+    /// its leaves and its place. `ty` is the composite that a cell holds.
+    fn cells_of<'t>(
+        &mut self,
+        replayed: &'t Replayed,
+        ty: &Type,
+        start: i64,
+    ) -> Vec<(i64, Leaves<'t>, Location)> {
         let Trace::Cells(cells) = &replayed.trace else {
-            self.decline(at, "a trace that is not written out");
-            return String::new();
+            self.decline(replayed.at, "a trace that is not written out");
+            return Vec::new();
         };
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
@@ -416,12 +627,12 @@ impl Writer<'_> {
             let Some(time) = self.cell_time(cell, index, start, TraceUse::Replay) else {
                 continue;
             };
-            match simple::struct_leaves(self.lowered.program, ty, value) {
-                Some(leaves) => published.push((time, leaves)),
-                None => self.decline(value.at, "a cell of a trace that is no literal"),
+            match simple::leaves(self.lowered.program, ty, value) {
+                Some(leaves) => published.push((time, leaves, value.at)),
+                None => self.decline(value.at, NO_LITERAL),
             }
         }
-        self.replayed(ty, at, &mut Vec::new(), &published)
+        published
     }
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
@@ -477,7 +688,90 @@ impl Writer<'_> {
         format!("{WIRE}::new({struct_type}, [{fields}])")
     }
 
-    /// The replay of the struct `ty`, to which `path` leads in the trace's.
+    /// CEVAL-1, TYPE-9: the trace of an `atomic` composite, whose cells each publish
+    /// a whole value.
+    pub(super) fn atomic_replay(
+        &mut self,
+        replayed: &Replayed,
+        whole: &Type,
+        start: i64,
+    ) -> String {
+        let ty = self.port(&replayed.ty, replayed.at);
+        let mut written = String::new();
+        for (time, leaves, at) in self.cells_of(replayed, whole, start) {
+            match self.plain(whole, &mut Vec::new(), &leaves, at) {
+                Some(text) => {
+                    let _ = write!(written, "({time}, {text}), ");
+                }
+                None => self.decline(at, NO_LITERAL),
+            }
+        }
+        format!("wiring.replay::<{ty}>(vec![{written}])")
+    }
+
+    /// The plain value of the composite `ty` whose `leaves` those are, where `path`
+    /// leads to it. `None` where one of them is missing.
+    fn plain(
+        &mut self,
+        ty: &Type,
+        path: &mut Vec<String>,
+        leaves: &Leaves<'_>,
+        at: Location,
+    ) -> Option<String> {
+        let mut parts = Vec::new();
+        for (name, ty) in self.parts_of(ty) {
+            path.push(name);
+            let part = if scalar_type(&ty).is_some() {
+                let (_, leaf) = leaves.iter().find(|(of, _)| of == path)?;
+                self.leaf(leaf, at)
+            } else {
+                self.plain(&ty, path, leaves, at)?
+            };
+            path.pop();
+            parts.push(part);
+        }
+        Some(match ty {
+            Type::List { .. } => format!("{PATH}::Row([{}])", parts.join(", ")),
+            _ => together(parts.into_iter()),
+        })
+    }
+
+    /// The parts of a composite, each with its step in a path of [`Leaves`].
+    fn parts_of(&self, ty: &Type) -> Vec<(String, Type)> {
+        match ty {
+            Type::Tuple(positions) => {
+                let positions = positions.iter().enumerate();
+                positions
+                    .map(|(place, ty)| (place.to_string(), ty.clone()))
+                    .collect()
+            }
+            Type::List { element, .. } => {
+                let Some(Shape::List(_, length)) = Shape::of(self.lowered.program, ty) else {
+                    return Vec::new();
+                };
+                (0..length)
+                    .map(|place| (place.to_string(), (**element).clone()))
+                    .collect()
+            }
+            _ => {
+                let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
+                fields
+                    .into_iter()
+                    .map(|(field, ty)| (field.name.clone(), ty))
+                    .collect()
+            }
+        }
+    }
+
+    /// A literal of a trace.
+    fn leaf(&mut self, leaf: &Leaf<'_>, at: Location) -> String {
+        match leaf {
+            Leaf::Simple(value) => self.value(Some(*value), at),
+            Leaf::Text(text) => format!("{text:?}.into()"),
+        }
+    }
+
+    /// The replay of the composite `ty`, to which `path` leads in the trace's.
     fn replayed(
         &mut self,
         ty: &Type,
@@ -486,26 +780,32 @@ impl Writer<'_> {
         published: &[(i64, Leaves<'_>)],
     ) -> String {
         let mut leaves = published.iter().flat_map(|(_, leaves)| leaves);
+        let structure = struct_of(ty).is_some();
         if !leaves.any(|(of, _)| of.starts_with(path)) {
-            return self.silent_struct(ty, at);
+            return if structure {
+                self.silent_struct(ty, at)
+            } else {
+                self.silent(ty, at)
+            };
         }
-        let struct_type = self.struct_type(ty, at);
+        let struct_type = if structure {
+            self.struct_type(ty, at)
+        } else {
+            String::new()
+        };
         if self.piece.reach.broken.is_some() {
             return String::new();
         }
-        let mut fields = String::new();
-        for (field, ty) in fields_of(self.lowered.program, ty).unwrap_or_default() {
-            path.push(field.name.clone());
-            let from = if struct_of(&ty).is_some() {
+        let mut parts = Vec::new();
+        for (name, ty) in self.parts_of(ty) {
+            path.push(name.clone());
+            let from = if scalar_type(&ty).is_none() {
                 self.replayed(&ty, at, path, published)
             } else {
                 let mut cells = Vec::new();
                 for (time, leaves) in published {
                     if let Some((_, leaf)) = leaves.iter().find(|(of, _)| of == path) {
-                        let value = match leaf {
-                            Leaf::Simple(value) => self.value(Some(*value), at),
-                            Leaf::Text(text) => format!("{text:?}.into()"),
-                        };
+                        let value = self.leaf(leaf, at);
                         cells.push(format!("({time}, {value})"));
                     }
                 }
@@ -513,9 +813,36 @@ impl Writer<'_> {
                 format!("wiring.replay::<{leaf}>(vec![{}])", cells.join(", "))
             };
             path.pop();
-            let _ = write!(fields, "({:?}, {from}.into()), ", field.name);
+            parts.push((name, from));
         }
-        format!("{WIRE}::new({struct_type}, [{fields}])")
+        let wires = parts.iter().map(|(_, from)| from.clone());
+        match ty {
+            Type::Tuple(_) => together(wires),
+            Type::List { .. } => format!("[{}]", wires.collect::<Vec<_>>().join(", ")),
+            _ => {
+                let mut fields = String::new();
+                for (name, from) in &parts {
+                    let _ = write!(fields, "({name:?}, {from}.into()), ");
+                }
+                format!("{WIRE}::new({struct_type}, [{fields}])")
+            }
+        }
+    }
+}
+
+/// The place of `at`, as the text of the piece at hand names it.
+fn place_of(writer: &Writer<'_>, at: Location) -> String {
+    place(writer.lowered, writer.module, at)
+}
+
+/// TIME-9: the wires of a composite whose parts never tick.
+fn silent_wires(shape: &Shape) -> String {
+    match shape {
+        Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
+        Shape::Members(members) => together(members.iter().map(silent_wires)),
+        Shape::List(element, _) => {
+            format!("::std::array::from_fn(|_| {})", silent_wires(element))
+        }
     }
 }
 
