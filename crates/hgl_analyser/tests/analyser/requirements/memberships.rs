@@ -719,3 +719,39 @@ fn identical_dictionary_bindings_share_one_pack_trial() {
          const fn t(x: dict<i64, i64>) -> list<i64> {{\n    let made = ap({args})\n    return made\n}}\n"
     ));
 }
+
+/// Proposed GEN-34.6–7: dict<Q, Q> loses to dict<Q, i64> for the
+/// same binding. The remaining two best alternatives tie.
+#[test]
+fn a_weaker_dictionary_pattern_cannot_break_a_tie() {
+    for alternatives in [
+        "dict<P, i64>, dict<Q, i64>, dict<Q, Q>",
+        "dict<Q, Q>, dict<Q, i64>, dict<P, i64>",
+    ] {
+        for guard in [
+            format!("A in {{{alternatives}}} && B in {{P, Q}}"),
+            format!("B in {{Q, P}} && A in {{{alternatives}}}"),
+        ] {
+            unresolved(&format!(
+                "const fn ap<A, B, P, Q>(a: A, b: B) -> list<tuple<P, Q>> requires {guard} => []\n\
+                 const fn t(x: dict<i64, i64>) -> i64 {{\n    let made = ap(x, \"x\")\n    return 1\n}}\n"
+            ));
+        }
+    }
+}
+
+/// Proposed GEN-34.3–5: confirming P and matching i64 leave the same
+/// state. Charging both at every entry would exceed the witness limit.
+#[test]
+fn a_fixed_type_and_a_concrete_pack_match_share_one_trial() {
+    let args = ["x"; 17].join(", ");
+    for guard in [
+        "B in {P} && each T in types(As) { T in {i64, P} }",
+        "each T in types(As) { T in {P, i64} } && B in {P}",
+    ] {
+        inferred(&format!(
+            "const fn ap<B, P, ...As>(b: B, xs: ...As) -> list<P> requires {guard} => []\n\
+             const fn t(x: i64) -> list<i64> {{\n    let made = ap(x, {args})\n    return made\n}}\n"
+        ));
+    }
+}

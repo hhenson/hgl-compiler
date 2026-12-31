@@ -25,14 +25,6 @@ struct Interpretation {
 }
 
 impl Interpretation {
-    fn accepts(&self, choice: &Choice) -> bool {
-        choice.binding.as_ref().is_none_or(|(slot, value)| {
-            self.state[*slot]
-                .as_ref()
-                .is_none_or(|known| same_argument(known, value) == Some(true))
-        })
-    }
-
     fn select(&mut self, source: Source, choice: Rc<Choice>) {
         if let Some((slot, value)) = &choice.binding {
             self.state[*slot].get_or_insert_with(|| value.clone());
@@ -147,7 +139,7 @@ impl Witnesses<'_, '_> {
                 if !trial.selected.contains_key(&source)
                     && let Some(options) = self.choices(&body, found, keys)
                 {
-                    enabled.push((source, options.into_iter().map(Rc::new).collect()));
+                    enabled.push((source, options.into_iter().map(Rc::new).collect::<Vec<_>>()));
                 }
             };
             if let Some(name) = term.quantifier_name() {
@@ -173,6 +165,9 @@ impl Witnesses<'_, '_> {
                 add(0, &[]);
             }
         }
+        // GEN-34.3: take forced bindings first. A pack written before
+        // its sibling can then use the same fixed slots as one after it.
+        enabled.sort_by_key(|(_, options)| options.len());
         enabled
     }
 
@@ -272,12 +267,72 @@ impl Witnesses<'_, '_> {
                     ) == Specific::More
                 })
             });
+            self.keep_best_patterns(&mut choice.patterns, found);
         }
         choices.retain(|choice| !choice.patterns.is_empty());
         choices
             .iter()
             .any(|choice| choice.binding.is_some())
             .then_some(choices)
+    }
+
+    /// GEN-34.6–7: a weaker pattern for the same binding cannot
+    /// decide a tie between that binding and another one's best pattern.
+    fn keep_best_patterns(&self, patterns: &mut Vec<Type>, base: &[Option<Argument>]) {
+        if patterns.len() < 2 {
+            return;
+        }
+        let stronger = |a: &Type, b: &Type| {
+            alternative_specificity((a, self.generics, base), (b, self.generics, base))
+                == Specific::More
+        };
+        for pattern in std::mem::take(patterns) {
+            if !patterns.iter().any(|other| stronger(other, &pattern)) {
+                patterns.retain(|other| !stronger(&pattern, other));
+                patterns.push(pattern);
+            }
+        }
+    }
+
+    /// GEN-34.3–5: once a sibling has fixed a slot, confirming that
+    /// binding has the same effect as matching a concrete alternative.
+    /// Rank their patterns together before spending another witness path.
+    fn compatible_choices(
+        &self,
+        options: &[Rc<Choice>],
+        state: &[Option<Argument>],
+        base: &[Option<Argument>],
+    ) -> Vec<Rc<Choice>> {
+        let mut fits = Vec::new();
+        let mut unchanged = Vec::new();
+        for choice in options {
+            if let Some((slot, value)) = &choice.binding {
+                let Some(known) = &state[*slot] else {
+                    fits.push(Rc::clone(choice));
+                    continue;
+                };
+                if same_argument(known, value) != Some(true) {
+                    continue;
+                }
+            }
+            unchanged.push(choice);
+        }
+        match unchanged.as_slice() {
+            [] => {}
+            [only] => fits.push(Rc::clone(only)),
+            _ => {
+                let mut patterns = unchanged
+                    .into_iter()
+                    .flat_map(|choice| choice.patterns.iter().cloned())
+                    .collect();
+                self.keep_best_patterns(&mut patterns, base);
+                fits.push(Rc::new(Choice {
+                    patterns,
+                    binding: None,
+                }));
+            }
+        }
+        fits
     }
 
     /// GEN-34.6–7: every competing pattern must have an equally good
@@ -334,7 +389,9 @@ impl Witnesses<'_, '_> {
         let mut work = vec![(initial, Rc::new(sources), 0)];
         'trial: while let Some((mut trial, sources, start)) = work.pop() {
             for (index, (source, options)) in sources.iter().enumerate().skip(start) {
-                let mut fits = options.iter().filter(|choice| trial.accepts(choice));
+                let mut fits = self
+                    .compatible_choices(options, &trial.state, found)
+                    .into_iter();
                 let Some(first) = fits.next() else {
                     continue 'trial;
                 };
@@ -343,10 +400,10 @@ impl Witnesses<'_, '_> {
                         return None;
                     }
                     let mut sibling = trial.clone();
-                    sibling.select(*source, Rc::clone(other));
+                    sibling.select(*source, other);
                     work.push((sibling, Rc::clone(&sources), index + 1));
                 }
-                trial.select(*source, Rc::clone(first));
+                trial.select(*source, first);
             }
             close(&mut trial.state);
             let next = self.enabled(terms, &trial);
