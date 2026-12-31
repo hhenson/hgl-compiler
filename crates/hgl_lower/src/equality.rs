@@ -82,11 +82,25 @@ struct Comparison<'a> {
     within: Vec<Type>,
 }
 
+/// OPS-14: a wholly core comparison still needs the collection's
+/// representation. Lists and tuples compare by the chosen orders, so do
+/// not select a different equality for their elements here.
+fn core_plan(ty: &Type) -> Equality {
+    match ty {
+        Type::Set(_) => Equality::Set,
+        Type::Dict { value, .. } => Equality::Dict(Box::new(core_plan(value))),
+        Type::List { element, .. } => Equality::List(Box::new(core_plan(element))),
+        Type::Tuple(parts) => Equality::Parts(parts.iter().map(core_plan).collect()),
+        Type::Nullable(payload) => Equality::Nullable(Box::new(core_plan(payload))),
+        _ => Equality::Plain,
+    }
+}
+
 impl Comparison<'_> {
     /// Two values of `ty`, by what `==` selects for it.
     fn part(&mut self, ty: &Type) -> Result<Equality, Box<Type>> {
         match self.program.part_equality(ty, self.tests) {
-            PartEquality::Plain => Ok(Equality::Plain),
+            PartEquality::Plain => Ok(core_plan(ty)),
             PartEquality::Structural => self.parts(ty),
             PartEquality::Declared(answer) => self
                 .declared(&answer, ty)

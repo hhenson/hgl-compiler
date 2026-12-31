@@ -297,7 +297,7 @@ fn scalar_value_functions_on_the_sdk() {
 }
 
 /// FMT-2, FMT-4 to FMT-6, FN-6. Same record as the generated Rust runner's
-/// `formatted_text_has_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn formatted_text_on_the_sdk() {
@@ -307,7 +307,7 @@ fn formatted_text_on_the_sdk() {
 }
 
 /// TYPE-5, TYPE-9, TIME-9, EXPR-7. Same record as the generated Rust runner's
-/// `fixed_parts_have_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn fixed_parts_on_the_sdk() {
@@ -317,7 +317,7 @@ fn fixed_parts_on_the_sdk() {
 }
 
 /// TYPE-11, END-9, EXPR-7. Same record as the generated Rust runner's
-/// `rolling_windows_have_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn rolling_windows_on_the_sdk() {
@@ -337,7 +337,7 @@ fn statements_of_a_test_on_the_sdk() {
 }
 
 /// CTRL-2, CTRL-13, CTRL-15. Same record as the generated Rust runner's
-/// `branches_have_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn branches_on_the_sdk() {
@@ -367,7 +367,7 @@ fn maps_on_the_sdk() {
 }
 
 /// TIME-7, TIME-10, END-5, TYPE-16. Same record as the generated Rust runner's
-/// `keyed_parts_have_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn keyed_parts_on_the_sdk() {
@@ -377,7 +377,7 @@ fn keyed_parts_on_the_sdk() {
 }
 
 /// FN-1, OPS-2, TYPE-14, UNIT-13. Same record as the generated Rust runner's
-/// `ordinary_values_have_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_values_on_the_sdk() {
@@ -387,7 +387,7 @@ fn ordinary_values_on_the_sdk() {
 }
 
 /// TIME-1, TIME-7, TYPE-9, TYPE-16. Same record as the generated Rust runner's
-/// `entry_parts_have_one_record_on_both_targets`.
+/// `record_fixtures_match_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn entry_parts_on_the_sdk() {

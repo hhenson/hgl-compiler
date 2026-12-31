@@ -334,12 +334,9 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
 "
         );
         let program = program(&[("m.hgl", &source)]);
-        let y = body(&program, "m", "pick")
-            .locals
-            .iter()
-            .position(|local| local.name == "y")
-            .unwrap();
-        let expected = vec![Output::Var(y); expected_outputs];
+        let locals = &body(&program, "m", "pick").locals;
+        let local = |name| locals.iter().position(|local| local.name == name).unwrap();
+        let expected = vec![Output::Var(local("y")); expected_outputs];
         let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
         let body = &graph(&lowered, "pick")
             .unwrap()
@@ -356,6 +353,35 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
         };
         assert_eq!(inner.gives, expected);
         let default = inner.branches.last().unwrap();
-        assert_eq!(default.body.body.len(), 2 + expected_outputs);
+        assert_eq!(default.body.body.len(), 1 + expected_outputs);
+        let [Step::Block(block)] = default.body.body[0].steps.as_slice() else {
+            panic!("expected the default's written block");
+        };
+        assert_eq!(block.body.len(), 2);
+        for (statement, name) in block.body.iter().zip(["y", "z"]) {
+            assert!(matches!(
+                statement.steps.last(),
+                Some(Step::Wire(wire)) if wire.gives == Some(Output::Var(local(name)))
+            ));
+        }
     }
+}
+
+/// UNIT-14: the source index of q is outside the first view. A filter
+/// must follow q's path into the view that contains it.
+#[test]
+fn graph_filter_uses_the_source_module_index() {
+    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
+    let app = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
+        )
+    };
+    let (p, q) = (app("p", 1), app("q", 7));
+    let source = program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let lowered = crate::lower(&source, LIMITS, PASSES, &mut Diagnostics::new());
+    assert_eq!(lowered.other_applications.len(), 1);
+    let printed = crate::print::graphs(&lowered, source.module_index("q"));
+    assert!(printed.contains("--- q graph `g` @"), "{printed}");
+    assert!(!printed.contains("--- p "), "{printed}");
 }

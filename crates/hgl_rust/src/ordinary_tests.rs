@@ -11,7 +11,7 @@ fn holds(text: &str, parts: &[&str]) {
     }
 }
 
-/// FN-1, EXPR-7, EXPR-8, OPS-2, TYPE-14: a value function takes and gives a struct, a set
+/// FN-1, EXPR-7, EXPR-8, OPS-2, OPS-14, TYPE-14: a value function takes and gives a struct, a set
 /// and a nullable, and two are compared as their type is.
 #[test]
 fn a_value_function_holds_and_compares_values_of_parts() {

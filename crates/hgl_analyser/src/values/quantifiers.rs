@@ -20,7 +20,7 @@ use hgl_diagnostics::Location;
 
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
-use super::unification::infer;
+use super::unification::{bare_parameter, infer};
 use crate::declared::{names_parameter, same_type};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
@@ -1179,10 +1179,10 @@ fn type_reader<'a>(
     map.extend_from_slice(keys);
     move |node| {
         let ty = &program.written_of(node.owner, node.used)?.ty;
-        // GEN-3c, GEN-13: N == M can name two value parameters. Projecting
-        // a type leaves a constant's name in place, so type inference would
-        // bind N to the symbolic type M before value inference can copy M.
-        if let Some(slot) = super::unification::bare_parameter(ty, generics)
+        // GEN-3c, GEN-13: a bare value name can be recorded as Type::Parameter.
+        // Leave it to value_equality even after its constant is known. A size
+        // inside a type pattern such as list<T, N> still participates in inference.
+        if let Some(slot) = bare_parameter(ty, generics)
             && matches!(generics[slot].kind, GenericKind::Value(_))
         {
             return None;

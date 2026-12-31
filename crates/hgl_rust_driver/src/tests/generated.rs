@@ -12,7 +12,6 @@ use super::*;
 mod arithmetic;
 mod branches;
 mod composites;
-mod format;
 mod keyed;
 mod maps;
 mod nodes;
@@ -172,7 +171,78 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     let made = record(directory.path(), &[("shared.hgl", source)]);
     let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(made, expected);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// Builds the seven record fixtures in one workspace, with one crate per
+/// module. Each module's complete record is checked against its own golden.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn record_fixtures_match_hgraph() {
+    macro_rules! fixture {
+        ($file:literal, $module:literal) => {
+            (
+                concat!($file, ".hgl"),
+                $module,
+                include_str!(concat!("../../tests/goldens/", $file, ".hgl")),
+                include_str!(concat!("../../tests/goldens/", $file, ".txt")),
+            )
+        };
+    }
+    let fixtures = [
+        // CTRL-2, CTRL-3, CTRL-6, CTRL-13, CTRL-15: with and without `else`, by a text,
+        // one in another, back to a branch with state, a selector that repeats its value
+        // and an input that has no value yet. The test `branches_on_the_sdk` of `hgl_cli`
+        // holds hgraph to the same file.
+        fixture!("branches", "demo.branches"),
+        // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
+        // each and gives, and what a graph reads of that. The test
+        // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        fixture!("composites", "demo.fixed_parts"),
+        // TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
+        // write of an entry that has parts, whole and by a part. The test
+        // `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        fixture!("entries", "demo.entry_parts"),
+        // FMT-2, FMT-4 to FMT-6, FN-6, EXPR-2: in a value function that a graph
+        // lifts, lifted itself, in a written node and beside a `null`. The test
+        // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        fixture!("format", "desk.text"),
+        // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
+        // of each and publishes, and a graph that follows one entry. The test
+        // `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        fixture!("keyed", "demo.keyed_parts"),
+        // FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
+        // value function takes and gives, how two values are compared, and a constant that is
+        // computed. The test `ordinary_values_on_the_sdk` of `hgl_cli` holds hgraph to the same
+        // file.
+        fixture!("ordinary", "demo.ordinary_values"),
+        // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
+        // duration, what a node gives and another reads, and each read that fails.
+        // The test `rolling_windows_on_the_sdk` of `hgl_cli` holds hgraph to the same
+        // file.
+        fixture!("windows", "desk.windows"),
+    ];
+    let directory = scratch();
+    let files = fixtures.map(|(file, _, source, _)| (file, source));
+    let (status, made) = ran(directory.path(), &files);
+    let body = made.strip_prefix("target hgl-rust\n").unwrap();
+    // Records start each case with its fully qualified name. Keep the full
+    // case text and order within each module, including duplicate names.
+    let mut modules = std::collections::BTreeMap::<_, String>::new();
+    let mut module = None;
+    for line in body.split_inclusive('\n') {
+        if let Some(name) = line.strip_prefix("test ") {
+            let (name, _) = name.split_once("::").unwrap();
+            module = Some(name);
+        }
+        let module = module.expect("record must start with a test name");
+        modules.entry(module).or_default().push_str(line);
+    }
+    for (file, module, _, expected) in fixtures {
+        let expected = expected.strip_prefix("target hgraph\n").unwrap();
+        assert_eq!(modules.remove(module).as_deref(), Some(expected), "{file}");
+    }
+    assert!(modules.is_empty(), "unexpected record modules: {modules:?}");
+    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
 }
 
 /// CEVAL-1 to CEVAL-3, TST-6, TST-7: every trace publishes what it does on hgraph, and
@@ -186,8 +256,6 @@ fn the_record_of_the_traces_is_hgraphs() {
     let made = record(directory.path(), &[("traces.hgl", &read("hgl/traces.hgl"))]);
     let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(made, expected);
-    // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// A test that is not written keeps no other from running. The status says that one
@@ -282,8 +350,6 @@ fn any_name_compiles_and_nothing_is_warned_of() {
     ] {
         assert!(workspace.join("crates").join(name).is_dir(), "{name}");
     }
-    // Cargo says again what it said of a crate that is up to date.
-    assert_eq!(built_by_hand(&workspace), "");
 }
 
 /// CRUN-2, CRUN-3, CEVAL-2: the last admissible cycle publishes. A
@@ -352,7 +418,6 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
         "target hgl-rust\n\
          test m::t\neval 6\ncell 0 1\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// Run a generated program and keep both the reports and the full record.

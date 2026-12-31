@@ -1370,3 +1370,22 @@ fn a_field_cycle_answers_as_the_direct_call_selects() {
         checked.report
     );
 }
+
+/// GEN-16d: omitted configuration is the same on both sides of a repeat.
+#[test]
+fn configured_instantiation_keeps_the_fallback() {
+    let checked = module(
+        "operator p<A, B>{const tag: i64 = 1}(a: A, b: B) -> i64\n\
+         impl const fn p<A, B>{const tag: i64 = 1}(a: A, b: B) -> i64 => 1\n\
+         impl const fn p<B>{const tag: i64 = 1}(a: i64, b: B) -> i64 requires p(i64, B) -> i64 => 2\n\
+         instantiate p<i64, str>\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instantiated: Vec<_> = checked.modules()[0]
+        .instantiation_requests
+        .iter()
+        .flat_map(|request| &request.requirements)
+        .map(|one| answer(&checked, one))
+        .collect();
+    assert_eq!(instantiated, ["p(i64, A, B)"]);
+}

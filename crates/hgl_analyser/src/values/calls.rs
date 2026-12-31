@@ -456,14 +456,7 @@ impl<'a> Typer<'a> {
             return self.call_without_generics(call, computed);
         };
 
-        // GEN-8: "A call may give a generic value parameter of its
-        // callee by name, among its named arguments". What the call
-        // writes decides first (GEN-2).
-        let value_names: Vec<&str> = generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-            .map(|generic| generic.name.as_str())
-            .collect();
+        let value_names = generic_value_names(generics);
         let reported = self.results.diagnostics.len();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
         values.extend(self.dependent_written_values(given, signature, &sources));
@@ -2022,6 +2015,15 @@ fn ready_values(
                     ))
                 })
         })
+        .collect()
+}
+
+/// GEN-8: named arguments may supply the callee's generic value parameters.
+fn generic_value_names(generics: &[GenericParameter]) -> Vec<&str> {
+    generics
+        .iter()
+        .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+        .map(|generic| generic.name.as_str())
         .collect()
 }
 
