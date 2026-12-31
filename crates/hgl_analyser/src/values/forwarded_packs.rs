@@ -385,10 +385,7 @@ impl<'a> Typer<'a> {
         let entries: Vec<_> = given
             .into_iter()
             .map(|entry| Expr {
-                kind: ExprKind::PackEntry {
-                    pack,
-                    key: entry.key.clone(),
-                },
+                kind: entry.read(pack),
                 ty: payload(&entry.ty),
                 at,
                 category: local_category,
@@ -795,6 +792,10 @@ impl crate::Program {
                     parameter,
                     key: key.clone(),
                     ty,
+                    function: match &argument.value.kind {
+                        ExprKind::StaticCallable(function) => Some(function.clone()),
+                        _ => None,
+                    },
                 })
             })
             .collect()

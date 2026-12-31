@@ -1092,3 +1092,67 @@ const fn inferred<const N: Many<i64, str>>() -> bool => many<N>((1, \"a\"))
         checked.report
     );
 }
+
+/// TYPE-3, GEN-8, EXPR-5: so is one declared with a plain parent's type, whose
+/// value the declaration reader keeps before it knows what inherits.
+#[test]
+fn a_constant_of_a_plain_parents_type_is_no_value_of_the_child() {
+    let shared = "\
+abstract struct Root { r: i64 }
+abstract struct Base: Root { id: i64 }
+struct Child: Base { x: i64 }
+const F: Child = Child(r: 0, id: 1, x: 2)
+const M: Base = F
+const N: Base? = F
+const K: Root = M
+const C: Child? = F
+const R: Base = C
+const fn child<const V: Child>() -> i64 => V.x
+const fn narrow<const V: Child?>() -> i64 => 1
+const fn base<const V: Base>() -> i64 => V.id
+const fn maybe<const V: Base?>() -> i64 => 1
+const fn root<const V: Root>() -> i64 => V.r
+instantiate child<F>, base<F>, base<M>, maybe<M>, maybe<N>, root<M>, root<K>, base<R>
+const fn good() -> i64 => base<M>() + maybe<N>() + root<K>()
+";
+    assert_eq!(findings(shared), [] as [&str; 0]);
+    for (bad, at) in [
+        ("instantiate child<M>", 19),
+        ("instantiate child<R>", 19),
+        ("instantiate narrow<N>", 20),
+        ("instantiate narrow<M>", 20),
+        ("instantiate base<N>", 18),
+        ("instantiate base<K>", 18),
+        ("const fn bad() -> i64 => child<M>()", 32),
+    ] {
+        assert_eq!(
+            findings(&format!("{shared}{bad}\n")),
+            [format!("17:{at} type/type.mismatch")],
+            "{bad}"
+        );
+    }
+}
+
+/// ERR-9: a constant given an unrelated struct is reported where it is
+/// declared, and its use as an argument says nothing more.
+#[test]
+fn an_unrelated_struct_constant_is_reported_once() {
+    let shared = "\
+abstract struct Base { id: i64 }
+struct Child: Base { x: i64 }
+struct Other { y: i64 }
+const F: Other = Other(y: 1)
+const fn base<const V: Base>() -> i64 => V.id
+const fn maybe<const V: Base?>() -> i64 => 1
+";
+    for (bad, used, at) in [
+        ("const M: Base = F", "base", 17),
+        ("const M: Base? = F", "maybe", 18),
+    ] {
+        assert_eq!(
+            findings(&format!("{shared}{bad}\ninstantiate {used}<M>\n")),
+            [format!("7:{at} type/type.mismatch")],
+            "{bad}"
+        );
+    }
+}
