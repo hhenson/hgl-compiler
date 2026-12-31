@@ -916,7 +916,11 @@ fn holds_subtree(
                 })
             };
             if let Some(held) = scope.and_then(|scope| {
-                identity::one_type(node, |operand| (scope.symbolic)(operand, keys))
+                identity::one_type(
+                    node,
+                    |operand| (scope.symbolic)(operand, keys),
+                    |left, right| same_type(left, right) == Some(true),
+                )
             }) {
                 return Some(held);
             }

@@ -117,6 +117,7 @@ lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
 - Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
+- A boolean `modified([])` outside that body observes passive fixed lists too (#4864).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
@@ -125,6 +126,10 @@ hgraph: partial
 - Runs eligible handlers in source order and stops on return. Filters scheduled and
   modified-input wakes and applies each handler's validity requirements. Ordinary
   block expressions can run in handler conditions.
+- With no temporal inputs, `modified()` is false and `modified([])` true in
+  a scheduled handler. A held input sampled on branch entry or on a whole
+  list switch counts against `modified([])` outside its selected body (#4864).
+  Tests include `demo.wake_sources`, `demo.branch_samples` and `probe.list_whole_selection`.
 - hgraph also evaluates a node for what is no wake: a list with no valid
   position given another size, a branch's input that holds nothing at entry, a
   switch between entries with no value. A node with an `expect` line that reads
