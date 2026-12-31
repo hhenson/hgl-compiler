@@ -40,6 +40,11 @@ const RUNTIME: &str = "runtime";
 /// The digest of the files under [`RUNTIME`], in an entry.
 const DIGEST: &str = "digest";
 
+/// A file in the directory of the libraries by which no run adds to it. The
+/// packed SDK steps mark theirs so: what the build packed stays as it was,
+/// and is removed as any other directory is.
+const READ_ONLY: &str = ".read-only";
+
 /// The place of one toolchain's library among the kept ones.
 #[derive(PartialEq, Eq)]
 pub(super) struct Kept {
@@ -93,12 +98,15 @@ impl Kept {
 
     /// Keeps the library installed at `installed`. The entry appears whole,
     /// by a rename. One that another run kept meanwhile stays, and a
-    /// damaged one is replaced. A directory that this user may only read
-    /// is left as it is.
+    /// damaged one is replaced. A directory that this user may only read,
+    /// or that is marked [`READ_ONLY`], is left as it is.
     pub(super) fn keep(&self, installed: &Path) -> Result<(), String> {
         let failed =
             |error: std::io::Error| format!("{} could not be made: {error}", self.entry.display());
         let store = self.entry.parent().unwrap_or(Path::new("."));
+        if store.join(READ_ONLY).exists() {
+            return Ok(());
+        }
         let made = fs::create_dir_all(store).and_then(|()| {
             tempfile::Builder::new()
                 .prefix(".making-")
