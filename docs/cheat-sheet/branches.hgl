@@ -48,7 +48,19 @@ const fn selected_case() -> i64 {
     return case
 }
 
+# CTRL-6, UNIT-13, EXPR-13
+const FIRST: bool = 0 =={forced: true} 0
+const fn rank(b: bool) -> i64 {
+    switch b {
+        case FIRST: return 1
+        case false: return 2
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => forced
+
 test in_value_code {
+    assert rank(true) == 1
+    assert rank(false) == 2
     assert selected_case() == 1
     assert price(true) == 100
     assert maybe(false) == null

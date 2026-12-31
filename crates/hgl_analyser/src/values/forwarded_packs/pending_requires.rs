@@ -419,7 +419,26 @@ impl Typer<'_> {
             typer.read_source(value, None)
         });
         let keys = (self.env.declaration.owner).map_or_else(KeyReadings::new, |owner| {
-            self.env.program.deferred_keys_since(owner, before)
+            let program = self.env.program;
+            let mut keys = program.deferred_keys_since(owner, before);
+            // TYPE-25.7: rollback also drops the ordinary calls in this
+            // argument. Save their generic readings alongside deferred ones.
+            if self.declares_keys() {
+                read.walk(&mut |value| {
+                    crate::instance_set::visit_anonymous_bodies(value, &mut |call| {
+                        if let Some(arguments) = super::call_key_arguments(program, call) {
+                            keys.push((
+                                call.at,
+                                arguments
+                                    .filter(|(_, ty)| names_parameter(ty))
+                                    .map(|(at, ty)| (at, ty.clone()))
+                                    .collect(),
+                            ));
+                        }
+                    })
+                });
+            }
+            keys
         });
         self.take_back(mark, false);
         Some((WrittenInput::Value(Box::new(read)), keys))
@@ -635,6 +654,9 @@ impl Typer<'_> {
         // that it is one, which no `i64` parameter takes and a `str` may.
         for pack in &mut known {
             if only_names(program, generics[pack.parameter].at) {
+                // GEN-10b, GEN-17a: expose the representative name only to
+                // binding_sources. The original pack keeps its unknown keys.
+                pack.key_source = None;
                 for key in &mut pack.keys {
                     if matches!(key, PackKey::Position(_)) {
                         *key = PackKey::Name(String::new());

@@ -784,8 +784,10 @@ fn category_with_facts(
         // (UNIT-7, UNIT-13).
         ExprKind::Local(local)
         | ExprKind::Narrowed(local)
-        | ExprKind::DeferredPresent(local)
-        | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
+        | ExprKind::DeferredPresent(local) => local_category(*local),
+        // MAP-7, FN-1: a fixed map passes an ordinary const input through its pack.
+        ExprKind::PackEntry { ordinary: true, .. } => Value,
+        ExprKind::PackEntry { pack, .. } => local_category(*pack),
         // FMT-6, FMT-9: the cycle clock makes the selected value call
         // temporal even when the user supplied only scalar arguments.
         ExprKind::Call { text: Some(plan), .. } if plan.needs_cycle => Connection,
@@ -1051,6 +1053,45 @@ fn lifts(program: &Program, callee: &Callee) -> bool {
 /// includes a no-else `if` whose type depends on the categories (CTRL-13).
 pub(crate) fn record(program: &Program, body: &mut Body, composition: bool) {
     record_with(program, body, composition, None, None);
+}
+
+/// FN-14, ERR-7: placement can visit a closure before the enclosing
+/// graph knows whether a captured local is a connection. Revisit only
+/// bodies whose ordinary lexical captures have just settled.
+fn settle_captures(program: &Program, locals: &[Local], value: &mut Expr) {
+    // Inspect shared references before making a private copy for placement.
+    let Some(Callee::Anonymous(function)) = crate::instance_set::called_or_referenced(value) else {
+        return;
+    };
+    if function.given || function.template.value || function.captures.is_empty() {
+        return;
+    }
+    let start = function.template.parameters.len();
+    let mut settled = Vec::new();
+    for (offset, &outer) in function.captures.iter().enumerate() {
+        let slot = start + offset;
+        if function.body.locals[slot].category == ValueCategory::Unsettled
+            && function.capture_pack_key(offset).is_none()
+            && locals[outer].category != ValueCategory::Unsettled
+        {
+            settled.push((slot, locals[outer].category));
+        }
+    }
+    if settled.is_empty() {
+        return;
+    }
+    let target = match &mut value.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(target) => std::sync::Arc::make_mut(target),
+        _ => unreachable!(),
+    };
+    let Callee::Anonymous(function) = target else {
+        unreachable!()
+    };
+    for (slot, category) in settled {
+        function.body.locals[slot].category = category;
+    }
+    record(program, &mut function.body, true);
 }
 
 /// True for a construction with fields still to read again (GEN-2b).
@@ -1332,6 +1373,9 @@ pub(super) fn record_with(
         }
     }
     walk_statements_mut(statements, &mut |value| {
+        if composition {
+            settle_captures(program, locals, value);
+        }
         recorded(program, locals, composition, value);
     });
 }
@@ -1409,6 +1453,14 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         | (Type::Set(current), Type::Set(inferred))
         | (Type::Atomic(current), Type::Atomic(inferred))
         | (Type::Delta(current), Type::Delta(inferred)) => fill_type(current, *inferred),
+        // TYPE-11, GEN-2, FN-17: a temporal callback can supply part of
+        // the window's element type. Keep the bounds from the template.
+        (
+            Type::RollingWindow { value, .. },
+            Type::RollingWindow {
+                value: inferred, ..
+            },
+        ) => fill_type(value, *inferred),
         // TYPE-9: a payload that settles to a whole publication can
         // lose its provisional atomic wrapper.
         (current @ Type::Atomic(_), inferred) => {

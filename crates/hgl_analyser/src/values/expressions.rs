@@ -42,6 +42,18 @@ use crate::{codes, error};
 
 pub(super) use super::read_state::ExpressionFit;
 
+/// EXPR-3: use the declaration in the local table that owns the read.
+pub(super) fn unassigned(binding: &hir::Local, at: Location) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Name,
+        codes::BINDING_UNASSIGNED,
+        at,
+        format!("`{}` is read before it is given a value", binding.name),
+        "EXPR-3",
+    )
+    .with_related(binding.at, "declared here")
+}
+
 impl ExpressionFit {
     /// TIME-7: published collections give their entries a destination.
     /// An ordinary literal instead needs a value from every entry.
@@ -477,7 +489,7 @@ impl<'a> Typer<'a> {
         let endpoint = self.flow.holds_child(local)
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
-                && !matches!(declared.omission_removed(), Type::Atomic(_));
+                && !matches!(self.omission_removed(declared), Type::Atomic(_));
         // EXPR-34.8: only the plain struct test composes a branch.
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
@@ -855,25 +867,20 @@ impl<'a> Typer<'a> {
         unread
     }
 
+    /// EXPR-3: report a read on a path without an assignment.
+    pub(super) fn report_unassigned(&mut self, local: LocalId, at: Location) {
+        self.results
+            .diagnostics
+            .emit(unassigned(&self.flow.locals()[local], at));
+    }
+
     /// A read of the local `local`, written at `node`. EXPR-3: "every
     /// path reaching a read must assign it."
     pub(super) fn read_local(&mut self, local: LocalId, node: &SourceUse) -> Expr {
         let at = node.at();
         // TYPE-18 obtains a declared type without evaluating the local.
         if !self.modes.type_query() && !self.flow.assigned()[local] {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::BINDING_UNASSIGNED,
-                    at,
-                    format!(
-                        "`{}` is read before it is given a value",
-                        self.flow.locals()[local].name
-                    ),
-                    "EXPR-3",
-                )
-                .with_related(self.flow.locals()[local].at, "declared here"),
-            );
+            self.report_unassigned(local, at);
             // One report for one `var`.
             self.flow.assign(local);
         }
@@ -1065,11 +1072,7 @@ impl<'a> Typer<'a> {
         } else {
             ExprKind::Local(local)
         };
-        let endpoint = self.is_temporal_input(local) || Some(local) == self.flow.out();
-        // FN-20: a node's condition reads an input as a lifted function's
-        // argument, its payload, as a hook does (FN-12, TYPE-11).
-        let payload = self.modes.hook().is_some() || self.node_condition();
-        let ty = if payload && endpoint {
+        let ty = if self.reads_payload(local) {
             // The base of a child, and an endpoint that is named, keep the
             // types of their parts, which are endpoints themselves.
             if self.modes.naming() == Some(at) || self.continues_chain(node.view(), &ty) {
@@ -1099,6 +1102,13 @@ impl<'a> Typer<'a> {
             },
             _ => read,
         }
+    }
+
+    /// FN-12, FN-20: hooks and node conditions read a temporal input or
+    /// output as its payload. A deferred query must capture that same read.
+    pub(super) fn reads_payload(&self, local: LocalId) -> bool {
+        (self.modes.hook().is_some() || self.node_condition())
+            && (self.is_temporal_input(local) || Some(local) == self.flow.out())
     }
 
     /// EXPR-33, COLL-7: a set with an entry that is a connection, and a dictionary
@@ -1656,8 +1666,16 @@ impl<'a> Typer<'a> {
         // expected is not yet known (GEN-2), each entry would be its
         // position's type.
         let entries_untyped = not_null(expected).is_none_or(no_context);
+        // EXPR-5, EXPR-7: a restored splice is a sequence of places,
+        // even when the literal has just one entry for it.
+        let projected;
         let expected = match not_null(expected) {
-            Some(Type::Tuple(expected)) if expected.len() == items.len() => Some(expected),
+            Some(Type::Tuple(types)) => {
+                projected = self.projected_places(types, items.len());
+                projected
+                    .as_ref()
+                    .or((types.len() == items.len()).then_some(types))
+            }
             _ => None,
         };
         let elements: Vec<Expr> = items

@@ -241,6 +241,15 @@ fn assigned(rest: ...i64{2}) -> i64 {
     first = rest[0]
     return k(first) #! phase/connection.as_constant FN-3
 }
+# EXPR-3, EXPR-18, FN-19. The read precedes the pack assignment.
+fn compound(rest: ...i64{2}) -> i64 {
+    var count: i64
+    count += { #! name/binding.unassigned EXPR-3
+        count = rest[0]
+        2
+    }
+    return count
+}
 fn ordinary(rest: ...i64{2}) -> i64 {
     var first: i64
     first = 1

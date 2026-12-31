@@ -1435,11 +1435,11 @@ impl<'a> Typer<'a> {
                 let Some(id) = declared else {
                     continue;
                 };
-                // TYPE-18, ERR-12: replay starts outside the enclosing
-                // guard. Only unrefined parameters can use the signature.
+                // TYPE-18, ERR-12, FN-12: replay starts outside the guard
+                // and hook. A payload read also needs its captured type.
                 #[cfg(test)]
                 PARAMETER_PROBES.set(PARAMETER_PROBES.get() + 1);
-                if !present && parameters.contains(at) {
+                if !present && !self.reads_payload(id) && parameters.contains(at) {
                     continue;
                 }
                 if self.flow.provisional_locals().contains_key(&id) {

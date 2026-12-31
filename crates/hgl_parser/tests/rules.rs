@@ -4191,6 +4191,25 @@ fn angle_readings_respect_the_expression_slot() {
         let tree = declarations(source);
         assert!(tree.contains("TypedConstructor"), "{tree}");
     }
+    // EXPR-16, GEN-14c: the shorter call would put a comparison in
+    // the upper bound. Only parentheses admit that reading.
+    for (source, allowed) in [
+        ("for i in 0..<f<n<3>() >(y) {}", false),
+        ("for i in 0..<(f<n<3>() >(y)) {}", true),
+    ] {
+        let parsed = run(Entry::Statements, source);
+        assert!(parsed.findings.is_empty(), "{}", parsed.report);
+        let inner = parsed
+            .tree
+            .descendants()
+            .find(|node| node.kind() == SyntaxKind::TypedConstructor && node.text() == "n<3>()")
+            .expect("nested call");
+        assert_eq!(
+            parsed.comparisons.fork(&inner).is_some(),
+            allowed,
+            "{source}"
+        );
+    }
     // Parentheses reset the grammar. A plain iterable is unrestricted.
     for source in ["for i in 0..<(a<b>(c)) {}", "for i in a<b>(c) {}"] {
         assert!(statements(source).contains("UndecidedConstructor"));
@@ -4779,4 +4798,63 @@ fn only_closed_documentation_needs_an_attachment() {
         assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
         assert_eq!(outcome.findings[0].code, code);
     }
+}
+
+/// EXPR-1, EXPR-21, LEX-10: only the word between operands is an operator.
+#[test]
+fn membership_binds_as_a_comparison() {
+    assert_eq!(
+        statements("a + 1 in s == in"),
+        r#"ExprStmt[BinaryExpr[BinaryExpr[BinaryExpr[NameExpr["a"] "+" Literal["1"]] "in" NameExpr["s"]] "==" NameExpr["in"]]]"#
+    );
+    assert_eq!(
+        statements("!x in s"),
+        r#"ExprStmt[BinaryExpr[UnaryExpr["!" NameExpr["x"]] "in" NameExpr["s"]]]"#
+    );
+    statements("for in in items { use_item(in) }");
+    declarations("const fn f<T>(in: T) -> bool requires T in {i64} => in in {1, 2}");
+}
+
+/// LEX-10, GEN-17, EXPR-21: other calls of `arg_keys` supply the collection.
+#[test]
+fn pack_membership_requires_exactly_one_pack_name() {
+    assert!(statements("in in arg_keys(Ps)").contains("PackKeyMembership["));
+    assert!(statements("x in arg_keys").contains("BinaryExpr["));
+    for arguments in ["", "a, b", "1", "a + b"] {
+        let tree = statements(&format!("x in arg_keys({arguments})"));
+        assert!(
+            tree.contains(r#""in" CallExpr[NameExpr["arg_keys"]"#),
+            "{tree}"
+        );
+    }
+}
+
+/// EXPR-21, LEX-5, LEX-26: a leading name starts a new logical line.
+#[test]
+fn membership_continues_only_on_its_logical_line() {
+    use Entry::Statements;
+    same_tree(Statements, "day in\nclosed", "day in closed");
+    same_tree(Statements, "day \\\nin closed", "day in closed");
+    same_tree(Statements, "(day\nin closed)", "(day in closed)");
+    same_tree(Statements, "[day\nin closed]", "[day in closed]");
+    same_tree(
+        Statements,
+        "let s = {day\nin closed,}",
+        "let s = {day in closed,}",
+    );
+    same_tree(Statements, "f<day\nin closed>()", "f<day in closed>()");
+    statements("let found = day\nin = closed");
+    rejected(Statements, "if day\nin closed { return false }");
+    rejected(Statements, "day in\n\nclosed");
+}
+
+/// EXPR-10, EXPR-21, CTRL-9: braces after the operator have the usual roles.
+#[test]
+fn membership_distinguishes_options_from_operands() {
+    assert!(statements("x in{strict: true} s").contains("OperatorConfig["));
+    for source in [r#"x in {"key": 1}"#, "x in ({key: 1})"] {
+        assert!(statements(source).contains("KeyedExpr["));
+    }
+    statements("if n in ({1, 2}) { return true }");
+    rejected(Entry::Statements, "if n in {1, 2} { return true }");
 }

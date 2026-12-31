@@ -231,6 +231,50 @@ const fn unwritten() -> i64 => pick(7)",
     assert_eq!(selected(&checked, "unwritten"), ["pick(i64)"]);
 }
 
+/// GEN-1c, GEN-5, TYPE-14: a written type gives null its place before
+/// selection among production candidates.
+#[test]
+fn a_written_generic_types_null_before_selection() {
+    let checked = accepted(
+        "operator mk<T>(value: T?) -> i64
+impl const fn mk<T>(value: T?) -> i64 => 0
+impl const fn mk(value: i64?) -> i64 => 1
+const fn chosen() -> i64 => mk<str>(null)",
+    );
+    assert_eq!(selected(&checked, "chosen"), ["mk(T?)"]);
+    let ExprKind::Call { callee, .. } = &returned(&checked, "chosen").kind else {
+        panic!("expected a call");
+    };
+    assert_eq!(callee.generics().len(), 1);
+    assert_eq!(callee.generics()[0].to_string(), "str");
+}
+
+/// GEN-1c, GEN-5, TYPE-14: a candidate for a different nullable type
+/// cannot supply a second place for a null whose type is written.
+#[test]
+fn a_written_null_excludes_an_incompatible_candidate() {
+    assert_eq!(
+        codes(
+            "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: i64?) -> i64 => 1\n",
+            "const fn rejected() -> i64 => mk<str>(null)",
+        ),
+        ["operator.no_candidate"],
+    );
+}
+
+/// GEN-1c, GEN-5, TYPE-10, TYPE-14: a null with a written unsized list
+/// type has no entries that could satisfy a candidate's fixed extent.
+#[test]
+fn a_written_null_keeps_its_unsized_list_type() {
+    assert_eq!(
+        codes(
+            "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: list<i64, 2>?) -> i64 => 1\n",
+            "const fn rejected() -> i64 => mk<list<i64>>(null)",
+        ),
+        ["operator.no_candidate"],
+    );
+}
+
 /// ERR-12, GEN-5k, GEN-8: when no candidate takes the nullable
 /// operand whole, its written type still permits a payload read.
 #[test]
@@ -447,6 +491,32 @@ fn written_braces_exclude_a_different_candidate() {
 impl const fn real_dict(xs: dict<str, f64>) -> i64 => 1
 const fn probe() -> i64 => real_dict<i64>({"a": 7})"#,
     );
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, GEN-8: a prefix fixes T and leaves N to the list literal.
+#[test]
+fn a_written_element_leaves_the_public_size_to_the_argument() {
+    let declarations = "operator sized<T, const N: i64>(xs: list<T, N>) -> i64
+impl const fn sized(xs: list<f64, 2>) -> i64 => 1";
+    let checked = accepted(&format!(
+        "{declarations}
+const fn plain() -> i64 => sized<f64>([1.0, 2.0])
+const fn stated() -> i64 => sized<f64, 2>([1.0, 2.0])"
+    ));
+    for caller in ["plain", "stated"] {
+        assert_eq!(selected(&checked, caller), ["sized(list<f64, 2>)"]);
+    }
+    let checked = module(&format!(
+        "{declarations}
+const fn longer() -> i64 => sized<f64>([1.0, 2.0, 3.0])"
+    ));
     let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
     assert_eq!(
         codes,
@@ -910,13 +980,9 @@ const TURNED: &str = concat!(
     "impl fn turned<X>(value: X) -> X => value\n",
 );
 
-/// The candidates of core's `convert` that build a window, and a reader.
-const WINDOWED: &str = concat!(
-    "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
-    "    when { return value }\n",
-    "}\n",
-    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
-);
+/// A reader of a window built by core's `convert` (OPS-17).
+const WINDOWED: &str =
+    "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n";
 
 /// The codes of the errors of `function`, checked beside `declarations` alone.
 fn codes(declarations: &str, function: &str) -> Vec<String> {
@@ -1121,11 +1187,12 @@ fn a_value_function_takes_the_window_a_call_writes() {
 #[test]
 fn a_listed_result_says_the_sizes_of_a_fixed_element_window() {
     let checked = accepted(concat!(
-        "impl fn convert<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
+        "operator collect_as<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+        "impl fn collect_as<Max, Min>(value: f64) -> rolling_window<f64, Max, Min> {\n",
         "    when { return value }\n",
         "}\n",
         "fn bound(price: f64) -> i64 {\n",
-        "    let window = convert<rolling_window<f64, 3>>(price)\n",
+        "    let window = collect_as<rolling_window<f64, 3>>(price)\n",
         "    return len(window)\n",
         "}\n",
     ));
@@ -1331,8 +1398,8 @@ fn a_window_in_an_ordinary_position_rules_out_a_listed_type() {
     ] {
         let checked = accepted(&format!(
             "operator read<T, O>(price: f64) -> O requires O in {{{listed}, T}}\n\
-             native fn window_of<E>(price: f64) -> E\n\
-             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             native fn make_selected_window<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
              \x20   let kept = read<rolling_window<f64, 3>>(price)\n    return len(kept)\n}}\n"
         ));
@@ -1372,7 +1439,8 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
             "windows.hgl",
             concat!(
                 "module windows\n",
-                "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
+                "export operator collect_as<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+                "impl fn collect_as<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
                 "    when { return value }\n",
                 "}\n",
             ),
@@ -1381,9 +1449,9 @@ fn a_listed_result_binds_a_candidate_of_another_module() {
             "m.hgl",
             concat!(
                 "module m\n",
-                "use windows as rows\n",
+                "use windows::{collect_as}\n",
                 "fn bound(price: f64) -> i64 {\n",
-                "    let window = convert<rolling_window<f64, 3>>(price)\n",
+                "    let window = collect_as<rolling_window<f64, 3>>(price)\n",
                 "    return len(window)\n",
                 "}\n",
             ),
@@ -1415,8 +1483,8 @@ fn a_struct_with_a_window_cannot_be_a_result_payload() {
     let checked = accepted(concat!(
         "struct Recent { prices: rolling_window<f64, 3> }\n",
         "operator read<T, O>(price: f64) -> O requires O in {result<T, error>, T}\n",
-        "native fn window_of<E>(price: f64) -> E\n",
-        "impl fn read<E>(price: f64) -> E => window_of<E>(price)\n",
+        "native fn make_selected_window<E>(price: f64) -> E\n",
+        "impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n",
         "fn bound(price: f64) -> i64 {\n",
         "    let kept = read<Recent>(price)\n    return 0\n}\n",
     ));
@@ -1535,8 +1603,8 @@ fn listed_structs_check_the_positions_of_substituted_fields() {
         let checked = accepted(&format!(
             "struct Boxed<V> {{ item: {field} }}\n\
              operator read<T, O>(price: f64) -> O requires O in {{Boxed<T>, T}}\n\
-             native fn window_of<E>(price: f64) -> E\n\
-             impl fn read<E>(price: f64) -> E => window_of<E>(price)\n\
+             native fn make_selected_window<E>(price: f64) -> E\n\
+             impl fn read<E>(price: f64) -> E => make_selected_window<E>(price)\n\
              fn bound(price: f64) -> i64 {{\n\
              \x20   let kept = read<{argument}>(price)\n    return 0\n}}\n"
         ));

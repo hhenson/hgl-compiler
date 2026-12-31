@@ -14,6 +14,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const fn costed() -> i64 => 1`, `assert costed() == 1` inside `test imported_helper` | The helper reports `name.duplicate` if any part of the module imports `costed` or uses it as an import alias. The declaration alone is reported, not its uses. | [UNIT-12][unit], [TST-2][tst], [ERR-9][err] |
 | `assert tick_label(100) == "regular"`, `assert eval tick_label([100, 102]) == ["regular", "high"]` | On hgraph and hgl-rust, check a value function directly or over a trace | [FN-6][fn], [TST-4][tst] |
 | `assert eval doubled(value: [7, _, 9]) == [14, _, 18]` | One cell per microsecond. `_` is no tick. On `hgl-rust`, compare literal numeric, Boolean, text and calendar traces | [TST-6][tst] |
+| `assert eval price([null, _, 7]) == [null, _, 7]` | On both targets, a nullable scalar publishes null, skips a tick, then publishes 7 | [TST-5][tst], [TYPE-14][types] |
+| `assert eval pair([1, _], [2, 3]) == [(1, 2), delta<tuple<i64, i64>>(updated: (null, 3))]` | On both targets, a whole tuple, fixed list or struct checks the held value. A delta checks the exact change, here only the second position | [TST-5][tst], [TYPE-16][types] |
 | `assert eval fee() == [7]` | On hgraph, evaluate the feed directly against the adaptor bound at the default path | [TST-5][tst], [SVC-3][svc] |
 | `assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []` | With no end given, a start at or after `latest_end` gives an empty trace | [RUN-5][run], CRUN-3 |
 | `eval doubled([keep(1us): 7, 1us: 9])` | The generic function `keep(1us)` returns `1us`, so the second key gives `trace.key_order`. Constant keys must increase in both inputs and expectations | [TST-7][tst] |
@@ -21,7 +23,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]` | Times count from the start. The end is exclusive | [TST-7][tst], [TST-8][tst] |
 | `assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]` | A timed expectation can name an absolute time before the run starts. This assertion passes because the timestamps differ | [TST-4][tst], [TST-7][tst] |
 | `let seen = eval doubled(value: [7, _, 9])` | Compare the trace or pass it to a `const fn`, including a selected operator candidate such as `ticks(seen)`. Storing it in a collection reports `trace.escape`. Binding it with `var` reports `trace.variable` | [TST-3][tst] |
-| `assert (if first { seen } else { other }) == [14, _]` | `hgl check` takes it as a comparison with the chosen trace. Run **not yet**: hgraph reports `target.unsupported` ([#4763][i4763]) | [TST-4][tst], [CTRL-10][ctrl] |
+| `assert (if first { seen } else { other }) == [14, _]` | On hgraph, compare the selected recording. The comparison is exact by default | [TST-4][tst], [CTRL-10][ctrl] |
+| `let picked = if first { seen } else { other }`<br>`assert eval doubled(value: picked) == [28, _]` | On hgraph, replay the selected recording through `doubled`. With `first` true, the recorded 14 produces 28 | [TST-5][tst], [CTRL-10][ctrl], [CEVAL-2][ceval] |
 | `let counted = eval level_count(levels: quotes)` | `type.mismatch` where `quotes` is a trace of `atomic<list<i64>>` and `levels` a `list<i64>?` | [TYPE-9][types], [TYPE-14][types] |
 | `assert raises("numeric.division_by_zero") { eval divides([1, 0]) }` | The run fails with this code and cleanup succeeds on both targets | [TST-10][tst] |
 | `assert raises({ "value.missing_key" }) { assert true }` | The code must be a string literal. A block gives `test.raises_code` | [TST-10][tst] |
@@ -35,7 +38,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
 | `eval present_at_start<signal>(null)` | The optional signal is omitted, just as when left out. The initial validity check gives `[false]`. | [TST-5][tst], [UNIT-8][unit] |
 | `eval relay_ticks(pulse, [true, _, true])` | The pack takes the signal trace of `pulse`. It publishes `[1, _, 1]`, with no tick in the middle. | [FN-8][fn], [TST-5][tst] |
-| `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A constructor in a trace takes ordinary field values. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
+| `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A trace cell takes ordinary values even with explicit type arguments, as in `Crate<atomic<Share>>(legs: {"x": Share(id: "A")})`. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
@@ -69,5 +72,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
-[i4763]: https://github.com/hhenson/hgl-compiler/issues/4763
 [c718]: https://github.com/hhenson/hgl_core/issues/718
+[ceval]: https://github.com/hhenson/hgl_core/blob/main/spec/testing-and-eval.md

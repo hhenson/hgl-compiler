@@ -32,7 +32,7 @@ parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
 - One line break may precede a keyword field’s separator after a default, or the options of a file-level `bind` (LEX-9, SVC-20).
-- Outside lists, a pack-key test continues after `in` across one line break (GEN-17).
+- Membership continues after `in` across one break. A break before it needs a list context or explicit continuation, even in an incomplete header (EXPR-21, GEN-17, LEX-26).
 - An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
 - A statement beginning with `switch` and an `assert raises(...)` both take their opening brace on the header's line or the next.
@@ -69,6 +69,7 @@ parser: done
 
 parser: partial
 
+- `in` between operands means membership (EXPR-21). Only `arg_keys(Ps)` with one identifier after `in` denotes pack keys (GEN-17). A bare `arg_keys` or a call with zero or multiple arguments can supply the collection.
 - `dispatch` and `mesh` introduce a name, including after `export`. At file scope one line break may precede the name. In a named test it must follow on the same line.
 - Inside a switch arm, `case` can start an assignment or call. A complete label ends the arm. The parser also recovers a missing colon when a value like `2` in `case 2` cannot continue a statement (CTRL-6).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.
@@ -166,7 +167,7 @@ parser: done
 
 lexer: done
 
-- A malformed numeric, duration or temporal run is one rejected token. A sign immediately after an offsetless date-time starts an offset if at least two digits follow it. Use whitespace before that sign to write arithmetic instead.
+- A malformed numeric, duration or temporal run is one rejected token. A sign immediately after an offsetless date-time starts an offset if at least two digits follow it. Use whitespace before that sign to write arithmetic instead. A colon after a complete offset can separate a dictionary key from its value (EXPR-9, test `a_dictionary_separator_can_follow_a_complete_offset`).
 
 ## LEX-19
 

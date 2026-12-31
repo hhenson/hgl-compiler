@@ -44,14 +44,14 @@ use crate::values::{
 use super::instances::{Given, Made, MakingCall, MakingPath, applied_in};
 
 impl Typer<'_> {
-    /// Reports what makes a type written in a branch of `owner` none in this
+    /// Reports what makes a type written in `branch` none in this
     /// instance: its deltas (TYPE-16), a `signal` in it and what a pack spread
     /// in it holds (GEN-7 I10, I11), and its keys (TYPE-1, TYPE-14). True
-    /// where nothing does. `written` is what the branch writes, which holds the
-    /// terms that `within` admits.
+    /// where nothing does. `written` holds the annotations of this pass.
+    /// `within` identifies terms owned by the branch before pass selection.
     pub(super) fn branch_types_stand(
         &mut self,
-        owner: OwnerId,
+        branch: Site,
         written: &BranchTypes<'_>,
         within: impl Fn(TermKey) -> bool,
         map: &[(Location, &Argument)],
@@ -59,7 +59,15 @@ impl Typer<'_> {
         let program = self.env.program;
         let none = PackTypes::new(&[], &[]);
         let packs = self.env.inputs.type_packs.unwrap_or(&none);
-        let reports = faults(program, owner, written.each(), within, (map, packs));
+        // CTRL-16: key and delta operands have their own term keys.
+        let composed = |key| within(key) && self.composes_in_branch(branch, key);
+        let reports = faults(
+            program,
+            branch.owner,
+            written.each(),
+            composed,
+            (map, packs),
+        );
         for report in reports.as_slice() {
             self.results.diagnostics.emit(report.clone());
         }
@@ -134,17 +142,17 @@ fn faults<'t>(
     program: &Program,
     owner: OwnerId,
     written: impl Iterator<Item = (Location, &'t Type)>,
-    within: impl Fn(TermKey) -> bool,
+    mut within: impl FnMut(TermKey) -> bool,
     (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
 ) -> Diagnostics {
     let project = |ty: &Type| packs.project(ty, map).ok();
     let mut reports = Diagnostics::new();
-    crate::type_values::written_deltas(program, owner, &within, project, &mut reports);
+    crate::type_values::written_deltas(program, owner, &mut within, project, &mut reports);
     if !reports.has_errors() {
         instance_types::branch_types(program, written, (map, packs), project, &mut reports);
     }
     if !reports.has_errors() {
-        crate::key_types::written_keys(program, owner, &within, project, &mut reports);
+        crate::key_types::written_keys(program, owner, within, project, &mut reports);
     }
     reports
 }
@@ -267,22 +275,24 @@ pub(in crate::values) fn check_branch_keys(
             given.push((parameter.at, &unknown));
         }
     }
-    let branches = InstanceBranches::of(program, callee, &given, packs, &[]);
-    let mut excluded = branches.left_out;
-    for (branch, pass) in branches.selected {
-        let map = with_pass(&given, &pass);
+    let mut branches = InstanceBranches::of(program, callee, &given, packs, &[]);
+    for (branch, region, pass) in branches.annotation_passes(program) {
+        let within = branches.written_in_pass(program, branch, region);
+        let map = with_pass(&given, pass);
         crate::key_types::written_keys(
             program,
             branch.owner,
-            program.written_in_branch(branch),
+            within,
             |ty| packs.project(ty, &map).ok(),
             diagnostics,
         );
-        if !excluded.contains(&branch) {
-            excluded.push(branch);
+    }
+    for (branch, _) in &branches.selected {
+        if !branches.left_out.contains(branch) {
+            branches.left_out.push(*branch);
         }
     }
-    excluded
+    branches.left_out
 }
 
 /// TYPE-18: find a retained operand for the common request scope.
@@ -630,17 +640,55 @@ impl InstanceBranches {
     /// CTRL-16: whether what is written at `at` is composed: no arm or loop
     /// body around it is one that nothing selects or that has no pass.
     pub(in crate::values) fn composes(&self, at: Location) -> bool {
-        self.composes_in(at, &Pass::new())
-    }
-
-    /// [`Self::composes`] in `pass`, that of a branch around `at`.
-    fn composes_in(&self, at: Location, pass: &Pass) -> bool {
         (self.regions.iter())
             .filter(|region| within(region.at, at))
-            .all(|region| {
-                let shared = |own: &Pass| own.starts_with(pass) || pass.starts_with(own);
-                region.passes.iter().chain(&region.open).any(shared)
-            })
+            .all(|region| !region.passes.is_empty() || !region.open.is_empty())
+    }
+
+    /// CTRL-16, GEN-7j: the innermost arm or loop holding an annotation
+    /// supplies its full pass, including the keys of enclosing loops.
+    /// Outside nested regions the selecting branch supplies the pass.
+    fn annotation_passes<'a>(
+        &'a self,
+        program: &'a Program,
+    ) -> impl Iterator<Item = (Site, Location, &'a Pass)> {
+        self.selected.iter().flat_map(move |(branch, outer)| {
+            let branch = *branch;
+            let root = tables::place(program, branch);
+            let nested = self
+                .regions
+                .iter()
+                .filter(move |region| within(root, region.at))
+                .flat_map(move |region| {
+                    region
+                        .passes
+                        .iter()
+                        .filter(move |pass| pass.starts_with(outer))
+                        .map(move |pass| (branch, region.at, pass))
+                });
+            std::iter::once((branch, root, outer)).chain(nested)
+        })
+    }
+
+    /// CTRL-16: a nested region owns its annotations even when it has
+    /// zero passes. Nested type tests select their own branches separately.
+    fn written_in_pass<'a>(
+        &'a self,
+        program: &'a Program,
+        branch: Site,
+        scope: Location,
+    ) -> impl Fn(TermKey) -> bool + 'a {
+        let written = program.written_in_branch(branch);
+        move |key| {
+            if !written(key) {
+                return false;
+            }
+            let at = tables::place(program, program.body_tree.term_site(key));
+            within(scope, at)
+                && !self.regions.iter().any(|inner| {
+                    inner.at != scope && within(scope, inner.at) && within(inner.at, at)
+                })
+        }
     }
 
     /// GEN-7a, condition 5: whether only an instance tells if what is written
@@ -675,14 +723,11 @@ impl InstanceBranches {
     ) -> Diagnostics {
         let unit = &program.modules[module];
         let name = &unit.declarations[declaration].name;
-        for (branch, pass) in &self.selected {
+        for (branch, region, pass) in self.annotation_passes(program) {
+            let within = self.written_in_pass(program, branch, region);
             let map = &with_pass(map, pass)[..];
-            let within = program.written_in_branch(*branch);
-            let written = program.types_in_branch(*branch, &within);
-            // CTRL-16, GEN-7j: a different pass may select the inner arm
-            // without selecting this type branch. Match the pass as in applied.
-            let composed = written.each().filter(|(at, _)| self.composes_in(*at, pass));
-            let mut reports = faults(program, branch.owner, composed, &within, (map, packs));
+            let written = program.types_in_branch(branch, &within);
+            let mut reports = faults(program, branch.owner, written.each(), within, (map, packs));
             if !reports.has_errors()
                 && let Some(report) = (written.types.iter())
                     .find_map(|(_, written)| sizes::branch_size(program, written, map, name))
@@ -720,12 +765,11 @@ impl InstanceBranches {
                 applied_in(program, ty, *at, scope, discovered);
             }
         }
-        for (branch, pass) in &self.selected {
+        for (branch, region, pass) in self.annotation_passes(program) {
+            let within = self.written_in_pass(program, branch, region);
             let map = with_pass(map, pass);
-            let within = program.written_in_branch(*branch);
-            for (at, ty) in program.types_in_branch(*branch, &within).each() {
-                if self.composes_in(at, pass)
-                    && let Ok(ty) = packs.project(ty, &map)
+            for (at, ty) in program.types_in_branch(branch, within).each() {
+                if let Ok(ty) = packs.project(ty, &map)
                     && followed(&ty)
                 {
                     applied_in(program, &ty, at, scope, discovered);
@@ -817,6 +861,8 @@ fn pack_values(signature: &crate::Signature, packs: &PackTypes<'_>) -> Vec<PackI
                 parameter,
                 key: key.clone(),
                 ty: ty.clone(),
+                ordinary: false,
+                constant: None,
                 function: None,
             });
         }
