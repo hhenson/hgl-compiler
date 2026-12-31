@@ -177,11 +177,13 @@ fn g(x: i64) -> i64 {
 ];
 
 /// Reasons of `WIRE` and `RUNS` that [`PROGRAMS`] has no program for.
-const APART: [&str; 3] = [
+const APART: [&str; 4] = [
     // No checked program reaches it.
     "RULED_OUT",
     // Its program has no core: `an_eval_with_no_core_is_refused`.
     "EVAL_CORE",
+    // The analyser may leave such a map deferred. No program of it is known.
+    "MAP_DEFERRED",
     // Tracked by its issue. No program of it is known here.
     "WIRE_FIELD_DEFAULT",
 ];

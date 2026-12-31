@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-configurations.h"
+#include <hglrt/testing.h>
 #include <hgraph/types/subgraph_wiring.h>
 #include "mod-core.h"
 

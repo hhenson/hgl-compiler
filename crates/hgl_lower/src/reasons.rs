@@ -249,6 +249,16 @@ pub const WIRE_FIELD_DEFAULT: Reason = Reason {
     untracked: None,
 };
 
+/// MAP-2, FN-17: a keyed map that gives its child a function which the analyser
+/// still defers. A child is given one that is settled (#2720).
+pub const MAP_DEFERRED: Reason = Reason {
+    name: "MAP_DEFERRED",
+    text: "a keyed map giving its child a function that is not settled here",
+    rule: Some("MAP-2"),
+    issue: None,
+    untracked: Some("no issue known, and no program known that reaches it"),
+};
+
 /// MAP-5: a keyed map with a nullable keys connection.
 pub const MAP_KEYS: Reason = Reason {
     name: "MAP_KEYS",
@@ -393,6 +403,7 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_PLACE,
     &WIRE_CHILD,
     &WIRE_FIELD_DEFAULT,
+    &MAP_DEFERRED,
     &MAP_KEYS,
     &WIRE_CONNECTION,
     &WIRE_WIDEN,

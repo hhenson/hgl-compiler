@@ -161,8 +161,9 @@ pub(super) fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
         KeyedMapProblem::ConstantKey(at) => Unwritten::ruled_out(at, "MAP-9"),
         // FN-17a, item 4: a child written in place can declare no parameter that
-        // takes a function, and a call that is checked is no longer deferred.
+        // takes a function.
         KeyedMapProblem::FunctionArgument(at) => Unwritten::ruled_out(at, "FN-17"),
+        KeyedMapProblem::DeferredFunction(at) => Unwritten::new(at, &reasons::MAP_DEFERRED),
     }
 }
 

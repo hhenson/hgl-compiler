@@ -1280,6 +1280,10 @@ fn unit_text(
 ) -> String {
     let path = &program.modules[index].path;
     let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
+    // TST-2, TST-3: the test bodies use the host's assertions and statement markers.
+    if !content.tests.is_empty() {
+        unit.push_str(&format!("#include <{}>\n", runtime::TEST_HEADER));
+    }
     // ERR-8: the SDK exposes fixed children only in its full wiring API.
     if content
         .pieces()
