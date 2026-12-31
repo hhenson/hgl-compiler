@@ -84,13 +84,22 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
     let Some(calls) = &scope.constants.followed else {
         return Ok(());
     };
-    let mut waiting = vec![value];
-    while let Some(value) = waiting.pop() {
+    for value in copied_parts(value) {
         let own = match value {
             ConstantValue::Str(text) => 1 + text.len(),
             _ => 1,
         };
         Calls::spend(&calls.copied, own, COPIED)?;
+    }
+    Ok(())
+}
+
+/// The payloads copied with a constant, including the outer value.
+/// The iterator keeps the pending children between calls to `next`.
+pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    let mut waiting = vec![value];
+    std::iter::from_fn(move || {
+        let value = waiting.pop()?;
         match value {
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
@@ -102,14 +111,17 @@ pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> 
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
             ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
+            ConstantValue::Struct(_, fields) => {
+                waiting.extend(fields.iter().map(|(_, value)| value))
+            }
             ConstantValue::List(values)
             | ConstantValue::Tuple(values)
             | ConstantValue::Set(values, _)
             | ConstantValue::Dict(values, _) => waiting.extend(values),
             _ => {}
         }
-    }
-    Ok(())
+        Some(value)
+    })
 }
 
 /// What the constant expression `used` comes to, as [`super::typed`] reads
@@ -171,6 +183,7 @@ fn follow_calls(
     // reading holds it as, so this reading keeps its own.
     let constants = Constants {
         defer_type_queries: scope.constants.defer_type_queries,
+        folded_structs: scope.constants.folded_structs.clone(),
         defer_comparisons: scope.constants.defer_comparisons,
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
@@ -462,6 +475,7 @@ fn may_fail(value: &ConstantValue) -> bool {
         | ConstantValue::Octets { .. }
         | ConstantValue::RangeLength(..) => symbolic(value),
         ConstantValue::Choice(parts) => parts.iter().any(may_fail),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| may_fail(value)),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(may_fail),
         // EXPR-9: an instance may make two members or two keys the same.
         ConstantValue::Set(..) | ConstantValue::Dict(..) => symbolic(value),

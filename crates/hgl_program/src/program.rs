@@ -1064,6 +1064,9 @@ pub struct Module {
     pub paired_default_names: HashMap<TermKey, PairedDefaultName>,
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
     pub field_name_arguments: HashSet<TermKey>,
+    /// TYPE-5, UNIT-13: braces read as structs in folded arguments,
+    /// where a key names a field rather than reading a constant.
+    pub folded_structs: HashSet<Location>,
     /// Local bindings that hide a callable, keyed by binder site and mapped
     /// to each hidden binding's name, name span and callable declaration (UNIT-12).
     pub hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,

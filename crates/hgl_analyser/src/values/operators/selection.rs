@@ -501,7 +501,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-19b: a written call with a constant name reports at that name.
     fn missing_written_member(
-        &self,
+        &mut self,
         call: OperatorCall<'_, 'a>,
         given: &[Given],
     ) -> Option<Diagnostic> {
@@ -518,7 +518,7 @@ impl<'a> Typer<'a> {
         let base = given
             .iter()
             .find(|arg| arg.key.public_parameter(call.public) == Some(0))?;
-        let report = crate::values::places::missing_member(&base.value.ty, &field, name.at())?;
+        let report = self.missing_read(&base.value, &field, name.at())?;
         (report.code.as_str() == codes::MEMBER_UNKNOWN).then_some(report)
     }
 

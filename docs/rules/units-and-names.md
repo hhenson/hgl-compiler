@@ -179,6 +179,7 @@ parser: done
 
 analyser: partial
 
+- A field label in a folded struct argument reads no constant, including in nested braces. A constant holding a struct keeps its declaration reference, including through boxes and collections. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - For an `expect` at a call, the constant reader runs value functions that loop over sets and dictionaries with whole keys (FN-20, CTRL-12, tested in `expected_calls.rs`).
 - A constant has the type it is written with, an ordinary value type, and its expression is read as a value of it with no parameter in scope
 - It is read by its name wherever a value is, and is a constant expression (FN-1) and a compile-time constant (GEN-8); in a `requires` compared with a generic value parameter, `N == C`, `C == N`, `N in {C, 5}`, it is that value (a `const` option named there rejects, #2255) and no type is read there (beside a type parameter, `T == C`, it is still `type.not_a_type`)

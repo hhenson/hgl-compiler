@@ -316,6 +316,14 @@ export const fn add_amounts<const Currency: str>(
 ) -> Amount<Currency> => Amount<Currency>(minor: a.minor + b.minor)
 ```
 
+A fixed booking fee can supply the entire amount as a constant argument.
+The currency must match the one in the signature ([GEN-8][generics]).
+
+```hgl
+const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
+const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
+```
+
 The sterling report reads minor units from either a `Money` value or an
 `Amount<"GBP">`. The requirement excludes a type that differs from both.
 Each remaining type has a `minor` field ([GEN-7b][generics], [GEN-19][generics]).
