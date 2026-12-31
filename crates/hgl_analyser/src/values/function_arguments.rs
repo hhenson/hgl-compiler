@@ -515,7 +515,7 @@ impl<'a> Typer<'a> {
         let reflected = template.named_pack.is_some();
         let candidates =
             self.with_callback_role(template, |typer, _| typer.value_candidates(operator));
-        let candidates: Vec<_> = candidates
+        let mut candidates: Vec<_> = candidates
             .into_iter()
             .filter(|(_, _, signature)| {
                 plain_inputs(signature, template)
@@ -680,21 +680,49 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|generic| matches!(generic.kind, GenericKind::Value(_)))
         {
-            let mut found = vec![None; public.generics.len()];
-            let mut read = lifted_template(self.env.program, template, true);
-            if let Some(result) = inputs.requested_result(node, template, &result_shapes) {
-                read.to_mut().result = Some(result.clone());
-            }
+            let program = self.env.program;
+            let phase = |module: usize, declaration: usize| {
+                program.modules[module].declarations[declaration]
+                    .kind
+                    .role()
+            };
+            let result = inputs.requested_result(node, template, &result_shapes);
             let operands = if reflected { given.as_slice() } else { &[] };
-            infer_from_template(self.env.program, public, &read, operands, &mut found);
-            if let Some((generic, _)) =
-                public.generics.iter().zip(&found).find(|(generic, value)| {
-                    value.is_none()
-                        && matches!(generic.kind, GenericKind::Value(_))
-                        && !given
-                            .iter()
-                            .any(|argument| argument.key.name() == Some(generic.name.as_str()))
-                })
+            let mut unresolved = None;
+            for role in [Role::Temporal, Role::Value] {
+                if !candidates
+                    .iter()
+                    .any(|&(module, declaration, _)| phase(module, declaration) == Some(role))
+                {
+                    continue;
+                }
+                let mut read = lifted_template(program, template, role == Role::Value);
+                if let Some(result) = result {
+                    read.to_mut().result = Some(result.clone());
+                }
+                let mut found = vec![None; public.generics.len()];
+                infer_from_template(program, public, &read, operands, &mut found);
+                if let Some((_, generic)) =
+                    public
+                        .generics
+                        .iter()
+                        .enumerate()
+                        .find(|&(index, generic)| {
+                            found[index].is_none()
+                                && matches!(generic.kind, GenericKind::Value(_))
+                                && !operands.iter().any(|argument| {
+                                    argument.key.generic_parameter(public) == Some(index)
+                                })
+                        })
+                {
+                    unresolved.get_or_insert(generic);
+                    candidates.retain(|&(module, declaration, _)| {
+                        phase(module, declaration) != Some(role)
+                    });
+                }
+            }
+            if candidates.is_empty()
+                && let Some(generic) = unresolved
             {
                 self.unresolved_reference(node, name, Some(&generic.name));
                 return None;
