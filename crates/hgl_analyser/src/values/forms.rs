@@ -131,11 +131,20 @@ impl<'a> Typer<'a> {
     /// [`Typer::taken_of`] for a type alone, of a `connection` or of an
     /// ordinary value.
     pub(super) fn taken_as(&self, expected: &Type, ty: &Type, connection: bool) -> Option<Taken> {
-        if connection {
+        if connection && !self.omission_waits(ty) {
             self.connection_taken(expected, ty)
         } else {
             self.taken(expected, ty)
         }
+    }
+
+    /// TYPE-9, TYPE-14: whether only an instance says if the `?` of an
+    /// `atomic<T>?` marks omission, which publishes no null, or is that of a
+    /// T that is a scalar. The instance judges what its place takes of it
+    /// (`lifting::connection_reads`).
+    fn omission_waits(&self, ty: &Type) -> bool {
+        matches!(super::held::omission_removed(self.env.program, ty),
+            Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)))
     }
 
     /// ERR-15's table of a connection of a T, a `T?`, a `result<T, error>`

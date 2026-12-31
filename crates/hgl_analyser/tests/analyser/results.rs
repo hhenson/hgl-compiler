@@ -669,7 +669,7 @@ fn a_result_raises_only_where_its_failure_type_is_admitted() {
         [
             "m.hgl:9:15 type/result.propagation_type ERR-5",
             "m.hgl:15:26 type/result.propagation_type ERR-5",
-            "m.hgl:20:47 type/type.mismatch EXPR-5",
+            "m.hgl:20:47 type/type.mismatch ERR-15",
         ]
     );
     assert_eq!(locals(&checked, "doubled"), ["value: i64", "price: i64"]);

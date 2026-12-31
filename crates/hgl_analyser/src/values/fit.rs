@@ -339,6 +339,7 @@ impl<'a> Typer<'a> {
         if let Some(mut report) = self.conformance_fault(&value.ty, expected, value.at, what) {
             // ERR-12, ERR-15: an ordinary value would be read here.
             if self.composes(&value) && self.taken(expected, &value.ty).is_some() {
+                report.rule = Some("ERR-15");
                 report = report.with_note(super::lifting::WHOLE_TO_A_NODE);
             }
             self.report_conversion_failure(report, [&value.ty, written_place]);

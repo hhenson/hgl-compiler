@@ -5,7 +5,7 @@ use super::fit::{not_null, whole};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
 use crate::types::{
-    Argument, Constant, ConstantValue, GenericKind, GenericParameter, Parameter, Type,
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, Parameter, Signature, Type,
 };
 use crate::{Program, hir};
 use hgl_diagnostics::Location;
@@ -317,7 +317,9 @@ pub(super) fn infer_keeping_whole_packs(
 
 /// What a requested output decides about the result's type (GEN-2).
 /// A nullable place alone leaves a bare type parameter open. An
-/// explicit type argument decides it whole. A requested payload of a
+/// explicit type argument decides it whole. The `T` of an `atomic<T>` at
+/// an `i64?` is the payload, unless the caller finds an argument that
+/// decides otherwise first ([`atomic_result_input`]). A requested payload of a
 /// fallible result can also be read from a nullable success (ERR-12,
 /// ERR-15). In that case a bare success parameter can be decided by
 /// the inputs first, such as a dictionary's value type in `get`.
@@ -352,6 +354,65 @@ pub(super) fn infer_place_with_parts<'r, 'p>(
     }
     infer_with_parts(result, place, generics, found, partial);
     None
+}
+
+/// The type parameter that `ty` is an atomic of, and nothing more: the `T`
+/// of an `atomic<T>`, and not of an `atomic<T?>`.
+fn atomic_parameter(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Atomic(inner) if matches!(**inner, Type::Parameter { .. }) => Some(inner),
+        _ => None,
+    }
+}
+
+/// TYPE-9: the type parameter of an `atomic<T>` result that `found` has not
+/// decided, at a place that is its own atomic, an `i64?` and not a `Quote?`.
+/// Both an `i64` and an `i64?` fit there, so a nullable argument that decides
+/// T goes before the place, and any other after it (GEN-2b).
+fn open_atomic_result(
+    result: &Type,
+    requested: &Type,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+) -> Option<usize> {
+    let (result, _, _) = result_match(result, requested, false);
+    let index = bare_parameter(atomic_parameter(result)?, generics)?;
+    let own_atomic = matches!(requested, Type::Nullable(_))
+        && !matches!(Type::atomic(requested.clone()), Type::Atomic(_));
+    (own_atomic && found[index].is_none()).then_some(index)
+}
+
+/// [`open_atomic_result`], where an input of `signature` names the parameter
+/// and so can decide it.
+pub(super) fn atomic_result_input(
+    signature: &Signature,
+    requested: &Type,
+    found: &[Option<Argument>],
+) -> Option<usize> {
+    let generics = &signature.generics;
+    (signature.result.as_ref())
+        .and_then(|result| open_atomic_result(result, requested, generics, found))
+        .filter(|&index| {
+            let own = [generics[index].at];
+            (signature.parameters.iter()).any(|input| mentions(&input.ty, &own))
+        })
+}
+
+/// Holds the parameter at `index` ([`atomic_result_input`]) to what `place`
+/// says, unless an argument decided it as a nullable (GEN-2b, TYPE-9).
+pub(super) fn settle_atomic_result(
+    signature: &Signature,
+    place: &Type,
+    index: usize,
+    found: &mut [Option<Argument>],
+) {
+    if matches!(&found[index], Some(Argument::Type(Type::Nullable(_)))) {
+        return;
+    }
+    found[index] = None;
+    if let Some(result) = &signature.result {
+        let _ = infer_from_place(result, place, false, &signature.generics, found);
+    }
 }
 
 /// GEN-5, ERR-12: match the same payloads when inferring from a result
@@ -873,6 +934,12 @@ pub(super) fn bare_parameter(ty: &Type, generics: &[GenericParameter]) -> Option
         Type::Parameter { at, .. } => generics.iter().position(|generic| generic.at == *at),
         _ => None,
     }
+}
+
+/// The position of the type parameter that a type is, or is an atomic of
+/// (TYPE-9): the one that takes a nullable whole.
+pub(super) fn whole_parameter(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    bare_parameter(atomic_parameter(ty).unwrap_or(ty), generics)
 }
 
 /// The position among `generics` of the type pack an element of a tuple

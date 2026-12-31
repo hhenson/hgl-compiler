@@ -21,8 +21,8 @@ use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
-    already_found, bare_parameter, has_tuple_equation, infer, infer_key_parts, settle_tuple_inputs,
-    type_pack,
+    already_found, atomic_result_input, bare_parameter, has_tuple_equation, infer, infer_key_parts,
+    settle_atomic_result, settle_tuple_inputs, type_pack,
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
@@ -231,17 +231,53 @@ pub(super) fn written_packs(
 
 /// What the place a call stands in says of the operator's generic
 /// parameters (GEN-2). The candidate can resolve a result parameter
-/// from its own inputs where the place leaves its type open.
+/// from its own inputs where the place leaves its type open. Of `supplied`,
+/// the type of each input known, one that decides the `T` of an `atomic<T>`
+/// result as a nullable goes before an `i64?` place (TYPE-9).
 pub(super) fn from_place(
     public: &Signature,
     expected: Option<&Type>,
+    supplied: &[Option<&Type>],
     found: &mut [Option<Argument>],
 ) {
-    if let (Some(result), Some(expected)) = (&public.result, expected)
-        && !no_context(expected)
-    {
-        let _ = infer_from_place(result, expected, false, &public.generics, found);
+    let (Some(result), Some(expected)) = (&public.result, expected) else {
+        return;
+    };
+    if no_context(expected) {
+        return;
     }
+    if let Some(index) = atomic_result_input(public, expected, found) {
+        let mut said = found.to_vec();
+        for (parameter, actual) in public.parameters.iter().zip(supplied) {
+            if let Some(actual) = actual
+                && said[index].is_none()
+            {
+                infer(&parameter.ty, actual, &public.generics, &mut said);
+            }
+        }
+        settle_public_tuples(public, supplied, &mut said);
+        found[index] = said.swap_remove(index);
+        settle_atomic_result(public, expected, index, found);
+        return;
+    }
+    let _ = infer_from_place(result, expected, false, &public.generics, found);
+}
+
+/// GEN-3, GEN-10: a later input can settle a pack that an earlier tuple
+/// could not split.
+fn settle_public_tuples(
+    public: &Signature,
+    supplied: &[Option<&Type>],
+    found: &mut [Option<Argument>],
+) {
+    let tuples: Vec<(&Type, &Type)> = public
+        .parameters
+        .iter()
+        .zip(supplied)
+        .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
+        .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
+        .collect();
+    settle_tuple_inputs(&tuples, &public.generics, found);
 }
 
 /// The type given to each public parameter, where the call gives it one.
@@ -307,16 +343,7 @@ impl<'a> Typer<'a> {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split.
-        let tuples: Vec<(&Type, &Type)> = public
-            .parameters
-            .iter()
-            .zip(supplied)
-            .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
-            .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
-            .collect();
-        settle_tuple_inputs(&tuples, &public.generics, found);
+        settle_public_tuples(public, supplied, found);
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
@@ -470,7 +497,7 @@ impl<'a> Typer<'a> {
     /// The same for a symbol, which writes no type of its operator's result.
     pub(super) fn lifted_symbol_place(&self, public: &Signature, expected: &Type) -> LiftedPlace {
         let mut found = vec![None; public.generics.len()];
-        from_place(public, Some(expected), &mut found);
+        from_place(public, Some(expected), &[], &mut found);
         self.lifted_place(public, expected, &found)
     }
 

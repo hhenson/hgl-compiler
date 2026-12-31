@@ -646,8 +646,7 @@ pub(super) fn connection_reads(program: &Program, body: &Body, reports: &mut Dia
             if let Some(given) = read_connection(value)
                 // TYPE-14: a `?` that marks omission publishes no null.
                 && super::held::omission_removed(program, &given.ty) == &given.ty
-                && !(matches!(value.kind, ExprKind::NullRead { .. })
-                    && matches!(given.ty, Type::Atomic(_)))
+                && !(matches!(value.kind, ExprKind::NullRead { .. }) && atomic_row(&given.ty))
                 && !selected.contains(&std::ptr::from_ref(value))
                 && !type_told(reports, value.at)
             {
@@ -693,6 +692,15 @@ fn read_connection(value: &Expr) -> Option<&Expr> {
             ..
         } => Some(given),
         _ => None,
+    }
+}
+
+/// An `atomic` whose nullable row a lifted slice reads, or an `atomic<T>?` of a
+/// generic graph, whose instance says what its `?` is (TYPE-9, TYPE-14).
+fn atomic_row(ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) => matches!(**inner, Type::Atomic(_)),
+        ty => matches!(ty, Type::Atomic(_)),
     }
 }
 

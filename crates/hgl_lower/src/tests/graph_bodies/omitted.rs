@@ -61,8 +61,9 @@ fn check_pick(operand: &Operand) {
     );
 }
 
-/// FN-6, UNIT-8: the lifted configuration and its local agree, and a
-/// refused inherited default leaves no configuration input.
+/// FN-3, FN-6, UNIT-8: the default expression retains its payload type,
+/// while the lift binds the same nullable type as an explicit argument.
+/// A refused inherited default leaves the candidate's implicit null.
 #[test]
 fn omitted_configuration() {
     let source = r#"module m
@@ -74,6 +75,7 @@ impl const fn empty<U>(value: U, const by: list<U>) -> i64 => 10
 operator reject<T, C>(value: T, by: C? = [wrap(1)]) -> i64
 impl const fn reject<U>(value: U, by: U?) -> i64 => if by == null { -1 } else { 10 }
 fn picked(x: f64) -> i64 => pick(x)
+fn supplied(x: f64, const by: list<f64>?) -> i64 => pick(x, by)
 fn cleared(x: i64) -> i64 => empty(x)
 fn rejected(x: str) -> i64 => reject(x)
 "#;
@@ -81,14 +83,23 @@ fn rejected(x: str) -> i64 => reject(x)
     let lowered = lower(&program);
     let picked = lifted_graph(&lowered, "picked");
     check_pick(picked.call.inputs[1].from.as_ref().unwrap());
-    assert_eq!(picked.body.locals[1].ty, list(Scalar::F64));
+    let expected = Type::Nullable(Box::new(list(Scalar::F64)));
+    assert_eq!(picked.body.locals[1].ty, expected);
+    let supplied = lifted_graph(&lowered, "supplied");
+    assert_eq!(supplied.body.locals[1].ty, expected);
     let cleared = lifted_graph(&lowered, "cleared");
     assert_eq!(cleared.body.locals[1].ty, list(Scalar::I64));
     assert_eq!(
         cleared.call.inputs[1].constant.as_ref().unwrap().0,
         list(Scalar::I64)
     );
-    assert_eq!(lifted_graph(&lowered, "rejected").call.inputs.len(), 1);
+    let rejected = lifted_graph(&lowered, "rejected");
+    assert_eq!(rejected.call.inputs.len(), 2);
+    assert!(matches!(rejected.call.inputs[1].from, Ok(Operand::Null {})));
+    assert_eq!(
+        rejected.body.locals[1].ty,
+        Type::Nullable(Box::new(Type::Scalar(Scalar::Str)))
+    );
 }
 
 /// GEN-10d, EXPR-5, UNIT-8, FN-6: the bound pack gives the tuple's

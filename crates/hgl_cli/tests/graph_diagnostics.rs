@@ -78,7 +78,7 @@ fn comparison_operands_bind_in_written_order() {
     let (left, right) = rebinds
         .split_once("namespace n_::right_rebinds_hgl\n")
         .unwrap();
-    let compare = "::hgraph::wire<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
+    let compare = "::hglrt::shared_node<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
     assert!(left.contains("const auto left_00_ = [&]()"), "{left}");
     assert!(left.contains(&format!("{compare}current_hgl)")), "{left}");
     assert!(
@@ -343,9 +343,13 @@ fn graph_calls(scenario: &str) -> String {
 #[test]
 fn static_callbacks_preserve_argument_holding() {
     let code = graph_calls("graph_callbacks");
-    assert!(code.contains("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,"));
-    assert!(code.contains("return ::hgraph::wire<lifted_02_>(wiring_, port_01_);"));
-    assert!(code.contains("const auto port_02_ = ::hgraph::wire<lifted_01_>(wiring_, n_hgl,"));
+    assert!(
+        code.contains("const auto port_01_ = ::hglrt::shared_node<lifted_00_>(wiring_, n_hgl,")
+    );
+    assert!(code.contains("return ::hglrt::shared_node<lifted_02_>(wiring_, port_01_);"));
+    assert!(
+        code.contains("const auto port_02_ = ::hglrt::shared_node<lifted_01_>(wiring_, n_hgl,")
+    );
     assert!(
         code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_02_);")
     );

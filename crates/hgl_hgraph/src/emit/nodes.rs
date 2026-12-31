@@ -1607,7 +1607,7 @@ impl Emitter<'_> {
         observed: &[usize],
     ) -> Option<(String, String)> {
         let qualified = placed.qualified(self.program, self.module);
-        let wired = format!("::hgraph::wire<{qualified}>");
+        let wired = format!("::hglrt::shared_node<{qualified}>");
         let (mut declarations, mut definitions) = self.wiring_function_in_form(
             signature,
             placed,
@@ -1661,23 +1661,21 @@ impl Emitter<'_> {
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
         let mut given = vec![super::graphs::WIRING.to_string()];
-        let mut wired_arguments: Vec<(Option<String>, String)> = Vec::new();
         // FN-16, TIME-10: emit a separate `*_refs_` helper when a node's `ref`
         // result follows a child of a `ref` parameter (or whole follower), so
         // callers with dual-routed inputs can supply the original `REF` port
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
-        let split_params = if wired.starts_with("::hgraph::wire<") {
+        let split_params = if wired.starts_with("::hglrt::shared_node<") {
             hgl_lower::references::node_split_ref_params(signature, body)
         } else {
             std::collections::BTreeSet::new()
         };
         let mut split_given = vec![super::graphs::WIRING.to_string()];
-        let mut split_wired_arguments: Vec<(Option<String>, String)> = Vec::new();
         let mut split_parameters: Vec<String> = Vec::new();
         // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
         // `compose` takes each as a value function takes it.
-        let node = wired.starts_with("::hgraph::wire<");
+        let node = wired.starts_with("::hglrt::shared_node<");
         let local_names = names::LocalNames::of(&body.locals);
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
@@ -1692,10 +1690,8 @@ impl Emitter<'_> {
                 } else {
                     name.clone()
                 };
-                wired_arguments.push((Some(parameter.name.clone()), configured.clone()));
                 given.push(configured.clone());
                 if !split_params.is_empty() {
-                    split_wired_arguments.push((Some(parameter.name.clone()), configured.clone()));
                     split_given.push(configured);
                 }
             } else {
@@ -1710,7 +1706,6 @@ impl Emitter<'_> {
                     }
                 };
                 let port = taken(name.clone());
-                wired_arguments.push((None, port.clone()));
                 given.push(port);
                 if !split_params.is_empty() {
                     let input_port = if split_params.contains(&local) {
@@ -1720,7 +1715,6 @@ impl Emitter<'_> {
                     } else {
                         taken(name)
                     };
-                    split_wired_arguments.push((None, input_port.clone()));
                     split_given.push(input_port);
                 }
             }
@@ -1728,10 +1722,8 @@ impl Emitter<'_> {
         // FN-16: each input a `ref` result designates is given again, to
         // the input the node follows its re-binding through.
         for port in self.designated_ports(signature, body, &local_names) {
-            wired_arguments.push((None, port.clone()));
             given.push(port.clone());
             if !split_params.is_empty() {
-                split_wired_arguments.push((None, port.clone()));
                 split_given.push(port);
             }
         }
@@ -1739,7 +1731,6 @@ impl Emitter<'_> {
         // the original `REF` port where the wrapper takes one.
         for &local in observed {
             let port = local_names.local(&body.locals, local);
-            wired_arguments.push((None, port.clone()));
             given.push(port.clone());
             if !split_params.is_empty() {
                 let split_port = if split_params.contains(&local) {
@@ -1747,7 +1738,6 @@ impl Emitter<'_> {
                 } else {
                     port
                 };
-                split_wired_arguments.push((None, split_port.clone()));
                 split_given.push(split_port);
             }
         }
@@ -1765,7 +1755,6 @@ impl Emitter<'_> {
                     super::graphs::WIRING
                 )
             };
-            wired_arguments.push((None, counted(&port)));
             given.push(counted(&port));
             if !split_params.is_empty() {
                 let split_port = if split_params.contains(&local) {
@@ -1773,26 +1762,20 @@ impl Emitter<'_> {
                 } else {
                     port
                 };
-                split_wired_arguments.push((None, counted(&split_port)));
                 split_given.push(counted(&split_port));
             }
         }
         if node && (placed.caller || form.is_some()) && self.position.is_some() {
             let site = "::hglrt::Caller{::hglrt::CallSite::current}".to_string();
-            let arg = (Some("hgl.caller".to_string()), site.clone());
-            wired_arguments.push(arg.clone());
             given.push(site.clone());
             if !split_params.is_empty() {
-                split_wired_arguments.push(arg);
                 split_given.push(site);
             }
         }
         if let Some((_, form)) = form {
             let mode = format!("::hgraph::Int{{{}}}", form.mode());
-            wired_arguments.push((Some(RESULT_FORM_LABEL.to_string()), mode.clone()));
             given.push(mode.clone());
             if !split_params.is_empty() {
-                split_wired_arguments.push((Some(RESULT_FORM_LABEL.to_string()), mode.clone()));
                 split_given.push(mode);
             }
         }
@@ -1815,23 +1798,10 @@ impl Emitter<'_> {
         }
         let prototype = format!("{result} {}({}", placed.name, parameters.join(", "));
         let default = if node { "" } else { CALL_SITE_DEFAULT };
-        // Keep opaque signed zeros and nested error provenance distinct.
-        let separate = signature
-            .parameters
-            .iter()
-            .any(|parameter| parameter.constant && unique_configuration(program, &parameter.ty));
-        let finish_call = |arguments: &[(Option<String>, String)], raw_given: &[String]| {
-            let called = match wired
-                .strip_prefix("::hgraph::wire<")
-                .and_then(|node| node.strip_suffix('>'))
-            {
-                Some(node) if separate => {
-                    let node_schema =
-                        form.map_or(schema.as_deref(), |(forms, _)| Some(forms.schema.as_str()));
-                    unique(node, node_schema, arguments)
-                }
-                _ => format!("{wired}({})", raw_given.join(", ")),
-            };
+        // FN-3: the qualified implementation type identifies this declared
+        // instance. Its wrapper already takes bindings in parameter order.
+        let finish_call = |arguments: &[String]| {
+            let called = format!("{wired}({})", arguments.join(", "));
             let called = match form {
                 Some((forms, form)) => {
                     let index = forms.index(form);
@@ -1842,9 +1812,8 @@ impl Emitter<'_> {
             // FN-16: "a `ref` result is a connection of T to whoever reads it".
             self.result_port(signature, schema.as_deref(), called)
         };
-        let called = finish_call(&wired_arguments, &given);
-        let split_called =
-            (!split_params.is_empty()).then(|| finish_call(&split_wired_arguments, &split_given));
+        let called = finish_call(&given);
+        let split_called = (!split_params.is_empty()).then(|| finish_call(&split_given));
         let mut declaration_text = format!("// {shown}\n{prototype}{default});\n");
         let mut definition_text = self.debug_stamp(
             placed.at,
@@ -2052,15 +2021,6 @@ impl Emitter<'_> {
     }
 }
 
-/// True where a node given a configuration of `ty` is wired as one of its
-/// own (`unique`), as hgraph's comparison can take two that differ for one:
-/// a zero's sign (NUM-2), or an error beside an `any` or an abstract struct
-/// (ERR-4). A value that `hglrt::identified` compares is interned (FN-3).
-pub(super) fn unique_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    !identified_configuration(program, ty)
-        && (opaque_float_configuration(program, ty) || holds_error(program, ty))
-}
-
 /// True where a configuration of `ty` holds an `error`, whose context and
 /// place HGL's `==` leaves out, and no `any` or abstract struct, whose held
 /// type is not known here (FN-3, ERR-4).
@@ -2080,104 +2040,6 @@ pub(super) fn holds_unknown(program: &hgl_analyser::Program, ty: &Type) -> bool 
 fn holds_error(program: &hgl_analyser::Program, ty: &Type) -> bool {
     contains_leaf(program, ty, &mut Vec::new(), |leaf| {
         matches!(leaf, Type::Error)
-    })
-}
-
-/// True where a configuration of `ty` can hide an `f64` from hgraph's
-/// wiring comparison. hgraph distinguishes the signs of native Float zeros,
-/// directly and inside nominal bundles (`configuration::bundle`, hgraph#1834,
-/// hgraph#1866), native tuples, fixed lists and their nullables
-/// (`configuration::native`, hgraph#2000). An atomic of hgraph's hides them:
-/// a list, a nullable of a scalar, and a `configured` value, whole or as a
-/// part of a native one.
-fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    let inner = |part: &Type| opaque_float_configuration(program, part);
-    let native = super::configuration::native(program, ty);
-    match ty {
-        Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        // TYPE-3, NUM-2: an abstract field may hold a descendant with f64
-        // whose `==` treats `-0.0` and `0.0` as equal.
-        Type::Named { .. } if super::configuration::bundle(program, ty) => {
-            holds_abstract(program, ty)
-        }
-        Type::Atomic(payload) if native => inner(payload),
-        Type::Tuple(positions) if native => positions.iter().any(inner),
-        Type::List { element, .. } if native => inner(element),
-        Type::Nullable(payload) if super::configuration::native(program, payload) => inner(payload),
-        _ => holds_f64(program, ty),
-    }
-}
-
-/// True where `ty` is an abstract struct or holds one at any depth.
-/// Visits each applied named type once, avoiding exponential traversal on
-/// diamond struct graphs and cycles (TYPE-3, TYPE-6).
-fn holds_abstract(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    let mut seen = Vec::new();
-    let mut expansions = 0;
-    holds_abstract_in(program, ty, &mut seen, &mut expansions)
-}
-
-/// Recursive worker for [`holds_abstract`], recording each expanded applied
-/// named type in `seen` and counting distinct named-type expansions in
-/// `expansions`.
-fn holds_abstract_in(
-    program: &hgl_analyser::Program,
-    ty: &Type,
-    seen: &mut Vec<Type>,
-    expansions: &mut usize,
-) -> bool {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => {
-            if seen.iter().any(|prior| prior == ty) {
-                return false;
-            }
-            seen.push(ty.clone());
-            *expansions += 1;
-            if hgl_lower::types::inherited(program, *module, *declaration) {
-                return true;
-            }
-            hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
-                fields
-                    .iter()
-                    .any(|(_, field)| holds_abstract_in(program, field, seen, expansions))
-            })
-        }
-        Type::Tuple(positions) => positions
-            .iter()
-            .any(|part| holds_abstract_in(program, part, seen, expansions)),
-        Type::List { element, .. }
-        | Type::Set(element)
-        | Type::Nullable(element)
-        | Type::Delta(element)
-        | Type::Atomic(element)
-        | Type::RollingWindow { value: element, .. } => {
-            holds_abstract_in(program, element, seen, expansions)
-        }
-        Type::Dict { key, value } => {
-            holds_abstract_in(program, key, seen, expansions)
-                || holds_abstract_in(program, value, seen, expansions)
-        }
-        Type::Result { value, error } => {
-            holds_abstract_in(program, value, seen, expansions)
-                || holds_abstract_in(program, error, seen, expansions)
-        }
-        _ => false,
-    }
-}
-
-/// True where a value of `ty` holds an `f64`: is one, or holds one in a
-/// tuple, a list, a set, a dictionary, an optional, a result, a delta, or
-/// a field of a struct, visiting each applied named type once (NUM-2, TYPE-6).
-fn holds_f64(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
-        matches!(
-            leaf,
-            Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any)
-        )
     })
 }
 
@@ -2231,63 +2093,6 @@ fn contains_leaf(
         }
         _ => false,
     }
-}
-
-/// The wiring of `node` as a node of its own, which hgraph does not
-/// intern, given `arguments` in the order of its `eval`'s parameters:
-/// each a port, or a value and the name of its scalar. Its output is of
-/// `schema`, where it has one. An expression, a lambda called where it
-/// is written.
-///
-/// hgraph distinguishes native Float zero signs but still uses `==` for
-/// opaque HGL configurations. The runtime library takes the same care
-/// when wiring constants (`hglrt::constant`, NUM-2).
-pub(super) fn unique(
-    node: &str,
-    schema: Option<&str>,
-    arguments: &[(Option<String>, String)],
-) -> String {
-    let wiring = super::graphs::WIRING;
-    let mut text = format!(
-        "[&]() {{\n{INDENT}{INDENT}// Preserve signed zeros and error provenance in configurations (NUM-2, ERR-4).\n"
-    );
-    text.push_str(&format!(
-        "{INDENT}{INDENT}::hgraph::Value scalars_{{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<{node}>::scalar_schema(), {wiring}.realization_options())}};\n"
-    ));
-    text.push_str(&format!("{INDENT}{INDENT}{{\n{INDENT}{INDENT}{INDENT}auto configured_ = scalars_.as_bundle().begin_mutation();\n"));
-    for (label, value) in arguments {
-        if let Some(label) = label {
-            text.push_str(&format!(
-                "{INDENT}{INDENT}{INDENT}configured_[{}].set({value});\n",
-                names::string(label)
-            ));
-        }
-    }
-    text.push_str(&format!("{INDENT}{INDENT}}}\n"));
-    text.push_str(&format!(
-        "{INDENT}{INDENT}::hgraph::NodeBuilder builder_;\n{INDENT}{INDENT}builder_.implementation<{node}>();\n"
-    ));
-    let ports: Vec<String> = arguments
-        .iter()
-        .filter(|(label, _)| label.is_none())
-        .map(|(_, port)| format!("{port}.erased()"))
-        .collect();
-    text.push_str(&format!(
-        "{INDENT}{INDENT}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
-        ports.len(),
-        ports.join(", ")
-    ));
-    let added = format!(
-        "{wiring}.add_unique_node(typeid({node}), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{{inputs_}}, ::std::move(scalars_))"
-    );
-    match schema {
-        Some(schema) => text.push_str(&format!(
-            "{INDENT}{INDENT}return ::hgraph::Port<{schema}>{{{wiring}, {added}}};\n"
-        )),
-        None => text.push_str(&format!("{INDENT}{INDENT}static_cast<void>({added});\n")),
-    }
-    text.push_str(&format!("{INDENT}}}()"));
-    text
 }
 
 /// Whether `ty` is a growing list or has one in it, and so can have a size and
@@ -2915,106 +2720,5 @@ impl Family for Nodes {
             }
             _ => false,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hgl_analyser::{NamedKind, ParsedFile, Type, analyse};
-    use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
-
-    use super::{holds_abstract, holds_abstract_in};
-
-    fn analyse_source(source: &str) -> hgl_analyser::Program {
-        let mut sources = SourceMap::new();
-        let file = sources.add("m.hgl", source).expect("add m.hgl");
-        let mut diagnostics = Diagnostics::new();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let parsed = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let program = analyse(
-            &[ParsedFile::new(file, &parsed).with_source(sources.file(file).clone())],
-            &mut diagnostics,
-        );
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        program
-    }
-
-    fn named_struct(program: &hgl_analyser::Program, name: &str) -> Type {
-        let (module_id, module) = program
-            .modules
-            .iter()
-            .enumerate()
-            .find(|(_, module)| module.path == "m")
-            .expect("module m");
-        let declaration = module
-            .declarations
-            .iter()
-            .position(|decl| decl.name == name)
-            .expect(name);
-        Type::Named {
-            widths: None,
-            module: module_id,
-            declaration,
-            name: name.to_string(),
-            arguments: Vec::new(),
-            kind: NamedKind::Struct,
-        }
-    }
-
-    /// TYPE-3, NUM-2: `holds_abstract` visits each applied named type at most
-    /// once on a diamond DAG (`S10` with 6 `list<Sprev>` fields per level over
-    /// `S0`, 11 distinct types rather than 6^10 visits) (#2778).
-    #[test]
-    fn holds_abstract_visits_each_applied_type_once() {
-        let mut source = String::from("module m\nstruct S0 {\n    v: i64\n}\n");
-        for level in 1..=10 {
-            let prev = level - 1;
-            source.push_str(&format!(
-                "struct S{level} {{\n    a: list<S{prev}>\n    b: list<S{prev}>\n    c: list<S{prev}>\n    d: list<S{prev}>\n    e: list<S{prev}>\n    f: list<S{prev}>\n}}\n"
-            ));
-        }
-        let program = analyse_source(&source);
-        let s10 = named_struct(&program, "S10");
-        let mut expansions = 0;
-        let found = holds_abstract_in(&program, &s10, &mut Vec::new(), &mut expansions);
-        assert!(!found, "S10 holds no abstract struct");
-        assert_eq!(expansions, 11);
-    }
-
-    /// TYPE-3, NUM-2: `holds_abstract` has no artificial 32-level depth cutoff
-    /// on deep non-cyclic chains (#2778).
-    #[test]
-    fn holds_abstract_walks_past_depth_32_without_false_positive() {
-        let mut plain = String::from("module m\nstruct C0 {\n    v: i64\n}\n");
-        for level in 1..=36 {
-            let prev = level - 1;
-            plain.push_str(&format!("struct C{level} {{\n    next: C{prev}\n}}\n"));
-        }
-        let program = analyse_source(&plain);
-        assert!(!holds_abstract(&program, &named_struct(&program, "C36")));
-
-        let mut with_abstract = String::from(
-            "module m\nabstract struct Base {\n    v: i64\n}\nstruct Leaf : Base {\n    k: i64\n}\nstruct C0 {\n    b: Base\n}\n",
-        );
-        for level in 1..=36 {
-            let prev = level - 1;
-            with_abstract.push_str(&format!("struct C{level} {{\n    next: C{prev}\n}}\n"));
-        }
-        let program = analyse_source(&with_abstract);
-        assert!(holds_abstract(&program, &named_struct(&program, "C36")));
     }
 }

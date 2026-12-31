@@ -1,7 +1,10 @@
 //! ERR-12, ERR-15: what a place in a graph takes of a connection. A place
 //! reads no connection: it takes one as ERR-15's table has it, or rejects.
 
-use crate::common::{NONE, as_annotated, module, selected};
+use crate::common::{as_annotated, module, selected};
+
+/// What is found in a program with nothing to report.
+const NONE: [&str; 0] = [];
 
 /// Nodes and functions the programs below call.
 const PRICES: &str = r#"module m
