@@ -248,11 +248,13 @@ struct Row {
 }
 fn kept(k: str, i: i64, x: i64) -> dict<str, Row> {
     inject out
-    when {
-        out[k].sizes[i] = x
-        out[k] = delta<Row>(tag: x)
-        out[k] = delta<Row>(tag: x, removed: {\"sizes\",})
-    }
+    when { out[k].sizes[i] = x }
+}
+fn tagged(k: str, x: i64) -> dict<str, Row> {
+    when { return delta<dict<str, Row>>(updated: {k: delta<Row>(tag: x)}) }
+}
+fn cut(k: str, x: i64) -> dict<str, Row> {
+    when { return delta<dict<str, Row>>(updated: {k: delta<Row>(tag: x, removed: {\"sizes\",})}) }
 }
 fn total(book: dict<str, Row>) -> i64 {
     when {
@@ -265,41 +267,52 @@ fn total(book: dict<str, Row>) -> i64 {
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
-    let plans = |name: &str| {
+    let statements = |name: &str| {
         let id = (module, declaration(&program.modules[module], name));
         let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work;
-        let statements = handlers[0].body.code.statements.iter();
-        statements
-            .map(|statement| statement.plan.as_deref())
-            .collect::<Vec<_>>()
+        &handlers[0].body.code.statements
     };
-    let written: Vec<_> = plans("kept")
-        .into_iter()
-        .map(|plan| match plan {
-            Some(StatementKind::Publish {
-                to,
-                change: Change::Whole(value),
-            }) => (to, value),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    let [(part, value), (entry, given), (_, removed)] = written.as_slice() else {
-        panic!("{written:?}");
+    let Some(StatementKind::Publish {
+        to,
+        change: Change::Whole(value),
+    }) = statements("kept")[0].plan.as_deref()
+    else {
+        panic!("a write with a plan");
     };
-    let [Step::Key(key), Step::Member(0), Step::Position(index)] = part.path.as_slice() else {
-        panic!("{part:?}");
+    let [Step::Key(key), Step::Member(0), Step::Position(index)] = to.path.as_slice() else {
+        panic!("{to:?}");
     };
     assert_eq!(
         (key.local(), index.local(), value.local()),
         (Some(0), Some(1), Some(2))
     );
-    assert!(matches!(entry.path.as_slice(), [Step::Key(_)]));
-    let made = given.make.as_ref().unwrap();
-    assert!(matches!(made.parts.as_slice(), [(1, value)] if value.local() == Some(2)));
-    assert!(removed.make.is_none());
-    let plans = plans("total");
-    let Some(StatementKind::For { body, .. }) = plans[1] else {
-        panic!("{plans:?}");
+
+    // The change of the one entry that the function publishes.
+    let entry = |name: &str| -> &Value {
+        let StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } = &statements(name)[0].kind
+        else {
+            panic!("a publication");
+        };
+        let Some(Collection::Delta(properties)) = value.collection.as_deref() else {
+            panic!("{value:?}");
+        };
+        let [(Changes::Given, updated)] = properties.as_slice() else {
+            panic!("{properties:?}");
+        };
+        match updated.collection.as_deref() {
+            Some(Collection::Dict(entries)) => &entries[0].1,
+            other => panic!("{other:?}"),
+        }
+    };
+    let made = entry("tagged").make.as_ref().unwrap();
+    assert!(matches!(made.parts.as_slice(), [(1, value)] if value.local() == Some(1)));
+    assert!(entry("cut").make.is_none());
+
+    let Some(StatementKind::For { body, .. }) = statements("total")[1].plan.as_deref() else {
+        panic!("a loop with a plan");
     };
     let Some(StatementKind::Set { value, .. }) = body.statements[0].plan.as_deref() else {
         panic!("{body:?}");

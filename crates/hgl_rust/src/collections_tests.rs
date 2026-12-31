@@ -185,7 +185,7 @@ fn whole(id: str, p: f64) -> dict<str, Quote> {
     inject out
     when { out[id] = Quote(bid: p, ask: p) }
 }
-fn part(id: str, p: f64) -> dict<str, Quote> {
+fn one_side(id: str, p: f64) -> dict<str, Quote> {
     inject out
     when { out[id].ask = p }
 }
