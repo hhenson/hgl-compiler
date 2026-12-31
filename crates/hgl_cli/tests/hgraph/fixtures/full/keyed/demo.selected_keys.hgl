@@ -442,8 +442,9 @@ fn late_keys(what: dict<Option with key {.id}, i64>, y: i64) -> f64 => late_stri
 fn rows_late(flag: bool, a: dict<str, dict<Option with key {.id}, i64>>,
         b: dict<str, dict<Option with key {.id}, i64>>, y: dict<str, i64>) -> dict<str, f64> =>
     map(late_keys, pick_rows(flag, map(quiet_row, a), map(quiet_row, b)), y)
+# TIME-3: `valid(y)` asks nothing of `what`, which has no value here.
 fn silent_row(what: dict<Option with key {.id}, i64>, y: i64) -> bool {
-    when modified(y) { return !valid(what) }
+    when modified(y) && valid(y) { return !valid(what) }
 }
 fn rows_silent(flag: bool, a: dict<str, dict<Option with key {.id}, i64>>,
         b: dict<str, dict<Option with key {.id}, i64>>, y: dict<str, i64>) -> dict<str, bool> =>
