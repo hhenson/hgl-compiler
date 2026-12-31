@@ -521,7 +521,11 @@ const fn relay()->str=>take(choose_value<9>)
     );
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let finding = &checked.findings[0];
-    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(
+        finding.code, "operator/operator.ambiguous",
+        "{}",
+        checked.report
+    );
     assert_eq!(finding.rule, "FN-17", "{}", checked.report);
 }
 
@@ -541,7 +545,11 @@ const fn relay()->str=>take(choose_value<9>)
     );
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let finding = &checked.findings[0];
-    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(
+        finding.code, "operator/operator.no_candidate",
+        "{}",
+        checked.report
+    );
     assert_eq!(finding.rule, "FN-17", "{}", checked.report);
 }
 

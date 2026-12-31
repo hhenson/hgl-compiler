@@ -137,6 +137,72 @@ printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
     assert!(!at("build/kept-runtime.tar").exists());
 }
 
+/// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds
+/// none where the pack has none, as on macOS. The log of a Linux step names
+/// the linker of the host and the version of the packed one. A pack whose
+/// linker is missing or does not run fails, though the host has one.
+#[test]
+fn with_sdk_gives_the_packed_linker_where_there_is_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    // The script resolves its own directory.
+    let pack = root.path().canonicalize().unwrap();
+    let script = pack.join("with-sdk");
+    std::fs::copy(workspace().join("scripts/pack/with-sdk"), &script).unwrap();
+    let program = |path: &Path, prints: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\necho {prints}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // The PATH that the command gets, and the log.
+    let host = pack.join("host");
+    let start = || {
+        shell()
+            .arg(&script)
+            .args(["/bin/sh", "-c", r#"printf "%s" "$PATH""#])
+            .env("HGL_SDK_HGRAPH_DEPS", "/deps")
+            .env("PATH", format!("{}:/usr/bin:/bin", host.display()))
+            .output()
+            .unwrap()
+    };
+    let run = || {
+        let output = start();
+        assert!(output.status.success(), "{output:?}");
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(output.stdout), text(output.stderr))
+    };
+    program(&host.join("uname"), "Darwin");
+    let (path, log) = run();
+    assert!(path.starts_with("/deps/bin:"));
+    assert_eq!(log, "");
+
+    program(&host.join("uname"), "Linux");
+    program(&host.join("ld.lld"), "LLD 1");
+    let packed = pack.join("lld/bin/gcc-ld");
+    program(&packed.join("ld.lld"), "LLD 2");
+    let (path, log) = run();
+    assert!(path.starts_with(&format!("{}:/deps/bin:", packed.display())));
+    let expected = format!(
+        "with-sdk: ld.lld of the host: {}\nwith-sdk: ld.lld of the pack: LLD 2\n",
+        host.join("ld.lld").display()
+    );
+    assert_eq!(log, expected);
+
+    let linker = packed.join("ld.lld");
+    let fails = || {
+        let output = start();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "the command ran: {output:?}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(!log.contains("ld.lld of the pack"), "{log}");
+    };
+    std::fs::set_permissions(&linker, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fails();
+    std::fs::remove_file(&linker).unwrap();
+    fails();
+}
+
 const RELEASE: &str = "hgl-9.9.9-linux-x86_64.tar.gz";
 const DEBUG: &str = "hgl-debug-9.9.9-linux-x86_64.tar.gz";
 

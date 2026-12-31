@@ -217,8 +217,8 @@ fn partial(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
     );
 }
 
-/// TYPE-14: both struct views are refused. MAP-6: an unsupported positional
-/// map is reported at the call, before trying to bind its argument pack.
+/// TYPE-14: both struct views are refused. MAP-6: joining two growing
+/// lists produces no diagnostic between the refused views.
 /// CTRL-5: a refused selection keeps its place between sibling views.
 /// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
@@ -271,7 +271,6 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     for (reason, place) in [
         (view, "m.hgl:4:48"),
         (view, "m.hgl:4:51"),
-        ("this call of connections", "m.hgl:6:55"),
         // CTRL-5: a returning argument stands as a statement, so only the
         // views of the continuing branch are refused.
         (view, "m.hgl:9:19"),
