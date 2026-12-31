@@ -4126,6 +4126,24 @@ fn small_required_product_precedes_unrelated_joint_product() {
     check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
 }
 
+/// GEN-6h.2. The two opposing guards have 128 alternatives each.
+/// Both whole z,w guards must get a turn before those arms exhaust the budget.
+#[test]
+fn whole_guards_precede_unrelated_alternatives() {
+    let tied = [("const z: bool, const w: bool", " requires z && w"); 2];
+    let alternatives = ('b'..='h')
+        .map(|key| format!("({key} || !{key})"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let yes = format!(" requires a && {alternatives}");
+    let no = format!(" requires !a && {alternatives}");
+    let disjoint = [
+        (EIGHT_BOOLEAN_OPTIONS, yes.as_str()),
+        (EIGHT_BOOLEAN_OPTIONS, no.as_str()),
+    ];
+    check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
+}
+
 /// GEN-6h.2. Both products fit separately, but the 128 unrelated
 /// calls would leave too few trials to reach g and h together.
 #[test]

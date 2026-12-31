@@ -10,7 +10,7 @@ use crate::values::SourceUse;
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
@@ -1479,7 +1479,36 @@ fn record_tied_call<'t>(
     };
     let mut fallbacks = Vec::new();
     let mut overrides = Vec::new();
+    let mut guards = VecDeque::new();
     let mut proposals = Vec::new();
+    let mut try_guard =
+        |typer: &mut Typer<'t>,
+         owner: usize,
+         required: &[OptionDomain<'_>],
+         optional: &[OptionDomain<'_>],
+         guard: (&SourceUse, Option<&[ArmTerm]>),
+         judge: &mut dyn FnMut(&mut Typer<'t>, &[Given]) -> bool| {
+            if let Some(probes) = guarded_options(
+                typer,
+                operator,
+                candidates[owner],
+                candidates,
+                required,
+                optional,
+                guard,
+            ) {
+                for inputs in probes {
+                    if !judge(typer, &inputs) {
+                        return false;
+                    }
+                    let proposal = (owner, inputs);
+                    if !proposals.contains(&proposal) {
+                        proposals.push(proposal);
+                    }
+                }
+            }
+            true
+        };
     let mut equality_seeds: Vec<EqualitySeed<'_>> = Vec::new();
     let mut joint_products = Vec::new();
     let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
@@ -1538,35 +1567,30 @@ fn record_tied_call<'t>(
             }
             optional.push((key, ty, values));
         }
-        // GEN-6h.2: even products that fit separately can exhaust the
-        // shared budget together. Try guard proposals before enumeration.
         if (!optional.is_empty() || !required.is_empty())
             && let Some(condition) = candidate.written_condition(program)
         {
-            // GEN-6h.2: one call can need an override from each of
-            // several disjunctions. Keep compatible choices together.
+            // GEN-6h.2: give the whole guard its turn before single
+            // changes, even if one key has many possible values.
+            if !try_guard(
+                typer,
+                owner,
+                &required,
+                &optional,
+                (&condition, None),
+                &mut judge,
+            ) {
+                return outcome;
+            }
             let arms = proposal_arms(&condition);
-            let branches = arms.iter().filter(|_| arms.len() > 1).map(Vec::as_slice);
-            for arm in std::iter::once(None).chain(branches.map(Some)) {
-                if let Some(probes) = guarded_options(
-                    typer,
-                    operator,
-                    (module, index, signature),
-                    candidates,
-                    &required,
-                    &optional,
-                    (&condition, arm),
-                ) {
-                    for inputs in probes {
-                        if !judge(typer, &inputs) {
-                            return outcome;
-                        }
-                        let proposal = (owner, inputs);
-                        if !proposals.contains(&proposal) {
-                            proposals.push(proposal);
-                        }
-                    }
-                }
+            if arms.len() > 1 {
+                guards.push_back((
+                    owner,
+                    condition,
+                    required.clone(),
+                    optional.clone(),
+                    arms.into_iter(),
+                ));
             }
         }
         let mut seeds = option_seed(declaration.at, &required);
@@ -1657,6 +1681,24 @@ fn record_tied_call<'t>(
         }
         if new_product {
             products.push(required);
+        }
+    }
+    // GEN-6h.2: try every whole guard before its alternatives. Then
+    // take one arm per candidate per round so a long disjunction
+    // cannot spend the shared budget before another guard gets a turn.
+    while let Some((owner, condition, required, optional, mut arms)) = guards.pop_front() {
+        if let Some(arm) = arms.next() {
+            if !try_guard(
+                typer,
+                owner,
+                &required,
+                &optional,
+                (&condition, Some(&arm)),
+                &mut judge,
+            ) {
+                return outcome;
+            }
+            guards.push_back((owner, condition, required, optional, arms));
         }
     }
     // GEN-6h.2: finish products that fit before spending trials on
