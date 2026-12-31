@@ -89,7 +89,7 @@ impl Obligation {
             Need::EndpointShape => crate::values::node_endpoint_reads(
                 &program.modules[module],
                 declaration,
-                Some(given.signature),
+                Some((given.signature, given.generics)),
             ),
             Need::Lines => false,
         }
@@ -193,7 +193,7 @@ impl Program {
             Need::Functions,
         );
         // TIME-1, ERR-14, TYPE-11: a node's read whose admission or
-        // result form depends on an input's shape.
+        // result form depends on the shape of an input or of its child.
         fact(
             crate::values::node_endpoint_reads(declared, declaration, None),
             Entry::ResultUse,

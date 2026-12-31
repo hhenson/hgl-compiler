@@ -567,6 +567,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Iteration,
             ty: INTEGER.clone(),
             category: ValueCategory::Value,
+            holds: None,
         });
         index
     }
@@ -937,6 +938,7 @@ fn nothing_of(base: Expr, at: Location) -> ExprKind {
                 kind: LocalKind::Parameter,
                 ty: row,
                 category: ValueCategory::Value,
+                holds: None,
             }],
             statements: vec![Stmt::Return {
                 at,

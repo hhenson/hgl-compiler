@@ -18,9 +18,9 @@ use super::forms::{atomic_payload, index_result, indexed_payload, iterates, rece
 use super::held::held_type;
 use super::{CapturedOutput, Typer};
 use crate::hir::{
-    BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node,
-    NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
-    walk_statements_mut,
+    AnonymousFunction, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LabelValue,
+    Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes,
+    walk_statement_nodes_mut, walk_statements_mut,
 };
 use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Type};
@@ -400,6 +400,25 @@ pub(super) fn join_categories(one: ValueCategory, other: ValueCategory) -> Value
     }
 }
 
+/// What the captures of `function` are together (FN-17), `of` giving the
+/// category of each binding. A member of an interface that its body reads
+/// is a connection (SVC-10), and counts before `member_captures` has made
+/// it a capture: the statements of an adaptor's body are read before that.
+pub(super) fn captured_category(
+    function: &AnonymousFunction,
+    of: impl Fn(LocalId) -> ValueCategory,
+) -> ValueCategory {
+    let captured = function
+        .captures
+        .iter()
+        .map(|&local| of(local))
+        .fold(ValueCategory::Value, join_categories);
+    if captured != ValueCategory::Connection && function.reads_member() {
+        return ValueCategory::Connection;
+    }
+    captured
+}
+
 /// The same CTRL-14 comparison, once the categories of both sides are known.
 pub(super) fn assignment_category(
     binding: &Local,
@@ -719,11 +738,7 @@ fn category_with_functions(
             composition: false, ..
         } => Value,
         ExprKind::StaticCallable(callee) => match &**callee {
-            Callee::Anonymous(function) => function
-                .captures
-                .iter()
-                .map(|&local| local_category(local))
-                .fold(Value, join),
+            Callee::Anonymous(function) => captured_category(function, local_category),
             _ => Value,
         },
         ExprKind::Call {
@@ -790,11 +805,9 @@ fn category_with_functions(
                     Connection
                 }
                 Callee::Anonymous(function) if !function.template.value => Connection,
-                Callee::Anonymous(function) => function
-                    .captures
-                    .iter()
-                    .map(|&local| local_category(local))
-                    .fold(given, join),
+                Callee::Anonymous(function) => {
+                    join(given, captured_category(function, local_category))
+                }
                 Callee::Parameter { temporal: true, .. } | Callee::UnreadWithConnection => {
                     Connection
                 }

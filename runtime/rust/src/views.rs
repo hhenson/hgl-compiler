@@ -414,7 +414,6 @@ impl<'c, T> Out<'c, T> {
         T: Stored,
     {
         if self.entry.time() > NEVER
-            && self.entry.time() < self.now
             && let Some(mesh) = lower.up.and_then(|up| up.mesh)
             && mesh.retains(link.offset())
         {

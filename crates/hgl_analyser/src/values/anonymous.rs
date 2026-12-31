@@ -764,7 +764,13 @@ fn inputs_first(
         .chain(lifted.iter().map(|child| child.input))
         .chain(captures.iter().copied())
         .chain(ordinary_locals..body.locals.len())
-        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
+        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)))
+        // ERR-14: an enclosing `let` that holds a captured input, whose name
+        // an instance may read here again.
+        .chain((0..first).filter(|&local| {
+            let input = body.locals[local].holds;
+            input.is_some_and(|at| captures.iter().any(|&held| body.locals[held].at == at))
+        }));
     body.locals = order
         .enumerate()
         .map(|(new, old)| {

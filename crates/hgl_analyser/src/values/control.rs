@@ -2130,6 +2130,16 @@ impl<'a> Typer<'a> {
             // EXPR-9 rejects a repeated constant key, so written constant
             // keys make as many passes as there are entries.
             i64::try_from(count).ok().map(ConstantValue::Int)
+        } else if !self.modes.graph()
+            && let ExprKind::Constant {
+                module,
+                declaration,
+            } = sequence.kind
+        {
+            // UNIT-13: a constant read by its name makes the passes of the
+            // value it is written with.
+            self.module_collection_extent(module, declaration)
+                .map(|size| size.value)
         } else {
             None
         };
@@ -2322,8 +2332,29 @@ impl<'a> Typer<'a> {
         let mut seen = std::collections::HashSet::new();
         while seen.insert((module, declaration)) {
             let unit = &program.modules[module];
-            let value = &unit.constants.get(declaration)?.as_ref()?.value;
             let source = || unit.declarations[declaration].source_root(program, Slot::Value);
+            let Some(constant) = unit.constants.get(declaration).and_then(Option::as_ref) else {
+                // The initializer of another constant can name this one
+                // before its value is recorded. Follow what is written.
+                let Some(Detail::Constant(ty)) = unit.details.get(declaration) else {
+                    return None;
+                };
+                let written = ungrouped(source()?);
+                if let Some((next, &[index])) = self.named_declarations(&written) {
+                    (module, declaration) = (next, index);
+                    continue;
+                }
+                written.view().aggregate()?;
+                let entries = written.view().entries().count();
+                return match ty {
+                    Type::List { .. } => Self::pass_count(entries),
+                    Type::Set(_) | Type::Dict { .. } => {
+                        self.literal_key_extent(&written, ty, entries)
+                    }
+                    _ => None,
+                };
+            };
+            let value = &constant.value;
             if let ExprKind::Constant {
                 module: next,
                 declaration: index,

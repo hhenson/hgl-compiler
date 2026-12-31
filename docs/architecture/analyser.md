@@ -92,8 +92,13 @@ with what removes each.
 tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
 looks an exact span up. It has three tables of exact counts for each file:
 `WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token
-predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
-that moves changes its row in the same change.
+predicate) and `SOURCE_READS` (joins from typed HIR by location). A file
+with no row has zero, so a new file is checked with no list edited. A count
+that moves changes its row in the same change. No file of either `src`
+outside the builder reads a lexical table directly, with two kinds of
+exception: `TABLE_READERS` exempts whole files, and the test
+`only_the_builder_reads_the_syntax_tree` allows named tables to the files
+that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver and analyser tests share a process-local
 `Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
@@ -339,7 +344,9 @@ where each output is assigned. `values::services` types what a body reads
 call's options, and those of a service given as a function, to their
 rules. `values::member_captures` binds each member that an anonymous
 function reads to a `let` of the body, which the function captures: an
-instance given the function takes it as an input (FN-17).
+instance given the function takes it as an input (FN-17). Until the body is
+typed, `lifting::captured_category` counts such a read as the connection it
+will capture (FN-6).
 
 A channel is an interface that an adaptor calls. `channels` judges its
 shape, the types it carries, a native adaptor and its implementation, and

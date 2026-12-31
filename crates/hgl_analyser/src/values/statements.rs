@@ -491,7 +491,7 @@ impl<'a> Typer<'a> {
 
     /// Read one statement into its containing list.
     pub(super) fn append_statement(&mut self, node: &SourceUse, statements: &mut Vec<Stmt>) {
-        if !self.bind_let_pack(node, statements) {
+        if !self.bind_let_pack(node, statements) && !self.bind_let_input(node) {
             statements.push(self.statement(node));
         }
     }
@@ -1162,7 +1162,11 @@ impl<'a> Typer<'a> {
             }
             return self.place_assignment(node, &place, &value, operator, operator_at);
         }
-        let local = place.is_name().then(|| self.source_local(&place)).flatten();
+        // The name written: a `let` that holds an input is no `var` either.
+        let local = place
+            .is_name()
+            .then(|| self.name_use(place.view()))
+            .flatten();
         let Some(local) = local else {
             // SVC-10 item 5: the output of a served interface is no
             // assignment of EXPR-3.
@@ -1481,7 +1485,7 @@ impl<'a> Typer<'a> {
             };
             root = base;
         }
-        let local = root.is_name().then(|| self.source_local(&root)).flatten();
+        let local = root.is_name().then(|| self.name_use(root.view())).flatten();
         let Some(local) = local else {
             // EXPR-3: "A `let`, a parameter, and an iteration binding
             // are read-only all the way down"; UNIT-13: so is a module

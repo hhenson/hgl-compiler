@@ -1418,6 +1418,7 @@ fn carried_local(value: &Expr, name: String) -> Local {
         kind: LocalKind::Parameter,
         at: value.at,
         category: ValueCategory::Value,
+        holds: None,
     }
 }
 

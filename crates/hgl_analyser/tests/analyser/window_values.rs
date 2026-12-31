@@ -387,6 +387,87 @@ fn a_generic_hook_local_publishes_no_window() {
     );
 }
 
+/// GEN-7, TIME-7, TYPE-11, TYPE-12: an instance checks a local that holds a
+/// `list<T>` as one that holds a T. A list handed on without a value local
+/// reads nothing (#2992).
+#[test]
+fn a_generic_hook_local_of_a_list_publishes_no_window() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { tag: i64
+    w: rolling_window<i64, 3> }
+fn hold<T>(xs: list<T>) -> list<T> { when { var v = xs
+    return v } }
+fn pass<T>(xs: list<T>) -> list<T> { when { return xs } }
+fn alias<T>(xs: list<T>) -> list<T> { when { let v = xs
+    return v } }
+fn a(d: list<rolling_window<i64, 3>>) -> list<rolling_window<i64, 3>> => hold(d) #! type/type.mismatch EXPR-5
+fn b(d: list<Recent>) -> list<Recent> => hold(d) #! type/type.not_ordinary TYPE-12
+fn c(d: list<i64>) -> list<i64> => hold(d)
+fn e(d: list<rolling_window<i64, 3>>) -> list<rolling_window<i64, 3>> => pass(d)
+fn f(d: list<Recent>) -> list<Recent> => pass(d)
+fn g(d: list<Recent>) -> list<Recent> => alias(d)
+"#,
+    )]);
+}
+
+/// TYPE-12, TYPE-14: a `?` in a local's annotation follows an ordinary value
+/// type, in a graph and a test as in a hook and a source. Each annotation is
+/// reported once (#4503).
+#[test]
+fn a_nullable_local_is_of_an_ordinary_type() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct RecentPrices { prices: rolling_window<i64, 2> }
+struct Order { q: i64 }
+struct Box<T> { value: T }
+struct Saved { change: delta<RecentPrices> }
+fn graph() -> i64 {
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-14
+    let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+    let b: Box<atomic<Order>>? = null #! type/type.not_ordinary TYPE-14
+    let saved: Saved? = null
+    let plain: Box<Order>? = null
+    return 1
+}
+fn hook(d: i64) -> i64 {
+    when {
+        let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-12
+        let b: Box<atomic<Order>>? = null #! type/type.not_ordinary TYPE-14
+        let change: delta<list<RecentPrices>?>? = null #! type/type.not_ordinary TYPE-14
+        let saved: Saved? = null
+        return d
+    }
+}
+fn initialized(d: i64) -> i64 {
+    state level: i64 = if 1 < 2 {
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+        1
+    } else { 0 }
+    when { return d }
+}
+fn source_initialized() -> i64 {
+    cache level: i64 = if 1 < 2 {
+        let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
+        1
+    } else { 0 }
+    for x in [1] { yield 1us: x }
+}
+fn sourced() -> i64 {
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
+    yield 1s: 1
+}
+test in_a_test {
+    let v: RecentPrices? = null #! type/type.not_ordinary TYPE-14
+    assert true
+}
+"#,
+    )]);
+}
+
 /// TYPE-12, TIME-5, TIME-6: a `state` and a `cache` stand outside the hooks
 /// and hold values too, in a node and in a source (#2528).
 #[test]

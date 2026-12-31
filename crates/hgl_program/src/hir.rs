@@ -437,7 +437,7 @@ pub const PACK_ENTRY_LOCAL_PREFIX: &str = "$pack_entry_";
 pub const FIELD_LOOP_LOCAL_PREFIX: &str = "$field_loop_";
 
 /// A parameter or a local of a body.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Local {
     /// Its name.
     pub name: String,
@@ -451,6 +451,27 @@ pub struct Local {
     /// (EXPR-3: "Initialization fixes a binding's value/connection
     /// category").
     pub category: ValueCategory,
+    /// ERR-14: where the temporal input is declared whose endpoint this
+    /// `let` holds, `let x = a`. A use of the name is a use of that input,
+    /// so no statement declares the local and no expression reads it.
+    pub holds: Option<Location>,
+}
+
+/// As the derived form has it, with [`Local::holds`] only where there is one.
+impl std::fmt::Debug for Local {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("Local");
+        shown
+            .field("name", &self.name)
+            .field("at", &self.at)
+            .field("kind", &self.kind)
+            .field("ty", &self.ty)
+            .field("category", &self.category);
+        if let Some(input) = &self.holds {
+            shown.field("holds", input);
+        }
+        shown.finish()
+    }
 }
 
 /// What a value of a body is (FN-3).
@@ -1694,7 +1715,8 @@ pub struct DeferredOperator {
     pub expected: Option<Type>,
     /// The explicit arguments written after the operator name (GEN-8).
     pub generics: Option<CallArguments>,
-    /// Which arguments take their type from a candidate, in written order.
+    /// Which arguments take their type, or a part of it, from a candidate, in
+    /// written order.
     pub contextual: Vec<bool>,
     /// Whether this call shares the enclosing `capture`'s argument list.
     pub captured: bool,
@@ -2128,6 +2150,17 @@ pub struct AnonymousSpecialization {
 }
 
 impl AnonymousFunction {
+    /// Whether its body, or that of a function written in it, still reads a
+    /// member of an interface by name (SVC-10). Once an adaptor's body is
+    /// typed, each such read is one of `captures` instead.
+    pub fn reads_member(&self) -> bool {
+        let mut reads = false;
+        crate::instance_set::walk_nested_calls(&self.body.statements, &mut |value| {
+            reads |= matches!(value.kind, ExprKind::ServiceMember { .. });
+        });
+        reads
+    }
+
     /// The type of the captured input in this function's local table.
     pub fn capture_type(&self, index: usize) -> &Type {
         &self.body.locals[self.template.parameters.len() + index].ty
