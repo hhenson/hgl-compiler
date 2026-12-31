@@ -214,6 +214,23 @@ test one_entry {
         [{"a": 1.0}, delta<dict<str, f64>>(updated: {"b": 2.0})]
 }
 
+# TIME-7, TYPE-16e. Shrink the list at key 0 and keep the other entry.
+fn resize_entry(shrink: bool) -> dict<i64, list<i64>> {
+    inject out
+    when {
+        if shrink {
+            out[0] = delta<list<i64>>(size_modified: 2)
+        } else {
+            out = {0: [1, 2, 3], 1: [4]}
+        }
+    }
+}
+
+test resize_one_entry {
+    assert eval resize_entry(shrink: [false, true]) ==
+        [{0: [1, 2, 3], 1: [4]}, {0: [1, 2], 1: [4]}]
+}
+
 /** The first two names: a third is written, counted and taken back. */
 fn first_two(name: str) -> set<str> {
     inject out
