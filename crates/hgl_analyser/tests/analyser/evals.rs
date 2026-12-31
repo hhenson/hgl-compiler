@@ -2184,3 +2184,30 @@ test options {
         checked.report
     );
 }
+
+/// TYPE-9, TST-3, TST-5.
+#[test]
+fn explicit_atomic_types_in_trace_cells_are_ordinary() {
+    let checked = common::module(
+        r#"struct Share { id: str }
+struct Crate<T> { legs: dict<str, T> }
+struct Basket { legs: dict<str, atomic<Share>>
+    row: list<atomic<Share>> }
+fn structural(what: Crate<atomic<Share>>) -> str {
+    when { return "ok" }
+}
+fn seen(what: Basket) -> str {
+    when { return "ok" }
+}
+test eval_input_trace_ordinary_places {
+    assert eval structural(what: [Crate(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval structural(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval seen(what: [{
+        let legs: dict<str, atomic<Share>> = {"x": Share(id: "a")}
+        Basket(legs: legs, row: [])
+    }]) == ["ok"]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

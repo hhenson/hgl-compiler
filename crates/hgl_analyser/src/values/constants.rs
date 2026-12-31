@@ -10,7 +10,6 @@ use super::Written;
 use super::inference::mentions;
 use crate::body::terms::Predicate;
 use crate::body::{OwnerId, Slot, Use, walk};
-use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
 use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
@@ -645,12 +644,8 @@ impl<'a> Typer<'a> {
         let expected = whole(expected).then_some(expected);
         let read = self.typed_in_scope(node, expected, &parameter, keys)?;
         let value = crate::constant::fit(read, expected, self.env.program)?;
-        Ok(value.substituted(
-            &|at| match map.iter().find(|(declared, _)| *declared == at)?.1 {
-                Argument::Constant(given) => Some(given.value.clone()),
-                Argument::Type(_) | Argument::NoResult => None,
-            },
-        ))
+        // GEN-8, TYPE-18: place arguments inside type descriptors too.
+        Ok(self.env.program.specialize_constant(&value, &map))
     }
 
     /// The constant the default of `generic`, a generic value parameter
@@ -1290,6 +1285,17 @@ impl<'a> Typer<'a> {
             return None;
         }
         let condition = self.env.declaration.written_condition(self.env.program)?;
+        // GEN-7: the equality class also covers a reversed equality
+        // and parameters linked through another parameter.
+        if let Some(choices) = self.finite_domains().parameter_choices(*at) {
+            return choices
+                .iter()
+                .map(|choice| match choice {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
         self.type_bound(&condition, *at, &own)
     }
 
@@ -1376,8 +1382,10 @@ impl<'a> Typer<'a> {
         quantified: Option<Location>,
     ) -> Option<(Location, Vec<Argument>)> {
         let (left, right) = relation.predicate_pair()?;
-        let Binding::Local { at, .. } = left.named_type().then(|| self.binding(&left)).flatten()?
-        else {
+        // EXPR-1, GEN-3: grouping a parameter preserves its binding.
+        let left = left.ungrouped();
+        let right = right.ungrouped();
+        let Binding::Local { at, .. } = left.bare_name().and_then(|_| self.binding(&left))? else {
             return None;
         };
         let kind = if quantified == Some(*at) {

@@ -779,8 +779,8 @@ impl<'a> Typer<'a> {
             return Some(Type::Unknown);
         }
         let ty = self.project_pack_pass_type(&ty, part.at());
-        // TYPE-9: outside a graph a local holds an ordinary value.
-        Some(if self.modes.graph() {
+        // TYPE-9, TST-5: locals in trace cells also hold ordinary values.
+        Some(if self.in_composition() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
@@ -1615,7 +1615,7 @@ impl<'a> Typer<'a> {
         // of its own "has properties, none is assigned". Each is
         // read-only wherever the value is reached from:
         // `items[0].size`.
-        if let Some((what, rule)) = Self::read_only_inside(&target) {
+        if let Some((what, rule)) = self.read_only_inside(&target) {
             self.retract_unproven_reads(reported, &target);
             self.results.diagnostics.emit(error(
                 Category::Name,

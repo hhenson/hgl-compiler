@@ -4741,7 +4741,7 @@ impl<'a> Typer<'a> {
         };
         // TYPE-9: outside a graph what is made is an ordinary value, so a
         // `Box<atomic<Order>>(...)` is a `Box<Order>`.
-        let ty = if self.modes.graph() {
+        let ty = if self.in_composition() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()

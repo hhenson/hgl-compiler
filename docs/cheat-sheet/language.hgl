@@ -102,6 +102,10 @@ impl const fn apply_packed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...
 const fn regrouped_integers<T>(a: T, b: T) -> T requires T == i64 =>
     apply_packed(regrouped<T>, combined, a, b)
 
+# GEN-7c, GEN-18. The same operand type is fixed for a direct call.
+const fn regrouped_direct<T>(a: T, b: T) -> T requires i64 == T =>
+    regrouped<T>(combined<T>, a, b)
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
@@ -121,6 +125,15 @@ const fn grouped(f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64) -> i64 =>
 
 # GEN-2d, GEN-3c, GEN-7c. The equality binds j after taking k's default.
 struct Flagged<const flag: bool> { value: i64 }
+
+# GEN-8, GEN-18b, TYPE-18. The law determines the type argument.
+const fn law_flag<const law: bool = associative(f), const k: Type>(
+    f: const fn(i64, i64) -> i64
+) -> bool requires k == type(Flagged<law>(value: 1)) => law
+test a_law_in_a_type {
+    assert law_flag(combined)
+}
+
 const fn flag_value<const m: bool, const j: bool, const k: bool = if m { true } else { false }>(
     input: Flagged<m>
 ) -> i64 requires j == k => input.value

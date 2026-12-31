@@ -77,10 +77,10 @@ impl<'a> Typer<'a> {
         } else {
             fit
         };
-        // TYPE-9: outside a graph a place takes an ordinary value, and a
-        // literal written there is one.
+        // TYPE-9, TST-5: eval selects a graph target, but its trace cells
+        // hold ordinary values, like places outside composition.
         let ordinary = expected.map(|expected| {
-            if self.modes.graph() {
+            if self.in_composition() {
                 Cow::Borrowed(expected)
             } else {
                 ordinary_place(self.env.program, expected)

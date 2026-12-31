@@ -471,7 +471,7 @@ impl<'a> Typer<'a> {
             let at = argument.value.at;
             // GEN-20: a place that is read-only is `binding.immutable`
             // before it is a connection: a capture's `.value` is one.
-            let read_only = parameter.var && Self::read_only_inside(&argument.value).is_some();
+            let read_only = parameter.var && self.read_only_inside(&argument.value).is_some();
             if !read_only && self.category(&argument.value) == ValueCategory::Connection {
                 reports.push(error(
                     Category::Phase,
@@ -562,7 +562,7 @@ impl<'a> Typer<'a> {
                             )
                             .with_related(declared.at, "declared here"),
                         );
-                    } else if let Some((what, rule)) = Self::read_only_inside(&argument.value) {
+                    } else if let Some((what, rule)) = self.read_only_inside(&argument.value) {
                         // NATIVE-6, TYPE-16: a property of a native
                         // value or of a delta is read-only whatever
                         // holds the value, as an assignment has it.

@@ -94,11 +94,16 @@ test scalar_traces {
 
 struct Share { id: str }
 struct Basket { legs: dict<str, atomic<Share>> }
+struct Crate<T> { legs: dict<str, T> }
+fn crate_seen(what: Crate<atomic<Share>>) -> bool {
+    when { return true }
+}
 
 fn basket_seen(basket: atomic<Basket>) -> bool => true
 
 # TYPE-9, TST-5: a whole trace cell supplies ordinary dictionary values.
 test basket_trace {
+    assert eval crate_seen(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "A")})]) == [true]
     assert eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})]) == [true]
 }
 

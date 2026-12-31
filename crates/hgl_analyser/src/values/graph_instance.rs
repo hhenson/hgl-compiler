@@ -1575,7 +1575,7 @@ fn check_control(
                     if !reported {
                         typer.results.diagnostics.emit(report);
                     }
-                } else if let Some((what, rule)) = Typer::read_only_inside(place) {
+                } else if let Some((what, rule)) = typer.read_only_inside(place) {
                     // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
                     // when it was read is checked for what it settled to.
                     // One whose root is no `var` was rejected on its root

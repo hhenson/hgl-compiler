@@ -292,7 +292,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-7 D1: a singleton requirement supplies the shape for
     /// declaration-time checks while the HIR still awaits specialization.
-    fn declaration_child_type(&self, value: &Expr) -> Type {
+    pub(super) fn declaration_child_type(&self, value: &Expr) -> Type {
         let ty = match &value.kind {
             ExprKind::DeferredMember {
                 base,
@@ -1044,7 +1044,13 @@ impl<'a> Typer<'a> {
             return value;
         }
         if dependent_projection(&value) && self.following_read(node).is_some() {
-            return value;
+            // GEN-7 D1, TIME-1, FN-16: a projection into an atomic
+            // payload or window reads the child here. Only another
+            // temporal step can take over its admission check.
+            let ty = self.declaration_child_type(&value);
+            if collection(&ty) || dependent_child_type(&ty) || ty == Type::Unknown {
+                return value;
+            }
         }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
         // `quote.bid`, are endpoints, not values ... A read of the value
@@ -1714,7 +1720,10 @@ impl<'a> Typer<'a> {
         if !collection(ty)
             && !matches!(
                 ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
+                Type::RollingWindow { .. }
+                    | Type::Parameter { .. }
+                    | Type::PackMember { .. }
+                    | Type::Unknown
             )
         {
             self.results.diagnostics.emit(
