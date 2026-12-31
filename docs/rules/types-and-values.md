@@ -149,6 +149,8 @@ hgraph: partial
   omission does, and a connected null of an `atomic<W?>?` is a value
   (`hglrt::omitted_value`, #2871). This includes fields declared on a generic
   struct and fields inherited from a generic parent. Fixture `demo.omitted_fields`.
+  Without the outer mark, `levels: atomic<list<i64>?>` requires an argument
+  in both forms. Fixture `demo.nullable_atomics`.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
 - A one-field aggregate receives its written argument or default as a field
@@ -230,8 +232,11 @@ hgraph: partial
 - A generic `Tree<T>` holds `children: atomic<list<Tree<T>>> = []` as one
   endpoint. A trace carries a leaf with its default empty list and a parent
   with a child through the same connection. Fixture `demo.atomic_lists`.
-- Left: Reports uses of the missing delta or bundle, recursive atomic links
-  through generic or inherited layouts, and layouts that
+- A generic `Node<T>` holds `next: atomic<Node<T>?> = null` indirectly.
+  Its trace carries the default null or the whole next node without
+  expanding the schema again. Fixture `demo.nullable_atomics`.
+- Left: Reports uses of the missing delta or bundle, omitted recursive
+  links such as `atomic<Node<T>>?` in generic layouts, and layouts that
   need the struct complete, such as `atomic<dict<str, Node>>` and
   `atomic<list<tuple<i64, Node>>>` fields of `Node` (#1357). A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
@@ -458,8 +463,10 @@ hgraph: partial
   `atomic<V>?` or optional windows keep their child form in generic and
   inherited bundles too (#2871). A declared `atomic<list<T>>` also holds
   the whole list without an outer `?` in both forms. Fixture `demo.atomic_lists`.
-  Left: atomic set, dictionary, tuple or nullable fields without the outer
-  mark on generic or inherited structs.
+  A nullable list and a nullable recursive link also use one whole
+  endpoint (`demo.nullable_atomics`).
+  Left: atomic set, dictionary, tuple or other nullable fields without
+  the outer mark on generic or inherited structs.
 - Takes a type argument with a list of tuples in it where each field that uses it
   is a window, which holds each sample whole (TYPE-11, #4607). Fixture
   `demo.window_elements`.
@@ -547,6 +554,7 @@ analyser: partial
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
 - An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.
+- A value function computing a generic argument checks the size inside a struct type. A parameter of `Box<list<i64, unbounded>>` takes `Box<list<i64>>` and rejects `Box<list<i64, 2>>` (TYPE-10, GEN-8c, GEN-13). See `constant_parts::a_computed_call_keeps_a_boxed_list_size`.
 - `list<T>` and `list<T, unbounded>` share one type, instance identity and API documentation type name. Fixed sizes are nonnegative counts and participate in list identity. Tuples have positional identity.
 - A size is read by the one reader (`constant`) as an `i64`: a constant of a module, a field or an entry of one (FN-1), and a constant expression of those, is its value (UNIT-13); a list constant of another length than its place's size is of another type. A generic value parameter declared with no type is an `i64` in a size, so `N * 2` is one size wherever it is written
 - A list written out in a call gives the size `N` of a parameter's `list<T, N>` the number of its entries, at any depth of lists and tuples written out, for a function, a struct and an operator's candidate alike (`values::inference::counted`, EXPR-9, GEN-2). A list by name, of type `list<T>`, gives none
@@ -791,6 +799,8 @@ lowering: partial
 
 hgraph: partial
 
+- In generic and inherited structs, a connected `atomic<list<i64>?>`
+  field becomes valid on a null publication (`demo.nullable_atomics`).
 - A fixed or growing list of structs with a window field keeps its list schema through omission. A bare `null` selects the default even in a generic call, or wires a silent input (UNIT-8, #4750). Tests in `left_out_inputs`.
 - Uses optionals for ordinary `T?`, preserves null in admitted collection types and
   compares a nullable value with its T. Writes nullable scalar and enum connections and

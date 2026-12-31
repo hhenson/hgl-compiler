@@ -138,6 +138,11 @@ a node whose output carries the whole delta ([TYPE-16][types]):
 
 ```hgl
 test a_fill_changes_one_entry {
+    # TST-4, TST-7, TST-16: the book and its explicit change publish
+    # the same update at the first tick.
+    assert eval positions(fill: [
+        Fill(instrument: "AAPL", quantity: 100),
+    ]) == eval position_change(book: [0s: {"AAPL": 100}])
     assert eval positions(fill: [
         Fill(instrument: "AAPL", quantity: 100),
         Fill(instrument: "MSFT", quantity: 50),
