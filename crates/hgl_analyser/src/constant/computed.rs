@@ -925,6 +925,50 @@ fn temporal_argument(at: At) -> Option<Scalar> {
     Some(scalar)
 }
 
+/// CTRL-10, EXPR-3: inspect a block in its lexical scope, extending
+/// the parameter types with the types of its lets. Do not evaluate an
+/// initializer just to determine the type of an unselected arm.
+pub(super) fn arm_type(at: At, scope: &Scope) -> super::NumericOperand {
+    let Term::Region { steps, tail } = at.term() else {
+        return super::arm_expression(at, scope);
+    };
+    let Some(tail) = tail else {
+        return super::NumericOperand::Other;
+    };
+    let mut locals = std::collections::HashMap::new();
+    for step in steps {
+        let Term::Bind { binder } = at.to(*step).own().term() else {
+            continue;
+        };
+        let Some(name) = binder.parameter_name() else {
+            continue;
+        };
+        let ty = match binder.annotation {
+            Some(written) => written_type(
+                (at.owner, at.body, written),
+                scope.program,
+                scope.file,
+                scope.constants,
+            ),
+            None => default_of(at.body, binder).and_then(|initial| {
+                let inner = Scope {
+                    parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
+                    ..*scope
+                };
+                super::arm_expression(at.to(initial), &inner).ty()
+            }),
+        };
+        if let Some(ty) = ty {
+            locals.insert(Location::new(scope.file, name.span), ty);
+        }
+    }
+    let inner = Scope {
+        parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
+        ..*scope
+    };
+    super::arm_expression(at.to(tail_expression(at, *tail)), &inner)
+}
+
 /// CTRL-10, GEN-5h: the type of a name or call without reading its value.
 /// The scope keeps the declared types of parameters and preceding lets.
 pub(super) fn operand_type(at: At, scope: &Scope) -> Option<Type> {
@@ -1116,6 +1160,12 @@ pub(super) fn conditional(
     if scope.constants.followed.is_none() {
         return Err(Fault::NotConstant);
     }
+    // CTRL-10, NUM-1: even without an outer hint (notably for /),
+    // a floating arm gives an integer literal in its sibling that type.
+    let float = Type::Scalar(Scalar::F64);
+    let expected = expected.or_else(|| {
+        (super::numeric_operand(at, scope) == super::NumericOperand::Float).then_some(&float)
+    });
     let end = decided(at, arms, (expected, None), scope, &mut |arm| {
         let body = arm.ok_or(Fault::NotConstant)?;
         let end = region(at.to(body), expected, None, scope)?;

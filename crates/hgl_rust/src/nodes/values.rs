@@ -654,6 +654,13 @@ impl Writer<'_> {
         let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
             unreachable!("a resolved call has a signature");
         };
+        if call.stop.is_none()
+            && !declared.exported
+            && !declared.test_only
+            && matches!(call.target, Ok(Target::Operation(id)) if id.get().name == "_set_insert")
+        {
+            return self.insert_set_member(call, depth);
+        }
         for argument in &call.arguments {
             let form = match argument.pass {
                 Pass::Place { .. } => "Pass::Place",

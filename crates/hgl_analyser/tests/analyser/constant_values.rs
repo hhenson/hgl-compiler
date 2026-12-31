@@ -901,6 +901,61 @@ fn mixed_conditionals_use_the_declared_arm_type() {
     );
 }
 
+/// CTRL-10, EXPR-3, NUM-2: compound expressions and block locals give
+/// the other arm its type even when their branch does not run.
+#[test]
+fn mixed_arithmetic_uses_compound_and_local_arm_types() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn d(b: bool, n: i64) -> f64 => ",
+            "(if b { 9007199254740993 } else { n + n }) - 9007199254740992.0\n",
+            "const fn a(x: FBox<d(true, 0)>) -> FBox<1.0> => x\n",
+            "const fn c(x: FBox<d(false, 4503599627370497)>) -> FBox<2.0> => x\n",
+            "const fn local(b: bool, n: i64) -> f64 => 9007199254740992.0 - (if b {\n",
+            "    let first: i64 = n\n",
+            "    let next = first + first\n",
+            "    next\n",
+            "} else { 9007199254740993 })\n",
+            "const fn e(x: FBox<local(false, 0)>) -> FBox<-1.0> => x\n",
+            "const fn g(x: FBox<local(true, 4503599627370497)>) -> FBox<-2.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-5h, GEN-7, NUM-2: both literal arms take the floating context
+/// before substitution, while the Boolean guard stays symbolic.
+#[test]
+fn mixed_arithmetic_specializes_a_deferred_choice() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn f(b: bool, n: i64) -> f64 => (if b { 1 } else { 2 }) + (n + n)\n",
+            "const fn make<const B: bool>() -> FBox<f(B, 1)> => FBox<f(B, 1)>(v: 0)\n",
+            "const fn yes() -> FBox<3.0> => make<true>()\n",
+            "const fn no() -> FBox<4.0> => make<false>()\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, NUM-1, NUM-2: a floating arm fixes the numerator's type.
+/// With two integer arms the quotient alone is rounded.
+#[test]
+fn division_respects_the_conditional_operand_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn real(b: bool) -> f64 => (if b { 9007199254740993 } else { 0.0 }) / 3.0\n",
+            "const fn whole(b: bool) -> f64 => (if b { 9007199254740993 } else { 0 }) / 3.0\n",
+            "const fn a(x: FBox<real(true)>) -> FBox<3002399751580330.5> => x\n",
+            "const fn c(x: FBox<whole(true)>) -> FBox<3002399751580331.0> => x\n",
+        ),
+        &[],
+    );
+}
+
 /// CTRL-10, UNIT-13, NUM-2: replaying each guard would turn 13 calls
 /// into 8191 and exhaust the reader's budget for one required constant.
 #[test]

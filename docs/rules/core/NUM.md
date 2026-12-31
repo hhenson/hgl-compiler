@@ -23,7 +23,7 @@ hgl-rust: partial
 analyser: partial
 
 - Folds mixed `+`, `-`, `*` and `/` in either order with one rounding to nearest, ties to even (hgl_core#991). Mixed `//` and `%` still convert the integer first.
-- Keeps grouped integer literals and integer-valued `if` arms exact beside an `f64`, including one supplied at specialization (EXPR-1, CTRL-10, GEN-5h). A typed arm fixes the literal’s type without a second evaluation of the guard.
+- Keeps grouped integer literals and integer-valued `if` arms exact beside an `f64`, including one supplied at specialization (EXPR-1, CTRL-10, GEN-5h). Compound arms and branch locals determine the literal’s type even in division. A symbolic choice retains the context of both arms until specialization (GEN-7).
 
 hgraph: done
 

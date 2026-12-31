@@ -4705,7 +4705,12 @@ fn membership_continues_only_on_its_logical_line() {
         "let s = {day\nin closed,}",
         "let s = {day in closed,}",
     );
-    same_tree(Statements, "f<day\nin closed>()", "f<day in closed>()");
+    // GEN-14, LEX-5: only the generic reading encloses the newline in a list.
+    let split = statements("f<day\nin closed>()");
+    let plain = statements("f<day in closed>()");
+    let argument = plain.strip_prefix("ExprStmt[UndecidedConstructor").unwrap();
+    assert_eq!(split, format!("ExprStmt[TypedConstructor{argument}"));
+    same_tree(Statements, "(f<day\nin closed>())", "(f<day in closed>())");
     statements("let found = day\nin = closed");
     rejected(Statements, "if day\nin closed { return false }");
     rejected(Statements, "day in\n\nclosed");
