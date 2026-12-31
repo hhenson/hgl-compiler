@@ -784,8 +784,10 @@ fn category_with_facts(
         // (UNIT-7, UNIT-13).
         ExprKind::Local(local)
         | ExprKind::Narrowed(local)
-        | ExprKind::DeferredPresent(local)
-        | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
+        | ExprKind::DeferredPresent(local) => local_category(*local),
+        // MAP-7, FN-1: a fixed map passes an ordinary const input through its pack.
+        ExprKind::PackEntry { ordinary: true, .. } => Value,
+        ExprKind::PackEntry { pack, .. } => local_category(*pack),
         // FMT-6, FMT-9: the cycle clock makes the selected value call
         // temporal even when the user supplied only scalar arguments.
         ExprKind::Call { text: Some(plan), .. } if plan.needs_cycle => Connection,

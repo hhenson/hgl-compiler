@@ -256,7 +256,14 @@ impl Typer<'_> {
             let pack = self.pack_origin(self.pack_named(spread.view())?);
             let ty = self.spread_type(pack, &self.parameter_pack(pack)?.ty);
             let key = PackKey::Position(0);
-            return Some(value(ExprKind::PackEntry { pack, key }, ty));
+            return Some(value(
+                ExprKind::PackEntry {
+                    pack,
+                    key,
+                    ordinary: false,
+                },
+                ty,
+            ));
         }
         // `RefCell`: the reader is a shared closure, and says what it read
         // through it.
