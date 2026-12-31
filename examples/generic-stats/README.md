@@ -1,7 +1,8 @@
 # Generic statistics
 
 One running summary written once and used for `i64`, `f64` and a user's
-own `Money` struct, and amounts whose currency is part of their type.
+own `Money` struct, and what else a desk does with `Money`: audit rows of
+its changes, and quotes and trades that carry a price.
 
 ## Problem
 
@@ -11,6 +12,9 @@ readings, and monetary amounts held in minor units of a currency.
 Writing a separate accumulator for each type duplicates the logic.
 Instead, `Money` supplies its own `+` and `<` candidates to core's
 operators, and one generic node summarizes any type that supports them.
+
+The desk also keeps an audit trail of its amounts, which asks which fields
+changed. And it compares quotes by price, and trades of one kind by size.
 
 ## Features
 
@@ -34,13 +38,40 @@ operators, and one generic node summarizes any type that supports them.
   [TYPE-18][types], [FMT-5][core-formatting]).
 - Explicit generic arguments on a call, `summary<Money>(...)`
   ([GEN-8][generics]).
+- A generic loop over a struct's fields, `for name in before`, that
+  reads the same field of a second value with `getattr_(after, name)`
+  ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
+  over `field_types(S)` ([GEN-10][generics], [GEN-3][generics]).
+- A generic value argument selects the amount field to compare
+  ([GEN-8][generics], [CTRL-16][control]).
+- A type pack in an audit row, `tuple<str, ...Ts>`, and a struct that holds
+  it, `AuditRow<...Ts>` ([GEN-10][generics], [TYPE-3][types]), read
+  through a call that hands its pack on, `audit_names<...Ts>`, sliced to its
+  trailing cells, `row[1:]` ([EXPR-35][expressions]), and published
+  by a value function lifted into the graph ([FN-6][functions],
+  [TYPE-9][types]).
+- An operator given as a function with the types of its pack written,
+  `complete<str, i64>`, to check the cells of an audit row
+  ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
+- A generic function over every struct that inherits from an abstract one,
+  `larger_trade<T>` with `requires T is Trade` ([GEN-3][generics],
+  [GEN-7][generics]), and one with a branch for one kind,
+  `if T is ForwardTrade` ([CTRL-16][control]).
+- An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
+  desk because `DeferredTrade` is its nearer parent ([GEN-41][generics]).
+- A struct with its own `eq_`, `Quote`, compared by it inside a tuple, a
+  list, a dictionary and a nullable ([OPS-2][core-scalar],
+  [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
+  generic function builds ([GEN-7][generics], [GEN-16][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
 ## How it works
 
-Everything lives in `generic_stats.hgl`, the module
-`examples.generic_stats`.
+`generic_stats.hgl` is the module `examples.generic_stats`. It declares
+`Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
+
+### The running summary
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
 
@@ -235,6 +266,349 @@ The `str` argument is written with Rust's escapes, not HGL's, for a
 character such as U+0000 (hgl-compiler#1667), and `Amount` is used as an
 ordinary value here: a node that publishes one is not written yet.
 
+### Auditing an amount
+
+This part is in `amount_audit.hgl`.
+
+`changed_fields` names the fields whose values differ. `S in struct`
+lets the body loop over the fields of an `S` ([GEN-10][generics]), and
+the `each` requirement asks for `!=` (`ne_`) on every field type
+([GEN-3][generics]). The loop is unrolled in each instance, one pass per
+field in the struct's order, `name` a constant in its pass
+([CTRL-15][control]). When `name` is `"minor"`, the two calls to
+`getattr_` read `before.minor` and `after.minor`. Both have the field's
+own type, so the comparison uses the operation the `each` guarantees
+([GEN-19][generics]).
+
+```hgl
+export const fn changed_fields<S>(before: S, after: S) -> str
+    requires S in struct && each T in field_types(S) { ne_(T, T) -> bool }
+{
+    var names = ""
+    for name in before {
+        if getattr_(before, name) != getattr_(after, name) {
+            names += name + ";"
+        }
+    }
+    return names
+}
+```
+
+An audit export excludes binary columns. The outer `each` guarantees
+that each record meets the inner requirement of `columns`
+([GEN-7][generics], [GEN-10][generics]). Two amounts give four columns.
+
+```hgl
+# GEN-7c, GEN-10h. Count columns in audit records that exclude binary data.
+const fn columns<T>(record: T) -> i64
+    requires each F in field_types(T) { F != bytes }
+{
+    var count = 0
+    for name in record { count += 1 }
+    return count
+}
+
+const fn audit_columns<S>(rows: S) -> i64
+    requires S in struct && each T in field_types(S) { each F in field_types(T) { F != bytes } }
+{
+    var count = 0
+    for name, record in rows { count += columns(record) }
+    return count
+}
+
+struct AuditPair {
+    opening: Money
+    closing: Money
+}
+```
+
+To audit one part of an amount, `amount_field_changed` compares the
+field named by its generic argument. For `"minor"`, only the pass for
+the minor-unit field compares values ([CTRL-16][control]).
+
+```hgl
+/** Whether the chosen field of an amount changed. */
+const fn amount_field_changed<const Key: str>(before: Money, after: Money) -> bool {
+    for name, value in before {
+        if name == Key { return value != getattr_(after, name) }
+    }
+    return false
+}
+```
+
+The constant-name read of `amount_field_changed` can also select an
+endpoint in a temporal hook. `observed_minor` fits the name to `"minor"` on
+`Money`. The hook publishes that amount once the selected field is valid ([GEN-19][generics]).
+
+```hgl
+fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+    when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
+}
+
+fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
+`changed_fields` is instantiated for `Money`, whose fields are compared
+in declaration order. Each audit row starts with the names of the
+changed fields. The pack `...Ts` supplies the types of the remaining
+cells ([GEN-10][generics]). The same `audit_names` function reads a
+row that stores the currency and amount separately and one that
+stores the whole `Money` value.
+
+```hgl
+export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
+```
+
+The example leaves out column headings read from a forwarded writer's
+parameter names ([GEN-17][generics]).
+
+`AuditRow` holds the same cells in a struct. Its pack takes the types a
+use writes, `AuditRow<str, i64>`, so `row.cells` is a
+`tuple<str, str, i64>`.
+
+```hgl
+export struct AuditRow<...Ts> { cells: tuple<str, ...Ts> }
+```
+
+`audit_row_names` takes a row of any cells. Its parameter
+`AuditRow<...Ts>` binds the pack from the row it is given, and the call
+`audit_names<...Ts>` hands that pack on whole ([GEN-10][generics],
+[GEN-8][generics]). A pack among type arguments is written only as an
+expansion: `AuditRow<Ts>` is rejected with `pack.unexpanded`.
+
+```hgl
+export const fn audit_row_names<...Ts>(row: AuditRow<...Ts>) -> str =>
+    audit_names<...Ts>(row.cells)
+```
+
+The last cell holds the amount in minor units. Writing the tuple,
+index and result types on `getitem_` checks that the cell at position
+two is an `i64` ([GEN-8][generics], [GEN-19][generics]).
+
+```hgl
+test an_audit_row_is_held_in_a_struct {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let row = AuditRow<str, i64>(
+        cells: (changed_fields(before, after), after.currency, after.minor),
+    )
+    assert audit_names(row.cells) == "minor;"
+    assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
+    assert audit_row_names(row) == "minor;"
+    assert audit_cells(row.cells) == ("GBP", 250)
+    assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
+}
+```
+
+`audit_cells` leaves the changed names out: a slice of a tuple is the
+tuple of the positions it takes, here one of the pack's types
+([EXPR-35][expressions]).
+
+```hgl
+export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[1:]
+```
+
+`amount_cells` forwards the currency and amount as connections. A null
+row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
+
+```hgl
+export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
+```
+
+`row_passes` applies a check to those cells. The check is the operator
+`complete`, given with the types of its pack: in `complete<str, i64>` they
+stand in the input `tuple<...Ts>`, so it fits a function of a
+`tuple<str, i64>` ([FN-17][functions], [GEN-8][generics]):
+
+```hgl
+/** Whether the cells of an audit row are filled in, whatever their types. */
+operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
+
+/** Apply a check to the cells of an amount's audit row. */
+const fn row_passes(check: const fn(tuple<str, i64>) -> bool, row: AuditRow<str, i64>) -> bool =>
+    check(audit_cells(row.cells))
+
+test an_audit_row_passes_a_check_of_its_cells {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let unnamed = Money(currency: "", minor: 250)
+    assert row_passes(complete<str, i64>, audit_row(before, after))
+    assert !row_passes(complete<str, i64>, audit_row(before, unnamed))
+}
+```
+
+`audit_row` makes the row of a change to an amount. Called with
+connections of `Money`, it runs for each change and publishes the row
+as a temporal value, its tuple field a child for each cell
+([FN-6][functions], [TYPE-9][types]).
+
+```hgl
+export const fn audit_row(before: Money, after: Money) -> AuditRow<str, i64> =>
+    AuditRow<str, i64>(cells: (changed_fields(before, after), after.currency, after.minor))
+```
+
+```hgl
+test audit_rows_are_published_for_each_change {
+    let opening = Money(currency: "GBP", minor: 150)
+    let raised = Money(currency: "GBP", minor: 250)
+    let moved = Money(currency: "EUR", minor: 250)
+    assert eval audit_row(before: [opening, raised], after: [raised, moved]) == [
+        AuditRow<str, i64>(cells: ("minor;", "GBP", 250)),
+        AuditRow<str, i64>(cells: ("currency;", "EUR", 250)),
+    ]
+}
+```
+
+```hgl
+test changed_fields_compares_each_field_by_name {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    let row = (changed_fields(before, after), after.currency, after.minor)
+    assert audit_names(row) == "minor;"
+    let other = Money(currency: "EUR", minor: 250)
+    assert audit_names((changed_fields(before, other), other)) == "currency;minor;"
+    assert changed_fields(before, before) == ""
+    assert audit_columns(AuditPair(opening: before, closing: after)) == 4
+}
+```
+
+### Quotes and trades with a price
+
+This part is in `priced_trades.hgl`.
+
+A `Quote` declares its own `==`: two quotes match on their price,
+whichever venue sent them. A tuple, a list, a dictionary or a nullable
+that holds quotes compares each one by that candidate, not field by
+field ([OPS-2][core-scalar], [TYPE-14][types]).
+The equality in `no_quote` fixes its result to `Quote?`, so the body
+can return `null` ([GEN-7d][generics]).
+
+```hgl
+/** Two quotes match on their price, whichever venue sent them. */
+impl const fn eq_(lhs: Quote, rhs: Quote) -> bool => lhs.price == rhs.price
+
+const fn no_quote<Q>() -> Q requires Q == Quote? => null
+
+test quotes_compare_by_their_own_equality_inside_values {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert (first, 1) == (second, 1)
+    assert [first, dearer] == [second, dearer]
+    assert ["best": first] != ["best": dearer]
+    let held: Quote? = first
+    assert held == second
+    assert no_quote() == null
+}
+```
+
+A lot is a quote and a quantity. `same_lot` wraps each quote in a tuple
+with its quantity and compares the tuples. Which `==` the quote part
+takes is selected in the instance, where `T` is `Quote`, so two lots
+match on price and quantity ([GEN-7][generics], [GEN-16][generics],
+[OPS-2][core-scalar]).
+
+`same_fill` compares the tuples directly. A fill can have a whole or
+fractional quantity. The compiler checks the comparison for both
+`i64` and `f64` at the declaration ([GEN-7][generics]).
+
+```hgl
+/** Whether two values of any type that has `==` are equal. */
+const fn same<U>(a: U, b: U) -> bool requires eq_(U, U) -> bool => a == b
+
+/** Whether two lots match: an equal quote and the same quantity. */
+const fn same_lot<T>(a: T, b: T, held: i64, wanted: i64) -> bool =>
+    same((a, held), (b, wanted))
+
+/** Compare fills in whole or fractional units. */
+const fn same_fill<T>(a: Quote, b: Quote, held: T, wanted: T) -> bool
+    requires T in {i64, f64} => (a, held) == (b, wanted)
+
+test wrapped_lots_compare_by_quote_and_quantity {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    let dearer = Quote(venue: "north", price: Money(currency: "GBP", minor: 151))
+    assert same_lot(first, second, 10, 10)
+    assert !same_lot(first, second, 10, 20)
+    assert !same_lot(first, dearer, 10, 10)
+    assert same_fill(first, second, 10, 10)
+    assert same_fill(first, second, 0.5, 0.5)
+    assert !same_fill(first, second, 0.5, 0.25)
+    assert !same_fill(first, dearer, 0.5, 0.5)
+}
+```
+
+`Trade` is an abstract struct that each kind of trade inherits from
+([TYPE-3][types]). `size_of` and `larger_trade` take any type that is a
+`Trade`, `requires T is Trade` ([GEN-3][generics]). `size_of` reads
+`trade.quantity` directly through the type parameter `T`
+([GEN-7][generics]), and `larger_trade`'s result is still a `T`, so the
+larger spot trade has its `price`:
+
+```hgl
+/** What every trade has, whatever was traded. */
+export abstract struct Trade {
+    book: str
+    quantity: i64
+}
+
+/** A trade settled now, at a price. */
+export struct SpotTrade : Trade {
+    price: Money
+}
+
+/** Trades booked for future settlement. */
+export abstract struct DeferredTrade : Trade {}
+
+/** A forward trade, with the months until settlement. */
+export struct ForwardTrade : DeferredTrade {
+    months: i64
+}
+
+/** The size of a trade of any kind. */
+const fn size_of<T>(trade: T) -> i64 requires T is Trade =>
+    if trade.quantity < 0 { -trade.quantity } else { trade.quantity }
+
+/** The larger of two trades of one kind, as that kind. */
+export const fn larger_trade<T>(a: T, b: T) -> T requires T is Trade =>
+    if size_of(a) < size_of(b) { b } else { a }
+```
+
+```hgl
+test the_larger_trade_keeps_its_own_type {
+    let bought = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let sold = SpotTrade(book: "rates", quantity: -20, price: Money(currency: "GBP", minor: 250))
+    assert larger_trade(bought, sold).price.minor == 250
+    let near = ForwardTrade(book: "metals", quantity: 5, months: 1)
+    let far = ForwardTrade(book: "metals", quantity: 3, months: 12)
+    assert larger_trade(near, far).months == 1
+}
+```
+
+`months_to_settle` tests the type itself, `if T is ForwardTrade`. Each
+type it is given has one branch, and only that branch is checked
+([CTRL-16][control]): a `SpotTrade` has no `months`, and its instance
+reads none:
+
+```hgl
+/** The months until a trade of any kind settles. */
+export const fn months_to_settle<T>(trade: T) -> i64 requires T is Trade {
+    if T is ForwardTrade { return trade.months }
+    return 0
+}
+```
+
+```hgl
+test a_forward_trade_alone_has_months {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    assert months_to_settle(spot) == 0
+    assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -259,7 +633,7 @@ uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 1 file in 1 module: no errors
+checked 3 files in 3 modules: no errors
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
@@ -282,7 +656,9 @@ An `eval` application returning `atomic<Summary<Money>>` is left out:
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
+[control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md

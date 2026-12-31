@@ -304,7 +304,7 @@ hgraph: partial
   depth, `==` and `!=` alike, calling the instance its test candidates make (#1748). A
   result compares its tags, then the active value or error. Each compared type is one
   helper, written once, and whether its parts declare one is found in one walk; a fixed-size list part is given to an unsized list parameter as a
-  list (TYPE-10). Example: `examples/trades-and-quotes` (`Quote`).
+  list (TYPE-10). Example: `examples/generic-stats` (`Quote`).
 - Boxing into `any` refuses a declared or ambiguous equality on the whole
   value or any part, including concrete descendants of an abstract struct.
   Shared definitions are checked with module candidates alone. Each
