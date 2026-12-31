@@ -192,6 +192,46 @@ impl Context {
         }
     }
 
+    /// TIME-7, TIME-9, END-4: count writes across the selected handlers and
+    /// emit the invalidation mark and entry timestamp where needed.
+    fn prepare_output(
+        &mut self,
+        program: &hgl_analyser::Program,
+        reference: bool,
+        running: &[When<'_>],
+        written: &mut String,
+    ) {
+        let indent = INDENT.repeat(2);
+        self.multiple_writes = !reference
+            && self
+                .roles
+                .iter()
+                .position(|role| *role == Role::Out)
+                .is_some_and(|out| {
+                    hgl_lower::writes::stages_writes(
+                        running
+                            .iter()
+                            .map(|handler| (handler.body, handler.conditions.iter().copied())),
+                        out,
+                    )
+                });
+        self.marks_invalidation = marks_invalidation(program, &self.roles, running);
+        if self.marks_invalidation {
+            written.push_str(&format!(
+                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
+                 {indent}::{}::Invalidation {INVALIDATED};\n",
+                runtime::NAMESPACE
+            ));
+        }
+        if reads_last_modified(&self.roles, running) {
+            written.push_str(&format!(
+                "{indent}// TIME-9: the node's own writes do not move it.\n\
+                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
+                runtime::NAMESPACE
+            ));
+        }
+    }
+
     /// TIME-7, END-5: bind the handlers' output to the evaluation, leaving
     /// the direct publication of a single write unchanged.
     pub(super) fn staged_handlers(&self, form: &str, name: &str, handlers: &str) -> Option<String> {
@@ -1266,34 +1306,7 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
-        context.multiple_writes = !reference
-            && context
-                .roles
-                .iter()
-                .position(|role| *role == Role::Out)
-                .is_some_and(|out| {
-                    hgl_lower::writes::stages_writes(
-                        running
-                            .iter()
-                            .map(|handler| (handler.body, handler.conditions.iter().copied())),
-                        out,
-                    )
-                });
-        context.marks_invalidation = marks_invalidation(program, &context.roles, &running);
-        if context.marks_invalidation {
-            written.push_str(&format!(
-                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
-                 {indent}::{}::Invalidation {INVALIDATED};\n",
-                runtime::NAMESPACE
-            ));
-        }
-        if reads_last_modified(&context.roles, &running) {
-            written.push_str(&format!(
-                "{indent}// TIME-9: the node's own writes do not move it.\n\
-                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
-                runtime::NAMESPACE
-            ));
-        }
+        context.prepare_output(program, reference, &running, &mut written);
         let mut handlers = String::new();
         for handler in &running {
             if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
