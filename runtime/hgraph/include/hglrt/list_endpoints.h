@@ -987,6 +987,10 @@ struct gives_value<hgraph::TSL<C, N>> {
 
 // ---- Wiring a child (TIME-1, TIME-9) ---------------------------------------
 
+/// The name of the node `FixedElement`, by which a capture knows it, as
+/// `selected_element_name`.
+inline constexpr auto fixed_element_name = "hgl.list_element";
+
 /// The node that designates the element of a fixed list that a live index
 /// selects, for a connection of it in a graph (`element_port` of a port):
 /// its result is a reference to the position the index names, published
@@ -1002,7 +1006,7 @@ struct gives_value<hgraph::TSL<C, N>> {
 /// would not.
 template <class C, auto N>
 struct FixedElement {
-    static constexpr auto name = "hgl.list_element";
+    static constexpr auto name = fixed_element_name;
     // TIME-10: publish the first designation even if neither input ticks at graph start.
     static constexpr bool schedule_on_start = true;
 
