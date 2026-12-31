@@ -967,7 +967,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
+- The engine dictionary reports net changes on both planes across writes and walks. For structs, tuples and fixed lists, only surviving field writes and losses of held fields publish a still-valid entry (#4889). General nested collection deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
   the minimum. A simultaneous arrival and exit give one tick (#3798).
@@ -1060,6 +1060,8 @@ analyser: partial
 
 hgraph: partial
 
+- A default applies before the first arrival and stays unused after the last
+  expiry of a duration window (LIFT-12, `empty_after_expiry`, #4889).
 - Maps rolling windows to the SDK, writes their arrival publication and reads validity,
   deltas and removed values in supported contexts.
 - Uses the same reads for a window child of a dictionary, struct, tuple or
@@ -2004,6 +2006,10 @@ analyser: done
 
 - The pattern is split into literal text and positional or named places. Doubled braces become literal braces.
 
+lowering: done
+
+- Both writers receive literal text and places bound to evaluated arguments in `Value::format`. The plan records payloads, marks, options and clock sources (FMT-7 to FMT-9).
+
 ## FMT-3
 
 analyser: partial
@@ -2618,9 +2624,10 @@ hgraph: partial
 
 ## CSVC-20
 
-hgraph: done
+hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
+- CSVC-20.7: `emit/provider/adaptors.rs` and `emit/channels.rs` pass a delta value in either direction with its own change shape, including a dictionary of window samples. The provider still excludes tuple deltas and generic structs.
 - The whole-value test of a send.
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
 - `emit/channels.rs` writes what uses it for a native adaptor, and gives the queue the form of the result, by which it joins.
@@ -2844,5 +2851,5 @@ analyser: partial
 hgraph: partial
 
 - Writes `ok_value` of a `result<i64?, error>`, `err_value` of a result whose error is an enum, and `not_null` of a plain T and of a `result<T, error>` where a T is expected.
-- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, whose result is the `result`.
+- Writes `not_null` of an `atomic<T?>` for a composite T, and of a result with no T expected, preserving failures (GEN-2b, `inferred_result_keeps_failures`, #4889).
 - Left: `not_null` of a `result<i64?, error>` where an `i64` is expected (#2157).
