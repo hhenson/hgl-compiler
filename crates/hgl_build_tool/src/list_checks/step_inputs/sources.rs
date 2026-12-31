@@ -408,7 +408,7 @@ impl File<'_, '_> {
                 let variable = first_text(read.mac.tokens.clone())?;
                 (variable == "CARGO_MANIFEST_DIR").then(|| self.walk.krate.to_owned())
             }
-            Expr::Lit(_) if self.walk.reads_from.is_some() => resolve("", text_of(expression)?),
+            Expr::Lit(_) if self.walk.reads_from.is_some() => resolve("", &text_of(expression)?),
             // `Path::new(…)` and `PathBuf::from(…)`.
             Expr::Call(call) => {
                 let Expr::Path(function) = &*call.func else {
