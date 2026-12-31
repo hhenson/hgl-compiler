@@ -1,7 +1,8 @@
 //! Real analysed programs for tests of the facts lowering exposes to targets.
 
+use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
-use hgl_analyser::{CoreBase, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
+use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
@@ -53,17 +54,9 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    let core = &hgl_analyser::CORE_FILES;
-    let crlf = core.iter().any(|(_, text)| text.contains("\r\n"));
-    let read: &[(&str, &str)] = if crlf { core } else { &[] };
-    for (index, &(name, text)) in files.iter().chain(read).enumerate() {
+    for &(name, text) in files {
         let text = text.replace("\r\n", "\n");
-        let file = if index < files.len() {
-            sources.add(name, text)
-        } else {
-            sources.add_supplied(name, text)
-        }
-        .expect("a distinct fixture path");
+        let file = sources.add(name, text).expect("a distinct fixture path");
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let tree = parse(
@@ -76,10 +69,14 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
-    if !crlf {
-        let core = CoreBase::shared().expect("bundled core has no report");
-        parsed.extend(core.attach(&mut sources));
-    }
+    let core = if CORE_FILES.iter().any(|(_, text)| text.contains("\r\n")) {
+        let core = CORE_FILES.map(|(name, text)| (name, text.replace("\r\n", "\n")));
+        let core = core.each_ref().map(|(name, text)| (*name, text.as_str()));
+        read_core(&core, &mut sources, &mut diagnostics)
+    } else {
+        supply_core(&mut sources, &mut diagnostics)
+    };
+    parsed.extend(core.expect("core fits in the map"));
     let program = analyse(&parsed, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),

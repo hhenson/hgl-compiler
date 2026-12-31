@@ -2,7 +2,8 @@
 //! type parameter (`value.name`) for every instance, with each instance's
 //! own field and field type.
 
-use hgl_analyser::{CoreBase, ParsedFile, analyse};
+use hgl_analyser::core_base::supply_core;
+use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
 use hgl_lexer::{lex, literal};
@@ -26,9 +27,7 @@ fn emit_module(name: &str, source: &str, module_file: &str) -> String {
         Limits::default(),
         &mut diagnostics,
     );
-    let mut parsed = CoreBase::shared()
-        .expect("bundled core has no report")
-        .attach(&mut sources);
+    let mut parsed = supply_core(&mut sources, &mut diagnostics).unwrap();
     parsed.insert(
         0,
         ParsedFile::new(file, &tree).with_source(sources.file(file).clone()),

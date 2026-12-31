@@ -2,8 +2,8 @@
 //! `hgl_program` outside its `body` is checked, including integration tests and new files.
 //! Parser and rowan names are checked as tokens, including renamed imports
 //! and re-exports. The only exceptions are exact lines for comment text,
-//! the parsing of bundled core in `core_base.rs`, test parsing in
-//! `tests/analyser/common/mod.rs` and test stack sizing.
+//! the front end that `core_base.rs` runs for bundled core and for the driver's
+//! files, test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
 //! The check also covers `hgl_doc/src`, allowing only text-based SDOC
 //! layout helpers. The former accessors stay forbidden even through type
 //! inference (#1653). The lexical reader checks (#1553) apply
@@ -694,18 +694,21 @@ const ENTRIES: &[&str] = &[
     "files: &'a [ParsedFile],",
 ];
 
-/// The bundled core, which is parsed before any pass runs.
+/// The front end of bundled core and of the driver's files, run before any pass.
 const CORE_BASE: &str = "src/core_base.rs";
 
-/// UNIT-11: exact lines that parse core's files and find the tests in them to
-/// leave out (TST-14). The trees go only to `CoreInput::new`.
+/// UNIT-11: exact lines that parse a file, for core here and for the program's
+/// own files in the driver, and that find core's tests to leave out (TST-14).
+/// Core's trees go only to `CoreInput::new` and `ParsedFile::new`.
 const CORE_PARSING: &[&str] = &[
     "use hgl_parser::ast::{AstNode, TestDecl};",
     "use hgl_parser::{Entry, HasSpan, Limits, Parse, SyntaxNode, parse};",
     "use crate::{CORE_FILES, CoreInput, ParsedFile};",
     "let omit = supplied_omissions(&tree.syntax());",
     "pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {",
-    "pub fn supplied_omissions(root: &SyntaxNode) -> Vec<Span> {",
+    ") -> Result<Vec<ParsedFile>, SourceError> {",
+    "let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());",
+    "fn supplied_omissions(root: &SyntaxNode) -> Vec<Span> {",
     ".map(|test| test.syntax().span())",
 ];
 
@@ -2189,7 +2192,7 @@ mod tests {
         assert!(violations_in(PIPELINE, "let omitted = file.omit.as_slice();").is_empty());
     }
 
-    /// UNIT-11: only the bundled core's file may parse, on its exact lines,
+    /// UNIT-11: only the front end's file may parse, on its exact lines,
     /// and each of those lines is still there.
     #[test]
     fn core_is_parsed_on_exact_lines_of_its_own_file() {

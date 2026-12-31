@@ -4,10 +4,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use hgl_analyser::core_base::supply_core;
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{
-    CORE_FILES, CoreBase, Declaration, ModuleFile, ParsedFile, Program, analyse, written,
-};
+use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_lexer::lex;
 use hgl_parser::ast::{AstNode, SourceFile, TestDecl};
@@ -384,9 +383,9 @@ fn written_interfaces_match_syntax() {
         .collect();
     compare("Core", &sources, &core, &[]);
     // The other programs only use core, so they share one parse (UNIT-11).
-    let core = CoreBase::shared()
-        .expect("bundled core has no report")
-        .attach(&mut sources);
+    let mut diagnostics = Diagnostics::new();
+    let core = supply_core(&mut sources, &mut diagnostics).unwrap();
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let mut examples = Vec::new();
     collect(Path::new("../../examples"), &mut sources, &mut examples);
     compare("examples", &sources, &examples, &core);

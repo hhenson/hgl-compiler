@@ -8,12 +8,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 pub use hgl_analyser::CoreBase;
-use hgl_analyser::core_base::{parse_input, supplied_omissions};
+use hgl_analyser::core_base::{parse_input, read_core};
 use hgl_analyser::{ParsedFile, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_parser::ast::{self, AstNode};
 use hgl_parser::{HasSpan, Limits};
-use hgl_source::{FileId, SourceMap};
+use hgl_source::SourceMap;
 use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
@@ -397,11 +397,6 @@ fn parse_sources_inner(
     let mut diagnostics = Diagnostics::new();
     let mut example_diagnostics = Diagnostics::new();
     let mut files = Vec::new();
-    let parse_file =
-        |sources: &SourceMap, file: FileId, limits: Limits, diagnostics: &mut Diagnostics| {
-            let (_, parse) = parse_input(sources, file, limits, diagnostics);
-            ParsedFile::new(file, &parse).with_source(sources.file(file).clone())
-        };
     for (name, bytes) in &inputs.files {
         let file = match replaced {
             Some((replaced, text)) if replaced == name => sources.add(name, text),
@@ -412,7 +407,8 @@ fn parse_sources_inner(
             eprintln!("hgl: {error}");
             ExitCode::from(EXIT_FAILED)
         })?;
-        let mut parsed = parse_file(&sources, file, limits, &mut diagnostics);
+        let (_, tree) = parse_input(&sources, file, limits, &mut diagnostics);
+        let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         if examples != Examples::Unread {
             let sink = match examples {
                 Examples::Apart => &mut example_diagnostics,
@@ -441,40 +437,19 @@ fn parse_sources_inner(
     });
     progress::parsed(inputs.files.len(), declared_modules(&files));
     let mut supplied = 0;
-    if !has_core && let Some(base) = core() {
-        let core = base.attach(&mut sources);
-        supplied = core.len();
-        files.extend(core);
-    } else if !has_core {
-        for (name, text) in hgl_analyser::CORE_FILES {
-            let file = match sources.add_supplied(name, text) {
-                Ok(file) => file,
-                Err(error) => {
+    if !has_core {
+        let core = match core() {
+            Some(base) => base.attach(&mut sources),
+            None => read_core(&hgl_analyser::CORE_FILES, &mut sources, &mut diagnostics).map_err(
+                |error| {
                     progress::end();
                     eprintln!("hgl: {error}");
-                    return Err(ExitCode::from(EXIT_FAILED));
-                }
-            };
-            // The limits given are for the program's own source. Core's
-            // files are the compiler's, and are read under the default
-            // ones whatever the program is held to.
-            let mut supplied_diagnostics = Diagnostics::new();
-            let mut parsed = parse_file(&sources, file, Limits::DEFAULT, &mut supplied_diagnostics);
-            parsed.compiler_supplied = true;
-            parsed.omit = supplied_omissions(&parsed.root);
-            for diagnostic in supplied_diagnostics.as_slice() {
-                let span = diagnostic.primary.span;
-                if !parsed
-                    .omit
-                    .iter()
-                    .any(|omitted| omitted.start <= span.start && span.end <= omitted.end)
-                {
-                    diagnostics.emit(diagnostic.clone());
-                }
-            }
-            files.push(parsed);
-            supplied += 1;
-        }
+                    ExitCode::from(EXIT_FAILED)
+                },
+            )?,
+        };
+        supplied = core.len();
+        files.extend(core);
     }
     Ok(Parsed {
         sources,

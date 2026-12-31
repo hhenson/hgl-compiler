@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use hgl_analyser::{CORE_FILES, CoreBase, ParsedFile, Program, analyse};
+use hgl_analyser::core_base::supply_core;
+use hgl_analyser::{CORE_FILES, ParsedFile, Program, analyse};
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, Parse, parse};
@@ -27,11 +28,11 @@ pub(super) fn read_program<'a>(
 }
 
 /// UNIT-1, UNIT-11: parse explicit files afresh in the supplied order,
-/// then attach the shared bundled core at its supplied file IDs.
+/// then attach the shared bundled core at its supplied file IDs. If core
+/// reports anything, it is read here, so the reports reach this caller.
 pub(super) fn parse_files(files: &[(&str, &str)]) -> Parsed {
-    let (mut sources, mut parsed, diagnostics) = parse_fresh_files(files.iter().copied());
-    let core = CoreBase::shared().expect("bundled core has no report");
-    parsed.extend(core.attach(&mut sources));
+    let (mut sources, mut parsed, mut diagnostics) = parse_fresh_files(files.iter().copied());
+    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     (sources, parsed, diagnostics)
 }
 
