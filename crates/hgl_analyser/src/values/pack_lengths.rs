@@ -13,6 +13,7 @@ use crate::body::walk;
 use crate::declared::{expand_pattern, mentions};
 use crate::pack_types::{pack_name, type_pack_bounds};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
+use crate::substitution::{PackPlace, pack_place};
 use crate::types::{Constant, ConstantValue, Detail, Pack, Signature, Type};
 
 /// The fewest and the most types the pack declared at `at` has in the body of
@@ -283,57 +284,21 @@ pub(super) fn tuple_element(program: &Program, elements: &[Type], position: i64)
             _ => None,
         }
     }
-    if position < 0 {
-        // Walk from the end; `unsigned_abs() - 1` avoids overflowing `i64::MIN`.
-        let mut remaining = position.unsigned_abs() - 1;
-        for ty in elements.iter().rev() {
-            if let Some((at, name, pattern)) = spread_of(ty)
-                && let Some((minimum, maximum)) = pack_lengths(program, at)
-            {
-                if remaining < minimum {
-                    let key = if maximum == Some(minimum) {
-                        i64::try_from(minimum - 1 - remaining).ok()?
-                    } else {
-                        i64::try_from(remaining + 1).ok()?.checked_neg()?
-                    };
-                    let by_position = keyed_by_name(program, at);
-                    return Some(indexed_member((at, name), key, by_position, pattern));
-                }
-                if maximum != Some(minimum) {
-                    return None;
-                }
-                remaining -= minimum;
-            } else if remaining == 0 {
-                return Some(ty.clone());
-            } else {
-                remaining -= 1;
-            }
-        }
+    // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`, each the
+    // pattern with one of the pack's types in it.
+    let lengths = |ty: &Type| spread_of(ty).and_then(|(at, ..)| pack_lengths(program, at));
+    let width = |ty: &Type| lengths(ty).unwrap_or((1, Some(1)));
+    let PackPlace::Entry { at, key } = pack_place(position, elements, &width) else {
         return None;
-    }
-    let mut remaining = u64::try_from(position).ok()?;
-    for ty in elements {
-        // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`,
-        // each the pattern with one of the pack's types in it.
-        if let Some((at, name, pattern)) = spread_of(ty)
-            && let Some((minimum, maximum)) = pack_lengths(program, at)
-        {
-            if remaining < minimum {
-                let position = i64::try_from(remaining).ok()?;
-                let by_position = keyed_by_name(program, at);
-                return Some(indexed_member((at, name), position, by_position, pattern));
-            }
-            if maximum != Some(minimum) {
-                return None;
-            }
-            remaining -= minimum;
-        } else if remaining == 0 {
-            return Some(ty.clone());
-        } else {
-            remaining -= 1;
+    };
+    let element = &elements[at];
+    let spread = spread_of(element).filter(|_| lengths(element).is_some());
+    Some(match spread {
+        Some((at, name, pattern)) => {
+            indexed_member((at, name), key, keyed_by_name(program, at), pattern)
         }
-    }
-    None
+        None => element.clone(),
+    })
 }
 
 /// Canonicalizes `Type::PackMember` nodes inside `ty` against effective pack

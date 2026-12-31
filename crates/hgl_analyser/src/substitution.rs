@@ -516,25 +516,28 @@ pub(crate) fn project_pack_member(
     }
 }
 
-/// Where a position of a pack is in the sequence that the pack holds.
+/// Where a position of a sequence of types is among its entries.
 pub(crate) enum PackPlace {
-    /// In the entry at `at`, as the type at `within` of those that it stands for.
-    Entry { at: usize, within: u64 },
+    /// In the entry at `at`, at the position `key` of the types that it stands
+    /// for. That counts from their end, below zero, where the position counts
+    /// from the end of the sequence and the entry has no exact width.
+    Entry { at: usize, key: i64 },
     /// The sequence has no such position.
     Missing,
-    /// An entry of no exact width stands before it.
+    /// It can be past the end of an entry with no exact width.
     Open,
 }
 
-/// GEN-10c, GEN-17: the place of `index` in `sequence`, counted from the end
-/// where it is negative. `width` is how many types an entry stands for, where
-/// that is exact.
+/// GEN-10c, GEN-17, EXPR-7: the place of `index` in `sequence`, counted from the
+/// end where it is below zero. `width` gives the fewest and the most types that
+/// an entry stands for.
 pub(crate) fn pack_place(
     index: i64,
     sequence: &[Type],
-    width: &dyn Fn(&Type) -> Option<u64>,
+    width: &dyn Fn(&Type) -> (u64, Option<u64>),
 ) -> PackPlace {
     let back = index < 0;
+    // Taking one off the magnitude avoids overflowing `i64::MIN`.
     let mut left = index.unsigned_abs() - u64::from(back);
     for passed in 0..sequence.len() {
         let at = if back {
@@ -542,21 +545,31 @@ pub(crate) fn pack_place(
         } else {
             passed
         };
-        let Some(width) = width(&sequence[at]) else {
-            return PackPlace::Open;
-        };
-        if left < width {
-            let within = if back { width - 1 - left } else { left };
-            return PackPlace::Entry { at, within };
+        let (fewest, most) = width(&sequence[at]);
+        let exact = most == Some(fewest);
+        if left < fewest {
+            let key = if back && exact {
+                i64::try_from(fewest - 1 - left)
+            } else {
+                i64::try_from(left).map(|left| if back { -1 - left } else { left })
+            };
+            return key.map_or(PackPlace::Open, |key| PackPlace::Entry { at, key });
         }
-        left -= width;
+        if !exact {
+            return PackPlace::Open;
+        }
+        left -= fewest;
     }
     PackPlace::Missing
 }
 
 /// An expansion stands for any number of types, and any other entry for one.
-fn plain_width(entry: &Type) -> Option<u64> {
-    (!matches!(entry, Type::Expansion { .. })).then_some(1)
+fn plain_width(entry: &Type) -> (u64, Option<u64>) {
+    if matches!(entry, Type::Expansion { .. }) {
+        (0, None)
+    } else {
+        (1, Some(1))
+    }
 }
 
 /// GEN-17: a key can settle from the fixed end it counts from.

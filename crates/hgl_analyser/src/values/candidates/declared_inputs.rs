@@ -15,8 +15,8 @@ use crate::values::unification::{TupleSplit, tuple_split};
 pub(in crate::values) struct InputScope<'a> {
     /// Those that are a type or a value of their own, and no other.
     pub(in crate::values) fixed: &'a [Location],
-    /// Those that a `requires` makes equal to something, with what that is.
-    pub(in crate::values) replacements: &'a [(Location, Argument)],
+    /// How a type reads under the equalities of the `requires`.
+    pub(in crate::values) project: &'a dyn Fn(&Type) -> Type,
 }
 
 /// GEN-6b.1: compares each input of a candidate with the type that its operator
@@ -59,11 +59,6 @@ pub(in crate::values) fn compared_inputs<'a>(
         sequences: RefCell::default(),
         nested: Cell::new(false),
     };
-    let equal: Vec<_> = scope
-        .replacements
-        .iter()
-        .map(|(at, argument)| (*at, argument))
-        .collect();
     let mismatch = inputs.iter().find_map(|input| {
         // A type pack is a sequence, of which the candidate's own pack can be
         // any part (GEN-10).
@@ -86,8 +81,8 @@ pub(in crate::values) fn compared_inputs<'a>(
         }
         let fits = !missing
             && comparison.takes(
-                &substitute_within(&expected, &equal),
-                &substitute_within(&input.given.ty, &equal),
+                &(scope.project)(&expected),
+                &(scope.project)(&input.given.ty),
             )
             && (boxed || comparison.admits());
         (!fits).then_some((*input, expected))

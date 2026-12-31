@@ -688,13 +688,6 @@ pub(in crate::values) fn pack_widths(signature: &Signature, at: Location) -> (u6
     reflected_widths(signature, at, declared.unwrap_or((0, None)))
 }
 
-/// GEN-10c: how many types `signature`'s pack at `at` holds, where that is one
-/// number.
-fn exact_width(signature: &Signature, at: Location) -> Option<u64> {
-    let (low, high) = pack_widths(signature, at);
-    (high == Some(low)).then_some(low)
-}
-
 /// Whether an entry of a pack that callbacks reflect has no name yet.
 fn has_free_name(pack: &hir::TypePackArgument) -> bool {
     pack.keys
@@ -828,8 +821,8 @@ impl ParameterTypes<'_> {
 
     /// GEN-6b.1, GEN-17b: the type at the position `key` of the operator's pack
     /// `at` that a tuple gives, or `Some(None)` where it has none. `None` where
-    /// that is open: a pack of the candidate with no exact width stands before
-    /// it, or the pack takes named arguments too, whose keys are names.
+    /// that is open: it can be past the end of a pack of the candidate, or the
+    /// operator's pack takes named arguments too, whose keys are names.
     fn tuple_member(
         &self,
         (public, candidate): (&Signature, &Signature),
@@ -846,13 +839,13 @@ impl ParameterTypes<'_> {
         }
         let types = pack.expanded_types();
         let width = |entry: &Type| match entry {
-            Type::Expansion { pack, .. } => exact_width(candidate, *pack),
-            _ => Some(1),
+            Type::Expansion { pack, .. } => pack_widths(candidate, *pack),
+            _ => (1, Some(1)),
         };
         match pack_place(position, &types, &width) {
             PackPlace::Open => None,
             PackPlace::Missing => Some(None),
-            PackPlace::Entry { at, within } => match &types[at] {
+            PackPlace::Entry { at, key } => match &types[at] {
                 // The member of a pack of the candidate: open where its
                 // `requires` says more of the pack, or its keys can be names.
                 Type::Expansion { pack, pattern } => {
@@ -860,11 +853,10 @@ impl ParameterTypes<'_> {
                     if self.limited.contains(pack) || names_inputs_of(candidate, *pack) {
                         return None;
                     }
-                    let within = i64::try_from(within).ok()?;
                     let source = (*pack, own.name.clone());
                     Some(Some(indexed_member(
                         source,
-                        within,
+                        key,
                         false,
                         Some(pattern.as_ref()),
                     )))
