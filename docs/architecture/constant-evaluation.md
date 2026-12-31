@@ -138,10 +138,24 @@ implementation, then add cases the old readers miss.
   exhaustion stop before any later code can win and preserve runtime
   guards. Track this as incomplete coverage. Exercise recursion across
   instances, packs, dictionary/set iteration, result reads and date order.
-* **#2944.** The issue text was unavailable. Verify the requesting site,
-  its admission rule and failure phase against the ticket before migrating
-  it. The interface lets it request a typed value without treating an
-  unknown answer as inequality or failure.
+* **#2944 (EXPR-16/17, CTRL-16).** Ask once per bound and context
+  whether the expression is a compile-time constant and what its value
+  is. Combine GEN-8c written admission with the typed result. Preserve
+  the check on written locals and `const` parameters across substitution,
+  allowing enclosing constant pass bindings. Replace the separate
+  `constant_range` and `given_constant` decisions in `values/control`.
+  Use the same pair of answers to classify the range, compute the list
+  size and decide whether unrolling gives each pass a constant binding.
+  Replay pending selections in the instance (GEN-7).
+
+  Test `0..<(A + B)` where the symbol selects the program's own
+  `add_`. Even if the evaluator can run it, that call fails GEN-8c
+  admission here. Test `0..<N` where N depends on a zoned time with
+  its offset omitted. That read needs the run's provider (LEX-12).
+  For either range, a comprehension yielding `offset + i` gives unsized
+  `list<i64>` without a spurious `list.size`, and a graph loop leaves
+  `i` ordinary.
+  Check a core integer sum as a control for both size and binding.
 * **#4735 (OPS-12/14).** Execute the selected direct comparison or core's
   typed default with its bound `compare_` (`<=>`) answer. Implement only
   specified core primitives such as `cmp_outcome_number` by resolved
@@ -197,6 +211,8 @@ bodies typed, evaluations, steps and cache hits as each caller moves.
 4. Add driver requests for closed initializers after typing. Compare
    values and dependencies with existing reads before switching a caller.
    Then enable completed generic instances and loop bodies for them.
+   Move range classification, list extent and pass bindings together
+   in a separate change (#2944).
 5. Introduce suspended signature requests first for fixed list sizes.
    Run them alongside current reads in tests, keeping pending results
    out of published types until all identity consumers can switch.
