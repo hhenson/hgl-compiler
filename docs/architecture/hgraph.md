@@ -1163,7 +1163,9 @@ Each process gets a whole share of the free jobs until its group drains.
 In the gate, the other SDK cases wait for `runtime.txt` to finish. The
 script checks each exact case against the same inventory it uses for a
 serial run. A retry runs the selected groups in plan order, one case at
-a time. The separate integration step stays serial.
+a time. Full runs, including sanitizer runs, save the cases named in
+`integration.txt` until the other work has drained. Each then runs alone
+with the full grant, as in the separate integration step.
 
 With object sharing enabled, each passing initial gate run prints a row per
 distinct key and totals for launcher requests, distinct keys and bypasses

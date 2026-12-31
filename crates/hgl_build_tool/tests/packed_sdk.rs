@@ -39,16 +39,8 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str)
     gate_with(Stdio::piped(), root, jobs, [sdk, core, hgl], flags)
 }
 
-/// [`gate`] with `input` as the standard input of its scripts, which are
-/// those of the SDK, of Core and of `hgl`.
-fn gate_with(
-    input: Stdio,
-    root: &Path,
-    jobs: usize,
-    [sdk, core, hgl]: [&str; 3],
-    flags: &str,
-) -> Child {
-    // The gate checks the mock runner's results against the source inventory.
+/// TST-15: match the mock documentation report to its actual source site.
+fn documentation(root: &Path) -> (String, String) {
     let docs = root.join("spec/hgl_core/hgl");
     fs::create_dir_all(&docs).unwrap();
     let source = docs.join("m.hgl");
@@ -62,6 +54,22 @@ fn gate_with(
         .to_string()
     };
 
+    (
+        report("passed", None),
+        report("failed", Some("broken example")),
+    )
+}
+
+/// [`gate`] with `input` as the standard input of its scripts, which are
+/// those of the SDK, of Core and of `hgl`.
+fn gate_with(
+    input: Stdio,
+    root: &Path,
+    jobs: usize,
+    [sdk, core, hgl]: [&str; 3],
+    flags: &str,
+) -> Child {
+    let (pass, fail) = documentation(root);
     let debug = root.join("target/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::create_dir(root.join("scripts")).unwrap();
@@ -77,8 +85,8 @@ fn gate_with(
         .env_remove("HGL_AI_RETRY_PROGRAMS")
         .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
         .env("FIXTURE", root)
-        .env("DOC_PASS", report("passed", None))
-        .env("DOC_FAIL", report("failed", Some("broken example")))
+        .env("DOC_PASS", pass)
+        .env("DOC_FAIL", fail)
         .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
         .stdin(input)
@@ -523,7 +531,7 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
     fs::create_dir_all(&tests).unwrap();
     fs::create_dir_all(&harness).unwrap();
     fs::create_dir(root.join("scripts")).unwrap();
-    fs::create_dir_all(root.join("spec/hgl_core/hgl")).unwrap();
+    let (pass, _) = documentation(root);
     executable::publish_executable(
         &root.join("scripts/check-hgraph-sdk.sh"),
         include_bytes!("../../../scripts/check-hgraph-sdk.sh").as_slice(),
@@ -535,19 +543,28 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
         .join("\n")
         + "\n";
     fs::write(harness.join("gate.txt"), names).unwrap();
+    fs::write(harness.join("integration.txt"), "live1\nlive2\n").unwrap();
     fs::write(harness.join("runtime.txt"), "case1\ncase2\n").unwrap();
     script(
         &tests.join("hgl_cli-test-hgraph"),
         r#"
         if [ "$1" = --list ]; then
-            sed 's/$/: test/' tests/hgraph/gate.txt
+            if [ "$FAIL" = list ]; then exit 42; fi
+            sed 's/$/: test/' tests/hgraph/gate.txt tests/hgraph/integration.txt
             exit 0
         fi
         while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
-        if [ "$#" -gt 0 ]; then shift; else set -- $(cat tests/hgraph/gate.txt); fi
+        if [ "$#" -gt 0 ]; then shift; else set -- $(cat tests/hgraph/gate.txt tests/hgraph/integration.txt); fi
         code=0
         for name do
-            echo "ran $name"
+            case "$name" in
+                live*)
+                    test "$CMAKE_BUILD_PARALLEL_LEVEL" = "$STEP_JOBS"
+                    mkdir live-running
+                    echo "ran $name"
+                    rmdir live-running ;;
+                *) echo "ran $name" ;;
+            esac
             echo "test $name ... ok"
             if [ "$name" = "$FAIL" ]; then code=1; fi
         done
@@ -558,9 +575,6 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
         &root.join("target/debug/hgl_build_tool"),
         r#"echo "ran $5""#,
     );
-    // TST-15: give documentation one passing case at its actual source site.
-    let source = root.join("spec/hgl_core/hgl/m.hgl");
-    fs::write(&source, "module m\n\ntest example { assert true }\n").unwrap();
     script(
         &root.join("target/debug/hgl"),
         r#"echo 'ran docs'
@@ -575,15 +589,8 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
                 .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
                 .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
                 .env("FAIL", fail)
-                .env(
-                    "DOC_PASS",
-                    serde_json::json!([{
-                        "module": "m", "name": "example", "kind": "executable",
-                        "place": {"file": source, "line": 3, "column": 6},
-                        "outcome": "passed", "reason": null, "cause": null
-                    }])
-                    .to_string(),
-                )
+                .env("DOC_PASS", &pass)
+                .env("STEP_JOBS", jobs.to_string())
                 .output()
                 .unwrap();
             assert_eq!(output.status.success(), fail.is_empty(), "{output:?}");
@@ -596,11 +603,25 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
             inventory.sort();
             assert_eq!(
                 inventory.iter().filter(|s| s.starts_with("ran ")).count(),
-                32,
+                match (suite, fail) {
+                    ("full", "list") => 5,
+                    ("full", _) => 34,
+                    _ => 32,
+                },
                 "{log}"
             );
+            if fail == "list" {
+                assert!(
+                    log.contains(r#"hgl-test-program ["sdk:full",false]"#),
+                    "{log}"
+                );
+                assert!(log.contains("hgl-test-programs-complete 6"), "{log}");
+            }
             inventory
         };
+        if suite == "full" {
+            assert_eq!(run(1, "list"), run(12, "list"));
+        }
         for fail in ["", "case2"] {
             assert_eq!(run(1, fail), run(12, fail));
         }
