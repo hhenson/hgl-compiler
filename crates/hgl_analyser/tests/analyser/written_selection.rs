@@ -1603,3 +1603,78 @@ fn an_instance_holds_a_written_argument_to_the_operators_requirement() {
     assert_eq!(stated("T == i64"), none);
     assert_eq!(stated("T in {i64, str}"), missing);
 }
+
+/// GEN-5, GEN-6 (#2902): a call that no candidate admits names the setting
+/// that each otherwise fitting candidate requires and the call leaves out. A
+/// candidate that its argument, its result or its `requires` drops is not
+/// named, whatever setting it lacks.
+#[test]
+fn a_missing_setting_is_named_for_each_candidate_it_alone_excludes() {
+    const THINGS: &str = r#"operator thing<O, T>(value: T) -> O
+impl const fn thing{size: i64}(value: i64) -> str => "size"
+impl const fn thing{width: i64}(value: f64) -> str => "width"
+impl const fn thing{height: i64}(value: str) -> str => "height"
+impl const fn thing{depth: i64}(value: i64) -> bool => true
+impl const fn thing<T>{length: i64}(value: list<T>) -> str requires T == i64 => "length"
+"#;
+    let missing = |call: &str, named: &[&str]| {
+        let checked = module(&format!("{THINGS}const fn lacks() -> str => {call}\n"));
+        let errors: Vec<_> = checked
+            .findings
+            .iter()
+            .filter(|finding| !finding.code.contains("warning/"))
+            .collect();
+        assert_eq!(errors.len(), 1, "{}", checked.report);
+        assert_eq!(errors[0].code, "operator/operator.no_candidate");
+        assert_eq!(errors[0].primary, "thing");
+        for setting in ["size", "width", "height", "depth", "length"] {
+            assert_eq!(
+                checked
+                    .report
+                    .contains(&format!("its required setting `{setting}`")),
+                named.contains(&setting),
+                "{call} {setting}: {}",
+                checked.report
+            );
+        }
+    };
+    missing("thing<str>(258)", &["size", "width"]);
+    missing("thing<str>(\"a\")", &["height"]);
+    missing("thing<str>([1])", &["length"]);
+    missing("thing<str>([\"a\"])", &[]);
+    missing("thing<str>(true)", &[]);
+
+    let checked = accepted(&format!(
+        "{THINGS}const fn given() -> str => thing<str>{{size: 2}}(258)\n"
+    ));
+    assert_eq!(selected(&checked, "given").len(), 1, "{}", checked.report);
+}
+
+/// GEN-2d, GEN-5 (#2902): a candidate that lacks a setting is not named where
+/// a default it takes fails too: the setting alone would not save the call.
+#[test]
+fn a_missing_setting_is_not_named_beside_a_failing_default() {
+    for (divisor, named) in [(2, true), (0, false)] {
+        let checked = module(&format!(
+            "operator op(x: i64) -> i64
+impl const fn op<const a: i64, const b: i64 = 10 // a>{{size: i64}}(x: i64) -> i64 => x + b
+const fn lacks(x: i64) -> i64 => op{{a: {divisor}}}(x)\n"
+        ));
+        let errors: Vec<_> = (checked.findings.iter())
+            .filter(|finding| !finding.code.contains("warning/"))
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            errors,
+            ["operator/operator.no_candidate"],
+            "{}",
+            checked.report
+        );
+        assert_eq!(
+            checked.report.contains("its required setting `size`"),
+            named,
+            "{divisor}: {}",
+            checked.report
+        );
+    }
+}

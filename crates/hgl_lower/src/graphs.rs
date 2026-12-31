@@ -57,7 +57,9 @@ pub fn alternative_statements(otherwise: Option<&Expr>) -> Vec<Stmt> {
     match otherwise {
         None => Vec::new(),
         Some(Expr {
-            kind: ExprKind::Block { statements, value },
+            kind: ExprKind::Block {
+                statements, value, ..
+            },
             ..
         }) => {
             let mut all = statements.clone();
@@ -274,6 +276,7 @@ pub(crate) fn block_arm(statement: &Stmt) -> Option<(Location, Vec<Stmt>)> {
     let ExprKind::Block {
         statements,
         value: Some(tail),
+        ..
     } = &block.kind
     else {
         return None;
@@ -553,21 +556,23 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
     }
 }
 
-/// CTRL-5: a graph path is complete when its final statement returns or
-/// each path through its final block or selection returns. CTRL-6: a
+/// CTRL-5: a graph path is complete when one of its statements returns or
+/// each path through a block or a selection among them returns. What is
+/// written after that, a block's tail too, is not reached. CTRL-6: a
 /// `switch` with no `default` qualifies where its resolved labels cover
 /// the selector's type ([`switch_cases_cover`]) and every case returns,
 /// since no other value can reach its end.
 pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
-    match statements.last() {
-        Some(Stmt::Return { .. }) => true,
-        Some(Stmt::Expr(expr)) => expression_always_returns(program, expr),
-        Some(Stmt::Switch {
+    // Most often it is the last one.
+    statements.iter().rev().any(|statement| match statement {
+        Stmt::Return { .. } => true,
+        Stmt::Expr(expr) => expression_always_returns(program, expr),
+        Stmt::Switch {
             selector,
             cases,
             default,
             ..
-        }) => {
+        } => {
             cases.iter().all(|case| always_returns(program, &case.body))
                 && match default {
                     Some(default) => always_returns(program, default),
@@ -575,16 +580,18 @@ pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
                 }
         }
         _ => false,
-    }
+    })
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
 pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block { statements, value } => match value {
-            Some(tail) => expression_always_returns(program, tail),
-            None => always_returns(program, statements),
-        },
+        ExprKind::Block {
+            statements, value, ..
+        } => {
+            always_returns(program, statements)
+                || (value.as_deref()).is_some_and(|tail| expression_always_returns(program, tail))
+        }
         ExprKind::If {
             then,
             otherwise: Some(otherwise),
@@ -601,7 +608,9 @@ pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool 
 /// used: a block's, or an `else if`, which is the value of its `else`.
 pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
     match &branch.kind {
-        ExprKind::Block { statements, value } => (statements, value.as_deref()),
+        ExprKind::Block {
+            statements, value, ..
+        } => (statements, value.as_deref()),
         _ => (&[], Some(branch)),
     }
 }
@@ -629,6 +638,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
         ExprKind::Block {
             statements,
             value: Some(last),
+            ..
         } => {
             let mut all = statements.clone();
             all.extend(value_statements(last)?);
@@ -660,6 +670,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
                     kind: ExprKind::Block {
                         statements: value_statements(branch)?,
                         value: None,
+                        returns: false,
                     },
                     ty: branch.ty.clone(),
                     at: branch.at,
@@ -695,6 +706,7 @@ pub fn plain(branch: &Expr) -> bool {
         ExprKind::Block {
             statements,
             value: Some(value),
+            ..
         } => statements.is_empty() && plain(value),
         ExprKind::Block { value: None, .. } => false,
         ExprKind::If {

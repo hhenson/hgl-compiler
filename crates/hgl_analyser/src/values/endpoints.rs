@@ -18,7 +18,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::fit::{nullable, reads_cycle, whole};
 use super::read_state::EntryKey;
 use super::references::RefRead;
-use super::requirements::{ArmTerm, Categories, RequirementSource, condition_arms};
+use super::requirements::{ArmTerm, Categories, ParameterLinks, RequirementSource, condition_arms};
 use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
 use crate::declared::mentions;
@@ -1085,7 +1085,9 @@ impl Typer<'_> {
     /// declaration makes it one, whatever a call gives (GEN-7 D1).
     fn takes_all_valid(&self, ty: &Type) -> bool {
         match ty {
-            Type::Parameter { at, .. } => self.parameter_takes_all_valid(ty, *at),
+            Type::Parameter { at, .. } => {
+                self.parameter_takes_all_valid(ty, *at, &self.requirement_facts())
+            }
             Type::PackMember { .. } => self.requires_struct(ty),
             _ => ty.all_valid_shape(),
         }
@@ -1102,31 +1104,39 @@ impl Typer<'_> {
         else {
             return;
         };
-        // GEN-7 D1: each type the `requires` leaves for the child is judged.
-        let types = self.judged_child_types(child);
-        if let Some(ty) = types.iter().find(|ty| !self.takes_all_valid(ty)) {
-            let report = invalid_all_valid_shape(ty, child.at);
+        if let Some(ty) = self.refused_child_type(child) {
+            let report = invalid_all_valid_shape(&ty, child.at);
             self.results.diagnostics.emit(report);
         }
     }
 
-    /// TIME-9: the types an operation judges `child` by, recovered without
-    /// settling the child HIR.
-    fn judged_child_types(&self, child: &Expr) -> Vec<Type> {
-        if children::dependent_projection(child) {
-            self.declaration_child_types(child)
-        } else {
-            vec![child.ty.clone()]
+    /// TIME-9, GEN-7 D1: a type of `child`, recovered without settling its
+    /// HIR, that `all_valid` does not take. Each way in which the `requires`
+    /// can hold is judged with its own facts.
+    fn refused_child_type(&self, child: &Expr) -> Option<Type> {
+        if !children::dependent_projection(child) {
+            return (!self.takes_all_valid(&child.ty)).then(|| child.ty.clone());
         }
+        self.requirement_facts().iter().find_map(|facts| {
+            let mut types = self.child_types(child, facts).into_iter();
+            types.find(|ty| match ty {
+                Type::Parameter { at, .. } => {
+                    !self.parameter_takes_all_valid(ty, *at, std::slice::from_ref(facts))
+                }
+                _ => !self.takes_all_valid(ty),
+            })
+        })
     }
 
-    /// GEN-7 D1: the types of the child `value` with each type that
-    /// the `requires` leaves for a receiver. The type of `value` itself stays
-    /// as declared.
-    fn declaration_child_types(&self, value: &Expr) -> Vec<Type> {
+    /// The types of the child `value` with each type that `facts` leave for
+    /// a receiver, unknown where they leave one open. The type of `value`
+    /// itself stays as declared.
+    fn child_types(&self, value: &Expr, facts: &ArmFacts) -> Vec<Type> {
         let receivers = |base: &Expr| -> Vec<Type> {
-            let types = self.declaration_child_types(base);
-            types.iter().flat_map(|ty| self.types_left(ty)).collect()
+            let types = self.child_types(base, facts);
+            (types.iter())
+                .flat_map(|ty| self.receiver_types(ty, facts))
+                .collect()
         };
         match &value.kind {
             ExprKind::DeferredMember {
@@ -1148,9 +1158,9 @@ impl Typer<'_> {
         }
     }
 
-    /// The types that the `requires` leaves for `ty` where it is a type
-    /// parameter (GEN-7d), and `ty` itself where they are not known.
-    fn types_left(&self, ty: &Type) -> Vec<Type> {
+    /// The types left for `ty` where it is a type parameter (GEN-7d), and
+    /// `ty` itself where they are not known.
+    fn receiver_types(&self, ty: &Type, facts: &ArmFacts) -> Vec<Type> {
         let Type::Parameter { at, .. } = ty else {
             return vec![ty.clone()];
         };
@@ -1158,15 +1168,15 @@ impl Typer<'_> {
         if !left.is_empty() {
             return left;
         }
-        if let Some(mut bound) = self.declared_type_bound(ty) {
-            bound.retain(|ty| self.admits_trial(&[(*at, Argument::Type(ty.clone()))]));
-            return bound;
+        if let Some(field) = self.flow.fields().iter().find(|field| field.at == *at) {
+            return field.choices.clone().unwrap_or_else(|| vec![ty.clone()]);
         }
-        vec![(self.symbolic_conversion_type(ty)).unwrap_or_else(|| ty.clone())]
+        facts.listed(ty, *at, &mut Vec::new())
     }
 
-    /// [`Typer::takes_all_valid`] of the type parameter `at`, which is `ty`.
-    fn parameter_takes_all_valid(&self, ty: &Type, at: Location) -> bool {
+    /// [`Typer::takes_all_valid`] of the type parameter `at`, which is `ty`,
+    /// where the `requires` holds in one of the ways `arms`.
+    fn parameter_takes_all_valid(&self, ty: &Type, at: Location, arms: &[ArmFacts]) -> bool {
         // The name a loop over types binds: its choices, where they are
         // known, are all there is to judge.
         if let Some(field) = self.flow.fields().iter().find(|field| field.at == at) {
@@ -1186,119 +1196,160 @@ impl Typer<'_> {
         if !left.is_empty() && left.iter().all(Type::all_valid_shape) {
             return true;
         }
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
-            return false;
-        };
-        let arms = condition_arms(&condition, true);
-        let mut possible = arms
-            .iter()
-            .filter_map(|arm| self.arm_takes_all_valid(arm, at))
-            .peekable();
-        possible.peek().is_some() && possible.all(|takes| takes)
+        !arms.is_empty() && arms.iter().all(|facts| facts.take_all_valid(at))
     }
 
-    /// Whether the relations of `arm`, one way in which the `requires` can
-    /// hold, make `parameter` a type that `all_valid` takes. The outer form
-    /// decides, so a type written with other parameters, `T == list<U>`, is
-    /// enough (TIME-9). `None` where the arm leaves nothing (GEN-3b.5).
-    fn arm_takes_all_valid(&self, arm: &[ArmTerm], parameter: Location) -> Option<bool> {
-        // The parameters known to be such a type, and what each relation
-        // says that a parameter is.
-        let mut taken = Vec::new();
-        let mut relations = Vec::new();
-        for (term, _) in arm.iter().filter(|(_, holds)| *holds) {
+    /// What holds in each way in which the declaration's `requires` can
+    /// hold, without those that leave nothing (GEN-3b.5). Nothing is known
+    /// in the one way there is where it has none.
+    fn requirement_facts(&self) -> Vec<ArmFacts> {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return vec![ArmFacts::default()];
+        };
+        let arms = condition_arms(&condition, true);
+        arms.iter().filter_map(|arm| self.arm_facts(arm)).collect()
+    }
+
+    /// What the relations of `arm` say of the type parameters. `None` where
+    /// they leave nothing for one (GEN-3b.5).
+    fn arm_facts(&self, arm: &[ArmTerm]) -> Option<ArmFacts> {
+        let mut facts = ArmFacts::default();
+        for (term, holds) in arm {
+            // GEN-3: a denied `!=` is an `==`.
+            let predicate = match (term.predicate(), *holds) {
+                (Some(predicate), true) => predicate,
+                (Some(Predicate::NotEqual), false) => Predicate::Equal,
+                _ => continue,
+            };
             let Some((left, right)) = term.predicate_pair() else {
                 continue;
             };
-            let predicate = term.predicate();
-            if predicate == Some(Predicate::Membership) && right.category_operand() {
+            if predicate == Predicate::Membership && right.category_operand() {
                 if Categories::written(&right).within(Categories::ANY_STRUCT) {
-                    taken.extend(self.named_parameter(&left));
+                    facts.structs.extend(self.named_parameter(&left));
                 }
                 continue;
             }
-            let equal = predicate == Some(Predicate::Equal);
-            let turned = equal.then(|| self.relation_members(predicate, &right, &left));
-            let read = [
-                self.relation_members(predicate, &left, &right),
-                turned.flatten(),
-            ];
-            for (at, members) in read.into_iter().flatten() {
+            let read = |left, right| self.relation_members(Some(predicate), left, right);
+            let equal = predicate == Predicate::Equal;
+            let turned = equal.then(|| read(&right, &left)).flatten();
+            for (at, members) in [read(&left, &right), turned].into_iter().flatten() {
                 let types: Option<Vec<Type>> = members
                     .iter()
                     .map(|member| self.env.written_of(member.owner, member.used).cloned())
                     .collect();
-                relations.extend(types.map(|types| (at, types, predicate)));
-            }
-        }
-        self.leave_admitted(arm, &mut relations)?;
-        // A parameter can be proved by another, so go on while one is.
-        loop {
-            let before = taken.len();
-            for (at, types, _) in &relations {
-                let takes = |ty: &Type| match ty {
-                    Type::Parameter { at, .. } => taken.contains(at),
-                    _ => ty.all_valid_shape(),
-                };
-                if !taken.contains(at) && !types.is_empty() && types.iter().all(takes) {
-                    taken.push(*at);
+                match types.as_deref() {
+                    Some([Type::Parameter { at: other, .. }]) if equal => {
+                        facts.same.connect([at, *other].into_iter());
+                    }
+                    Some([_, ..]) => {
+                        let types = types.unwrap_or_default();
+                        facts.relations.push((at, types, predicate));
+                    }
+                    _ => {}
                 }
             }
-            if taken.len() == before {
-                return Some(taken.contains(&parameter));
-            }
         }
+        self.leave_admitted(arm, &mut facts)?;
+        Some(facts)
     }
 
-    /// GEN-3b.5, GEN-7d: takes from `relations` each listed type that the
-    /// rest of `arm` rules out. `None` where one of them has none left.
-    fn leave_admitted(
-        &self,
-        arm: &[ArmTerm],
-        relations: &mut [(Location, Vec<Type>, Option<Predicate>)],
-    ) -> Option<()> {
+    /// GEN-3b.5, GEN-7d: takes from `facts` each listed type that the rest
+    /// of `arm` rules out. `None` where a relation has none left.
+    fn leave_admitted(&self, arm: &[ArmTerm], facts: &mut ArmFacts) -> Option<()> {
         let own = self.env.generic_locations();
         let fixed = |ty: &Type| whole(ty) && !mentions(ty, &own);
-        let mut single = Vec::new();
-        let mut same = Vec::new();
-        for (at, types, predicate) in relations.iter() {
-            match types.as_slice() {
-                [Type::Parameter { at: other, .. }] if *predicate == Some(Predicate::Equal) => {
-                    same.push((*at, *other));
+        // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
+        let single: Vec<_> = (facts.relations.iter())
+            .filter_map(|(at, types, predicate)| match types.as_slice() {
+                [only] if fixed(only) && *predicate != Predicate::Is => {
+                    Some((*at, Argument::Type(only.clone())))
                 }
-                // GEN-3e: `T is Shape` leaves the structs that inherit from it too.
-                _ if *predicate == Some(Predicate::Is) => {}
-                [only] if fixed(only) => single.push((*at, Argument::Type(only.clone()))),
-                _ => {}
-            }
-        }
-        for (at, types, predicate) in relations {
-            if *predicate == Some(Predicate::Is) {
+                _ => None,
+            })
+            .collect();
+        for (at, types, predicate) in &mut facts.relations {
+            if *predicate == Predicate::Is {
                 continue;
             }
-            // The parameters equal to this one have its type too. Each
-            // equality is there from both sides.
-            let mut class = vec![*at];
-            let mut next = 0;
-            while let Some(&one) = class.get(next) {
-                next += 1;
-                for (left, right) in &same {
-                    if *left == one && !class.contains(right) {
-                        class.push(*right);
-                    }
-                }
-            }
-            let listed = types.len();
+            // The parameters equal to this one have its type too.
+            let class = facts.same.related([*at]);
             types.retain(|ty| {
                 let given = class.iter().map(|at| (*at, Argument::Type(ty.clone())));
                 let trial: Vec<_> = given.chain(single.iter().cloned()).collect();
                 !fixed(ty) || self.admits_trial_in(&trial, arm)
             });
-            if types.is_empty() && listed > 0 {
+            if types.is_empty() {
                 return None;
             }
         }
         Some(())
+    }
+}
+
+/// What one way in which a `requires` can hold says of the type parameters
+/// (GEN-7 D1).
+#[derive(Default)]
+struct ArmFacts {
+    /// Those that a category makes structs.
+    structs: Vec<Location>,
+    /// The types that a relation leaves for a parameter.
+    relations: Vec<(Location, Vec<Type>, Predicate)>,
+    /// Those that are one type.
+    same: ParameterLinks,
+}
+
+impl ArmFacts {
+    /// Whether `parameter` is a type that `all_valid` takes. The outer form
+    /// decides, so a type written with other parameters, `T == list<U>`, is
+    /// enough (TIME-9).
+    fn take_all_valid(&self, parameter: Location) -> bool {
+        let mut taken = self.same.related(self.structs.iter().copied());
+        // A parameter can be proved by another, so go on while one is.
+        loop {
+            let before = taken.len();
+            for (at, types, _) in &self.relations {
+                let takes = |ty: &Type| match ty {
+                    Type::Parameter { at, .. } => taken.contains(at),
+                    _ => ty.all_valid_shape(),
+                };
+                if !taken.contains(at) && types.iter().all(takes) {
+                    taken.extend(self.same.related([*at]));
+                }
+            }
+            if taken.len() == before {
+                return taken.contains(&parameter);
+            }
+        }
+    }
+
+    /// The types listed for the parameter `at`, which is `ty`, and `ty`
+    /// itself where none are. `asked` ends `T in {U} && U in {T}`.
+    fn listed(&self, ty: &Type, at: Location, asked: &mut Vec<Location>) -> Vec<Type> {
+        let class = self.same.related([at]);
+        // Every relation bounds it. The one that says most is read: `T is
+        // Shape` leaves structs unnamed, and a parameter may be open.
+        let bound = (self.relations.iter())
+            .filter(|(of, ..)| class.contains(of))
+            .min_by_key(|(_, types, predicate)| {
+                let open = |ty: &&Type| matches!(ty, Type::Parameter { .. });
+                (
+                    types.iter().filter(open).count(),
+                    *predicate == Predicate::Is,
+                )
+            });
+        let Some((_, types, _)) = bound.filter(|_| !asked.contains(&at)) else {
+            return vec![ty.clone()];
+        };
+        asked.push(at);
+        let listed = (types.iter())
+            .flat_map(|ty| match ty {
+                Type::Parameter { at, .. } => self.listed(ty, *at, asked),
+                _ => vec![ty.clone()],
+            })
+            .collect();
+        asked.pop();
+        listed
     }
 }
 

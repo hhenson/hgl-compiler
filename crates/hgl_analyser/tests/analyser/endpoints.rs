@@ -669,6 +669,8 @@ fn the_whole_requires_decides_what_all_valid_takes() {
         "(T in {i64, Quote} && T != i64) || T in struct",
         "(T == U && U in {i64, Quote} && T != i64) || T in struct",
         "!(T == i64 || !(T in struct))",
+        "!(T != Quote)",
+        "!(U != T || Quote != U)",
     ] {
         let checked = checked(requires);
         assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);
@@ -676,6 +678,8 @@ fn the_whole_requires_decides_what_all_valid_takes() {
     for requires in [
         "T == U",
         "U == T && U == i64",
+        "!(T != i64)",
+        "!(T != Quote && U == T)",
         "(T == U && U == Quote) || U == Quote",
         "(T == U && U == Quote) || T == i64",
         "T in {i64, str, Quote} && T != i64",
@@ -704,6 +708,7 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
              struct B {{\n    bid: i64\n}}\n\
              struct C {{\n    bid: list<i64, 2>\n}}\n\
              struct D {{\n    bid: A\n}}\n\
+             struct E<V> {{\n    bid: V\n}}\n\
              fn held<T, U>(q: T, other: U) -> bool requires {requires} {{\n    \
                  when valid([]) {{ return all_valid(q.bid) }}\n\
              }}\n{call}"
@@ -715,16 +720,28 @@ fn all_valid_of_a_child_is_judged_in_each_listed_receiver() {
         "T in {A, C}",
         "T in {A, B, C} && T != C",
         "U == T && U in {A, B}",
+        "T == A || T in abstract struct",
+        "T in abstract struct || (T == U && U == A)",
+        "T in {A, C} && T != C || T in abstract struct",
+        "!(T != A)",
+        "T == E<U> && U == i64 || T == C",
     ] {
         let checked = checked(requires, "");
         assert_eq!(
             checked.summary(),
-            ["m.hgl:15:39 phase/endpoint.argument TIME-9"],
+            ["m.hgl:18:39 phase/endpoint.argument TIME-9"],
             "{requires}: {}",
             checked.report
         );
     }
-    for requires in ["T in {C, D}", "T in {A, C} && T != A", "T in struct"] {
+    for requires in [
+        "T in {C, D}",
+        "T in {A, C} && T != A",
+        "T in struct",
+        "T == C || T in abstract struct",
+        "T in {A, C} && T != A || T in abstract struct",
+        "T == E<U> && U == A || T == C",
+    ] {
         let checked = checked(requires, "");
         assert_eq!(checked.summary(), NONE, "{requires}: {}", checked.report);
     }
