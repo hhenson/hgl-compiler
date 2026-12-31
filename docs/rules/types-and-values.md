@@ -318,8 +318,9 @@ hgraph: partial
   operand as `hglrt::any`. `may_fail` treats non-empty set/dictionary literals
   whose keys may hold `any` as fallible so `key.unstable` preserves EXPR-2
   order.
-- Boxed list deltas retain the bounds of their window elements for equality
-  and hashing. An omitted minimum equals the maximum (TYPE-11, TYPE-16b).
+- Boxed list deltas retain window bounds for equality and hashing, including
+  inside lists and when a present nullable payload widens to `any?`. An
+  omitted minimum equals the maximum (TYPE-11, TYPE-14, TYPE-16b).
 - A whole nullable boxed as `any` keeps its exact nullable type. At an
   `any?` place a nullable widens its payload and preserves absence, including
   a recursive field. A value can publish as `delta<any?>` or
@@ -915,7 +916,7 @@ hgraph: partial
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
-- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). On a fixed list the written nonnegative bound applies before the resize is refused (TYPE-16f.3,7, END-3). A fixed-list size change alone fails without a code.
+- List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3). A fixed-list size change alone fails without a code.
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.

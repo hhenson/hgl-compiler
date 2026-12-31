@@ -205,6 +205,26 @@ test boxed_window_deltas {
     let equivalent: set<any> = {three, explicit}
     assert len(keys) == 2
     assert keys == equivalent
+
+    # TYPE-8, TYPE-16b: boxing a container keeps the element's type.
+    let xs = [two]
+    let ys = [three]
+    let nested: any = xs
+    assert nested == xs
+    assert nested != ys
+    assert eq_any(xs, [explicit])
+    assert !eq_any(xs, ys)
+
+    # TYPE-8, TYPE-14: any? boxes only the present payload.
+    let present: delta<list<rolling_window<i64, 2>>>? = two
+    let absent: delta<list<rolling_window<i64, 2>>>? = null
+    let lifted: any? = present
+    let direct: any? = two
+    let other: any? = three
+    let missing: any? = absent
+    assert eq_any(lifted, direct)
+    assert !eq_any(lifted, other)
+    assert missing == null
 }
 
 test exact_type_and_equality {

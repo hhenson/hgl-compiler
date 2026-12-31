@@ -185,6 +185,26 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, at) else {
                     return "0".to_string();
                 };
+                // TYPE-8, TYPE-14: widen only a present payload to any.
+                if hgl_lower::types::is_nullable_any(&value.ty)
+                    && let Type::Nullable(payload) = &of.ty
+                    && payload.contains_window_delta()
+                {
+                    if !self.check_boxed_equality(payload, of.at) {
+                        return "0".to_string();
+                    }
+                    if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
+                        return format!("{ty}{{}}");
+                    }
+                    let Some(identity) = payload.identity() else {
+                        return self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE);
+                    };
+                    let operand = self.code_value(scope, of);
+                    return format!(
+                        "::hglrt::any::box_present<{}>({operand})",
+                        names::string(&identity)
+                    );
+                }
                 format!("{ty}{{{}}}", self.code_value(scope, of))
             }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
@@ -1075,8 +1095,7 @@ impl Emitter<'_> {
     /// TYPE-8, TYPE-11, TYPE-16b: the C++ sample list cannot distinguish
     /// window bounds. Use the same normalized identity as a Type value.
     fn window_box(&mut self, ty: &Type, operand: &str, at: Location) -> Option<String> {
-        let window = |part: &Type| matches!(part, Type::RollingWindow { .. });
-        if !ty.any_part(&window, &|_| false) {
+        if !ty.contains_window_delta() {
             return None;
         }
         let Some(identity) = ty.identity() else {

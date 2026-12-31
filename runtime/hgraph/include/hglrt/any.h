@@ -763,6 +763,13 @@ class any final {
         return boxed;
     }
 
+    /// TYPE-8, TYPE-14: T? to any? keeps absence and the identity of T.
+    template <hgraph::fixed_string Identity, class T>
+    static std::optional<any> box_present(const T& value) {
+        if (!value.has_value()) return std::nullopt;
+        return box_typed<Identity>(*value);
+    }
+
     /// GEN-5k, TYPE-8: a nullable taken whole has its own exact type.
     /// Keep this explicit so widening to any? still preserves absence.
     template <class T>
