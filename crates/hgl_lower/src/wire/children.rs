@@ -78,8 +78,9 @@ pub enum Follow {
     /// A growing list's end can move. Keep the ordinary index's type for
     /// the connection that supplies the offset.
     Offset(Type),
-    /// A dictionary entry can change even for a constant key.
-    Key,
+    /// A dictionary entry can change even for a constant key. The type is
+    /// that of the key as given, which an atomic of it can be (GEN-21a).
+    Key(Type),
 }
 
 /// The connections used to make a structural port.
@@ -131,6 +132,8 @@ pub enum Position {
     Indexed {
         /// The key or index evaluated before the right hand side.
         key: Box<Result<Operand, Unwritten>>,
+        /// Type of the key as given, which an atomic of it can be (GEN-21a).
+        ty: Type,
         /// Location of the selector, also used for the intermediate read.
         at: Location,
         /// Which entries can receive the right hand side.
@@ -427,7 +430,7 @@ impl Builder<'_, '_> {
             }
             let source = index_source(self.site.program, &base.ty, index, &mut self.positions);
             let follow = match base.ty.omission_removed() {
-                Type::Dict { .. } => Some(Follow::Key),
+                Type::Dict { .. } => Some(Follow::Key(index.ty.clone())),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
                 Type::List { .. } if source != IndexSource::Fixed => {
                     Some(Follow::Offset(index.ty.clone()))
@@ -695,6 +698,7 @@ impl Builder<'_, '_> {
                         }
                         Position::Indexed {
                             key: Box::new(key),
+                            ty: index.ty.clone(),
                             at: index.at,
                             source,
                         }

@@ -999,4 +999,4 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine's table keeps the value that brought a key whose equality leaves some of it out, as conditions 4 and 5 say.
-- Left: emission. The target writes no set or dictionary with a struct as its key.
+- Left: emission. The target writes no set or dictionary with a struct as its key. It refuses such a program at build time with its ordinary message, until the slice of `docs/design/hgl-rust/PLAN.md` that brings both, with the parts of their keys.

@@ -73,3 +73,25 @@ fn a_joined_map_takes_the_first_arguments_key() {
     );
     assert_eq!(unit.matches("::hglrt::given_key<").count(), 1, "{unit}");
 }
+
+/// GEN-21a, GEN-21e.2: an atomic of a dictionary's key is one endpoint, so the
+/// node that selects an entry by it reads one, for a value and for a parent of
+/// an assignment. A struct's own connection is read by its fields.
+#[test]
+fn an_atomic_key_is_selected_as_one_endpoint() {
+    let unit = unit(concat!(
+        "struct Tag { id: str }\n",
+        "fn whole(book: dict<Bond with key {.id}, i64>, leg: atomic<Bond>) -> i64 => book[leg]\n",
+        "fn plain(book: dict<Tag, i64>, leg: atomic<Tag>) -> i64 => book[leg]\n",
+        "fn nested(books: dict<Bond with key {.id}, dict<str, i64>>, leg: atomic<Bond>, x: i64) ",
+        "-> dict<Bond with key {.id}, dict<str, i64>> {\n",
+        "    var next = books\n    next[leg][\"a\"] = x\n    return next\n}\n",
+        "fn fields(book: dict<Bond with key {.id}, i64>, leg: Bond) -> i64 => book[leg]\n",
+    ));
+    let keys = |form: &str| {
+        unit.matches(&format!("::hgraph::In<\"key\", {form}<"))
+            .count()
+    };
+    assert_eq!(keys("::hgraph::TS"), 3, "{unit}");
+    assert_eq!(keys("::hgraph::NativeTSB"), 1, "{unit}");
+}

@@ -165,11 +165,23 @@ test a_trace_goes_by_the_key {
 
 # EXPR-7: a connection of the plain value selects an entry.
 fn priced(book: dict<Option with key {.id}, i64>, what: Option) -> i64 => book[what]
+# GEN-21a, GEN-21e.2: so does an atomic of it, also on the way to a part.
+fn quoted(book: dict<Option with key {.id}, i64>, what: atomic<Option>) -> i64 => book[what]
+fn of_share(book: dict<Share, i64>, what: atomic<Share>) -> i64 => book[what]
+fn put(books: dict<Option with key {.id}, dict<str, i64>>, what: atomic<Option>, x: i64)
+        -> dict<Option with key {.id}, dict<str, i64>> {
+    var next = books
+    next[what]["a"] = x
+    return next
+}
 
 test an_entry_is_selected_by_its_key {
     let low = Option(id: "a", strike: 1.0)
     let high = Option(id: "a", strike: 2.0)
     assert eval priced(book: [{low: 7}], what: [high]) == [7]
+    assert eval quoted(book: [{low: 7}], what: [high]) == [7]
+    assert eval of_share(book: [{Share(id: "a"): 7}], what: [Share(id: "a")]) == [7]
+    assert eval put(books: [{low: {"a": 1}}], what: [high], x: [2]) == [{low: {"a": 2}}]
 }
 
 # TYPE-25.3, TYPE-1: a key that selects an entry is asked for an `f64` in the

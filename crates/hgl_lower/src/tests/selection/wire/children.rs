@@ -246,7 +246,7 @@ fn positions_and_keys_have_distinct_selection_rules() {
         };
         assert!(matches!(
             (name, by),
-            ("entry", Follow::Key) | ("last" | "unknown", Follow::Offset(_))
+            ("entry", Follow::Key(_)) | ("last" | "unknown", Follow::Offset(_))
         ));
         use crate::wire::shape::IndexSource;
         assert_eq!(
@@ -263,7 +263,7 @@ fn positions_and_keys_have_distinct_selection_rules() {
     assert!(matches!(
         child(&run[0]).1,
         Selector::Followed {
-            by: Follow::Key,
+            by: Follow::Key(_),
             key: Ok(Operand::Local { .. }),
             ..
         }
