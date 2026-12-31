@@ -2940,6 +2940,41 @@ export const fn touch_buffer<T>(var b: T) requires T == Buffer {
     );
 }
 
+/// GEN-19b, GEN-8c, TIME-9: only the field name awaits the instance.
+#[test]
+fn concrete_generic_field_name() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+struct Book {
+    quote: Quote
+    prices: list<i64, 2>
+}
+fn concrete_ancestor<const f: str>(q: Quote) -> i64 {
+    when valid([]) {
+        let b = getattr_(q, f)
+        if valid(b) {
+            let change = delta_value(q)
+            return 1
+        }
+    }
+}
+fn concrete_chained<const f: str>(book: Book) -> i64 {
+    when valid(getattr_(book, f).bid) && valid([]) {
+        return getattr_(book, f).bid
+    }
+}
+fn indexed<const f: str>(book: Book) -> i64 {
+    when valid(getattr_(book, f)[0]) && valid([]) { return getattr_(book, f)[0] }
+}
+fn price(book: Book) -> i64 => indexed<"prices">(book)
+fn bid(book: Book) -> i64 => concrete_chained<"quote">(book)
+fn ancestor(q: Quote) -> i64 => concrete_ancestor<"bid">(q)
+"#,
+    )]);
+}
+
 /// GEN-19b, GEN-7a, TIME-9: `getattr_(items["q"], "bid")` is the child that
 /// `items["q"].bid` is, of a pack entry whose type the instance gives. Either
 /// spelling guards the other, and a sibling stays unguarded (#3029).

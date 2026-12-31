@@ -742,6 +742,16 @@ fn map_child_forwarding_depends_on_the_split() {
     let emitted = hgl_in(&["emit", &file, "--out", &super::argument(&out)], &[], &[]);
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
     let cpp = std::fs::read_to_string(out.join("modules/mod-demo-map_boundaries.cpp")).unwrap();
+    // MAP-2, MAP-6, MAP-9: the SDK supplies the position. Only the three
+    // list ports participate in the join, skipping the whole scale input.
+    let (_, scores) = cpp.split_once("namespace n_::scores_hgl").unwrap();
+    let (scores, _) = scores.split_once("}  // namespace n_::").unwrap();
+    let (before_map, _) = scores
+        .split_once("::hgraph::compiled::map_(")
+        .expect(scores);
+    assert!(before_map.contains("split_{0, 2, 3}"), "{scores}");
+    assert_eq!(before_map.matches("::hglrt::position_entries<").count(), 3);
+    assert!(before_map.contains("::hglrt::joined_map_keys("), "{scores}");
     for (graph, forwarded) in [
         ("by_entry", false),
         ("echoed", true),

@@ -108,12 +108,16 @@ fn dependent_child_type(ty: &Type) -> bool {
     matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
 }
 
-/// GEN-7: a path through a dependent dot member awaits the instance,
+/// GEN-7, GEN-19b: the receiver or the field name can await the instance,
 /// including any brackets that follow that member.
 pub(super) fn dependent_projection(mut value: &Expr) -> bool {
     loop {
         match &value.kind {
-            ExprKind::DeferredMember { base, .. } if dependent_child_type(&base.ty) => {
+            ExprKind::DeferredMember {
+                base,
+                instance_name,
+                ..
+            } if instance_name.is_some() || dependent_child_type(&base.ty) => {
                 return true;
             }
             ExprKind::DeferredMember { base, .. } | ExprKind::Index { base, .. } => value = base,
