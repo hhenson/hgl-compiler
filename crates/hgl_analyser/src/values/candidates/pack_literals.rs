@@ -98,22 +98,23 @@ impl<'a> Typer<'a> {
         if literals.is_empty() {
             return PackLiteralFit::default();
         }
-        let map: Vec<_> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(generics)
-            .collect();
         let own: Vec<_> = signature
             .generics
             .iter()
             .map(|generic| generic.at)
             .collect();
+        let map: Vec<_> = own.iter().copied().zip(generics).collect();
         let own_readings: Vec<_> = literals
             .iter()
             .map(|literal| type_packs[literal.slot].types[literal.entry].clone())
             .collect();
+        let laws = candidate
+            .requirement(self.env.program)
+            .map_or_else(Vec::new, |condition| {
+                self.candidate_laws((module, declaration), signature, &condition, given, bound)
+            });
         let search = PackLiteralSearch {
+            laws,
             module,
             declaration,
             signature,
@@ -132,8 +133,9 @@ impl<'a> Typer<'a> {
             type_packs[literal.slot].types[literal.entry] = Type::Unknown;
         }
         let mut found = self.read_pack_literals(&search, type_packs, HashMap::new());
-        let excluded = !found.spent && found.readings.is_empty() && found.condition_failed;
-        let by_type = excluded && group.requires_reading();
+        // GEN-5i: a guard can prune a branch before a later literal
+        // fails its type domain, even when every reading is a list.
+        let by_type = !found.spent && found.readings.is_empty() && found.condition_failed;
         if by_type {
             let search = PackLiteralSearch {
                 by_type: Some(group),
@@ -141,9 +143,7 @@ impl<'a> Typer<'a> {
             };
             found = self.read_pack_literals(&search, type_packs, found.fits);
         }
-        let misfit = !found.spent
-            && found.readings.is_empty()
-            && if by_type { !found.unproven } else { !excluded };
+        let misfit = !found.spent && found.readings.is_empty() && !found.unproven;
         let chosen = match found.readings.first() {
             Some(first) if !found.spent => first,
             _ => &own_readings,
@@ -331,12 +331,13 @@ impl<'a> Typer<'a> {
             return self.search_told(search, type_packs) != literals::TypeCondition::Fails;
         }
         let holds = self
-            .requires_told_with_laws(
+            .requires_told_with_options(
                 (search.module, search.declaration),
-                search.generics,
-                type_packs,
-                None,
+                (search.generics, type_packs),
+                (&search.laws, &[]),
                 &[],
+                None,
+                None,
             )
             .and_then(|(_, held, _)| held)
             != Some(false);
@@ -486,6 +487,8 @@ pub(super) struct PackLiteral {
 
 /// What the search over a candidate's pack literals reads.
 pub(super) struct PackLiteralSearch<'s> {
+    /// GEN-18b answers shared by guard pruning and the GEN-5i retry.
+    pub(super) laws: Vec<(crate::body::Site, Option<bool>)>,
     /// The module that declares the candidate, by its position in the program.
     pub(super) module: usize,
     /// The candidate's position among its module's declarations.

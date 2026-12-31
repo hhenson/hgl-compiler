@@ -160,6 +160,10 @@ analyser: partial
 - A connection excludes value candidates with `var` before ranking. FN-15 diagnoses the call if only changing candidates fit, even when they would tie (GEN-5b, `lifted_ties`).
 - A refusal lists possible result types only for a nonempty intersection (GEN-5c, `candidate_admission`).
 - A conversion to `str` takes an optional delta only if the operand already has that type. A named requirement uses the same check (GEN-5d, GEN-16, `candidate_admission`).
+- GEN-5g compares declared list patterns and pack entries with sizes supplied by another argument. A requested result alone supplies no re-reading. Tested in `declaration_calls`.
+- GEN-5i checks the types of all pack literals even when an option
+  excludes a candidate before the last literal. The check retains the
+  caller's stated relations and callback laws. Tested in `declaration_calls`.
 
 - A call that no candidate admits names, for each candidate that only a required setting it leaves out excludes, that setting (GEN-6, #2902). Left: a required generic option.
 - A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
@@ -296,6 +300,7 @@ analyser: partial
   (GEN-7b.1–3, GEN-7c.4–5, GEN-7d, GEN-7j.2, #3458).
 - A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8 to I11, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
 - A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). An `expect` line's use of such a result is left to the instances too, which read their lines again (FN-20, `values/expectations.rs`, hgl-compiler#1882). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
+- A temporal call can bind `T` to `signal` explicitly or by inference. A whole input of `T` admits it, a `list<T>` rejects with `signal.position`, and reading its payload rejects with `type.not_ordinary` (GEN-1a, GEN-7o, TYPE-12). Tested in `declaration_calls` and `warnings`.
 - An instance that binds a type parameter to `signal` reads its body again: `delta<T>` or the delta of a T is `delta.unsupported_shape` (I9, TYPE-16, #1276), and a tuple's or list's entry, a field's type, a written type naming T or a local of it is `signal.position` (I11, TYPE-12, #1329). So does one that binds an entry of a type pack to `signal`, in the body and in the signature (#3113).
 - In a pack-key branch or loop, the instance counts the arguments in a written struct and its fields only where it composes that type. The same selection governs concrete struct requirements (CTRL-16, GEN-10c, GEN-3, #4719).
 - A struct applied to a bare pack, `Pair<...Ts>`, is counted in each instance: another number of types than it takes is `generic.argument_count` at the call (I10, GEN-14, `values/instance_types.rs`, #1291). So is one in a function's signature, and one in the fields of a struct that the function applies (GEN-10c, #3113). One in a branch that a test of a type selects is counted where the instance selects it (GEN-7j, `values/requirements/branch_types.rs`, #3057). A guard can name the field or pack key of its pass (#3166).
@@ -372,6 +377,8 @@ analyser: partial
 
 - A function request that takes a default stays open for admission, including after a positional pack. A binding from `requires` can close the slot before defaults apply. Named packs consume no written slots, so a request can supply every writable argument even with named packs (GEN-8a, GEN-8b).
 - With an omitted positional pack or a retained pack slot, the fixed arguments still determine required defaults of matching candidates (GEN-2d). A mixed suffix keeps its known entries and length for matching (GEN-8b). A request checks operators even in skipped operands of the default taken. A concrete implementation also checks the operator’s defaults it takes. A candidate can override a public default unless the requested output needs it directly, through another default or through a binding equality. The supplied arguments determine which conditional arm supplies the value before an equality binds the result size (GEN-3c, GEN-6g, GEN-8d, GEN-13, EXPR-6, CTRL-10).
+- GEN-8d lets an omitted default wait for a result parameter it reads, including through equalities. Tested in `declaration_calls`.
+
 - The selection report of a reference that does not fit its receiver has the result the reference writes (FN-17, #1854).
 - A written `any` fills a fixed slot or positional pack entry for function and operator admission (GEN-8a.3, GEN-8b). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
@@ -509,6 +516,7 @@ analyser: partial
 analyser: partial
 
 - A constant written for a plain operator parameter binds the candidate's corresponding plain parameter as a value. Its type is available to `requires` in a call and in an operator reference (GEN-13a, GEN-6f, FN-17d, `candidate_admission`).
+- GEN-13a checks forwarded values in named options against the slot type after substituting explicit type arguments. Tested in `declaration_calls`.
 
 - Forwarding a value into a nullable slot or a list without a fixed size still checks its inner type. A caller's equality can establish the element type of a forwarded set, including a parameter nested in a tuple or a set passed to a nullable slot (GEN-7a, EXPR-5, #3007).
 
@@ -656,6 +664,7 @@ parser: done
 
 analyser: done
 
+- GEN-18b checks public predicates and their omitted defaults with the lexical callback. GEN-2d resolves the predicate before dependent defaults. Opposite uses of one unstated law agree within each trial, including pack pruning and GEN-5i literal counting. Tested in `declaration_calls`.
 - Double negation preserves a forwarded callback law (GEN-15, GEN-18b, GEN-7c). Tests: `any_and_laws`.
 - An operator's own `requires` that asks a law refuses a call whose function has not got it, or is not known to: `operator.no_candidate`, at the declaration of a wrapper that does not state the law (GEN-7c, GEN-18b, #1399).
 - `associative(f)` and `commutative(f)` query a supplied function's public operator and concrete domain, in requirements and bool generic defaults. Explicit options override defaults.

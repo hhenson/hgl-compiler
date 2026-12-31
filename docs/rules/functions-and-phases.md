@@ -131,6 +131,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- The selected role decides the type of a written generic value argument (GEN-8, GEN-14a). Tested in `declaration_calls`.
 - A temporal and a value definition may share a name
 - A call in a graph takes the temporal definition of a pair when given a connection, and the value definition when all arguments are ordinary (FN-6, GEN-5)
 - A temporal function name, or an anonymous function that captures a connection or calls a temporal function, selects the temporal definition (FN-17, GEN-6). A callable both roles admit directly leaves the choice to the other arguments. The selected definition checks its template's input types.
@@ -281,6 +282,7 @@ hgraph: partial
 
 analyser: partial
 
+- A value callback in a value function cannot inject `run_config` (RUN-6). Tested in `declaration_calls`.
 - An `inject` in a `const fn`, a value candidate, or an anonymous function written in a node is rejected (`node.in_value_function`); one in the contract of a native value function is `native.const_inject` (NATIVE-3); a value function is given a capability by a parameter of its type (TIME-8)
 - A node's construct, an `inject` among them, in an anonymous function written in composition or in a test — a graph or a test, however deep the callback nests, or the call an eval takes (TST-5) — is rejected too: `node.in_value_function` where a `const fn` is expected, and `node.in_composition` where a `fn` is, which injects `global_state` alone. The function type gives the callback its kind (FN-17)
 - An application injects `global_state`, for the statements before its run statement (UNIT-14), and `run_config` (RUN-6), and no other
@@ -590,6 +592,7 @@ parser: done
 
 analyser: partial
 
+- Before forwarding a pack, braces reserve no positional slots (EXPR-10). Only declarations in the same test scope can form a pair (TST-2). Tested in `declaration_calls`.
 - Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes. An entry the list recovered, such as a pack's ellipsis, keeps its origin and its `ref`, `var` or pack report.
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).

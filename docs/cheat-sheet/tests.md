@@ -33,6 +33,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
+| `eval present_at_start<signal>(null)` | The optional signal is omitted, just as when left out. The initial validity check gives `[false]`. | [TST-5][tst], [UNIT-8][unit] |
+| `eval relay_ticks(pulse, [true, _, true])` | The pack takes the signal trace of `pulse`. It publishes `[1, _, 1]`, with no tick in the middle. | [FN-8][fn], [TST-5][tst] |
 | `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A constructor in a trace takes ordinary field values. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
 
 | Write | Get | In hgraph | Rule |

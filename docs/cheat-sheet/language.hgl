@@ -360,6 +360,11 @@ impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
     requires N == 2 => "integer pair"
 impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
+# GEN-5g. The second candidate takes the list without borrowing a size.
+operator batch_source<A, B>(sample: A, readings: B) -> str
+impl const fn batch_source<T>(sample: tuple<i64, T>, readings: T) -> str => "same type"
+impl const fn batch_source<A, E>(sample: A, readings: list<E>) -> str => "list"
+
 # GEN-5j. The type requested of a call gives the size in a result type.
 operator filled<T, R>(value: T) -> R
 impl const fn filled<const N: i64>(value: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
@@ -369,6 +374,8 @@ const fn three_filled() -> list<f64, 3> => filled(1)
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
     assert range_kind(make_bounds(1, 2)) == "real"
+    let prior: list<i64, 1> = [8]
+    assert batch_source((0, prior), [9]) == "list"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
     assert three_filled() == [1.0, 1.0, 1.0]

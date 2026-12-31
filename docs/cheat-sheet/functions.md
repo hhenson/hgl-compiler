@@ -17,6 +17,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `adjust_tick(next_tick, x)` or `adjust_tick(same_tick<i64>, x)` inside a `const fn` | A temporal callback leaves no value candidate and gives `operator.no_candidate` | none | [GEN-6j][gen] |
 | `convert<str>(value)` with `value: str?` | No candidate. A text conversion cannot create a nullable delta from the argument | none | [GEN-5d][gen], [GEN-16][gen] |
 | `range_kind(Bounds(low: 1, high: 2))` or `range_kind(make_bounds(1, 2))` | Selects `Bounds<f64, f64>` by widening the high field or the corresponding argument | The selected candidate | [GEN-5h][gen] |
+| `batch_source((0, prior), [9])` | With `prior: list<i64, 1>`, the declared `list<E>` wins. The other candidate takes the size from `prior` | The selected candidate | [GEN-5g][gen] |
 | `batch_precision([1, 2, 3])` | Selects `list<f64>` because the integer candidate requires a list of size 2 | The selected candidate | [GEN-5j][gen] |
 | `batch_width([8, 13])` | A graph wires the list as one constant. The candidate taking `atomic<list<T, N>>` infers `i64` and length 2 | The selected candidate | [GEN-5g][gen], [TYPE-10][types] |
 | `combine(r, 10, if extra { 1 }, if extra { 2 })` | Reading the success of `r` leaves both conditional arguments whole when the candidate accepts `i64?` | The selected candidate | [GEN-5k][gen], [ERR-15][err] |

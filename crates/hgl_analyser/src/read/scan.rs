@@ -897,9 +897,20 @@ impl Reader<'_> {
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
+            // GEN-7o, TST-5: a temporal function's type argument may
+            // supply a signal. Its uses are checked in the instance.
+            let temporal = callees.iter().any(|&(module, index)| {
+                matches!(
+                    self.program.modules[module].declarations[index].kind,
+                    DeclarationKind::Function(BindingRole::Temporal)
+                )
+            });
             let arguments = self.arguments(
                 &list,
-                Position::ARGUMENT,
+                Position {
+                    signal: temporal,
+                    ..Position::ARGUMENT
+                },
                 None,
                 callee,
                 paired,
