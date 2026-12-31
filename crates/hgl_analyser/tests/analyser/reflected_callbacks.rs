@@ -58,16 +58,7 @@ test forwarded {{ assert via(one) == "ok" }}
         ));
         assert!(checked.findings.is_empty(), "{}", checked.report);
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        let made = hgl_analyser::monomorphise(
-            &checked.program,
-            hgl_analyser::CallableLimits {
-                size: 200_000,
-                total: 2_000_000,
-                depth: 512,
-                growth: 64,
-            },
-            &mut diagnostics,
-        );
+        let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
         assert!(made.declined().is_empty());
         let marker_types: Vec<_> = made
