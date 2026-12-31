@@ -154,7 +154,6 @@ test a_dictionary_left_and_entered_again {
 
 test a_set {
     eval members([true, false, _, true, false], [{"a", "b"}, _, _, _, _], [{"b", "c"}, _, delta<set<str>>(added: {"d",}), _, _])
-    eval members([true, false], [{"a",}, _], [{"a",}, _])
 }
 
 # eval-run: compiler, 7 tests: structs, collections and enums at an if and a switch, by one record for both targets

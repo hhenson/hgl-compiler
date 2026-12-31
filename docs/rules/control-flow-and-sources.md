@@ -480,7 +480,7 @@ hgraph: partial
   `map_entries.cpp`, `left_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
   `review.moved_members`.
 - Left: a sample of the set that the reader has already gives each member as added, as at a first selection
-  (`demo.branch_samples`): hgraph's link does not tell the two apart (CTRL-13.3).
+  (`demo.branch_samples`, #4911): hgraph's link does not tell the two apart (CTRL-13.3).
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
