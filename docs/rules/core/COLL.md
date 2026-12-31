@@ -27,6 +27,9 @@ hgraph: done
 hgraph: done
 
 - `has` of a set (#1337).
+- HGraph and Rust bind core's private `_set_has` to the same set lookup
+  (COLL-11, CORE-11, #5127). The pinned core still scans the set in
+  `in_` (COLL-6) pending hgl_core#950.
 
 ## COLL-4
 
