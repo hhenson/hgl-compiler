@@ -92,8 +92,13 @@ with what removes each.
 tests included, and `hgl_doc/src`: none names a parser or `rowan` type, or
 looks an exact span up. It has three tables of exact counts for each file:
 `WRITTEN_FORMS` (reads of a written form), `TOKEN_READS` (uses of a token
-predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
-that moves changes its row in the same change.
+predicate) and `SOURCE_READS` (joins from typed HIR by location). A file
+with no row has zero, so a new file is checked with no list edited. A count
+that moves changes its row in the same change. No file of either `src`
+outside the builder reads a lexical table directly, with two kinds of
+exception: `TABLE_READERS` exempts whole files, and the test
+`only_the_builder_reads_the_syntax_tree` allows named tables to the files
+that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver, the analyser's tests and those of the stages after
 it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
