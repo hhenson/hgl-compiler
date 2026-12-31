@@ -28,6 +28,7 @@ test fixed_width {
 }
 
 # GEN-7, FN-3. The string instance chooses the ordinary predicate.
+# begin nullable_payload
 operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => false
 impl fn predicate(input: i64) -> bool { when { return input > 0 } }
@@ -38,6 +39,7 @@ fn wide<T>(const input: T) -> i64 {
     return hold(chosen)
 }
 fn widened() -> i64 => wide("x")
+# end nullable_payload
 test nullable_payload {
     assert eval widened() == [1]
 }

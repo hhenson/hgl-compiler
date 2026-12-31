@@ -3520,7 +3520,7 @@ impl Typer<'_> {
         value
     }
 
-    /// EXPR-9, GEN-2, GEN-7: keeps the dictionary's value `node`, whose column
+    /// EXPR-9, GEN-2, GEN-7: keeps a dictionary key or value whose column
     /// has no type yet, for a generic graph's instance to read again in the
     /// type the column settles as. One whose type does not turn on its place
     /// is not kept.

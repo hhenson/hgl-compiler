@@ -3981,18 +3981,14 @@ test constant { assert eval select_side(input:"x") == [.buy] }
 /// Its nullable mark belongs to the payload of the constant connection.
 #[test]
 fn a_settled_ordinary_value_decides_the_atomic_payload() {
-    let checked = module(
-        r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => false
-impl fn predicate(input: i64) -> bool { when { return input > 0 } }
-struct Child { count: i64 }
-fn hold<U>(x: atomic<U>) -> i64 => 1
-fn wide<T>(const input: T) -> i64 {
-    let chosen = if predicate(input) { Child(count: 1) }
-    return hold(chosen)
-}
-fn widened() -> i64 => wide("x")"#,
-    );
+    let sheet = include_str!("../../../../../docs/cheat-sheet/language.hgl");
+    let (_, excerpt) = sheet
+        .split_once("# begin nullable_payload")
+        .expect("fixture start");
+    let (source, _) = excerpt
+        .split_once("# end nullable_payload")
+        .expect("fixture end");
+    let checked = module(source.trim());
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert_eq!(
         common::call_generics_in_instances(&checked, "wide", "hold"),
