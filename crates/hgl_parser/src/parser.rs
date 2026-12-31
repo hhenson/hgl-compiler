@@ -1262,7 +1262,7 @@ impl<'a> Parser<'a> {
         &mut self,
         what: &str,
         rule: &'static str,
-        stop: impl Fn(&Self) -> bool,
+        stop: impl Fn(&mut Self) -> bool,
         mut entry: impl FnMut(&mut Self),
     ) {
         loop {
@@ -1338,6 +1338,8 @@ impl<'a> Parser<'a> {
             }
             if self.input.line_break_before(self.position)
                 && (is_list_recovery_keyword(kind)
+                    // FN-10, LEX-5: leave a named declaration, but allow fn(...).
+                    || kind == SyntaxKind::KwFn && self.nth(1) == SyntaxKind::Ident
                     || close == SyntaxKind::RParen && self.at_interface_word(0, false))
             {
                 break;

@@ -314,6 +314,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- List recovery preserves a named function starting on the next line.
 
 ## FN-11
 

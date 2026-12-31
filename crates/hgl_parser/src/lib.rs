@@ -213,6 +213,11 @@ fn parse_among(
     }
     let (events, mut reports, trials) = parser.finish_parse();
     let green = event::build(&input, &events, file, limits.tree_depth, &mut reports);
+    // LEX-16: retain the prefix tree, but its artificial EOF cannot
+    // establish a syntax error. The lexer reports the encoding failure.
+    if sources.file(file).encoding_error().is_some() {
+        reports.clear();
+    }
     let has_errors = reports
         .iter()
         .any(|report| report.severity == Severity::Error);

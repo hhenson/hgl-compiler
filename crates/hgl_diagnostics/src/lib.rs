@@ -16,6 +16,7 @@
 pub mod catalogue;
 pub mod render;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use hgl_source::{FileId, Span};
@@ -277,6 +278,9 @@ impl Diagnostic {
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
     pending_warnings: Vec<Diagnostic>,
+    // GEN-16i can defer a whole module's warnings together. Keep the
+    // vector for publication order and index only unpublished warnings.
+    pending_keys: HashSet<(Location, Code)>,
 }
 
 impl Diagnostics {
@@ -289,10 +293,9 @@ impl Diagnostics {
     /// decide whether a speculative reading fits. Publish it after checking.
     pub fn defer_warning(&mut self, warning: Diagnostic) {
         debug_assert_eq!(warning.severity, Severity::Warning);
-        if !self
-            .pending_warnings
-            .iter()
-            .any(|previous| previous.primary == warning.primary && previous.code == warning.code)
+        if self
+            .pending_keys
+            .insert((warning.primary, warning.code.clone()))
         {
             self.pending_warnings.push(warning);
         }
@@ -305,12 +308,16 @@ impl Diagnostics {
 
     /// Discard warnings from an uncommitted reading.
     pub fn restore_warnings(&mut self, mark: usize) {
-        self.pending_warnings.truncate(mark);
+        while self.pending_warnings.len() > mark {
+            let warning = self.pending_warnings.pop().expect("past the mark");
+            self.pending_keys.remove(&(warning.primary, warning.code));
+        }
     }
 
     /// Publish warnings belonging to committed readings.
     pub fn publish_warnings(&mut self) {
         self.items.append(&mut self.pending_warnings);
+        self.pending_keys.clear();
     }
 
     /// Appends a diagnostic.
@@ -419,6 +426,39 @@ mod tests {
         diagnostics.emit(sample(file, 1, Severity::Error));
         assert!(diagnostics.has_errors());
         assert_eq!(diagnostics.len(), 2);
+    }
+
+    #[test]
+    fn deferred_warnings_keep_the_first_per_location_and_code_until_publication() {
+        // GEN-16i: a generated module can have one unused requirement per function.
+        let mut sources = SourceMap::new();
+        let file = sources.add("generated.hgl", "x".repeat(2000)).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let unused = |start| {
+            let mut warning = sample(file, start, Severity::Warning);
+            warning.code = Code::Catalogued("requires.unused");
+            warning
+        };
+        for start in 0..2000 {
+            diagnostics.defer_warning(unused(start));
+        }
+        let mark = diagnostics.warning_mark();
+        assert_eq!(mark, 2000);
+        diagnostics.defer_warning(unused(0).with_note("duplicate"));
+        let mut other = unused(0);
+        other.code = Code::Catalogued("requires.excluded");
+        diagnostics.defer_warning(other.clone());
+        assert_eq!(diagnostics.warning_mark(), mark + 1);
+        diagnostics.restore_warnings(mark);
+        diagnostics.defer_warning(other.clone());
+        diagnostics.defer_warning(unused(0));
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), mark + 1);
+        assert_eq!(diagnostics.as_slice()[0], unused(0));
+        assert_eq!(diagnostics.as_slice()[mark], other);
+        diagnostics.defer_warning(unused(0));
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), mark + 2);
     }
 
     #[test]

@@ -4,7 +4,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
-| `mesh price(id: str) -> result<f64, error>`, `price{path: "b"}(id)` | Ask for a result by key in composition. Pass `price` to `map` or supply options in braces. The key may name its parts, `what: atomic<Contract> with key {type, .id}`. Without `type`, structs that share the parts share a result, so a candidate for one of them warns `mesh.key_struct` at the key. Bind services called by any implementation of a mesh the run asks. Execution is pending ([#3905][i3905]) | `mesh_` | [MESH-1][mesh], [MESH-8][mesh], [MESH-9][mesh], [GEN-40][gen] |
+| `mesh`<br>`price(id: str) -> result<f64, error>`, `price{path: "b"}(id)` | Ask for a result by key in composition. Pass `price` to `map` or supply options in braces. The key may name its parts, `what: atomic<Contract> with key {type, .id}`. Without `type`, structs that share the parts share a result, so a candidate for one of them warns `mesh.key_struct` at the key. Bind services called by any implementation of a mesh the run asks. Execution is pending ([#3905][i3905]) | `mesh_` | [LEX-5][lex], [MESH-1][mesh], [MESH-8][mesh], [MESH-9][mesh], [GEN-40][gen] |
 | `impl fn latest_of(id: str) -> result<f64, error>`, for `mesh latest_of<T>(id: str) -> result<T, error>` | An implementation of a mesh for one set of generic arguments. Each set that the program asks for needs exactly one, or the mesh's own body. A key that is the `atomic` of an abstract struct chooses by its struct, as a `dispatch` does. Execution is pending ([#3905][i3905]) | `mesh_` | [GEN-40][gen] |
 | `2 <=> 3` | `CmpResult.less`, `.equivalent`, `.greater` or `.unordered`; the operator is `compare_` | `cmp_`, `CmpResult` | [EXPR-11][expr], [OPS-3][ops] |
 | `map(sub_, sizes, by)` | A symbol by its name: `add_`, `sub_`, `mul_`, `div_`, `floordiv_`, `mod_`, `neg_`, `eq_`, `ne_`, `lt_`, `le_`, `gt_`, `ge_`, `and_`, `or_`, `not_`, `getitem_`, `getattr_` | the same names | [EXPR-19][expr], [EXPR-20][expr] |
@@ -18,6 +18,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[lex]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [mesh]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [ops]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md

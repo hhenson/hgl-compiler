@@ -199,8 +199,13 @@ impl Parser<'_> {
     }
 
     /// GEN-17 writes membership as `IDENTIFIER, "in", "arg_keys", "(", IDENTIFIER, ")"`.
+    /// LEX-5: one line break can follow `in` outside a list.
     fn pack_key_membership_ahead(&self) -> bool {
-        self.at(Ident) && self.nth_word(1, "in") && !self.nl_at(1) && self.nth_word(2, "arg_keys")
+        self.at(Ident)
+            && self.nth_word(1, "in")
+            && !self.nl_at(1)
+            && !self.cut_at(2)
+            && self.nth_word(2, "arg_keys")
     }
 
     fn pack_key_membership(&mut self) {

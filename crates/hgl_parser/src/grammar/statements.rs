@@ -531,7 +531,7 @@ impl Parser<'_> {
                 parser.lines(
                     "a statement",
                     "LEX-6",
-                    |parser| parser.at_switch_label(),
+                    |parser| parser.complete_switch_label(),
                     |parser| parser.statement_in(true),
                 );
                 parser.finish();

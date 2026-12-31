@@ -9,7 +9,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
 | `use sheet.nodes as scheduled` | The alias reports `name.duplicate`. | none | [UNIT-15][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |
-| `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str`, `depth(not_null(what.on)) + 1` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. On HGraph a concrete argument calls its implementation directly. An abstract argument keeps state until the implementation changes or the value is lost. An implementation may call its own dispatch on a part of its value. A window in the result of such a call is pending ([#4586][i4586]) | `dispatch_` | [GEN-39][gen] |
+| `dispatch`<br>`label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str`, `depth(not_null(what.on)) + 1` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. On HGraph a concrete argument calls its implementation directly. An abstract argument keeps state until the implementation changes or the value is lost. An implementation may call its own dispatch on a part of its value. A window in the result of such a call is pending ([#4586][i4586]) | `dispatch_` | [LEX-5][lex], [GEN-39][gen] |
 | `operator combined<T>(a: T, b: T) -> T`, `impl const fn combined(a: str, b: str) -> str` | An operator of your own, and a candidate for a type | `@operator`, `overloads=` | [GEN-4][gen], [GEN-5][gen] |
 | `range_kind(Bounds(low: 1, high: 2))` or `range_kind(make_bounds(1, 2))` | Selects `Bounds<f64, f64>` by widening the high field or the corresponding argument | The selected candidate | [GEN-5h][gen] |
 | `batch_precision([1, 2, 3])` | Selects `list<f64>` because the integer candidate requires a list of size 2 | The selected candidate | [GEN-5j][gen] |
@@ -30,6 +30,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const k: bool = if m { true } else { false }`, `requires j == k` | The call can infer omitted `j` from `k` after taking the default, even when `m` is a generic Boolean of the caller | none | [GEN-2d][gen], [GEN-3c][gen], [GEN-7c][gen] |
 | `requires posts == gaps + 1`, `list<i64, gaps + 1>`, `posts_for(widths)` | One size computed from another. In the body a `list<i64, posts>` is a `list<i64, gaps + 1>`. A call that gives only `gaps` binds `posts`; it does not work `gaps` out from `posts` | none | [GEN-3c][gen], [GEN-7][gen] |
 | `const SLOTS: i64 = twice(2)`, `list<i64, SLOTS>`, `rolling_window<i64, SLOTS>` | A size names a constant that a call gives. The call written in the size itself is refused: `list<i64, twice(2)>` with `list.size`, and `rolling_window<i64, twice(2)>` with `rolling_window.size_kind`. So is an `if` | none | [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
+| `if FIRST_SLOT in`<br>`arg_keys(Ps) { return 1 }` | Returns 1 if the pack has a first slot. Outside a list, one line break can follow `in`. A blank line ends the statement. | none | [GEN-17][gen], [LEX-5][lex] |
 | `list<i64, PACK_WIDTHS[FIRST_SLOT in arg_keys(Ps)]>` | A pack-key test can select a constant size | none | [GEN-17][gen], [UNIT-13][unit], [TYPE-10][types], [TYPE-11][types] |
 | `instantiate same<i64>`, `instantiate same<_>` | The concrete instance is made without a call. `_` keeps its slot open. A fully specified request rejects with `requires.unmet` if the callable’s condition fails, or `operator.no_candidate` if no operator candidate admits it | none | [GEN-8][gen] |
 | `values: ...i64`, `values[-1]`, `<...As{1:*}>(values: ...As)` | A pack: any number of arguments; here at least one, each of its own type. In a positional pack, below zero counts from the end | `*args` | [FN-8][fn], [FN-19][fn] |
@@ -52,6 +53,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
+[lex]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md

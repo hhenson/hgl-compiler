@@ -31,6 +31,7 @@ parser: done
 parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
+- Outside lists, a pack-key test continues after `in` across one line break (GEN-17).
 - An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
 - A statement beginning with `switch` and an `assert raises(...)` both take their opening brace on the header's line or the next.
@@ -67,7 +68,8 @@ parser: done
 
 parser: partial
 
-- `dispatch` starts a declaration only before a name, including after `export` and in a named test (GEN-39a).
+- `dispatch` and `mesh` introduce a name, including after `export`. At file scope one line break may precede the name. In a named test it must follow on the same line.
+- Inside a switch arm, `case` can start an assignment or call. A complete label ends the arm (CTRL-6).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.
 - `Type` stays an identifier in value, callable, parameter and member names; TYPE-18 reserves it in type names.
 - Contextual names take their meaning by position; `error(...)` is a constructor. `str(value)`, `bytes(value)` and `any(value)` are no expressions: each is `syntax.expected_token`, once, and a note gives `convert<str>(value)` or `convert<bytes>(value)` for the first two (`grammar/expressions.rs`, tested in `tests/rules.rs`)
@@ -118,7 +120,7 @@ hgraph: partial
 
 lexer: done
 
-- Duration units, their order, the final fraction, whole microseconds
+- Duration units, their order, the final fraction, whole microseconds including exact day fractions with 13 decimal places
 
 ## LEX-14
 
@@ -141,6 +143,10 @@ lexer: done
 lexer: done
 
 - UTF-8 check; leading U+FEFF dropped; whitespace; a character that begins no token rejected
+
+parser: done
+
+- Keep the prefix tree after an encoding error without reporting syntax errors on the truncated file.
 
 ## LEX-17
 
