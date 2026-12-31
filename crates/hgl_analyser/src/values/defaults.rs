@@ -125,7 +125,7 @@ pub(super) fn header_constants<'a>(
         let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
         if declaration.kind == DeclarationKind::Enum {
             // ERR-9: keep the original report when numbering already failed.
-            if !super::instantiations::has_error_in(sink, written.at()) {
+            if !super::read_results::has_error_in(sink, written.at()) {
                 if diagnostics.has_errors() {
                     for report in diagnostics.as_slice() {
                         sink.emit(report.clone());

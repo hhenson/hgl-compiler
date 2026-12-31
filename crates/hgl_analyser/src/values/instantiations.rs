@@ -36,6 +36,7 @@ use super::inference::{
     Misfit, defaulted_argument, generic_value_place, known_arguments, mentions, unsaid,
 };
 use super::operands::{DeclarationOperands, generic_default};
+use super::read_results::has_error_in;
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
 use super::unification::{infer, mentions_any, mentions_open_type};
@@ -221,16 +222,6 @@ fn trial_request(
         }
     }
     requests
-}
-
-/// True when `diagnostics` already carries an error inside `at` (ERR-9).
-pub(super) fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
-    diagnostics.as_slice().iter().any(|report| {
-        report.severity == Severity::Error
-            && report.primary.file == at.file
-            && at.span.start <= report.primary.span.start
-            && report.primary.span.end <= at.span.end
-    })
 }
 
 /// Resolves written `instantiate` arguments in the request owner's scope.
