@@ -7,6 +7,7 @@
 #include <hglrt/failure.h>
 
 #include <format>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -35,32 +36,80 @@ void detail::contain_evaluation_failure() noexcept {
 }
 
 void discard_handled_failure(std::uint64_t before) noexcept {
-    if (auto* run = detail::CaptureRun::active; run) {
+    if (auto* run = detail::CaptureRun::active) {
         std::erase_if(run->raised, [before](const auto& event) { return event.sequence > before; });
+        if (run->counted && run->counted->sequence > before) {
+            run->counted.reset();
+        }
     }
 }
 
-void count_failure(bool propagated) noexcept {
+static void count(bool propagated) noexcept {
     ++raised;
     propagated_origin = propagated;
+}
+
+void count_failure(bool propagated) noexcept {
+    count(propagated);
+    if (auto* run = detail::CaptureRun::active; run && !run->escaping) {
+        run->counted = detail::CaptureRun::Raised{raised, run->current, propagated, {}};
+    }
+}
+
+// The number follows the last mark, which no program writes in a code of its
+// own. A mark alone before it stands for no code, which differs from an empty one.
+static constexpr std::string_view mark{"\x1fhgl.raise="};
+
+static hgraph::CanonicalError numbered(hgraph::CanonicalError stated, std::uint64_t number) {
+    stated.code = std::format("{}{}{}", stated.code.value_or(std::string{mark}), mark, number);
+    return stated;
+}
+
+std::optional<std::string> detail::stated_code(const std::optional<std::string>& code) {
+    const auto end = code ? code->rfind(mark) : std::string::npos;
+    if (end == std::string::npos) {
+        return code;
+    }
+    auto stated = code->substr(0, end);
+    return stated == mark ? std::nullopt : std::optional{std::move(stated)};
+}
+
+std::optional<std::uint64_t> detail::raise_number(const hgraph::CanonicalError& returned) {
+    const auto end = returned.code ? returned.code->rfind(mark) : std::string::npos;
+    if (end == std::string::npos) {
+        return std::nullopt;
+    }
+    return std::stoull(returned.code->substr(end + mark.size()));
 }
 
 bool propagated_failure() noexcept {
     return propagated_origin;
 }
 
-Failure::Failure(hglrt::error failure, std::source_location where)
-    : hgraph::ExecutionFailure(failure), place_(failure.place) {
-    if (!place_.where.line()) {
-        place_.where = CallSite::current.line() ? CallSite::current : where;
+/// A failure on its way into its exception, with what the SDK is given.
+struct Failure::Raise {
+    hgraph::CanonicalError stated;
+    hgraph::CanonicalError given;
+    Place place;
+
+    Raise(const hglrt::error& failure, std::source_location where)
+        : stated(failure), given(stated), place(failure.place) {
+        if (!place.where.line()) {
+            place.where = CallSite::current.line() ? CallSite::current : where;
+        }
+        const bool propagated = stated.context.has_value();
+        count(propagated);
+        if (auto* run = detail::CaptureRun::active; run && !run->escaping) {
+            run->record({raised, run->current, propagated, place});
+            given = numbered(stated, raised);
+        }
     }
-    const bool propagated = error().context.has_value();
-    count_failure(propagated);
-    if (auto* run = detail::CaptureRun::active;
-        run && !run->escaping && std::uncaught_exceptions() == run->in_flight) {
-        run->record({raised, run->current, propagated, hglrt::error::from_sdk(error(), place_)});
-    }
-}
+};
+
+Failure::Failure(Raise raise)
+    : hgraph::ExecutionFailure(std::move(raise.given)), stated_(std::move(raise.stated)), place_(raise.place) {}
+
+Failure::Failure(hglrt::error failure, std::source_location where) : Failure(Raise{failure, where}) {}
 
 void failed_expect(std::string_view code, std::string message, std::source_location call,
                    std::source_location declaration) {

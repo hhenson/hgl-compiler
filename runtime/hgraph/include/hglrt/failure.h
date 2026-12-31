@@ -39,6 +39,12 @@ struct Place {
     std::source_location expectation{};
 };
 
+namespace detail {
+/// The code that HGL gave an error of the SDK's, without the number of its
+/// raise, which `Failure` puts there in a run.
+[[nodiscard]] std::optional<std::string> stated_code(const std::optional<std::string>& code);
+} // namespace detail
+
 /// ERR-4: private provenance travels with the value. Only code and
 /// message participate in equality, hashing and HGL text.
 struct error {
@@ -48,7 +54,7 @@ struct error {
     Place place{};
 
     static error from_sdk(const hgraph::CanonicalError& value, Place place = {}) {
-        return {value.code, value.message, value.context, place};
+        return {detail::stated_code(value.code), value.message, value.context, place};
     }
 
     operator hgraph::CanonicalError() const {
@@ -158,6 +164,9 @@ error make_error(std::string message, std::optional<std::string> code = std::nul
 
 /// An HGL execution failure (ERR-1): hgraph's `ExecutionFailure`, carrying
 /// the error it fails with, and the place in the source it was raised at.
+/// In a run, the code in the `ExecutionFailure` beneath also holds the number
+/// of the raise, for a capture to know it by. Native code that catches one as
+/// hgraph's reads its error with `error::from_sdk`.
 class Failure : public hgraph::ExecutionFailure {
   public:
     /// The failure with `failure`, raised at `where`. (In the class, `error`
@@ -169,7 +178,14 @@ class Failure : public hgraph::ExecutionFailure {
 
     [[nodiscard]] Place place() const noexcept { return place_; }
 
+    /// The error as it was raised. Hides hgraph's accessor.
+    [[nodiscard]] const hgraph::CanonicalError& error() const noexcept { return stated_; }
+
   private:
+    struct Raise;
+    explicit Failure(Raise raise);
+
+    hgraph::CanonicalError stated_;
     Place place_;
 };
 
@@ -185,8 +201,9 @@ class Failure : public hgraph::ExecutionFailure {
 void discard_handled_failure(std::uint64_t before) noexcept;
 
 /// Counts a failure that is raised as hgraph's own exception and not as a
-/// `Failure`, which counts itself. A capture takes such a failure for HGL's by
-/// its code: with none, it is taken for an exception of the host (ERR-1).
+/// `Failure`, which counts itself. Call it as the last thing before the throw:
+/// native code that catches that exception and then throws one of the host's
+/// in the same evaluation has the latter taken for it.
 void count_failure(bool propagated = false) noexcept;
 
 /// ERR-4: did the most recent HGL failure already carry its origin when

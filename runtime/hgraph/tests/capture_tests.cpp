@@ -644,23 +644,27 @@ TEST_CASE("a restart failure keeps its raise site across captures (ERR-8, ERR-17
     }
 }
 
+void fail_first();
+void fail_second();
+
 /// -1 fails as HGL does, -2 and -3 as only the host can. -4 and -5 catch an
-/// HGL failure themselves before they fail as the host and as HGL do.
+/// HGL failure themselves before they fail as the host and as HGL do, with the
+/// text of the one they caught.
 struct HostThrow {
     static constexpr auto name = "test::host_throw";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
         const i64 given = value.value();
         if (given == -4 || given == -5) {
             try {
-                hglrt::fail_uncoded("handled here");
+                fail_first();
             } catch (const hglrt::Failure&) {
             }
         }
         if (given == -1 || given == -5) {
-            hglrt::fail_uncoded("an HGL failure");
+            fail_second();
         }
         if (given == -2 || given == -4) {
-            throw std::length_error("too much text");
+            throw std::length_error("the same text");
         }
         if (given == -3) {
             throw 3;
@@ -676,7 +680,7 @@ struct CapturedHostThrow {
 };
 
 template <class Graph>
-void check_host_escape(const Dense<i64>& values, std::string_view message = "too much text") {
+void check_host_escape(const Dense<i64>& values, std::string_view message = "the same text") {
     check_escape<Graph>(values, [message](const std::exception& failure) {
         CHECK_FALSE(hglrt::carried_error(failure).has_value());
         const auto text = hglrt::describe(failure);
@@ -707,11 +711,65 @@ TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR
         check_host_escape<CapturedHostThrow>({-1, -5, 4, -2, 5});
         // An HGL failure with no code is still captured, at its own place.
         REQUIRE(errors.size() == 2);
-        CHECK(errors[0].message == "an HGL failure");
-        CHECK(errors[1].message == "an HGL failure");
-        CHECK(errors[0].place.where.line() != 0);
-        CHECK(errors[1].place.where.line() == errors[0].place.where.line());
+        for (const auto& failure : errors) {
+            CHECK_FALSE(failure.code.has_value());
+            CHECK(failure.message == "the same text");
+            CHECK(failure.place.where.line() == 43);
+        }
     }
+}
+
+TEST_CASE("an uncaptured failure is reported at its own place, not that of an equal one caught before (ERR-17)") {
+    try {
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+            hglrt::keep(wiring, hgraph::wire<HostThrow>(wiring, replayed(wiring, Dense<i64>{-5})));
+        });
+        FAIL("the failure did not escape");
+    } catch (const std::exception& failure) {
+        const auto site = hglrt::raised_at(failure);
+        REQUIRE(site.has_value());
+        CHECK(site->line() == 43);
+        const auto carried = hglrt::carried_error(failure);
+        REQUIRE(carried.has_value());
+        CHECK_FALSE(carried->code.has_value());
+    }
+}
+
+/// Raises hgraph's own exception, as native code may. A negative input raises
+/// again an error that first failed in a `start`.
+struct CountedFailure {
+    static constexpr auto name = "test::counted_failure";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
+        hgraph::CanonicalError failure{.code = std::nullopt, .message = "counted", .context = std::nullopt};
+        const bool again = value.value() < 0;
+        if (again) {
+            failure.context = hgraph::ErrorContext{"test::earlier", "start", start};
+        }
+        hglrt::count_failure(again);
+        throw hgraph::ExecutionFailure{failure};
+    }
+};
+
+struct CapturedCounted {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<CountedFailure>(wiring, value);
+    }
+};
+
+TEST_CASE("a capture takes a failure raised as hgraph's own exception (ERR-4, ERR-8)") {
+    errors.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto boundary = hglrt::capture<CapturedCounted>(wiring, replayed(wiring, Dense<i64>{1, -1}));
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
+    });
+    REQUIRE(errors.size() == 2);
+    for (const auto& failure : errors) {
+        CHECK_FALSE(failure.code.has_value());
+        CHECK(failure.message == "counted");
+        REQUIRE(failure.context.has_value());
+    }
+    CHECK(errors[0].context->phase == "evaluate");
+    CHECK(errors[1].context->phase == "start");
 }
 
 /// Throws the host's exception from the `start` of a second part, or from the
@@ -1139,6 +1197,16 @@ TEST_CASE("an error and a result are named, written and hashed as their equality
           hglrt::hash_of(hglrt::result<i64>{std::unexpect, coded}));
     CHECK(hglrt::hash_of(hglrt::list<hglrt::result<i64>>{hglrt::result<i64>{2}}) ==
           hglrt::hash_of(hglrt::list<hglrt::result<i64>>{hglrt::result<i64>{2}}));
+}
+
+void fail_first() {
+#line 41 "audit/same.hgl"
+    hglrt::fail_uncoded("the same text");
+}
+
+void fail_second() {
+#line 43 "audit/same.hgl"
+    hglrt::fail_uncoded("the same text");
 }
 
 void fail_cleanup() {

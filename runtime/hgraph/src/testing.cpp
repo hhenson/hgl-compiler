@@ -56,7 +56,7 @@ std::optional<std::string> detail::escaping_code(const std::exception_ptr& failu
                 return true;
             }
             if (const auto* carried = dynamic_cast<const hgraph::ExecutionFailure*>(&part)) {
-                code = carried->error().code;
+                code = error::from_sdk(carried->error()).code;
                 return true;
             }
             return false;
@@ -284,6 +284,21 @@ class ObserverGuard {
     hgraph::LifecycleObserver* observer_;
 };
 
+/// The raise that `escaped`, or the failure it nests, comes from, where the
+/// SDK replaced the exception.
+std::optional<hglrt::detail::CaptureRun::Raised> raise_behind(const hglrt::detail::CaptureRun& run,
+                                                       const std::exception& escaped) {
+    std::optional<hglrt::detail::CaptureRun::Raised> found;
+    hglrt::detail::each_nested(escaped, [&](const std::exception& part) {
+        const auto* carried = dynamic_cast<const hgraph::ExecutionFailure*>(&part);
+        if (carried != nullptr) {
+            found = run.raise_of(carried->error());
+        }
+        return carried != nullptr;
+    });
+    return found;
+}
+
 /// Wraps `failure` with a `ConstructionFailure` naming `graph`, the
 /// `construction` phase and `when`. Fills `carried->context` only if absent so
 /// an original context survives (ERR-4, ERR-8).
@@ -470,12 +485,13 @@ Run detail::run_into(RunRecord& record, const Entry& entry, const Bounds& bounds
             // ERR-8, ERR-17: the SDK replaces evaluation failures and
             // some hook failures with canonical exceptions. Preserve its
             // node, phase and time while restoring the first HGL location.
-            const auto carried = raised_at(escaped) ? std::nullopt : carried_error(escaped);
-            const auto event = carried ? captures.raise_of(*carried) : std::nullopt;
-            if (event && event->failure.place.where.line() != 0) {
-                auto located = *carried;
-                located.place = event->failure.place;
-                std::throw_with_nested(Failure{std::move(located), event->failure.place.where});
+            const auto event = raised_at(escaped) ? std::nullopt : raise_behind(captures, escaped);
+            if (event && event->place.where.line() != 0) {
+                auto located = *carried_error(escaped);
+                located.place = event->place;
+                // What is raised from here on is the report of this failure.
+                captures.escaping = failure;
+                std::throw_with_nested(Failure{std::move(located), event->place.where});
             }
         } catch (...) {
         }

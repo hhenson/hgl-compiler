@@ -100,9 +100,11 @@ C++ does not check what Rust would. Three rules stand in for it.
   through a slot the node fills before each resumption.
 - An internal fault is no HGL failure (ERR-1): only `ExecutionFailure` may be
   captured. hgraph's `try_except_node` turns any other exception into an
-  uncoded error, so `capture` ends the run for one that equals no HGL failure
-  raised in the cycle (`src/capture.cpp`). This needs a run of `libhglrt`'s
-  host: under an SDK executor driven directly, `capture` still takes it.
+  uncoded error. `Failure` numbers each raise in the code that it gives hgraph,
+  and `error::from_sdk` takes the number off, so `capture` finds the raise and
+  ends the run for an error that has none (`src/capture.cpp`). This needs a run
+  of `libhglrt`'s host: under an SDK executor driven directly, `capture` still
+  takes it.
 - CI runs the whole suite a second time under the address and
   undefined-behaviour sanitizers.
 

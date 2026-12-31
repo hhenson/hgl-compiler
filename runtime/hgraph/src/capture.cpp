@@ -148,29 +148,30 @@ std::exception_ptr host_exception(const error& raised) {
     return std::make_exception_ptr(std::runtime_error{text});
 }
 
-void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
+void finish(const hgraph::NodeView& selector, const hgraph::CanonicalError& returned, hgraph::DateTime now) {
     // ERR-8, ERR-17: context describes the original error, not the phase
     // raising it now. Keep the exception across every enclosing SDK catch.
     auto* run = CaptureRun::active;
     if (run && run->escaping) {
         std::rethrow_exception(run->escaping);
     }
-    const auto event = run ? run->raise_of(raised) : std::nullopt;
+    error raised = error::from_sdk(returned);
+    const auto event = run ? run->raise_of(returned) : std::nullopt;
     // ERR-1, ERR-8: a capture takes HGL failures alone. The SDK turns any other
-    // exception into an error with no code, which is none that HGL raised. An
-    // error with a code is HGL's even where nothing recorded it.
-    if (run && !event && !raised.code) {
+    // exception into an error with no code and no number. One with a code is
+    // a failure even where nothing recorded it.
+    if (run && !event && !returned.code) {
         run->escaping = host_exception(raised);
         std::rethrow_exception(run->escaping);
     }
     if (event) {
-        raised.place = event->failure.place;
+        raised.place = event->place;
     }
     const bool propagated = event ? event->propagated : !run && propagated_failure();
     if ((event && event->operation.hook) ||
         (!propagated && raised.context && raised.context->phase != "evaluate")) {
         if (run) {
-            const auto where = event ? event->failure.place.where : std::source_location{};
+            const auto where = event ? event->place.where : std::source_location{};
             run->escaping = std::make_exception_ptr(Failure{raised, where});
             std::rethrow_exception(run->escaping);
         }
@@ -217,7 +218,7 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             if (event) {
                 contain_evaluation_failure();
             }
-            run->raised.clear();
+            run->forget_raises();
         }
         try {
             part->view().stop();
@@ -675,7 +676,7 @@ void EndCapture::eval(hgraph::In<"failure", hgraph::TS<hgraph::CanonicalError>> 
     // The old initial host can still wake when its inputs change. It
     // must never end a successor now running in the switch (ERR-8.3).
     if (part && part->view().as_nested().parent_node().graph_value() == node.graph_value()) {
-        finish(selector, error::from_sdk(checked_whole(failure)), now);
+        finish(selector, checked_whole(failure), now);
     }
 }
 

@@ -23,6 +23,12 @@ namespace hglrt::detail {
 /// Exclude the recorded raise once a capture contains it (ERR-8).
 void contain_evaluation_failure() noexcept;
 
+/// The number of the raise that `returned` comes from, where `Failure` raised
+/// it in a run. The SDK copies an error from one exception to the next and
+/// drops the exception, so the number travels in the error's code.
+/// `error::from_sdk` takes it off.
+[[nodiscard]] std::optional<std::uint64_t> raise_number(const hgraph::CanonicalError& returned);
+
 struct CaptureRun final : hgraph::LifecycleObserver {
     // ERR-17: preserve the first escaping exception across enclosing
     // try hosts, whose error streams cannot carry its exception chain.
@@ -38,17 +44,19 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     CaptureRun* previous = std::exchange(active, this);
     bool needed = false;
     Operation current;
-    // The SDK returns an error without its exception. Record each raise with
-    // its operation and location, to be found again by what it says.
+    // ERR-17: one raise, with its operation and location.
     struct Raised {
         std::uint64_t sequence;
         Operation operation;
         bool propagated;
-        error failure;
+        Place place;
     };
     std::vector<Raised> raised;
+    // The last failure raised as hgraph's own exception (`count_failure`). Its
+    // error bears no number, so only an unnumbered one can be it.
+    std::optional<Raised> counted;
 
-    void record(Raised event) {
+    void record(const Raised& event) {
         // Native code can catch any number of failures, and a run with no
         // capture has no observer to forget them. The one that escapes and
         // those of its cleanup are the last few.
@@ -56,16 +64,23 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         if (raised.size() == most) {
             raised.erase(raised.begin());
         }
-        raised.push_back(std::move(event));
+        raised.push_back(event);
     }
 
-    /// ERR-1: the raise of `failure`, an error that the SDK returned, or none
-    /// where HGL raised no such failure. One that native code caught does not
-    /// stand for a later exception. ERR-17.6: cleanup can raise an equal error
-    /// before the SDK returns the original, so the first one counts.
-    [[nodiscard]] std::optional<Raised> raise_of(const error& failure) const {
-        const auto found = std::ranges::find(raised, failure, &Raised::failure);
+    /// The raise that `returned`, an error from the SDK, comes from. None for
+    /// an exception that is no failure of HGL's or hgraph's (ERR-1).
+    [[nodiscard]] std::optional<Raised> raise_of(const hgraph::CanonicalError& returned) const {
+        const auto sequence = raise_number(returned);
+        if (!sequence) {
+            return counted;
+        }
+        const auto found = std::ranges::find(raised, *sequence, &Raised::sequence);
         return found == raised.end() ? std::nullopt : std::optional{*found};
+    }
+
+    void forget_raises() {
+        raised.clear();
+        counted.reset();
     }
 
     const int in_flight = std::uncaught_exceptions();
@@ -82,7 +97,7 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     void on_before_graph_evaluation(const hgraph::GraphView& graph) override {
         // No failure outlives its cycle: what is left was handled.
         if (!graph.is_nested()) {
-            raised.clear();
+            forget_raises();
         }
         if (retiring.empty() || graph.node_count() == 0) {
             return;
@@ -109,6 +124,14 @@ struct CaptureRun final : hgraph::LifecycleObserver {
     }
     void on_before_node_evaluation(const hgraph::NodeView& node) override {
         current = {node.graph_value(), static_cast<std::size_t>(node.node_index()), false};
+    }
+    void on_after_node_evaluation(const hgraph::NodeView& node) override {
+        // The node that raised it completed, so it handled the failure.
+        if (counted && std::uncaught_exceptions() == in_flight &&
+            counted->operation.graph == node.graph_value() &&
+            counted->operation.slot == static_cast<std::size_t>(node.node_index())) {
+            counted.reset();
+        }
     }
 };
 
