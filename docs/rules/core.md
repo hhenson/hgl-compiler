@@ -883,6 +883,7 @@ hgl-rust: partial
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
 - A window lends its arrival even below the minimum. At a sample or an
   exit alone the checked delta read gives `value.unset_read` (#3798).
+  Generated readers can keep this result and test its tag (#4524).
   Propagating window deltas to parents remains open.
 
 ## END-4
@@ -1084,10 +1085,13 @@ hgl-rust: partial
   The plan drops an unread window with its exit wake (#3798).
 - Generated nodes read `valid`, `modified` and `all_valid` of a window, and its held
   values once it is ready. A node's publication is an arrival, one in each
-  evaluation (END-5). A window of a duration is held by the engine's own node
-  beside the one that gives it, which wakes for each exit (#4507).
-- Left: capture, selection through references and composite deltas. Emission of
-  `delta_value` and `removed_value`, and of a node's reads of its own window.
+  evaluation (END-5). A separate engine node handles duration exits (#4507)
+  unless the producer needs the window itself for storage or reads of `out`.
+  An active input losing its value at an exit still wakes the producer (TIME-3, #4524).
+- Generated readers take `delta_value` and `removed_value` as checked scalar
+  results, including simultaneous changes (#4524).
+- A new dictionary member samples the shared window without either change
+  (`join_on_exit`, #4524). Selection through references and composite deltas remain open.
 
 ## END-10
 
@@ -1670,7 +1674,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- One or two arguments are split. The others are given whole, as scalar connections, or as the ordinary values of settings (#4736). The callback is named or written in place.
+- One or two arguments are split. The others are given whole, as scalar connections, windows (#4524) or ordinary settings (#4736). The callback is named or written in place.
 - Left: more than two split dictionaries, a split set, and a collection or a struct given whole.
 
 ## MAP-3

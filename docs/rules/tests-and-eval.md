@@ -339,6 +339,11 @@ runner: planned
 
 - The recorded trace as that value
 
+hgl-rust: partial
+
+- A count or duration window replays and records scalar arrivals. A departure
+  alone gives no trace cell. Passing a trace to a value function remains open (#4524).
+
 ## TST-17
 
 parser: done

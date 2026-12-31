@@ -228,10 +228,13 @@ fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
 export fn dropped(reading: f64) -> f64 => left(last_three(reading))
 ```
 
-The fourth reading pushes out the first, and the fifth the second:
+The trace of `last_three` shows each arrival. The fourth reading pushes
+out the first, and the fifth pushes out the second.
 
 ```hgl
 test a_full_window_drops_its_oldest {
+    # TST-16. The trace shows arrivals, even before the average is ready.
+    assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
 }
 ```
