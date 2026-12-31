@@ -718,7 +718,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
         "const fn opt_forwarded<U>(value: U?) -> i64 requires U in {list<i64>, tuple<i64, str>} => opt_zero(value)\n",
         "const fn opt_key<T>(value: T?) -> i64 requires T in {dict<str, i64>} => value[\"k\"]\n",
         "const fn res_opt_zero<T>(value: result<T?, error>) -> i64 requires T in {list<i64>} => value[0]\n",
-        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when { return value[0] } }\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when all_valid(value) { return value[0] } }\n",
         "test calls {\n",
         "    let xs: list<i64>? = [7]\n",
         "    assert opt_zero(xs) == 7\n",

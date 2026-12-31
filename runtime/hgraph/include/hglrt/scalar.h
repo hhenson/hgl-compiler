@@ -142,23 +142,53 @@ inline f64 sqrt_f64(f64 value) noexcept { return std::sqrt(value); }
 
 // ---- Mixed arithmetic (NUM-1, NUM-2) -------------------------------------
 //
-// NUM-1: "Unconfigured mixed i64/f64 and f64 arithmetic returns f64." The
-// `i64` operand is taken as the `f64` nearest it, a tie to the even one,
-// and the operation is then the IEEE one of two `f64`, as the reference
-// provider has it (`float(lhs) + rhs`). The reverse orders of `add_` and
-// `mul_` are core's own HGL candidates, which call these.
+// Core forwards reversed addition and multiplication. Every integer up
+// to 2^53 in magnitude is exact, so only larger ones need the slow path.
+namespace detail {
+inline bool large_integer(i64 n) noexcept {
+    constexpr i64 limit = i64{1} << 53;
+    return n < -limit || n > limit;
+}
+
+/// Add x to n (or to its exact negation for x - n).
+HGLRT_COLD f64 mixed_sum(i64 n, f64 x, bool negate) noexcept;
+/// Multiply before rounding either operand.
+HGLRT_COLD f64 mixed_product(i64 n, f64 x) noexcept;
+/// Divide n by x, or x by n in reverse order, for a nonzero divisor.
+HGLRT_COLD f64 mixed_quotient(i64 n, f64 x, bool reverse) noexcept;
+} // namespace detail
 
 /// `add_(lhs: i64, rhs: f64) -> f64`.
-inline f64 add__i64_f64(i64 lhs, f64 rhs) noexcept { return static_cast<f64>(lhs) + rhs; }
+inline f64 add__i64_f64(i64 lhs, f64 rhs) noexcept {
+    if (detail::large_integer(lhs)) [[unlikely]] {
+        return detail::mixed_sum(lhs, rhs, false);
+    }
+    return static_cast<f64>(lhs) + rhs;
+}
 
 /// `sub_(lhs: i64, rhs: f64) -> f64`.
-inline f64 sub__i64_f64(i64 lhs, f64 rhs) noexcept { return static_cast<f64>(lhs) - rhs; }
+inline f64 sub__i64_f64(i64 lhs, f64 rhs) noexcept {
+    if (detail::large_integer(lhs)) [[unlikely]] {
+        return detail::mixed_sum(lhs, -rhs, false);
+    }
+    return static_cast<f64>(lhs) - rhs;
+}
 
 /// `sub_(lhs: f64, rhs: i64) -> f64`.
-inline f64 sub__f64_i64(f64 lhs, i64 rhs) noexcept { return lhs - static_cast<f64>(rhs); }
+inline f64 sub__f64_i64(f64 lhs, i64 rhs) noexcept {
+    if (detail::large_integer(rhs)) [[unlikely]] {
+        return detail::mixed_sum(rhs, lhs, true);
+    }
+    return lhs - static_cast<f64>(rhs);
+}
 
 /// `mul_(lhs: i64, rhs: f64) -> f64`.
-inline f64 mul__i64_f64(i64 lhs, f64 rhs) noexcept { return static_cast<f64>(lhs) * rhs; }
+inline f64 mul__i64_f64(i64 lhs, f64 rhs) noexcept {
+    if (detail::large_integer(lhs)) [[unlikely]] {
+        return detail::mixed_product(lhs, rhs);
+    }
+    return static_cast<f64>(lhs) * rhs;
+}
 
 // ---- Division and its zero policy (NUM-1, NUM-3, NUM-9, NUM-12) ----------
 
@@ -258,12 +288,13 @@ div__i64_i64(i64 lhs, i64 rhs,
     return detail::quotient(lhs, rhs);
 }
 
-/// `div_<zero>(lhs: i64, rhs: f64)`: true division, the `i64` taken as the
-/// `f64` nearest it (see "Mixed arithmetic"), under `zero` as for
-/// `div__f64_f64`.
+/// Mixed true division rounds once (NUM-2), with zero as for `div__f64_f64`.
 template <ZeroPolicy zero = ZeroPolicy::ieee>
 detail::divided<f64, zero> div__i64_f64(i64 lhs, f64 rhs,
                                         std::source_location where = std::source_location::current()) {
+    if (detail::large_integer(lhs) && rhs != 0.0) [[unlikely]] {
+        return detail::mixed_quotient(lhs, rhs, false);
+    }
     return div__f64_f64<zero>(static_cast<f64>(lhs), rhs, where);
 }
 
@@ -272,6 +303,9 @@ detail::divided<f64, zero> div__i64_f64(i64 lhs, f64 rhs,
 template <ZeroPolicy zero = ZeroPolicy::ieee>
 detail::divided<f64, zero> div__f64_i64(f64 lhs, i64 rhs,
                                         std::source_location where = std::source_location::current()) {
+    if (detail::large_integer(rhs)) [[unlikely]] {
+        return detail::mixed_quotient(rhs, lhs, true);
+    }
     return div__f64_f64<zero>(lhs, static_cast<f64>(rhs), where);
 }
 

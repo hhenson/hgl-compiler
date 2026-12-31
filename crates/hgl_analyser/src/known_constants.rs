@@ -23,8 +23,8 @@ use crate::hir::{
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
-    Argument as GenericArgument, Binding, ConstantValue, Detail, Program, Role, Scalar, Signature,
-    Type,
+    Argument as GenericArgument, Binding, ConstantValue, Detail, GenericKind, Program, Role,
+    Scalar, Signature, Type,
 };
 
 /// A declaration: its module and its place there.
@@ -1575,13 +1575,54 @@ fn is_core_length(program: &Program, callee: &Callee) -> bool {
             && program.modules[module].declarations[operator.1].name == "len";
     }
     let declared = &program.modules[module].declarations[declaration];
-    !declared.exported
-        && !declared.test_only
-        && declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
-        && matches!(
+    if declared.exported
+        || declared.test_only
+        || declared.kind != crate::DeclarationKind::NativeFunction(Role::Value)
+        || !matches!(
             declared.name.as_str(),
             "_list_len" | "_set_len" | "_dict_len"
         )
+    {
+        return false;
+    }
+    let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
+        return false;
+    };
+    let [parameter] = signature.parameters.as_slice() else {
+        return false;
+    };
+    if parameter.var
+        || parameter.reference
+        || parameter.constant
+        || parameter.configuration
+        || parameter.pack.is_some()
+        || signature.reference
+        || signature.result != Some(Type::Scalar(Scalar::I64))
+    {
+        return false;
+    }
+    // GEN-8: match the binders by position, regardless of their spelling.
+    let binds = |ty: &Type, generic: &crate::GenericParameter| {
+        generic.kind == GenericKind::Type
+            && matches!(ty, Type::Parameter { at, .. } if *at == generic.at)
+    };
+    match (
+        declared.name.as_str(),
+        &parameter.ty,
+        signature.generics.as_slice(),
+    ) {
+        (
+            "_list_len",
+            Type::List {
+                element,
+                size: None,
+            },
+            [item],
+        )
+        | ("_set_len", Type::Set(element), [item]) => binds(element, item),
+        ("_dict_len", Type::Dict { key, value }, [k, v]) => binds(key, k) && binds(value, v),
+        _ => false,
+    }
 }
 
 /// A user's named candidate can run value code. Fold only the checked

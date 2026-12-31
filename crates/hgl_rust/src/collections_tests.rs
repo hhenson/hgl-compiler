@@ -2,7 +2,7 @@
 //! `nodes::keyed`). The driver's `generated::keyed` compiles and runs a program of
 //! them.
 
-use crate::tests::module;
+use crate::tests::{module, written};
 
 /// Asserts that `text` has each of `parts`.
 fn holds(text: &str, parts: &[&str]) {
@@ -44,6 +44,37 @@ fn known(ids: set<str>, id: str) -> bool { when { return has(ids, id) } }
             "temp3.has(&temp4)",
         ],
     );
+}
+
+/// COLL-3, COLL-11, CORE-11: the private lookup reads an input in place and
+/// searches a local set by key, just as the public candidate does.
+#[test]
+fn private_set_lookup_uses_the_input_and_value_paths() {
+    let (output, said) = written(&[
+        (
+            "private.hgl",
+            r#"module core part private_checks
+native const fn _set_has<T>(store: set<T>, key: T) -> bool
+export fn probe(ids: set<str>, id: str) -> bool {
+    when {
+        let snapshot: set<str> = ids
+        return _set_has(ids, id) && _set_has(snapshot, id)
+    }
+}
+"#,
+        ),
+        (
+            "m.hgl",
+            "module m\nfn known(ids: set<str>, id: str) -> bool => probe(ids, id)\n",
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let core = output
+        .files
+        .iter()
+        .find(|file| file.path == "crates/core_/src/lib.rs")
+        .unwrap();
+    holds(&core.text, &["temp3.has(&temp4)", "temp3.contains(&temp4)"]);
 }
 
 /// TIME-7, TYPE-16, END-11: an entry, a whole value, a change and an `invalidate`. An

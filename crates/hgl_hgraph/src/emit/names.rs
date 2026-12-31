@@ -240,6 +240,18 @@ pub(crate) type Provider = (String, &'static [&'static str]);
 /// core declares it (NATIVE-7): the functions that bind to another operation
 /// are private there.
 pub(crate) fn operation(row: &Operation) -> Provider {
+    // COLL-1, CORE-11: only a registered signature can use a size provider.
+    if row.form == Form::Function {
+        let provider = match row.name {
+            "_list_len" => Some("len_list_T_"),
+            "_set_len" => Some("len_set_T_"),
+            "_dict_len" => Some("len_dict_K__V_"),
+            _ => None,
+        };
+        if let Some(provider) = provider {
+            return (provider.into(), &[]);
+        }
+    }
     named(row.form, row.name, row.parameters, row.result, true)
 }
 
@@ -270,13 +282,11 @@ pub(super) fn provider(
     let private = !written.exported && !written.test_only;
     if let Some(id) = operations.get(module, declaration) {
         let row = id.get();
-        return Some(named(
-            row.form,
-            row.name,
-            row.parameters,
-            row.result,
-            private,
-        ));
+        return Some(if private {
+            operation(row)
+        } else {
+            named(row.form, row.name, row.parameters, row.result, false)
+        });
     }
     let native = Declared::of(program, module, declaration)?;
     let found = named(
@@ -305,10 +315,8 @@ fn named(
         return match name {
             // IDX-4, ERR-6: preserve the whole result, including a successful null.
             "_dict_get" if private => ("get_dict_result".into(), &[]),
-            // COLL-1, CORE-11: use the same size providers without candidate selection.
-            "_list_len" if private => ("len_list_T_".into(), &[]),
-            "_set_len" if private => ("len_set_T_".into(), &[]),
-            "_dict_len" if private => ("len_dict_K__V_".into(), &[]),
+            // COLL-3, COLL-11: use the same key check and lookup as set membership.
+            "_set_has" if private => ("has_set_T__T".into(), &[]),
             "_set_insert" if private => ("insert_set_member".into(), &[]), // COLL-8, COLL-11
             "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]),    // SET-1
             "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
@@ -736,6 +744,7 @@ mod tests {
                             && (same("_list_len", "len")
                                 || same("_set_len", "len")
                                 || same("_dict_len", "len")))
+                        || same("_set_has", "has")
                         || same("_dict_keys", "keys")
                         || same("_store_put", "put")
                         || same("rolling_number", "convert"),
@@ -743,6 +752,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// COLL-1, NATIVE-7: a mismatched declaration keeps its own provider name.
+    #[test]
+    fn an_unregistered_length_does_not_use_the_size_provider() {
+        let (sources, program, diagnostics) = super::input::read_bundled_program(&[(
+            "other_length.hgl",
+            "module core part other_length
+native const fn _list_len<T>(values: list<T>) -> bool
+",
+        )]);
+        assert!(
+            !diagnostics.has_errors(),
+            "{}",
+            hgl_diagnostics::render::to_string(&sources, &diagnostics)
+        );
+        let core = program.core().unwrap();
+        let declaration = program.modules[core]
+            .declarations
+            .iter()
+            .position(|item| item.name == "_list_len")
+            .unwrap();
+        let operations = super::Operations::of(&program);
+        assert!(operations.get(core, declaration).is_none());
+        let (name, _) = super::provider(&program, &operations, core, declaration).unwrap();
+        assert_eq!(name, "fn__list_len");
     }
 
     /// GEN-8, NATIVE-7: renaming the type parameters of these native

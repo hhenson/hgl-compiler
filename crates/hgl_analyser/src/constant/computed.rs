@@ -334,17 +334,24 @@ pub(crate) fn fails_in_part(
     // EXPR-6: an unknown operand can prevent evaluation of the whole
     // expression. Only inspect operands that must be evaluated.
     if let Ok((left, right, op)) = super::operands(at) {
-        let hint = super::operand_hint(op, expected);
-        if fails_in_part((left.owner, left.used), hint, scope, waiting) {
+        // GEN-5h, NUM-2: use the same per-operand types as constant folding.
+        let [left_hint, right_hint] = super::operand_hints(op, expected, left, right, scope)
+            .map(super::NumericHint::expected);
+        if fails_in_part((left.owner, left.used), left_hint.as_ref(), scope, waiting) {
             return true;
         }
         if let Some(skip) = super::skipping(op)
-            && !matches!(computed((left.owner, left.used), hint, scope),
+            && !matches!(computed((left.owner, left.used), left_hint.as_ref(), scope),
                 Ok(Typed { value: ConstantValue::Bool(b), .. }) if b != skip)
         {
             return false;
         }
-        return fails_in_part((right.owner, right.used), hint, scope, waiting);
+        return fails_in_part(
+            (right.owner, right.used),
+            right_hint.as_ref(),
+            scope,
+            waiting,
+        );
     }
     let at = parts::constructor(at);
     if let Term::Select {
@@ -918,6 +925,68 @@ fn temporal_argument(at: At) -> Option<Scalar> {
     Some(scalar)
 }
 
+/// CTRL-10, EXPR-3: inspect a block in its lexical scope, extending
+/// the parameter types with the types of its lets. Do not evaluate an
+/// initializer just to determine the type of an unselected arm.
+pub(super) fn arm_type(at: At, scope: &Scope) -> super::OperandType {
+    let Term::Region { steps, tail } = at.term() else {
+        return super::arm_expression(at, scope);
+    };
+    let Some(tail) = tail else {
+        return super::OperandType::settled(None);
+    };
+    let mut locals = std::collections::HashMap::new();
+    for step in steps {
+        let Term::Bind { binder } = at.to(*step).own().term() else {
+            continue;
+        };
+        let Some(name) = binder.parameter_name() else {
+            continue;
+        };
+        let ty = match binder.annotation {
+            Some(written) => written_type(
+                (at.owner, at.body, written),
+                scope.program,
+                scope.file,
+                scope.constants,
+            ),
+            None => default_of(at.body, binder).and_then(|initial| {
+                let inner = Scope {
+                    parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
+                    ..*scope
+                };
+                super::arm_expression(at.to(initial), &inner).ty
+            }),
+        };
+        if let Some(ty) = ty {
+            locals.insert(Location::new(scope.file, name.span), ty);
+        }
+    }
+    let inner = Scope {
+        parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
+        ..*scope
+    };
+    super::arm_expression(at.to(tail_expression(at, *tail)), &inner)
+}
+
+/// CTRL-10, GEN-5h: the type of a name or call without reading its value.
+/// The scope keeps the declared types of parameters and preceding lets.
+pub(super) fn declared_operand_type(at: At, scope: &Scope) -> Option<Type> {
+    if let Term::Ref(_) = at.term() {
+        if let Binding::Local { at, .. } = bound(at, scope)?.1 {
+            return (scope.parameter)(*at);
+        }
+        let key = names_constant_of(at, scope)?;
+        let declaration = Function::of(scope, key)?;
+        return declaration.type_of(
+            crate::constant_terms::constant_type(declaration.body),
+            scope,
+        );
+    }
+    let (function, _) = Function::called(at, scope)?;
+    function.type_of(function.body.root(Slot::Result), scope)
+}
+
 /// A parameter's value, by where it is declared.
 type Local = (Location, Typed);
 
@@ -1091,6 +1160,11 @@ pub(super) fn conditional(
     if scope.constants.followed.is_none() {
         return Err(Fault::NotConstant);
     }
+    // CTRL-10, NUM-1: even without an outer hint (notably for /),
+    // a floating arm gives an integer literal in its sibling that type.
+    let float = Type::Scalar(Scalar::F64);
+    let expected = expected
+        .or_else(|| (super::operand_type(at, scope).ty.as_ref() == Some(&float)).then_some(&float));
     let end = decided(at, arms, (expected, None), scope, &mut |arm| {
         let body = arm.ok_or(Fault::NotConstant)?;
         let end = region(at.to(body), expected, None, scope)?;

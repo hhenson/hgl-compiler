@@ -358,12 +358,15 @@ pub(crate) fn is_length(id: OperationId) -> bool {
     }
 }
 
-/// COLL-2, COLL-3. Whether `id` is the `has` of a set or a dictionary, which has no
-/// row here either (`nodes::keyed`).
+/// COLL-2, COLL-3, CORE-11. The private set lookup and both `has` candidates
+/// use the same value and input paths in `nodes::keyed`.
 pub(crate) fn is_membership(id: OperationId) -> bool {
     let row = id.get();
-    let collections: [&[&str]; 2] = [&["set<T>", "T"], &["dict<K, V>", "K"]];
-    row.name == "has" && collections.contains(&row.parameters)
+    match row.name {
+        "has" => row.parameters == ["dict<K, V>", "K"] || row.parameters == ["set<T>", "T"],
+        "_set_has" => row.parameters == ["set<T>", "T"],
+        _ => false,
+    }
 }
 
 /// OPS-2. Whether `id` is core's structural `==`, called for two values of `ty`. It has
