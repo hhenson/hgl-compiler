@@ -86,14 +86,10 @@ fn root(p: i64) -> bool => pass<Live>(p)
 "#;
     let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    let unit: String = emitted
-        .output
-        .files
-        .iter()
-        .map(|file| file.text.as_str())
-        .collect();
-    assert!(unit.contains("::hglrt::never<::hgraph::TSL<"), "{unit}");
-    assert!(unit.contains("::hglrt::constant<::hglrt::list<"), "{unit}");
+    emitted.writes(&[
+        "::hglrt::never<::hgraph::TSL<",
+        "::hglrt::constant<::hglrt::list<",
+    ]);
 }
 
 /// TYPE-14, TYPE-15. A scalar list can publish null. Until that form is

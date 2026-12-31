@@ -83,6 +83,7 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 
 ```hgl
 test the_average_waits_for_two_readings {
+    assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 ```
