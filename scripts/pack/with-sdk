@@ -12,7 +12,8 @@ if [ "$(uname -s)" = Linux ]; then
 fi
 if [ -d "$root/lld" ]; then
   export PATH="$root/lld/bin/gcc-ld:$PATH"
-  version=$(ld.lld --version)
+  # By its path: a lookup would pass over one that is missing and name the host's.
+  version=$("$root/lld/bin/gcc-ld/ld.lld" --version)
   echo "with-sdk: ld.lld of the pack: $version" >&2
 fi
 if [ -d "$root/runtime" ]; then

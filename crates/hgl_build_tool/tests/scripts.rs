@@ -139,7 +139,8 @@ printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
 
 /// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds
 /// none where the pack has none, as on macOS. The log of a Linux step names
-/// the linker of the host and the version of the packed one.
+/// the linker of the host and the version of the packed one. A pack whose
+/// linker is missing or does not run fails, though the host has one.
 #[test]
 fn with_sdk_gives_the_packed_linker_where_there_is_one() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -156,14 +157,17 @@ fn with_sdk_gives_the_packed_linker_where_there_is_one() {
     };
     // The PATH that the command gets, and the log.
     let host = pack.join("host");
-    let run = || {
-        let output = shell()
+    let start = || {
+        shell()
             .arg(&script)
             .args(["/bin/sh", "-c", r#"printf "%s" "$PATH""#])
             .env("HGL_SDK_HGRAPH_DEPS", "/deps")
             .env("PATH", format!("{}:/usr/bin:/bin", host.display()))
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let run = || {
+        let output = start();
         assert!(output.status.success(), "{output:?}");
         let text = |bytes| String::from_utf8(bytes).unwrap();
         (text(output.stdout), text(output.stderr))
@@ -184,6 +188,19 @@ fn with_sdk_gives_the_packed_linker_where_there_is_one() {
         host.join("ld.lld").display()
     );
     assert_eq!(log, expected);
+
+    let linker = packed.join("ld.lld");
+    let fails = || {
+        let output = start();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "the command ran: {output:?}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(!log.contains("ld.lld of the pack"), "{log}");
+    };
+    std::fs::set_permissions(&linker, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fails();
+    std::fs::remove_file(&linker).unwrap();
+    fails();
 }
 
 const RELEASE: &str = "hgl-9.9.9-linux-x86_64.tar.gz";
