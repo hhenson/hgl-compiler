@@ -306,28 +306,36 @@ impl<'a> Typer<'a> {
             } => {
                 let reported = self.results.diagnostics.len();
                 // GEN-7d.2: a dependent list type supplies each entry's place.
+                // Keep the equality classes alive while trying a context
+                // mutates the reader. Retain only the first for diagnostics.
+                let equal = self.flow.equal_types();
                 let mut contexts = expected
                     .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
-                    .map_or_else(Vec::new, |ty| self.symbolic_conversion_types(ty));
-                contexts.retain(|ty| {
-                    whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
-                });
-                // Each equality gives a context that holds. The entries need
-                // one that they fit; the first reports where they fit none.
-                let fitting = if contexts.len() > 1 {
-                    contexts.iter().position(|context| {
+                    .zip(equal.as_ref())
+                    .into_iter()
+                    .flat_map(|(ty, equal)| equal.projections([ty]))
+                    .map(|[ty]| ty)
+                    .filter(|ty| whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. })))
+                    .peekable();
+                let first = contexts.next();
+                let context = if contexts.peek().is_some() {
+                    let mut fits = |context: &Type| {
                         let mark = self.mark();
                         self.sequence(node, Some(context), fit);
                         self.take_back(mark, false)
-                    })
+                    };
+                    if first.as_ref().is_some_and(&mut fits) {
+                        first
+                    } else {
+                        contexts.find(fits).or(first)
+                    }
                 } else {
-                    None
+                    first
                 };
-                let context = contexts.get(fitting.unwrap_or(0));
                 if context.is_some() {
                     self.results.defer_type_fit();
                 }
-                let expected = context.or(expected);
+                let expected = context.as_ref().or(expected);
                 let literal = self.sequence(node, expected, fit);
                 self.warn_brackets(node, &literal.1);
                 self.written_identity(node, expected, literal, reported)

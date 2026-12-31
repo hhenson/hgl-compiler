@@ -39,6 +39,7 @@ use crate::values::requirements::RequirementSource;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
+use std::borrow::Borrow;
 use std::cell::RefCell;
 
 /// The callee's side of a comparison: its generic parameters and what the
@@ -508,11 +509,11 @@ impl Typer<'_> {
 
     /// The combinations of `memberships` to judge a call for. More than the
     /// limit are left whole for the caller to report.
-    pub(in crate::values) fn admitted_trials(
+    pub(in crate::values) fn admitted_trials<V: Clone + Borrow<Argument>>(
         &self,
         domains: &FiniteDomains,
-        memberships: &[(Location, Vec<Argument>)],
-    ) -> Vec<Vec<(Location, Argument)>> {
+        memberships: &[(Location, Vec<V>)],
+    ) -> Vec<Vec<(Location, V)>> {
         let mut trials = domains.ordinary_trials(memberships);
         if trials.len() <= crate::INSTANCES {
             trials.retain(|trial| self.admits_trial(trial));
@@ -524,15 +525,18 @@ impl Typer<'_> {
     /// call is judged for what the body admits, so not for the `i64` of
     /// `T in {i64, f64} && T != i64`. A named operator requirement is not
     /// told here: a module read later may add the candidate it asks for.
-    pub(in crate::values) fn admits_trial(&self, trial: &[(Location, Argument)]) -> bool {
+    pub(in crate::values) fn admits_trial<V: Borrow<Argument>>(
+        &self,
+        trial: &[(Location, V)],
+    ) -> bool {
         self.admits_trial_in(trial, &[])
     }
 
     /// [`Self::admits_trial`] where the relations of `arm` hold too, one of
     /// [`condition_arms`].
-    pub(in crate::values) fn admits_trial_in(
+    pub(in crate::values) fn admits_trial_in<V: Borrow<Argument>>(
         &self,
-        trial: &[(Location, Argument)],
+        trial: &[(Location, V)],
         arm: &[ArmTerm],
     ) -> bool {
         let program = self.env.program;
@@ -547,16 +551,24 @@ impl Typer<'_> {
         let Some(own) = own else {
             return true;
         };
+        let selected = |at| {
+            trial
+                .iter()
+                .find(|(slot, _)| *slot == at)
+                .map(|(_, value)| value.borrow())
+        };
         let mut value_types = Vec::new();
         let arguments: Vec<_> = generics
             .iter()
             .enumerate()
             .map(|(slot, generic)| {
-                let given = trial
-                    .iter()
-                    .chain(self.flow.bound())
-                    .find(|(at, _)| *at == generic.at)
-                    .map(|(_, given)| given);
+                let given = selected(generic.at).or_else(|| {
+                    self.flow
+                        .bound()
+                        .iter()
+                        .find(|(at, _)| *at == generic.at)
+                        .map(|(_, given)| given)
+                });
                 match (&generic.kind, given) {
                     // GEN-13b: a trial of type(N) does not bind N.
                     (GenericKind::Value(_), Some(Argument::Type(ty))) => {
@@ -606,7 +618,7 @@ impl Typer<'_> {
             let Type::Parameter { at: subject, .. } = &field.over else {
                 continue;
             };
-            let Some((_, Argument::Type(ty))) = trial.iter().find(|(at, _)| *at == field.at) else {
+            let Some(Argument::Type(ty)) = selected(field.at) else {
                 continue;
             };
             let Some(condition) = self.env.declaration.written_condition(program) else {
@@ -1067,10 +1079,10 @@ impl Typer<'_> {
 }
 
 impl Typer<'_> {
-    /// GEN-3b.5, GEN-7d: every admitted trial must give this parameter a
-    /// type satisfying the conversion. Empty or incomplete trials prove nothing.
-    pub(in crate::values) fn every_trial_type(
-        trials: &[Vec<(Location, Argument)>],
+    /// GEN-3b.5, GEN-7d: borrow the parameter's type from each shared
+    /// trial. Empty or incomplete trials prove nothing about its parents.
+    pub(super) fn every_trial_type(
+        trials: &[Trial],
         parameter: Location,
         admits: impl Fn(&Type) -> bool,
     ) -> bool {
@@ -1078,7 +1090,7 @@ impl Typer<'_> {
             && trials.len() <= crate::INSTANCES
             && trials.iter().all(|trial| {
                 trial.iter().any(|(at, given)| {
-                    *at == parameter && matches!(given, Argument::Type(ty) if admits(ty))
+                    *at == parameter && matches!(given.as_ref(), Argument::Type(ty) if admits(ty))
                 })
             })
     }
@@ -1103,7 +1115,7 @@ impl Typer<'_> {
         let generics = &self.env.signature.generics;
         let mut links = self.parameter_links(&condition, generics);
         domains.link_trial_parameters(&mut links);
-        let mut memberships = domains.memberships();
+        let mut memberships = domains.shared_memberships();
         let mut groups = Vec::new();
         let mut too_many = false;
         // GEN-3b.5: each independent group must admit a combination.
@@ -1118,8 +1130,11 @@ impl Typer<'_> {
             if trials.is_empty() {
                 return None;
             }
-            too_many |= trials.len() > crate::INSTANCES;
-            groups.push(trials);
+            if trials.len() > crate::INSTANCES {
+                too_many = true;
+            } else {
+                groups.push(trials);
+            }
         }
         Some(if too_many { Vec::new() } else { groups })
     }
@@ -1140,18 +1155,22 @@ impl Typer<'_> {
                 )
             };
             let told = |answer: Option<bool>| answer == Some(!positive);
+            if told(identity::one_type(node, written, same)) || told(self.one_value(node, equal)) {
+                return Some(());
+            }
+            // A value relation has no type to project. Do not expand its
+            // chain of equalities just to have one_type reject the subject.
+            written(&node.predicate_pair()?.0)?;
             let named: Vec<_> = node.generic_reads(self.env.program).collect();
-            let denied = told(identity::one_type(node, written, same))
-                || told(self.one_value(node, equal))
-                || equal.readings(&named).iter().any(|reading| {
-                    let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
-                    // One too large to make is unknown, and proves nothing.
-                    let project = |node: &SourceUse| {
-                        let ty = substitute_within(&written(node)?, &map);
-                        whole(&ty).then(|| strip_null_where_resolved(ty))
-                    };
-                    told(identity::one_type(node, project, same))
-                });
+            let denied = equal.readings(named).any(|reading| {
+                let map: Vec<_> = reading.iter().map(|(at, given)| (*at, given)).collect();
+                // One too large to make is unknown, and proves nothing.
+                let project = |node: &SourceUse| {
+                    let ty = substitute_within(&written(node)?, &map);
+                    whole(&ty).then(|| strip_null_where_resolved(ty))
+                };
+                told(identity::one_type(node, project, same))
+            });
             denied.then_some(())
         };
         said_by_sides(condition, true, &denied).is_some()
@@ -1184,7 +1203,9 @@ impl Typer<'_> {
             return found;
         }
         let domains = self.finite_domains();
-        let trials = self.admitted_trials(&domains, &domains.memberships());
+        // GEN-3e, GEN-10: unrelated choices can repeat the same struct
+        // in every trial. Share its arguments before forming the product.
+        let trials = self.admitted_trials(&domains, &domains.shared_memberships());
         let listed = |at: Location, parent: &Type| {
             Self::every_trial_type(&trials, at, |ty| {
                 is_or_inherits(program, ty, parent) == Some(true)

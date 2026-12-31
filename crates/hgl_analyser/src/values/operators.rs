@@ -1174,8 +1174,11 @@ impl<'a> Typer<'a> {
         if matches!(
             super::fit::not_null(Some(&pattern)),
             Some(Type::Parameter { .. })
-        ) && let Some(shape) = (self.symbolic_conversion_types(&pattern).into_iter())
-            .find(|shape| whole(shape) && aggregate_pattern(shape))
+        ) && let Some(equal) = self.flow.equal_types()
+            && let Some(shape) = equal
+                .projections([&pattern])
+                .map(|[ty]| ty)
+                .find(|shape| whole(shape) && aggregate_pattern(shape))
         {
             self.results.defer_type_fit();
             return shape;
