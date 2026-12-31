@@ -1086,3 +1086,43 @@ test a_struct_compared_with_a_computed_constant {
     assert ladder_of(6) != FIRST_LADDER
     assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
 }
+
+# MESH-1, EXPR-3. Only a mutable binding can be assigned.
+mesh quotes(symbol: str) -> result<i64, error> => ok(1)
+const fn write_quotes() -> i64 {
+    # expect-error(name, "binding.immutable")
+    quotes = 2
+    # expect-error(name, "binding.immutable")
+    quotes += 3
+    return 0
+}
+
+# EXPR-18. A connection needs the old binding before the right operand.
+fn late_count(input: i64) -> i64 {
+    var count: i64
+    # expect-error(name, "binding.unassigned")
+    count += {
+        count = input
+        2
+    }
+    return count
+}
+
+# EXPR-18, FN-14. Selection determines whether the captured seed is live.
+operator count_seed<T>(input: T) -> i64
+impl const fn count_seed<T>(input: T) -> i64 => 1
+impl fn count_seed(input: i64) -> i64 { when { return input } }
+fn nested_count<T>(const input: T, x: i64) -> i64 {
+    let seed = count_seed(input)
+    return (fn(y: i64) -> i64 {
+        var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count
+    })(x)
+}
+fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
+# expect-error(name, "binding.unassigned")
+fn live_count(x: i64) -> i64 => nested_count(1, x)

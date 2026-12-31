@@ -119,6 +119,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `pair + pair`, `pair * 2`, `-pair` | A tuple, part by part; `-`, `*`, `/`, `//` and `%` too, where each part has the operator and it gives the part's type | none | [OPS-15][ops] |
 | `data += piece` | A `bytes`, as a `str`, built in place in a `var` | none | [TYPE-24][types] |
 | `marks * {4,}`, `marks * {,}` | Your own `mul_` for a set and for a member: braces select the one for a set, as `mul_(marks, {4,})` does | none | [EXPR-9][expr], [EXPR-19][expr] |
+| `quotes = 2`, `quotes += 3` | A mesh name is immutable. Either write gives `binding.immutable` | none | [EXPR-3][expr] |
+| `var count: i64`<br>`count += {`<br>`    count = input`<br>`    2`<br>`}` | For a connection, the read precedes the assignment and gives `binding.unassigned`. An ordinary value can be initialized in the right operand. The same read order applies to a captured `seed` in `nested_count` once the call determines its category | none | [EXPR-3][expr], [EXPR-18][expr] |
 | `point += ({x: 1.0})` | A keyed right operand takes its struct type from the operator candidate | none | [EXPR-10][expr], [EXPR-18][expr] |
 | `items[0] += if late { return items } else { piece }` | An element of a list of them, built in place. The `return` leaves the function first, and the element as it was | none | [EXPR-18][expr], [CTRL-10][ctrl] |
 | `contiguous(data + data)` | The same `bytes` in one block of memory | none | [OPS-16][ops] |

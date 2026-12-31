@@ -81,8 +81,8 @@ fn null_return(mut value: Expr, ty: &Type) -> Stmt {
 /// GEN-2, FN-17c: gives each `return` of `body` that is written as a tuple
 /// the types its entries have, where its place left them unknown. A tuple
 /// takes the type of its place as it is (EXPR-8), and so keeps its holes.
-fn fill_returned_tuples(body: &mut [Stmt]) {
-    fn filled(value: &mut Expr) {
+fn fill_returned_tuples(typer: &mut Typer<'_>, body: &mut [Stmt]) {
+    fn filled(typer: &mut Typer<'_>, value: &mut Expr) {
         if whole(&value.ty) {
             return;
         }
@@ -90,12 +90,33 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
             ExprKind::Block {
                 value: Some(tail), ..
             } => {
-                filled(tail);
+                filled(typer, tail);
                 tail.ty.clone()
             }
             ExprKind::Tuple(entries) => {
-                entries.iter_mut().for_each(filled);
+                for entry in &mut *entries {
+                    filled(typer, entry);
+                }
                 Type::Tuple(entries.iter().map(|entry| entry.ty.clone()).collect())
+            }
+            // CTRL-10: compare the filled arms before using their type
+            // as evidence for another return. A returning arm has no tail.
+            ExprKind::If {
+                then,
+                otherwise: Some(other),
+                ..
+            } => {
+                filled(typer, then);
+                filled(typer, other);
+                if only_returns(then) {
+                    other.ty.clone()
+                } else if only_returns(other) {
+                    then.ty.clone()
+                } else if matches!(then.ty, Type::Tuple(_)) && matches!(other.ty, Type::Tuple(_)) {
+                    typer.one_type(then, other)
+                } else {
+                    return;
+                }
             }
             _ => return,
         };
@@ -106,7 +127,7 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
             value: Some(value), ..
         }) = node
         {
-            filled(value);
+            filled(typer, value);
         }
     });
 }
@@ -345,7 +366,7 @@ impl<'a> Typer<'a> {
         result: &Type,
         at: Location,
     ) -> Option<Type> {
-        fill_returned_tuples(body);
+        fill_returned_tuples(self, body);
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
         let mut nulls = NullReturns::default();
@@ -1294,8 +1315,9 @@ impl<'a> Typer<'a> {
                 // EXPR-18: a value is read after the right operand.
                 // Graph connections, including ones that may settle in
                 // an instance, use the binding selected before it.
+                let assigned = self.flow.assigned()[local];
                 let rebind = self.modes.graph()
-                    && self.flow.assigned()[local]
+                    && assigned
                     && self.flow.locals()[local].category != ValueCategory::Value;
                 let left = rebind.then(|| self.read_local(local, &place));
                 // A brace may need the left type before the right operand
@@ -1320,7 +1342,21 @@ impl<'a> Typer<'a> {
                     &[],
                     Some(expected),
                 );
+                // EXPR-3, EXPR-18: the right operand may have assigned
+                // the local for the first time. Only a value can wait
+                // until then for the read. Remember the source place if
+                // the instance must decide. FN-19 already settles packs.
+                let initialized = !assigned && self.flow.assigned()[local];
                 let left = left.unwrap_or_else(|| self.read_local(local, &place));
+                if initialized && self.modes.graph() && !self.modes.type_query() {
+                    match self.constant_place_category(&left) {
+                        ValueCategory::Connection => self.report_unassigned(local, place.at()),
+                        ValueCategory::Unsettled => {
+                            self.retain_site(super::Read::UnassignedPlace, at, place.site());
+                        }
+                        ValueCategory::Value => {}
+                    }
+                }
                 let left = Given::read(0, place.clone(), left);
                 // What the sum is given to says what it is to be.
                 let (kind, result) = self.symbol(
@@ -1431,6 +1467,7 @@ impl<'a> Typer<'a> {
                             "a function"
                         }
                         DeclarationKind::Dispatch => "a dispatch",
+                        DeclarationKind::Mesh => "a mesh",
                         DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
                         DeclarationKind::Operator => "an operator",
                         DeclarationKind::Struct

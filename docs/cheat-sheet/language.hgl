@@ -89,6 +89,25 @@ fn worth_of(future: atomic<Future>) -> result<f64, error> => worth(future)
 dispatch depth(what: atomic<Contract>) -> i64 => 0
 impl fn depth(what: atomic<Warrant>) -> i64 => depth(not_null(what.on)) + 1
 fn contract_depth(what: atomic<Contract>) -> i64 => depth(what)
+# GEN-39g, EXPR-34.9, MAP-2. The offsets split, the contract stays whole.
+dispatch adjusted_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 => 0
+impl fn adjusted_depth(what: atomic<Warrant>, offsets: list<i64, 2>) -> i64 {
+    let future = not_null(what.on) as Future
+    let depths = map(
+        fn(offset: i64, part: atomic<Future>) => adjusted_depth(part, offsets) + offset,
+        offsets,
+        not_null(future),
+    )
+    return depths[0]
+}
+fn first_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 =>
+    adjusted_depth(what, offsets)
+
+test whole_contract_part {
+    let contract = Warrant(id: "b", on: Future(id: "a"))
+    assert eval first_depth(what: [contract], offsets: [[1, 2]]) == [1]
+}
+
 # GEN-39g, TYPE-11. Follow the underlying contract's price window.
 dispatch recent(what: atomic<Contract>, price: i64) -> rolling_window<i64, 2> {
     when { return price }

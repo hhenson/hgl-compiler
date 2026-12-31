@@ -435,3 +435,14 @@ const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
     # expect-error(constraint, "requires.unmet")
     return checked_sum(add_counts, ...args)
 }
+
+# GEN-10, FN-17c, CTRL-10. The result pack follows the list of messages.
+const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> tuple<list<str>, ...Ps> =>
+    check(input)
+
+test a_callback_returns_messages_and_a_score {
+    let result_row = review((3,), fn(row) => if row[0] > 0 { ([], 1.5) } else { ([], 0.0) })
+    assert result_row[1] == 1.5
+    let nested = review((3,), fn(row) => if row[0] > 0 { ([], row) } else { ([], (0,)) })
+    assert nested[1] == (3,)
+}

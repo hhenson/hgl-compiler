@@ -742,16 +742,16 @@ fn a_leading_implied_member_precedes_a_tests_bind() {
 fn a_missing_parameter_type_leaves_the_next_interface() {
     // SVC-2, LEX-10: a bare `feed` can still name a type.
     accepted(Entry::Declarations, "publish ok(x:\nfeed)");
-    let outcome = run(Entry::Declarations, "publish bad(x:\nfeed keep() -> i64");
-    let interfaces: Vec<_> = outcome
-        .tree
-        .children()
-        .filter(|node| node.kind() == hgl_parser::SyntaxKind::InterfaceDecl)
-        .collect();
-    assert!(!outcome.findings.is_empty());
-    assert_eq!(interfaces.len(), 2, "{}", outcome.outline());
-    assert_eq!(
-        interfaces[1].text().to_string().trim(),
-        "feed keep() -> i64"
-    );
+    // LEX-5, SVC-2: a file-scope header can continue on the next line.
+    for header in ["feed keep() -> i64", "feed\nkeep() -> i64"] {
+        let outcome = run(Entry::Declarations, &format!("publish bad(x:\n{header}"));
+        let interfaces: Vec<_> = outcome
+            .tree
+            .children()
+            .filter(|node| node.kind() == hgl_parser::SyntaxKind::InterfaceDecl)
+            .collect();
+        assert!(!outcome.findings.is_empty());
+        assert_eq!(interfaces.len(), 2, "{}", outcome.outline());
+        assert_eq!(interfaces[1].text().to_string().trim(), header);
+    }
 }

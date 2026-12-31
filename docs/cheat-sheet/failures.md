@@ -53,6 +53,8 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 
 | Not captured | What happens | Rule |
 | --- | --- | --- |
+| `capture(step, 3).value` inside a directly called graph | Giving `step` an ordinary function rejects the call with `capture.phase`. The call has no connection to capture | [ERR-7][err] |
+| `capture(increment, derived).value` in a callback | A captured local that settles to an ordinary value gives `capture.phase` when the graph is specialized | [ERR-7][err] |
 | `start { share = 100 // divisor }` | A failure at start-up leaves every `capture` and ends the run | [ERR-8][err] |
 | `stop {` | So does a failure at stop | [ERR-8][err] |
 | `when { return checked(value, value) }` | In a node that gives a `result`, an `err(...)` is data: `seen.value` ticks it, `seen.error` does not | [ERR-7][err] |

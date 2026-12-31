@@ -527,6 +527,28 @@ test an_audit_row_passes_a_check_of_its_cells {
 }
 ```
 
+A check can also return warnings alongside the amount. The callback type
+gives each empty list its element type, `str`. Both returns keep the
+amount in the second position ([FN-17][functions], [GEN-10][generics]).
+
+```hgl
+const fn check_cells<...Ts, ...Us>(
+    cells: tuple<...Ts>,
+    check: const fn(tuple<...Ts>) -> tuple<list<str>, ...Us>,
+) -> tuple<list<str>, ...Us> => check(cells)
+
+test missing_currency_keeps_the_amount {
+    let checked = check_cells(("", 250), fn(row) {
+        if row[0] == "" {
+            return if row[1] == 0 { ([], 0) } else { (["missing currency"], row[1]) }
+        }
+        return ([], row[1])
+    })
+    assert checked[0] == ["missing currency"]
+    assert checked[1] == 250
+}
+```
+
 `audit_row` makes the row of a change to an amount. Called with
 connections of `Money`, it runs for each change and publishes the row
 as a temporal value, its tuple field a child for each cell
