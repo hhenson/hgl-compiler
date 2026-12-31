@@ -117,8 +117,7 @@ fn order_related_at(checked: &Checked, related: &hgl_diagnostics::Related, writt
 /// replayed from the call that started the outer order test.
 #[test]
 fn a_nested_guard_repeat_can_remove_the_outer_order() {
-    let checked = module(
-        "
+    let source = "
 abstract struct Sized { size: i64 }
 struct Ring<T> : Sized { item: T }
 impl const fn compare_(lhs: Sized, rhs: Sized) -> CmpResult => lhs.size <=> rhs.size
@@ -128,15 +127,21 @@ struct Wrapped { size: i64 }
 impl const fn compare_{ordered: requires lt_(Ring<str>, Ring<str>) -> bool}(lhs: Wrapped, rhs: Wrapped) -> CmpResult =>
     lhs.size <=> rhs.size
 const fn below(a: Wrapped, b: Wrapped) -> bool => a < b
-",
-    );
-    assert!(
-        checked.findings.iter().any(|finding| {
-            finding.code == "constraint/requires.cycle" && finding.primary == "<"
-        }),
-        "{}",
-        checked.report
-    );
+";
+    for prefix in ["", "!"] {
+        let text = source.replace(
+            "ordered: requires lt_",
+            &format!("ordered: requires {prefix}lt_"),
+        );
+        let checked = module(&text);
+        assert!(
+            checked.findings.iter().any(|finding| {
+                finding.code == "constraint/requires.cycle" && finding.primary == "<"
+            }),
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-44b.3: a singleton bound gives no ordering evidence for a type

@@ -1905,8 +1905,8 @@ impl<'a> Reader<'a> {
         result
     }
 
-    /// OPS-14: Core's list comparison takes its element comparison from
-    /// the selected requirement. Compare length first, then the positions.
+    /// OPS-14: evaluate Core's list and tuple outcomes using the
+    /// comparison answers selected for their positions.
     fn comparison_outcome(
         &mut self,
         comparison: &Expr,
@@ -1931,29 +1931,40 @@ impl<'a> Reader<'a> {
         } = &comparison.kind
             && *module == core
             && let Detail::Callable(signature) = &program.modules[core].details[*declaration]
+            && let [lhs, rhs] = signature.parameters.as_slice()
             && let [left, right] = arguments.as_slice()
-            && let [part] = requirements.as_slice()
-            && signature
-                .parameters
-                .iter()
-                .all(|p| matches!(p.ty, Type::List { .. }))
+            && matches!(
+                (&lhs.ty, &rhs.ty),
+                (Type::List { .. }, Type::List { .. }) | (Type::Tuple(_), Type::Tuple(_))
+            )
         {
             let left = self.read(&left.value, depth, generics)?;
             let right = self.read(&right.value, depth, generics)?;
-            let (ExprKind::Sequence(left), ExprKind::Sequence(right)) = (left.kind, right.kind)
-            else {
-                return Err(Unread);
+            let (left, right, repeated) = match (left.kind, right.kind) {
+                (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
+                    match left.len().cmp(&right.len()) {
+                        std::cmp::Ordering::Less => return Ok("less"),
+                        std::cmp::Ordering::Greater => return Ok("greater"),
+                        std::cmp::Ordering::Equal => {}
+                    }
+                    let [part] = requirements.as_slice() else {
+                        return Err(Unread);
+                    };
+                    (left, right, Some(part))
+                }
+                (ExprKind::Tuple(left), ExprKind::Tuple(right))
+                    if left.len() == right.len() && left.len() == requirements.len() =>
+                {
+                    (left, right, None)
+                }
+                _ => return Err(Unread),
             };
-            match left.len().cmp(&right.len()) {
-                std::cmp::Ordering::Less => return Ok("less"),
-                std::cmp::Ordering::Greater => return Ok("greater"),
-                std::cmp::Ordering::Equal => {}
-            }
-            for (left, right) in left.into_iter().zip(right) {
+            for (index, (left, right)) in left.into_iter().zip(right).enumerate() {
                 self.step()?;
+                let answer = repeated.unwrap_or_else(|| &requirements[index]);
                 let part = comparison_call(
                     program,
-                    part,
+                    answer,
                     [left, right],
                     (*test_candidates, comparison.at),
                 )
@@ -3068,6 +3079,8 @@ struct Box {
 impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .less
 const OK: bool = 1.0 == 1
 const fn list_condition() -> bool => [Box(value: 5)] < [Box(value: 2)]
+const fn tuple_condition() -> bool => (Box(value: 5),) < (Box(value: 2),)
+const fn nested_tuple_condition() -> bool => [(Box(value: 5),)] < [(Box(value: 2),)]
 "#,
             )
             .unwrap();
@@ -3270,22 +3283,31 @@ const fn list_condition() -> bool => [Box(value: 5)] < [Box(value: 2)]
             .unwrap();
         assert!(matches!(folded.kind, ExprKind::Literal(Value::Bool(true))));
 
-        let function = program.modules[user_module].scope["list_condition"][0];
-        let body = program.modules[user_module].bodies[function]
-            .as_ref()
-            .unwrap();
-        let [
-            Stmt::Return {
-                value: Some(condition),
-                ..
-            },
-        ] = body.statements.as_slice()
-        else {
-            panic!("expected the source comparison in a return statement");
-        };
-        let mut reader = Reader::new(&program);
-        reader.frame = Some(Vec::new());
-        let folded = reader.read(condition, INPUT_DEPTH, &[]).unwrap();
-        assert!(matches!(folded.kind, ExprKind::Literal(Value::Bool(true))));
+        for name in [
+            "list_condition",
+            "tuple_condition",
+            "nested_tuple_condition",
+        ] {
+            let function = program.modules[user_module].scope[name][0];
+            let body = program.modules[user_module].bodies[function]
+                .as_ref()
+                .unwrap();
+            let [
+                Stmt::Return {
+                    value: Some(condition),
+                    ..
+                },
+            ] = body.statements.as_slice()
+            else {
+                panic!("expected the source comparison in a return statement");
+            };
+            let mut reader = Reader::new(&program);
+            reader.frame = Some(Vec::new());
+            let folded = reader.read(condition, INPUT_DEPTH, &[]).unwrap();
+            assert!(
+                matches!(folded.kind, ExprKind::Literal(Value::Bool(true))),
+                "{name}"
+            );
+        }
     }
 }

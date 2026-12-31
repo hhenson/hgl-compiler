@@ -1043,7 +1043,15 @@ impl<'a> Typer<'a> {
                 let selected = (module, declaration);
                 let pushed = tested.is_some_and(|key| self.solver.push_selected(*key, selected));
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                    self.answers_at(module, declaration, &generics, &[], site)
+                    if Some(module) == program.core()
+                        && program.modules[module].declarations[declaration].name == "compare_"
+                        && !type_packs.is_empty()
+                    {
+                        // OPS-14: the tuple outcome uses one answer per position.
+                        self.pack_answers(selected, &generics, &type_packs)
+                    } else {
+                        self.answers_at(module, declaration, &generics, &[], site)
+                    }
                 });
                 if pushed {
                     self.solver.pop_key();
@@ -1144,7 +1152,12 @@ impl<'a> Typer<'a> {
             .root()
             .unwrap_or(Location::new(supplied.0, site.span()));
         let chain = self.solver.replay_chain(&testing);
+        let order_path = self
+            .order_tests
+            .traces_requirements()
+            .then(|| self.solver.order_requirement_path(&testing));
         if let Step::Done(verdict) = step {
+            self.order_tests.record_requirement(order_path, verdict);
             self.solver.record_verdict(chain, verdict);
             if rooted {
                 self.solver.leave_root(None);
@@ -1182,7 +1195,9 @@ impl<'a> Typer<'a> {
             answered.map(|answered| !matches!(answered, Answered::Unmet))
         };
         self.solver.record_verdict(chain, verdict);
-        self.nullable_ties.judged(outcome, verdict)
+        let verdict = self.nullable_ties.judged(outcome, verdict);
+        self.order_tests.record_requirement(order_path, verdict);
+        verdict
     }
 
     /// GEN-10, GEN-16: where a test of a requirement comes, with no `!`

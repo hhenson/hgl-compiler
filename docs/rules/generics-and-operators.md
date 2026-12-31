@@ -998,7 +998,7 @@ analyser: partial
 
 analyser: partial
 
-- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Reports a cycle when counting the repeat removes the outer order. Upstream conformance coverage follows #5051.
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. Upstream conformance coverage follows #5051.
 
 ## GEN-48
 

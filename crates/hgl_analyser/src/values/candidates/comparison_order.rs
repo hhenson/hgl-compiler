@@ -5,6 +5,7 @@
 use super::*;
 use crate::body::Slot;
 use crate::values::forms::Taken;
+use crate::values::requirement_solver::Tested;
 
 /// The active order queries and refusal evidence for one typing read.
 #[derive(Default)]
@@ -12,10 +13,31 @@ pub(in crate::values) struct OrderTests {
     active: Vec<OrderTest>,
     refusals: Vec<([Location; 2], OrderRefusal)>,
     counted_repeat: Option<[Type; 2]>,
-    guard_repeats: Vec<([Type; 2], Location)>,
+    requirement_base: usize,
+    guard_repeats: Vec<([Type; 2], Location, usize)>,
+    requirement_verdicts: Vec<(Vec<(Location, Tested)>, bool)>,
 }
 
 impl OrderTests {
+    /// Record only requirements evaluated during an order query.
+    pub(in crate::values) fn traces_requirements(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    /// Keep a definite requirement verdict before any enclosing negation.
+    pub(in crate::values) fn record_requirement(
+        &mut self,
+        path: Option<Vec<(Location, Tested)>>,
+        verdict: Option<bool>,
+    ) {
+        if let (Some(path), Some(verdict)) = (path, verdict) {
+            self.requirement_verdicts.push((
+                path.into_iter().skip(self.requirement_base).collect(),
+                verdict,
+            ));
+        }
+    }
+
     /// The order diagnostic evidence at the start of a tentative reading.
     pub(in crate::values) fn mark(&self) -> usize {
         self.refusals.len()
@@ -126,7 +148,7 @@ impl<'a> Typer<'a> {
 
     /// The type before widening, upcasting, wrapping or wiring (GEN-44a.1).
     fn order_operand(&self, given: &Given, expected: &Type, requirement: bool) -> Type {
-        let expected_plain = plain_order_type(expected);
+        let expected_plain = crate::held_type(self.env.program, expected);
         let own = given
             .spelled
             .as_ref()
@@ -134,7 +156,7 @@ impl<'a> Typer<'a> {
             .filter(|ty| whole(ty))
             .unwrap_or_else(|| given.ty());
         let own = if requirement {
-            plain_order_type(own)
+            crate::held_type(self.env.program, own)
         } else {
             let written = given.node.as_ref().map(SourceUse::view);
             self.written_order_type(&given.value, written, own, expected)
@@ -172,7 +194,7 @@ impl<'a> Typer<'a> {
                 )
                 || matches!(node.term(), Term::Apply { .. }) && is_integer_literal(value)
         }) {
-            return plain_order_type(expected);
+            return crate::held_type(self.env.program, expected);
         }
         if let ExprKind::Widen(inner) = &value.kind {
             return self.written_order_type(inner, written, &inner.ty, expected);
@@ -241,9 +263,11 @@ impl<'a> Typer<'a> {
                     ),
                 }
             }
-            (ExprKind::Construct { .. }, _) if whole(&value.ty) => plain_order_type(&value.ty),
-            _ if whole(own) => plain_order_type(own),
-            _ => plain_order_type(expected),
+            (ExprKind::Construct { .. }, _) if whole(&value.ty) => {
+                crate::held_type(self.env.program, &value.ty)
+            }
+            _ if whole(own) => crate::held_type(self.env.program, own),
+            _ => crate::held_type(self.env.program, expected),
         }
     }
 
@@ -254,7 +278,7 @@ impl<'a> Typer<'a> {
         expected: &Type,
     ) -> Type {
         let Some(first) = types.next() else {
-            return plain_order_type(expected);
+            return crate::held_type(self.env.program, expected);
         };
         types
             .try_fold(first, |earlier, later| {
@@ -266,7 +290,7 @@ impl<'a> Typer<'a> {
                     None
                 }
             })
-            .unwrap_or_else(|| plain_order_type(expected))
+            .unwrap_or_else(|| crate::held_type(self.env.program, expected))
     }
 
     /// GEN-47.2: replay a guard-dependent repeat with the order counted.
@@ -276,21 +300,35 @@ impl<'a> Typer<'a> {
         at: [Location; 2],
     ) -> Option<Vec<OrderRefusal>> {
         let outer = self.order_tests.active.is_empty();
+        if outer {
+            self.order_tests.requirement_base = self.solver.order_test_mark();
+        }
         let verdict = self.compare_order(operands.clone(), at);
         if !outer {
             return verdict;
         }
         let repeats = std::mem::take(&mut self.order_tests.guard_repeats);
-        for (repeat, guard) in repeats {
+        let original_requirements = std::mem::take(&mut self.order_tests.requirement_verdicts);
+        for (repeat, guard, depth) in repeats {
             let mark = self.mark();
             self.order_tests.counted_repeat = Some(repeat);
-            let counted =
-                self.independent_selection(|typer| typer.compare_order(operands.clone(), at));
+            let counted = self.independent_selection(|typer| {
+                typer.order_tests.requirement_base = typer.solver.order_test_mark();
+                typer.compare_order(operands.clone(), at)
+            });
             self.order_tests.counted_repeat = None;
+            let replayed_requirements = std::mem::take(&mut self.order_tests.requirement_verdicts);
             self.take_back(mark, false);
+            let loses_requirement = original_requirements.iter().any(|(path, held)| {
+                *held
+                    && path.len() >= depth
+                    && replayed_requirements
+                        .iter()
+                        .any(|(other, held)| !*held && other == path)
+            });
             if let (Some(left_out), Some(counted)) = (&verdict, counted)
-                && left_out.is_empty()
-                && !counted.is_empty()
+                && left_out.is_empty() != counted.is_empty()
+                && (left_out.is_empty() || loses_requirement)
             {
                 let primary = self.solver.root().unwrap_or(at[0]);
                 self.solver.count_cycle(true);
@@ -378,9 +416,13 @@ impl<'a> Typer<'a> {
                     .order_tests
                     .guard_repeats
                     .iter()
-                    .any(|(seen, _)| seen == &operands)
+                    .any(|(seen, _, _)| seen == &operands)
             {
-                self.order_tests.guard_repeats.push((operands, guard));
+                self.order_tests.guard_repeats.push((
+                    operands,
+                    guard,
+                    mark.saturating_sub(self.order_tests.requirement_base),
+                ));
             }
             return Some(
                 guard
@@ -417,7 +459,7 @@ impl<'a> Typer<'a> {
             .map(|&(_, _, signature)| {
                 let mut plain = signature.clone();
                 for parameter in &mut plain.parameters {
-                    parameter.ty = plain_order_type(&parameter.ty);
+                    parameter.ty = crate::held_type(program, &parameter.ty);
                 }
                 plain
             })
@@ -670,32 +712,5 @@ impl<'a> Typer<'a> {
             }
         }
         Some(report)
-    }
-}
-
-/// GEN-44a: use the value form at the depths traversed by lifting.
-fn plain_order_type(ty: &Type) -> Type {
-    let plain = |part: &Type| Box::new(plain_order_type(part));
-    match ty {
-        Type::Atomic(value) => plain_order_type(value),
-        Type::RollingWindow { value, .. } => Type::List {
-            element: plain(value),
-            size: None,
-        },
-        Type::List { element, size } => Type::List {
-            element: plain(element),
-            size: size.clone(),
-        },
-        Type::Tuple(items) => Type::Tuple(items.iter().map(plain_order_type).collect()),
-        Type::Dict { key, value } => Type::Dict {
-            key: key.clone(),
-            value: plain(value),
-        },
-        Type::Nullable(value) => Type::Nullable(plain(value)),
-        Type::Result { value, error } => Type::Result {
-            value: plain(value),
-            error: error.clone(),
-        },
-        _ => ty.clone(),
     }
 }
