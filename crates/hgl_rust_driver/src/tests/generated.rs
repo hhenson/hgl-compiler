@@ -748,3 +748,215 @@ test uncaught_policy { eval quotient([3], [0]) }
     );
     assert!(text.contains("broke numeric.division_by_zero"), "{text}");
 }
+
+/// FN-3, RUN-4. A range can recurse during construction. Completed calls
+/// in successive passes no longer count toward the bound.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn wiring_bounds_active_graph_calls() {
+    let source = r#"module m
+fn again(x: i64) -> i64 {
+    var last = x
+    for i in 0..<1 { last = again(last) }
+    return last
+}
+fn pass(x: i64) -> i64 => x
+fn many(x: i64) -> i64 {
+    var last = x
+    for i in 0..<1024 { last = pass(last) }
+    return last
+}
+test depth { eval again([1]) }
+test siblings { assert eval many([7]) == [7] }
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let failure = said(&outcomes[0]);
+    assert!(
+        failure.contains("m.hgl:4: graph.depth_limit, in build"),
+        "{failure}"
+    );
+    assert_eq!(outcomes[1], CaseOutcome::Passed);
+}
+
+/// FN-20. A lifted value function reports the condition at its declaration.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_lifted_expect_reports_the_condition() {
+    let source = r#"module m
+const fn positive(x: i64) -> i64
+    expect x > 0 raises "numeric.out_of_range"
+{ return x }
+fn g(x: i64) -> i64 => positive(x)
+test bad { eval g([0]) }
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let failure = said(&outcomes[0]);
+    assert!(
+        failure.contains("m.hgl:3: numeric.out_of_range"),
+        "{failure}"
+    );
+    assert!(failure.contains("expect x > 0"), "{failure}");
+}
+
+/// FN-3, RUN-4. Exercise owned local snapshots and cumulative stack growth
+/// independently of how Rust lays out the heap-backed rows.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn large_graph_frames_stop_before_the_call_limit() {
+    let mut parameters = String::new();
+    let mut locals = String::new();
+    let mut arguments = String::new();
+    for i in 0..32 {
+        parameters.push_str(&format!(", row{i}: list<i64, 1024>"));
+        locals.push_str(&format!("    let saved{i} = row{i}\n"));
+        arguments.push_str(&format!(", saved{i}"));
+    }
+    let source = format!(
+        "module wide
+export fn again(x: i64{parameters}) -> i64 {{
+    var last = x
+{locals}    for i in 0..<1 {{ last = again(last{arguments}) }}
+    return last
+}}
+test linked {{ assert true }}
+"
+    );
+    check_large_graph(&source, &", &row".repeat(32), true);
+}
+
+/// FN-3, RUN-4. At opt-level zero, copying one array for each outgoing
+/// argument would reserve over 16 MiB on entry, even before the loop.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn one_call_can_forward_a_large_input_many_times() {
+    let parameters = (0..2100)
+        .map(|i| format!(", row{i}: list<i64, 1024>"))
+        .collect::<String>();
+    // EXPR-7, CTRL-1. Each index or choice has its own lowered temporary.
+    for (inputs, forwarded, argument, input) in [
+        ("rows: list<i64, 1024>", "rows", "rows", "&row"),
+        (
+            "rows: list<list<i64, 1024>, 1>",
+            "rows",
+            "rows[0]",
+            "&[row]",
+        ),
+        (
+            "a: list<i64, 1024>, b: list<i64, 1024>, const flag: bool",
+            "a, b, flag",
+            "if flag { a } else { b }",
+            "&row, &row, true",
+        ),
+    ] {
+        let arguments = format!(", {argument}").repeat(2100);
+        let source = format!(
+            "module wide
+fn consume_rows(x: i64{parameters}) -> i64 => x
+export fn again(x: i64, {inputs}) -> i64 {{
+    var last = x
+    for i in 0..<1 {{ last = again(last, {forwarded}) }}
+    return consume_rows(last{arguments})
+}}
+test linked {{ assert true }}
+"
+        );
+        check_large_graph(&source, &format!(", {input}"), false);
+    }
+}
+
+/// Supply the rows from Rust so the probe measures the generated graph
+/// independently of the code for replaying a large trace.
+fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
+    let directory = scratch();
+    let mut output = Checked::from_source(directory.path(), source).output;
+    if grow_stack {
+        // Leave 256 KiB live at each level. Without the growth check,
+        // the probe's 8 MiB stack runs out before the 64-call limit.
+        let text = &mut emitted(&mut output, "crates/wide/src/lib.rs").text;
+        let start = text.find("pub fn again(").unwrap();
+        let body = start + text[start..].find('{').unwrap() + 1;
+        text.insert_str(
+            body,
+            "let frame = [0_u8; 256 * 1024]; std::hint::black_box(&frame);",
+        );
+    }
+    let line = source
+        .lines()
+        .position(|line| line.contains("last = again("))
+        .unwrap()
+        + 1;
+    let probe = format!(
+        r#"
+fn main() {{
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
+        let mut wiring = hgl_engine::Wiring::new();
+        let x = wiring.replay(vec![(0, 1_i64)]);
+        let row = [x; 1024];
+        wide::again(&mut wiring, x{rows});
+        let failure = wiring.failure().unwrap();
+        assert_eq!(failure.code, "graph.depth_limit");
+        assert_eq!(failure.at.line, {line});
+        assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    }}).unwrap().join().unwrap();
+}}
+"#
+    );
+    run_probe(directory.path(), &mut output, &probe);
+}
+
+/// FN-3, CTRL-5, ERR-17. Both paths wire the recursive loop. A failure
+/// in the first copy must end the other copy before it recurses again.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failed_continuation_is_not_wired_twice() {
+    let source = r#"module m
+fn wired(x: i64) -> i64 => x
+export fn copied(n: i64, ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = wired(x)
+        if ended { return x }
+    } else { last = wired(last) }
+    for i in 0..<1 { last = copied(n, ended, last) }
+    return last
+}
+test depth { eval copied([1], [false], [7]) }
+"#;
+    let directory = scratch();
+    let mut output = Checked::from_source(directory.path(), source).output;
+    // Fail promptly if a regression starts exploring both subtrees at each
+    // level. The probe itself makes the outermost call without a guard.
+    let text = &mut emitted(&mut output, "crates/m/src/lib.rs").text;
+    let start = text.find("pub fn copied(").unwrap();
+    let body = start + text[start..].find('{').unwrap() + 1;
+    text.insert_str(
+        body,
+        r#"
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 65);
+    "#,
+    );
+    run_probe(
+        directory.path(),
+        &mut output,
+        r#"
+fn main() {
+    let mut wiring = hgl_engine::Wiring::new();
+    let n = wiring.replay(vec![(0, 1_i64)]);
+    let ended = wiring.replay(vec![(0, false)]);
+    let x = wiring.replay(vec![(0, 7_i64)]);
+    m::copied(&mut wiring, n, ended, x);
+    let failure = wiring.failure().unwrap();
+    assert_eq!(failure.code, "graph.depth_limit");
+    assert_eq!(failure.phase, hgl_engine::Phase::Build);
+}
+"#,
+    );
+}

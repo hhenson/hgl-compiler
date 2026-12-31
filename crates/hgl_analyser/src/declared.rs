@@ -2636,6 +2636,15 @@ impl Structs<'_> {
                 }
                 path.pop();
             }
+            // TYPE-6, GEN-17: the parent can select a type supplied after
+            // an expansion. Keep its recursive edges while the key is open.
+            Type::PackMember {
+                sequence: Some(_), ..
+            } => {
+                for element in field_choices(self.program, ty) {
+                    self.walk(element, in_collection, may_be_empty, found, path, budget);
+                }
+            }
             Type::Tuple(elements) => {
                 for element in elements {
                     self.walk(element, in_collection, may_be_empty, found, path, budget);
@@ -2729,23 +2738,43 @@ impl Structs<'_> {
                 continue;
             };
             for field in &fields.all {
-                let mut named = self.holds(&field.ty);
-                named.retain(|held| judged.contains(&held.id));
-                if !named.is_empty() {
-                    edges.push(FieldEdge {
-                        owner: id,
-                        name: field.name.clone(),
-                        origin: field.origin,
-                        at: field.at,
-                        via: field.via,
-                        ty: field.ty.clone(),
-                        // TYPE-6: optional, so that the recursion can
-                        // end. The type is the one this struct has the
-                        // field with, its parents' arguments in place.
-                        in_form: is_optional(&field.ty) != Some(false),
-                        kept: !field.declared_null || field.null_default,
-                        named,
-                    });
+                // TYPE-6, TYPE-9: atomic<Ts[k]> can become atomic<Link?>.
+                // Rebuild the wrapper before checking the exit and the edges.
+                let atomic = match &field.ty {
+                    Type::Atomic(inner)
+                        if matches!(
+                            **inner,
+                            Type::PackMember {
+                                sequence: Some(_),
+                                ..
+                            }
+                        ) =>
+                    {
+                        Some(inner.as_ref())
+                    }
+                    _ => None,
+                };
+                for selected in field_choices(self.program, atomic.unwrap_or(&field.ty)) {
+                    let wrapped = atomic.map(|_| Type::atomic(selected.clone()));
+                    let choice = wrapped.as_ref().unwrap_or(selected);
+                    let mut named = self.holds(choice);
+                    named.retain(|held| judged.contains(&held.id));
+                    if !named.is_empty() {
+                        edges.push(FieldEdge {
+                            owner: id,
+                            name: field.name.clone(),
+                            origin: field.origin,
+                            at: field.at,
+                            via: field.via,
+                            ty: choice.clone(),
+                            // TYPE-6: optional, so that the recursion can
+                            // end. The type is the one this struct has the
+                            // field with, its parents' arguments in place.
+                            in_form: is_optional(choice) != Some(false),
+                            kept: !field.declared_null || field.null_default,
+                            named,
+                        });
+                    }
                 }
             }
         }
@@ -2829,9 +2858,9 @@ impl Structs<'_> {
                     edge,
                     ": a struct between has removed its null default".to_string(),
                 ));
-            } else if let Some(grown) =
-                grown(&edge.ty, &own, &|id| group_of.get(&id) == Some(&group))
-            {
+            } else if let Some(grown) = grown(self.program, &edge.ty, &own, &|id| {
+                group_of.get(&id) == Some(&group)
+            }) {
                 // "Such a field gives a struct of its cycle each
                 // generic parameter whole ... and no type built from
                 // one."
@@ -3266,6 +3295,75 @@ fn bind(at: Location, argument: Argument, found: &mut Matching<'_>) -> bool {
     may_be(earlier, &argument, &mut both)
 }
 
+/// GEN-10d, GEN-17, TYPE-6: the prefix before an entry must end
+/// at or before the index, and adding the entry must take it past
+/// the index. Both sums use one length per pack, even across repeats.
+fn field_choices<'t>(program: &Program, ty: &'t Type) -> Vec<&'t Type> {
+    use crate::read::lengths::{Stretch, Tries, some_lengths_fit};
+
+    let Type::PackMember {
+        sequence: Some(types),
+        key,
+        ..
+    } = ty
+    else {
+        return vec![ty];
+    };
+    let ConstantValue::Int(index) = key.value else {
+        return types.iter().collect();
+    };
+    // A negative key counts from the last entry, starting at -1.
+    let offset = if index < 0 {
+        index.unsigned_abs() - 1
+    } else {
+        index as u64
+    };
+    let mut slots = HashMap::new();
+    let mut lengths = Vec::new();
+    for entry in types {
+        if let Type::Expansion { pack, .. } = entry {
+            slots.entry(*pack).or_insert_with(|| {
+                lengths.push(type_pack_bounds(program, *pack).unwrap_or((0, None)));
+                lengths.len() - 1
+            });
+        }
+    }
+    let mut before = Stretch {
+        single: 0,
+        times: vec![0; lengths.len()],
+        takes: (0, Some(offset)),
+    };
+    let mut choices = Vec::new();
+    let mut tries = Tries::default();
+    let mut remaining = types.iter();
+    while before.single <= offset {
+        let entry = if index < 0 {
+            remaining.next_back()
+        } else {
+            remaining.next()
+        };
+        let Some(entry) = entry else { break };
+        let mut through = before.clone();
+        let selected = if let Type::Expansion { pack, pattern } = entry {
+            through.times[slots[pack]] += 1;
+            pattern.as_ref()
+        } else {
+            through.single += 1;
+            entry
+        };
+        through.takes = (offset + 1, None);
+        let stretches = [before, through];
+        // GEN-13: a search that exhausted its budget cannot exclude an edge.
+        if tries.past() || some_lengths_fit(&lengths, &stretches, &mut tries).unwrap_or(true) {
+            choices.push(selected);
+        }
+        let [_, mut next] = stretches;
+        next.takes = (0, Some(offset));
+        before = next;
+    }
+    choices
+}
+
 /// The first type inside `ty` that gives a struct of the group an
 /// argument built from a generic parameter of the struct that has the
 /// field, as HGL writes it: `Node<list<T>>`, `Link<N + 1>`. A parameter
@@ -3274,7 +3372,12 @@ fn bind(at: Location, argument: Argument, found: &mut Matching<'_>) -> bool {
 /// struct that has the field declares its generic parameters: after the
 /// parents' arguments stand in place, those are the only parameters the
 /// field's type names.
-pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) -> Option<String> {
+pub(crate) fn grown(
+    program: &Program,
+    ty: &Type,
+    own: &[Location],
+    in_group: &dyn Fn(Id) -> bool,
+) -> Option<String> {
     match ty {
         Type::Named {
             module,
@@ -3299,14 +3402,20 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
                 return Some(ty.to_string());
             }
             arguments.iter().find_map(|argument| match argument {
-                Argument::Type(argument) => grown(argument, own, in_group),
+                Argument::Type(argument) => grown(program, argument, own, in_group),
                 Argument::Constant(_) | Argument::NoResult => None,
             })
         }
+        // TYPE-6: follow the same inherited types as Structs::walk.
+        Type::PackMember {
+            sequence: Some(_), ..
+        } => field_choices(program, ty)
+            .into_iter()
+            .find_map(|element| grown(program, element, own, in_group)),
         Type::Tuple(elements) => elements
             .iter()
-            .find_map(|element| grown(element, own, in_group)),
-        Type::List { element, .. } => grown(element, own, in_group),
+            .find_map(|element| grown(program, element, own, in_group)),
+        Type::List { element, .. } => grown(program, element, own, in_group),
         Type::Set(inner)
         | Type::Endpoint(inner)
         | Type::Atomic(inner)
@@ -3315,13 +3424,13 @@ pub(crate) fn grown(ty: &Type, own: &[Location], in_group: &dyn Fn(Id) -> bool) 
         | Type::Nullable(inner)
         | Type::Keyed(inner, _)
         | Type::StripNull(inner)
-        | Type::Expansion { pattern: inner, .. } => grown(inner, own, in_group),
+        | Type::Expansion { pattern: inner, .. } => grown(program, inner, own, in_group),
         Type::Dict { key, value } => {
-            grown(key, own, in_group).or_else(|| grown(value, own, in_group))
+            grown(program, key, own, in_group).or_else(|| grown(program, value, own, in_group))
         }
-        Type::RollingWindow { value, .. } => grown(value, own, in_group),
+        Type::RollingWindow { value, .. } => grown(program, value, own, in_group),
         Type::Result { value, error } => {
-            grown(value, own, in_group).or_else(|| grown(error, own, in_group))
+            grown(program, value, own, in_group).or_else(|| grown(program, error, own, in_group))
         }
         Type::Function(_)
         | Type::TypeValue

@@ -598,6 +598,7 @@ impl Emitter<'_> {
         let mut reads = 0;
         parts_declare(
             self.program,
+            self.instances,
             comparison.scope,
             ty,
             &mut comparison.declares,
@@ -618,6 +619,14 @@ impl Emitter<'_> {
             PartEquality::Structural if self.declares_part(ty, comparison) => {
                 let helper = self.helper(ty, comparison)?;
                 Some(format!("{helper}({left}, {right})"))
+            }
+            // OPS-2, OPS-14: the held fields need the same candidates as
+            // a direct comparison of the two abstract values.
+            PartEquality::Plain if !self.instances.part_orders(ty, comparison.scope).is_empty() => {
+                let call =
+                    self.program
+                        .parent_equality_call(ty, comparison.scope, comparison.at)?;
+                self.unread_call(&call, ty, (left, right))
             }
             PartEquality::Plain | PartEquality::Structural => Some(format!("({left} == {right})")),
             PartEquality::Declared(answer) => {
@@ -914,6 +923,7 @@ pub(super) fn from_entries(list: &str, value: &str) -> String {
 /// paths reach it and whether or not it holds itself.
 fn parts_declare(
     program: &Program,
+    instances: &hgl_lower::instances::Instances,
     scope: Option<TestCandidateScope>,
     ty: &Type,
     declares: &mut Vec<(Type, bool)>,
@@ -929,8 +939,8 @@ fn parts_declare(
         *reads += 1;
         for part in program.equality_parts(&next) {
             match program.part_equality(&part, scope) {
-                PartEquality::Plain => {}
-                PartEquality::Declared(_) | PartEquality::Unselected => {
+                PartEquality::Plain if instances.part_orders(&part, scope).is_empty() => {}
+                PartEquality::Plain | PartEquality::Declared(_) | PartEquality::Unselected => {
                     found = true;
                     break 'walk;
                 }
@@ -1029,6 +1039,7 @@ mod tests {
         let mut reads = 0;
         assert!(!parts_declare(
             &program,
+            &Default::default(),
             None,
             &named("S21"),
             &mut declares,
@@ -1038,6 +1049,7 @@ mod tests {
         for name in ["S20", "S1", "S0"] {
             assert!(!parts_declare(
                 &program,
+                &Default::default(),
                 None,
                 &named(name),
                 &mut declares,
