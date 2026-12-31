@@ -216,7 +216,7 @@ hgraph: done
 analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
-- A definite read of `status` or `error` without a possible call rejects with local `channel.call`. Wiring checks choices that depend on adaptor options.
+- A definite read of `status` or `error` without a possible call rejects with local `channel.call`. A callback reads its captured member where the callback is used (FN-17). Wiring checks choices that depend on adaptor options.
 - Item 2 rejects a second composed site of one channel. Temporal branches count together (SVC-40). For ordinary choices the bounded constant reader follows known `let` values and short circuits (EXPR-6, CTRL-1, CTRL-15). An exhaustive Boolean or enum switch leaves no default path, including where distinct labels cover every valid instance (CTRL-6, GEN-7).
 - Builtin operators, indexing and field access use selected arm and block results (EXPR-7, CTRL-10). List and tuple projections retain known entries beside unknown ones. A dictionary projection uses the last matching entry where no later key could replace it (EXPR-9). The walk counts calls in all composed operands. The reader keeps definite `let` bindings from a switch (CTRL-11, UNIT-12).
 - Matching, coverage and duplicate checks use a configured label when the reader can evaluate the selected implementation's single return with all arguments supplied (EXPR-13, GEN-5). Other unresolved labels remain possible matches.
@@ -229,7 +229,7 @@ lowering: done
 
 - Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
 - Planning and wiring keep the source or test of a known empty loop and omit its body, including a zero-size comprehension entry (CTRL-15, EXPR-17, SVC-11 item 7). A guard uses the results of nested blocks while retaining their calls (CTRL-10).
-- A required pass guarantees a channel call only if every path through the enclosing choices calls it. A skipped site can retain a port slot but registers no caller.
+- A required pass guarantees a channel call only if every path through the enclosing choices calls it. A conditional read keeps a port even when a known choice erases all calls. A silent port registers no caller.
 - Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
 
 hgraph: partial

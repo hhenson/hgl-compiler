@@ -1901,6 +1901,24 @@ adaptor present serves heard {
     );
 }
 
+/// SVC-13, FN-17: the synthetic capture alone does not read a member.
+#[test]
+fn a_channel_capture_is_read_at_the_callback_use() {
+    channels(
+        r#"fn invoke(f: fn() -> i64) -> i64 => f()
+fn state_of(x: channel_status) -> i64 { when modified(x) { return 1 } }
+adaptor skipped serves heard {
+    if false { sink(1) }
+    heard = if false { invoke(fn() => state_of(sink.status)) } else { 0 }
+}
+adaptor selected serves heard {
+    if false { sink(1) }
+    heard = invoke(fn() => state_of(sink.status)) #! local:type/channel.call SVC-13
+}
+"#,
+    );
+}
+
 /// SVC-17 and SVC-33: `status` is a connection of `channel_status` and
 /// `error` one of `error`, of the channel the body calls. SVC-32: what is
 /// sent on a channel it serves is read by the parameter's name.

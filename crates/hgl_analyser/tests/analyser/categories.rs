@@ -469,6 +469,10 @@ fn ordinary_iterables_keep_values_and_size_connections() {
 fn a_constant_collection_call_has_a_count() {
     let checked = module(concat!(
         "const fn items() -> list<i64> => [1, 2]\n",
+        "const L: list<i64> = items()\n",
+        "const fn copy() -> list<i64, 2> => [for n in items(): n]\n",
+        "const fn copied() -> list<i64, 2> => [for n in L: n]\n",
+        "fn named(x: i64) -> list<i64, 2> => [for n in L: x + n]\n",
         "fn plus(x: i64) -> list<i64, 2> => [for n in items(): x + n]\n",
         "const fn some_keys(x: i64) -> set<i64> => {x, 3}\n",
         "fn over_keys(x: i64) -> list<i64, 2> => [for n in some_keys(1): x + n]\n",

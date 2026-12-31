@@ -1426,7 +1426,8 @@ impl Parser<'_> {
             let errors = self.errors;
             self.test_declaration(item);
             if self.errors != errors {
-                self.skip_line(false);
+                // TST-13, ERR-9: keep the offending token in the declaration.
+                self.recover_item_tail(true);
             } else if !self.at_line_start() {
                 let expected = if item == Item::Function {
                     "a line break after a test helper"

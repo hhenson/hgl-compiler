@@ -460,7 +460,7 @@ analyser: partial
 - In an operator's public input pattern, a comprehension entry can keep a fixed list extent where the pattern omits it. The candidate still checks its own extent (TYPE-10, GEN-8).
 - A range in a forwarded body uses its enclosing instance's fitted bounds when the body is read again (GEN-7).
 - In composition, a range, an ordinary fixed-size list or a constant collection binds ordinary values. Ordinary entries then make an ordinary list, fixed where its place asks for one. A connection in the entries or a fixed-list connection as the iterable makes a fixed list connection.
-- A direct constant call returning an ordinary list, set or dictionary gives its result count in composition (GEN-8c.3).
+- A constant call returning an ordinary list, set or dictionary gives its count to value and graph comprehensions, directly or through a module constant (GEN-8c.3).
 - Takes the pass count from a fixed list type, a constant range, a constant literal or a module constant with written entries (UNIT-13). Counts set members and dictionary keys where EXPR-9 can establish their identities. Checks generic keys for duplicates and determines the count in each instance (GEN-7 I6).
 - Expands a struct comprehension in field order, with one constant name and an optional value per pass. The layout supplies the fixed count. Entries share a type, and an empty layout needs an element type from its place, which `any` cannot supply (EXPR-9, CTRL-12, #2485, #4359).
 - Binds one name over a list, a set or a range, and two over a dictionary, as a `for` statement does. The wrong number of names is `type.mismatch` (CTRL-12) at the iterable.
@@ -541,13 +541,14 @@ analyser: partial
 
 ## EXPR-21
 
-parser: planned
+parser: done
 
-- `x in c` as a comparison-tier operator, #1339.
+- Reads contextual `in` at comparison precedence. The formatter keeps it on the left operand's line (LEX-5). Pack keys, loop binders and constraints keep their own syntax.
 
-analyser: planned
+analyser: partial
 
-- Binds `x in c` to core's `in_`, #1339.
+- Resolves `x in c` as `in_(x, c)` with ordinary configuration, candidate selection and lifting (EXPR-10, GEN-5, FN-6). See `operator_symbols` and the [settlement example](../../examples/settlement-dates/README.md).
+- For `name: str`, `name in ["a": 1]` still admits the dictionary candidate with a warning. Brackets must give a list of pairs here, so the call must reject with `operator.no_candidate` (EXPR-9, #4064).
 
 ## EXPR-22
 
@@ -642,6 +643,7 @@ parser: done
 analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
+- In a hook or node condition, a struct bound distinguishes omission from payload nullability on `atomic<T>?` and `atomic<T?>?` when proving the input's concrete struct (TYPE-9, TYPE-14, GEN-7d, FN-12, FN-20, #4196).
 - In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868).
 
 lowering: partial

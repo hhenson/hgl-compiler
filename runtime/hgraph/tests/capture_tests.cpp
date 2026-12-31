@@ -118,6 +118,18 @@ struct CapturedAttempt final {
     }
 };
 
+TEST_CASE("ERR-8: the next input starts a fresh part when only .value is read") {
+    Attempt::stops.clear();
+    const auto result = hglrt::testing::evaluate<i64>([](hgraph::Wiring& wiring, datetime) {
+        const auto input = replayed(wiring, Dense<i64>{5, -3, 7});
+        const auto boundary = hglrt::capture<CapturedAttempt>(wiring, input);
+        hgraph::wire<hglrt_test::Record>(wiring, hglrt::captured_value(boundary),
+                                         hglrt::str{hglrt::testing::run_output});
+    });
+    CHECK(result.entries == hglrt::testing::Recorded<i64>{{start, 1}, {start + 2us, 1}});
+    CHECK(Attempt::stops == std::vector<datetime>{start + 1us, start + 2us});
+}
+
 /// What an observer saw of a capture in one evaluation.
 struct Seen {
     datetime at;

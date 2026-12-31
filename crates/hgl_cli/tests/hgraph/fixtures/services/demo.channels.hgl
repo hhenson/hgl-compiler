@@ -660,6 +660,34 @@ test a_composed_site_supplies_the_member {
     assert eval sees() == ["connected", "failed"]
 }
 
+# SVC-13: known choices discard every site before the read is selected.
+adaptor erased_sender{enabled: bool} serves link_state {
+    if false { sink(1) }
+    switch false { case true: sink(2) }
+    link_state = if enabled { seen(sink.status) } else { "off" }
+}
+test an_erased_site_and_an_unselected_read {
+    bind erased_sender{enabled: false}
+    assert eval sees() == ["off"]
+}
+
+# SVC-13, FN-17: only the branch that uses the callback reads its capture.
+fn invoke_status(f: fn() -> str) -> str => f()
+adaptor capturing_sender{enabled: bool} serves link_state {
+    if enabled { sink(1) }
+    link_state = if enabled { invoke_status(fn() => seen(sink.status)) } else { "off" }
+}
+test an_unselected_capture_needs_no_site {
+    bind capturing_sender{enabled: false}
+    bind drains
+    assert eval sees() == ["off"]
+}
+test a_selected_capture_reads_the_site {
+    bind capturing_sender{enabled: true}
+    bind drains
+    assert eval sees() == ["connected", "failed"]
+}
+
 # SVC-17: the members are those of the call composed, read before it or after.
 adaptor follows{first: bool} serves link_state {
     link_state = seen(sink.status)
@@ -724,4 +752,4 @@ test a_call_in_one_pass_of_a_loop_that_an_ordinary_value_chooses {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
-# eval-run: compiler, 58 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
+# eval-run: compiler, 61 tests: The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)

@@ -1263,9 +1263,39 @@ impl<'a, 't> Walk<'a, 't> {
     /// Keep a port for a conditional read. SVC-13 requires wiring to
     /// reject the read if no call is composed.
     fn keep_member_inputs(&mut self, body: &Body) {
-        if self.skipped.is_empty() {
-            return;
+        if !self.skipped.is_empty() {
+            self.keep_skipped_sites(body);
         }
+        // SVC-13: selecting a known if or switch can erase every call
+        // before the site walk. A surviving read still needs a port and
+        // a wiring check, even when the read itself remains conditional.
+        for input in &self.sites.inputs {
+            let channel = input.interface;
+            if !matches!(input.member, ServiceMember::Status | ServiceMember::Error)
+                || self
+                    .sites
+                    .channels
+                    .iter()
+                    .any(|call| call.channel == channel)
+            {
+                continue;
+            }
+            self.sites.channels.push(ChannelCall {
+                at: input.reads[0],
+                channel,
+                generics: Vec::new(),
+                type_packs: Vec::new(),
+                path: None,
+                unread_path: None,
+                received: Received::Each,
+                reset: None,
+                child: None,
+                composed: Composed::MemberOnly,
+            });
+        }
+    }
+
+    fn keep_skipped_sites(&mut self, body: &Body) {
         // Statement bodies are collected before comprehension entries.
         self.skipped.sort_by_key(|call| call.at.span.start);
         // CTRL-15, SVC-13: a repeated site can still be guaranteed.
