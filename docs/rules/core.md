@@ -1624,7 +1624,7 @@ lowering: partial
 hgraph: partial
 
 - Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries and sets, and a positional map over one or more split growing lists, each of a function with a result or with none (#3149).
-- Left: passing a function to a native child (#370).
+- Left: a function given to an anonymous child or still deferred by the checker (`MAP_FUNCTION`). Named children take whole functions and their captures (#2720, `demo.given_functions.hgl`).
 
 hgl-rust: partial
 
@@ -1711,8 +1711,8 @@ lowering: done
 hgraph: done
 
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
-- The result over positions is a copy that HGL's own node writes (`published_map_positions`), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
-- For several growing lists, `join_map_positions` limits the splits to the shortest length for `.inner` or the first split’s length for `.left`. The SDK takes the longest for `.outer`. Tests in `docs/cheat-sheet/options.hgl` cover all three.
+- The result over positions is a copy that HGL's own node writes (`published_map_positions` for one split, `position_list` for several), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
+- For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. Tests in `docs/cheat-sheet/options.hgl` cover all three.
 
 ## MAP-7
 
@@ -1724,7 +1724,7 @@ hgraph: partial
 - A reference split loses validity when its source is invalid and has no
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
 - The joined length starts and stops children. A position that returns starts a new child.
-- Left: a stopping child needs the current value of a position still held by a longer input when the join shrinks (#370).
+- A stopping child sees the current value of a longer split when the join shrinks (TIME-5). A nested list keeps its positions while all are invalid (TYPE-16). Tests in `demo.map_no_result.hgl` cover both. A dictionary in a split list sends key-only changes through `KeyTicks` (SET-1, `demo.map_boundaries.hgl`).
 
 hgl-rust: partial
 
@@ -1741,7 +1741,7 @@ hgraph: partial
 - A split set that lacks the key gives an invalid input in the same way, until the member enters (#4519).
 - A lifted child takes null for a missing entry at a parameter of `T?` (FN-11, #1562).
 - For `.outer` and `.left`, a shorter split supplies invalid positions until it grows.
-- Left: verify withdrawals and rebindings of missing positions (#370).
+- A left join keeps child state when a peer position leaves and returns, including a switch to a shorter list (`demo.map_no_result.hgl`, `demo.map_boundaries.hgl`).
 
 hgl-rust: partial
 

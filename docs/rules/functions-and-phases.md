@@ -308,7 +308,7 @@ hgraph: partial
   branch's own work, a failure too, comes before what follows. Every graph call and
   ordinary operation counts as one that may fail, but for the few forms that cannot
   (CTRL-5, DBG-2, `hglrt/continuation.h`, `demo.shared_continuation`, #4096).
-- Left: several split growing lists (#370).
+- A map with several split growing lists wires its child once. Each position in the join shares the run’s store (MAP-6, `demo.map_no_result.hgl`).
 
 ## FN-10
 

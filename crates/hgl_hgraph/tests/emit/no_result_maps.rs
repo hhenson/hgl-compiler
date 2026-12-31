@@ -168,7 +168,7 @@ fn a_set_of_sets_is_split_by_its_sets() {
 /// MAP-2, MAP-6, MAP-9, MAP-10: both map forms join only split lists.
 /// The position and the whole argument have no part in the length.
 #[test]
-fn several_growing_lists_use_positions_without_dictionary_keys() {
+fn several_growing_lists_join_positions_separately_from_values() {
     let text = unit(
         r#"fn pair(key: i64, x: i64, by: i64, y: i64) -> i64 => key + x * by + y
 fn pairs(xs: list<i64>, ys: list<i64>, by: i64) -> list<i64> => map(pair, xs, by, ys)
@@ -180,8 +180,9 @@ test joined {
 }
 "#,
     );
-    assert_eq!(text.matches("::hglrt::join_map_positions(").count(), 2);
+    assert_eq!(text.matches("::hglrt::position_entries<").count(), 4);
+    assert_eq!(text.matches("::hglrt::joined_map_keys(").count(), 2);
+    assert_eq!(text.matches("::hglrt::position_list(").count(), 1);
     assert!(text.contains("split_{0, 2}"), "{text}");
     assert!(text.contains("::hglrt::MapKeyJoin::Left"), "{text}");
-    assert!(!text.contains("joined_map_keys"), "{text}");
 }

@@ -750,10 +750,8 @@ fn map_child_forwarding_depends_on_the_split() {
         .split_once("::hgraph::compiled::map_(")
         .expect(scores);
     assert!(before_map.contains("split_{0, 2, 3}"), "{scores}");
-    assert!(
-        before_map.contains("::hglrt::join_map_positions("),
-        "{scores}"
-    );
+    assert_eq!(before_map.matches("::hglrt::position_entries<").count(), 3);
+    assert!(before_map.contains("::hglrt::joined_map_keys("), "{scores}");
     for (graph, forwarded) in [
         ("by_entry", false),
         ("echoed", true),

@@ -104,7 +104,7 @@ hgraph: partial
   connections, a `map`'s result), included. A selection that samples the source its reader
   has already keeps the removal (`before_cycle` in `timing.cpp`, #2049; CTRL-13.2,
   END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
-- Left: several split growing lists (#370).
+- Each split growing list in a positional join samples its positions when its source changes (`copy_positions`, MAP-6, TIME-10). The left join keeps children across a switch to a shorter peer (`demo.map_boundaries.hgl`).
 
 hgl-rust: partial
 

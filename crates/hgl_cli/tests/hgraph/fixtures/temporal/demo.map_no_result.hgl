@@ -1,6 +1,6 @@
 module demo.map_no_result
 
-# eval-run: compiler, 16 tests: native map children and callback inputs (#3149, #3294)
+# eval-run: compiler, 18 tests: native map children, callback inputs and positional split wiring (#3149, #3294, #370)
 
 # A native `map` of a function that gives no result gives none (MAP-10,
 # hgl-compiler#3149). A child has nothing to look at, so each notes what it did
@@ -175,6 +175,52 @@ test a_list_that_grows_and_shrinks {
     assert eval joined_at{join: .left}(
         xs: [[1, 2], [8, 9], [10, 11]], ys: [[3, 4], [5], [6, 7]], ask: [_, _, _, true],
     ) == [_, _, _, {"at 0": "lr lr lr", "at 1": "lr l- lr"}]
+}
+
+# MAP-7, TIME-5: stop reads the full splits after both have changed.
+fn leaving(key: i64, x: i64, y: i64) {
+    inject global_state
+    when {}
+    stop {
+        if valid(key) && valid(y) {
+            let note = format("{} {}", if valid(x) { "held" } else { "gone" }, y)
+            put(global_state, "log", added(get(global_state, "log"), format("{}", key), note))
+        }
+    }
+}
+fn stopped_at(const join: Join, xs: list<i64>, ys: list<i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    if join == .inner { map(leaving, xs, ys) }
+    if join == .left { map{join: .left}(leaving, xs, ys) }
+    return log_at(ask)
+}
+test stop_reads_the_longer_split {
+    assert eval stopped_at{join: .inner}(
+        xs: [[1, 2], [3]], ys: [[4, 5], [6, 7]], ask: [_, _, true],
+    ) == [_, _, {"1": "gone 7"}]
+    assert eval stopped_at{join: .left}(
+        xs: [[1, 2], [3]], ys: [[4, 5], [6, 7]], ask: [_, _, true],
+    ) == [_, _, {"1": "gone 7"}]
+}
+
+# TYPE-16, MAP-7: the position inside the split row survives losing its last value.
+fn visit_row(row: list<i64>, peer: i64) { map(placed, row) }
+fn row_log(rows: list<list<i64>>, peers: list<i64>, ask: bool) -> dict<str, str> {
+    inject global_state
+    put(global_state, "log", no_notes())
+    map(visit_row, rows, peers)
+    return log_at(ask)
+}
+test nested_hole_keeps_its_child {
+    assert eval row_log(
+        rows: [
+            [[5]],
+            delta<list<list<i64>>>(updated: {0: delta<list<i64>>(removed: {0,})}),
+            delta<list<list<i64>>>(updated: {0: delta<list<i64>>(updated: {0: 9})}),
+        ],
+        peers: [[1], _, _], ask: [_, _, _, true],
+    ) == [_, _, _, {"at 0": "1:5 2:9"}]
 }
 
 # ---- A parameter of `T?` ---------------------------------------------------------
