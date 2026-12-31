@@ -457,7 +457,12 @@ impl<'a> Parser<'a> {
 
     /// Keep a successful trial across rollback (GEN-14). Its marks
     /// become local to a fragment starting at the original name.
-    pub(crate) fn retain_comparison(&mut self, snapshot: &Snapshot, split: bool) {
+    pub(crate) fn retain_comparison(
+        &mut self,
+        snapshot: &Snapshot,
+        split: bool,
+        nested_call: Option<(usize, usize)>,
+    ) {
         let first = snapshot.events;
         let mut events = vec![Event::Start(SyntaxKind::Fragment)];
         events.extend(self.events[first..].iter().map(|event| match *event {
@@ -483,8 +488,10 @@ impl<'a> Parser<'a> {
                 snapshot.position,
                 self.position,
                 snapshot.context.comma_list,
+                nested_call.is_some(),
             ),
             Trial {
+                nested_call,
                 events,
                 split,
                 nested,
@@ -496,8 +503,19 @@ impl<'a> Parser<'a> {
     pub(crate) fn undecided(&mut self, start: usize) {
         self.runs.push((
             self.events.len(),
-            (start, self.position, self.context.comma_list),
+            (start, self.position, self.context.comma_list, false),
         ));
+    }
+
+    /// GEN-14c: register the shorter reading at the enclosing call so
+    /// additive restrictions reach it even when its own name cannot compare.
+    pub(crate) fn shorter_run(&mut self, start: usize) -> bool {
+        let key = (start, self.position, self.context.comma_list, true);
+        if self.comparisons.contains_key(&key) {
+            self.runs.push((self.events.len(), key));
+            return true;
+        }
+        false
     }
 
     /// EXPR-9: a comma can stand inside a nested comparison trial.
