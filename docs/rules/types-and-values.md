@@ -120,6 +120,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- TYPE-4, GEN-17: parent field agreements use the expanded arguments even through a wrapper or generic call (#4148).
 - A field's type, and so its optionality, agrees between a struct and its parents, and between parents; `name = value` overrides a parent's field; one member to a name; a default of null only on an optional field
 - A default is read as a value of what its field's type publishes: the field's type, an `atomic<...>` of a composite's whole payload (TYPE-9) or a window's arrival, or the delta of one for a window of nullable values (TYPE-11, TIME-7); `name = value` as one of the parent's field (`type.mismatch`). It is kept for the stages after, `Module::defaults`; each field a struct has says which default a construction takes
 - Reading a composite `atomic<V>` or `atomic<V>?` field of an ordinary struct value yields its payload (`V` or `V?`), while a temporal connection and hook endpoint operations keep the field's `atomic<...>` boundary (TYPE-9, TIME-9).
@@ -176,6 +177,7 @@ hgl-rust: partial
 
 analyser: done
 
+- Cycle and growth checks follow the pack entries that can reach the selected index. Repeated expansions share one length (GEN-10d). A selected nullable field can end recursion inside `atomic` (TYPE-6). Pack arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
 - A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.

@@ -876,6 +876,11 @@ fn applications_in<'t>(ty: &'t Type, found: &mut Vec<&'t Type>) {
 /// arguments, a tuple's elements.
 pub(super) fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
+        // TYPE-10, TYPE-11, GEN-10c: a forwarded pack still supplies these type arguments.
+        Type::PackMember {
+            sequence: Some(types),
+            ..
+        } => types.iter().collect(),
         Type::Named { arguments, .. } => arguments
             .iter()
             .filter_map(|argument| match argument {

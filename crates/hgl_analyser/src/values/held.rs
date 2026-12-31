@@ -97,7 +97,25 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             Type::Atomic(payload) => stays_atomic(payload),
             _ => false,
         },
-        &|asked| has_outside_a_delta(program, asked),
+        &|application, (id, slot)| {
+            // GEN-1a, GEN-17, TYPE-16: a pack parameter can occur both
+            // inside and outside delta, at different positions. Ask the
+            // ordinary-type walk about those positions together.
+            if let Some(read) = structure(program, id)
+                && matches!(
+                    read.generics[slot].kind,
+                    crate::types::GenericKind::Pack { .. }
+                )
+                && crate::declared::packs_of(&read.generics).len() == 1
+            {
+                return crate::ordinary::never(
+                    program,
+                    &[(application, crate::ordinary::Ask::Ordinary)],
+                    &[],
+                );
+            }
+            has_outside_a_delta(program, (id, slot))
+        },
     )
 }
 
@@ -490,7 +508,7 @@ fn outside_a_delta(
     program: &Program,
     ty: &Type,
     test: &dyn Fn(&Type) -> bool,
-    has: &dyn Fn((Id, usize)) -> bool,
+    has: &dyn Fn(&Type, (Id, usize)) -> bool,
 ) -> bool {
     let found = |part: &Type| {
         if test(part) {
@@ -510,7 +528,7 @@ fn outside_a_delta(
                 if outside_a_delta(program, given, test, has))
                 && read
                     .slot_in(index, arguments.len(), widths.as_deref())
-                    .is_none_or(|parameter| has((id, parameter)))
+                    .is_none_or(|parameter| has(part, (id, parameter)))
         })
     };
     ty.any_part_within(&found, &|_| false, &|part| {
@@ -1010,7 +1028,7 @@ fn has_outside_a_delta(program: &Program, asked: (Id, usize)) -> bool {
                 continue;
             };
             let named = names_at(read.generics[parameter].at);
-            let has = |inner: (Id, usize)| {
+            let has = |_: &Type, inner: (Id, usize)| {
                 if !met.borrow().contains(&inner) {
                     met.borrow_mut().push(inner);
                 }
