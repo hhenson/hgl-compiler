@@ -144,7 +144,8 @@ hgraph: partial
   and implicit nulls.
 - A written null leaves an `atomic<V>?` or a window field with no value, as
   omission does, and a connected null of an `atomic<W?>?` is a value
-  (`hglrt::omitted_value`, #2871). Fixture `demo.omitted_fields`.
+  (`hglrt::omitted_value`, #2871). This includes fields declared on a generic
+  struct and fields inherited from a generic parent. Fixture `demo.omitted_fields`.
 - Writes omitted field defaults in their defining scope, including statement blocks
   and defaults whose type is supplied by a generic struct application.
 - A one-field aggregate receives its written argument or default as a field
@@ -158,9 +159,8 @@ hgraph: partial
   valid, where the default is null once evaluated too (`hglrt::left_out`). A connection of another type that the field takes (ERR-15) is adapted
   to it before the port is made (#1328).
 - Left: Reports defaults whose specialization cannot be emitted (#2871), and a
-  constructor whose struct has no temporal form here (TYPE-9): a generic struct,
-  or one with a parent or a child, that has an optional window, an optional
-  atomic or an atomic collection field, among them (#2871). Cold evaluation
+  constructor whose struct has no temporal form here (TYPE-9): for example, an atomic
+  collection field without an outer `?` on a generic struct (#2871). Cold evaluation
   of failures is tracked separately (#240).
 
 hgl-rust: partial
@@ -216,12 +216,15 @@ hgraph: partial
   reported. Fixture `given.own_kind`.
 - Writes an `atomic<Node?>`, an `atomic<Node>?` and an `atomic<list<Node>>` field
   of `Node`, the list as a `std::vector` of the incomplete struct. As a
-  connection the first and the last are one endpoint of the whole value, opaque in
-  the bundle, and an atomic tuple takes a position `Link?` (#1357). Another struct
+  connection each is one endpoint of the whole value. A standalone struct's
+  `atomic<Node>?` uses opaque storage for the link in the bundle and on the
+  wire. Its trace leaves an omitted link invalid. An external dictionary
+  of `atomic<Node>` reads and publishes each whole node as its entry and
+  entry delta. An atomic tuple takes a position `Link?` (#1357). Another struct
   takes an `atomic<Node>?` or an `atomic<Node?>?` field of such a `Node`.
   Fixture `demo.recursive_atomics`.
-- Left: Reports uses of the missing delta or bundle, a connection or a trace
-  of a struct with an `atomic<Node>?` field of its own kind, and layouts that
+- Left: Reports uses of the missing delta or bundle, recursive atomic links
+  through generic or inherited layouts, and layouts that
   need the struct complete, such as `atomic<dict<str, Node>>` and
   `atomic<list<tuple<i64, Node>>>` fields of `Node` (#1357). A generic struct whose field is
   written `T?`, applied to a recursive struct, is reported as that
@@ -443,9 +446,10 @@ hgraph: partial
 - Holds an `atomic<S?>` field of a struct with no parent, child or generic
   parameter as one value of the optional (`hglrt::whole_value`), so that struct is
   a connection too (#4542). `S` may be a leaf that only its abstract parent holds.
-  An atomic collection or tuple field and the field of an `atomic<V>?` or of an
-  optional window are held so too (#2871). Left: such fields of any other struct,
-  whose bundle has them as one opaque value (#2871).
+  An atomic collection or tuple field is held so too. Fields declared as
+  `atomic<V>?` or optional windows keep their child form in generic and
+  inherited bundles too (#2871). Left: atomic collection, tuple or nullable
+  fields without the outer mark on generic or inherited structs.
 - Takes a type argument with a list of tuples in it where each field that uses it
   is a window, which holds each sample whole (TYPE-11, #4607). Fixture
   `demo.window_elements`.
@@ -529,6 +533,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- Named collections of structs retain each list length for fixed-size checks, including nested rows of different lengths (UNIT-13, `constant_values`).
 - A comprehension over a struct connection has fixed size at the declaration. The instance supplies the field count. An unsized result rejects at the declaration (EXPR-17, GEN-7, #4359).
 - An input whose type settles in a graph instance keeps its fixed size at a declared, written or expected unsized list parameter. Two branches of a conditional argument still need one size (CTRL-13). The exception stops at the parameter itself. An earlier argument, including a callback result, fixes the inferred size (GEN-2b, GEN-7, #3115).
 - A list's extent is a value operand in its slot, `unbounded` included; an omitted extent has no edge, and a missing one is an empty gap in its slot (`values::sizes` skips both). A window's missing maximum leaves its minimum in its own slot.

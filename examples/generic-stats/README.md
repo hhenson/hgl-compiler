@@ -219,13 +219,17 @@ test summary_runs_for_numbers {
 
 For `Money`, `summary<Money>` supplies the generic argument explicitly
 ([GEN-8][generics]), and the same node runs with `Money`'s `add_` and
-`lt_` candidates:
+`lt_` candidates. In `is_one_pound`, the comparison takes the field names
+from the `Money` held by the atomic input ([FN-12][functions], [TYPE-5][types]).
 
 ```hgl
+fn is_one_pound(value: atomic<Money>) -> bool => value == ({currency: "GBP", minor: 100})
+
 test summary_runs_for_money {
     let a = Money(currency: "GBP", minor: 150)
     let b = Money(currency: "GBP", minor: 100)
     let c = Money(currency: "GBP", minor: 250)
+    assert eval is_one_pound(value: [a, b, c]) == [false, true, false]
     assert eval summary<Money>(value: [a, b, c]) == [
         Summary(count: 1, total: Money(currency: "GBP", minor: 150), largest: a),
         Summary(count: 2, total: Money(currency: "GBP", minor: 250), largest: a),
@@ -476,6 +480,27 @@ row leaves both cells invalid ([TIME-9][temporal], [GEN-21h][generics]).
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 ```
 
+`cells_for` checks the columns against a decoder without calling it.
+The equality in `money_cells` proves that the decoder takes the two cell
+types in order. A bound of two alone gives only the count
+([GEN-7a][generics], [GEN-10][generics]).
+
+```hgl
+# GEN-7a, GEN-10, FN-17. Check the column types before storing a row.
+const fn cells_for<R, ...Ts>(cells: tuple<...Ts>, decode: const fn(...{Ts}) -> R) -> tuple<...Ts> =>
+    cells
+
+const fn decode_money(currency: str, minor: i64) -> Money =>
+    Money(currency: currency, minor: minor)
+
+const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
+    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+
+test the_decoder_takes_the_stored_columns {
+    assert money_cells(("GBP", 250)) == ("GBP", 250)
+}
+```
+
 `row_passes` applies a check to those cells. The check is the operator
 `complete`, given with the types of its pack: in `complete<str, i64>` they
 stand in the input `tuple<...Ts>`, so it fits a function of a
@@ -537,6 +562,26 @@ test changed_fields_compares_each_field_by_name {
 ### Quotes and trades with a price
 
 This part is in `priced_trades.hgl`.
+
+A feed can quote a bid without reporting sizes. The outer `?` lets the
+feed omit the field. The inner `?` lets it publish `null` when sizes are
+unknown. That publication makes the field valid ([TYPE-5][types]).
+
+```hgl
+struct Depth<T> {
+    bid: T
+    sizes: atomic<list<i64>?>?
+}
+fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
+    reported(Depth<f64>(bid: bid, sizes: sizes))
+
+test a_feed_can_report_unknown_sizes {
+    assert eval price_only([1.0]) == [false]
+    assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+```
 
 A `Quote` declares its own `==`: two quotes match on their price,
 whichever venue sent them. A tuple, a list, a dictionary or a nullable

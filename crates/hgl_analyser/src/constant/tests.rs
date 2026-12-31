@@ -22,6 +22,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         module: 0,
         declaration: program.modules[0].scope["H"][0],
         offset_left_out: false,
+        shape: None,
         nullable: false,
         alias: None,
     };

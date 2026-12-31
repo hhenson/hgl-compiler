@@ -13,17 +13,39 @@ operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative
 impl const fn combined(a: i64, b: i64) -> i64 => a + b
 impl const fn combined(a: str, b: str) -> str => a + b
 
+# GEN-5g, TYPE-10. The whole list is wired as one constant.
+operator batch_width<C>(items: C) -> i64
+impl fn batch_width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {
+    when valid(items) { return N }
+}
+fn pair_width() -> i64 => batch_width([8, 13])
+test fixed_width {
+    assert eval pair_width() == [2]
+}
+
 # GEN-39a–d. A new descendant needs a candidate or a default.
 abstract struct Instrument { id: str }
 struct Share : Instrument {}
 struct Option : Instrument {}
+struct Legs<A, B> : Instrument {
+    first: A
+    second: B
+}
+const fn legs<A, B>(a: A, b: B) -> Instrument => Legs(id: "pair", first: a, second: b)
 dispatch
     label(what: atomic<Instrument>) -> str
 impl fn label(what: atomic<Share>) -> str => what.id
 impl fn label(what: atomic<Option>) -> str => what.id
+# GEN-39c, GEN-12b. A shared type wins when both legs have that type.
+impl fn label<T>(what: atomic<Legs<T, T>>) -> str => "same"
+impl fn label<A, B>(what: atomic<Legs<A, B>>) -> str => "mixed"
 # GEN-39e. The argument has the abstract type at this call.
 fn instrument_label(what: atomic<Instrument>) -> str => label(what)
 test labels {
+    # GEN-39d. The generic descendants are made outside eval.
+    let same = legs(1, 2)
+    let mixed = legs(1, "b")
+    assert eval instrument_label([same, mixed]) == ["same", "mixed"]
     assert eval instrument_label([Share(id: "a"), Option(id: "b")]) == ["a", "b"]
 }
 test uncovered {
@@ -342,6 +364,11 @@ impl const fn batch_precision<const N: i64>(data: list<i64, N>) -> str
     requires N == 2 => "integer pair"
 impl const fn batch_precision(data: list<f64>) -> str => "real batch"
 
+# GEN-5g. The second candidate takes the list without borrowing a size.
+operator batch_source<A, B>(sample: A, readings: B) -> str
+impl const fn batch_source<T>(sample: tuple<i64, T>, readings: T) -> str => "same type"
+impl const fn batch_source<A, E>(sample: A, readings: list<E>) -> str => "list"
+
 # GEN-5j. The type requested of a call gives the size in a result type.
 operator filled<T, R>(value: T) -> R
 impl const fn filled<const N: i64>(value: i64) -> list<f64, N> requires N == 2 => [0.0, 0.0]
@@ -351,6 +378,8 @@ const fn three_filled() -> list<f64, 3> => filled(1)
 test integer_literal_selection {
     assert range_kind(Bounds(low: 1, high: 2)) == "real"
     assert range_kind(make_bounds(1, 2)) == "real"
+    let prior: list<i64, 1> = [8]
+    assert batch_source((0, prior), [9]) == "list"
     assert batch_precision([1, 2]) == "integer pair"
     assert batch_precision([1, 2, 3]) == "real batch"
     assert three_filled() == [1.0, 1.0, 1.0]
@@ -440,7 +469,13 @@ const poem: str = """
 
 const opens: zoned_time = @08:00[Europe/London]
 
+# GEN-8c, OPS-2, NUM-1, NUM-3, NUM-4, NUM-12
+const fn flag<const B: bool>() -> bool => B
+
 test value_code {
+    assert flag<(@2024-02-29 < @2024-03-01)>()
+    assert flag<((7.0 // 0.0) == (1.0 / 0.0))>()
+    assert flag<((6.0 /{zero: .fail} 2.0) =={abs: 0.5} 3.25)>()
     assert halvings(8) == 3
     assert mask == 255 && million == 1000000
     assert poem == "one\ntwo"

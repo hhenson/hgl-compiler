@@ -1148,6 +1148,9 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-10: collection nesting and lengths retained when struct
+        /// payloads are held by name. Used only for checking list sizes.
+        shape: Option<std::sync::Arc<ConstantValue>>,
         /// TYPE-14: whether a lift can observe absence. Substitution
         /// may need this fact without access to the declaration.
         nullable: bool,

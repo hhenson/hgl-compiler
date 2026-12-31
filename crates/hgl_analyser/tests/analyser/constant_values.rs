@@ -1926,6 +1926,24 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         ),
         &["12 type.mismatch", "13 type.mismatch", "14 type.mismatch"],
     );
+    // TYPE-10, UNIT-13: sharing a struct by name keeps list lengths,
+    // including a later row whose length differs from the first.
+    let rows = concat!(
+        "struct S { n: i64 }\n",
+        "const ROWS: list<S> = [S(n: 1)]\n",
+        "const GRID: list<list<S>> = [[S(n: 2), S(n: 3)], ROWS]\n",
+        "struct Sized<const X: list<S, 2>> { v: i64 }\n",
+        "struct Deep<const X: list<list<S, 2>>> { v: i64 }\n",
+        "struct Single<const X: list<S, 1>> { v: i64 }\n",
+    );
+    expect(
+        &format!(
+            "{rows}const fn good(s: Single<ROWS>) -> i64 => 1\n\
+             const fn short(s: Sized<ROWS>) -> i64 => 1\n\
+             const fn uneven(s: Deep<GRID>) -> i64 => 1\n"
+        ),
+        &["9 type.mismatch", "10 type.mismatch"],
+    );
 }
 
 /// A list or a tuple whose elements' types are not known keeps its

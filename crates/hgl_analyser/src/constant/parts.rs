@@ -386,6 +386,11 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
             ..Typed::unevaluated(ty)
         });
     }
+    // EXPR-7, LEX-12: every index is evaluated. Keep its dependency
+    // before fitting dictionary keys or consuming the steps in followed.
+    let key_needs_offset = steps
+        .iter()
+        .any(|step| matches!(step, Step::Entry(key) if key.needs_offset));
     // A part whose type is not known here cannot be held to its place's.
     let (ty, place) =
         type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
@@ -417,6 +422,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 module,
                 declaration,
                 offset_left_out: false,
+                shape: None,
                 nullable: false,
                 alias: None,
             };
@@ -427,13 +433,20 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         }
         held = selected;
     }
+    // LEX-12: a known field can settle independently. An unresolved
+    // projection still needs its base's offset.
+    let projected = |mut read: Typed| {
+        read.needs_offset |=
+            key_needs_offset || (root.needs_offset && !super::worked_out(&read.value));
+        read
+    };
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
         let read = followed(root.value, steps, (&ty, &held), scope);
         scope.constants.depth.set(depth);
         if let Some(read) = read? {
-            return Ok(read);
+            return Ok(projected(read));
         }
     }
     let held = match held {
@@ -448,7 +461,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     };
     match held {
         ConstantValue::Unevaluated => Err(Fault::NotConstant),
-        held => Ok(Typed::of(held, Some(ty))),
+        held => Ok(projected(Typed::of(held, Some(ty)))),
     }
 }
 
@@ -1292,6 +1305,7 @@ pub(super) fn inline_struct<'s>(
         .collect();
     let mut fields = Vec::new();
     let mut failed = false;
+    let mut needs_offset = false;
     for member in body
         .declaration
         .members
@@ -1313,6 +1327,8 @@ pub(super) fn inline_struct<'s>(
         let read = super::placed_value(at.to(used), Some(&place), scope).and_then(|read| {
             // ERR-9: fitting the field consumes its evaluation status.
             failed |= read.failed;
+            // LEX-12: preserve the offset requirement of evaluated fields.
+            needs_offset |= read.needs_offset;
             fit(read, Some(&place), scope.program)
         });
         match read {
@@ -1335,6 +1351,7 @@ pub(super) fn inline_struct<'s>(
     }
     Some(Ok(Typed {
         failed,
+        needs_offset,
         ..Typed::of(
             ConstantValue::Struct(Box::new(ty.clone()), fields),
             Some(ty),
