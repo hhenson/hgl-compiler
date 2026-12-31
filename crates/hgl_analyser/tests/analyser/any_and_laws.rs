@@ -3212,6 +3212,8 @@ const fn symmetric_pack<T>(a: T) -> T requires i64 == T =>
     pass(twice_by<T>, plus, a)
 const fn grouped_pack<T>(a: T) -> T requires (T) == i64 => pass(twice_by<T>, plus, a)
 const fn linked_pack<T, U>(a: T) -> T requires T == U && U == i64 => pass(twice_by<T>, plus, a)
+const fn linked_direct<T, U, V>(a: T) -> T requires V in {i64} && V == U && (T) == U =>
+    twice_by<T>(plus<T>, a)
 "#,
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
