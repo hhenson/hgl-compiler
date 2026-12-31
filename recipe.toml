@@ -58,6 +58,36 @@ name = "ccache-macos"
 url = "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz"
 sha256 = "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
 
+# --- The runtime library that the SDK tests take ---
+# The builder runs one of these only when its key is new on a host, and keeps the directory
+# (#4138). The steps of tests.toml read it by `resource:hglrt/MODE` and cannot write it.
+# `paths` has what the library is made from and how. The rest of the compiler is left out:
+# it changes nothing in the library, and would have it built again for most changes. A
+# library that does not fit is not taken, as `hgl` finds it by a digest of all its inputs.
+[[resource]]
+name = "hglrt"
+mode = "plain"
+paths = [
+    "runtime/hgraph/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "scripts/pack/keep-runtime",
+    "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph/src/runtime.rs",
+    "crates/hgl_hgraph_driver/src/hgraph/sdk.rs", "crates/hgl_hgraph_driver/src/hgraph/sdk/**",
+]
+run = 'sh scripts/pack/keep-runtime plain "$HGL_AI_BUILD_DIR/hglrt-plain"'
+platforms = ["linux", "macos"]
+output = "$HGL_AI_BUILD_DIR/hglrt-plain"
+
+[[resource]]
+name = "hglrt"
+mode = "sanitized"
+paths = [
+    "runtime/hgraph/**", "HGRAPH_TAG", "HGRAPH_COMMIT", "HGRAPH_SOURCE_TREE", "scripts/pack/keep-runtime",
+    "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph/src/runtime.rs",
+    "crates/hgl_hgraph_driver/src/hgraph/sdk.rs", "crates/hgl_hgraph_driver/src/hgraph/sdk/**",
+]
+run = 'sh scripts/pack/keep-runtime sanitized "$HGL_AI_BUILD_DIR/hglrt-sanitized"'
+platforms = ["linux", "macos"]
+output = "$HGL_AI_BUILD_DIR/hglrt-sanitized"
+
 # --- Checks of the source ---
 
 # The tester's source pack has no merge base, so check release notes here. The check takes

@@ -671,6 +671,63 @@ fn no_sdk_case_is_in_both_lists() {
     assert!(!integration.is_empty(), "integration.txt is empty");
 }
 
+/// #4138: each step that compiles with the SDK takes the kept runtime library made with its
+/// own compiler and flags. One made with others has another key, and is never found.
+#[test]
+fn sdk_steps_take_the_runtime_library_of_their_own_settings() {
+    let build: toml::Value = toml::from_str(include_str!("../../../recipe.toml")).unwrap();
+    let tests: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let producer = include_str!("../../../scripts/pack/keep-runtime");
+    let resources = build["resource"].as_array().unwrap();
+    let mut taken = 0;
+    for step in tests["step"].as_array().unwrap() {
+        let name = step["name"].as_str().unwrap();
+        let env = |variable: &str| Some(step.get("env")?.get(variable)?.as_str().unwrap());
+        let needs = step["needs"].as_array().unwrap().iter();
+        let kept: Vec<_> = needs
+            .filter_map(|need| need.as_str().unwrap().strip_prefix("resource:"))
+            .collect();
+        let Some(flags) = env("HGL_CPP_FLAGS") else {
+            assert!(kept.is_empty(), "{name}");
+            assert_eq!(env("HGL_NATIVE_LIBRARIES"), None, "{name}");
+            continue;
+        };
+        let mode = if flags.is_empty() {
+            "plain"
+        } else {
+            "sanitized"
+        };
+        assert_eq!(kept, [format!("hglrt/{mode}")], "{name}");
+        assert_eq!(
+            env("HGL_NATIVE_LIBRARIES"),
+            Some("$HGL_AI_RESOURCE_HGLRT"),
+            "{name}"
+        );
+        let made = resources
+            .iter()
+            .find(|made| {
+                made["name"].as_str() == Some("hglrt") && made["mode"].as_str() == Some(mode)
+            })
+            .unwrap_or_else(|| panic!("{name}: recipe.toml has no hglrt/{mode}"));
+        for platform in step["platforms"].as_array().unwrap() {
+            let platforms = made["platforms"].as_array().unwrap();
+            assert!(platforms.contains(platform), "{name}: {platform}");
+        }
+        assert!(
+            producer.contains(&format!("{mode}) flags=\"{flags}\" ;;")),
+            "{name}: {flags}"
+        );
+        for variable in ["CXX", "MACOSX_DEPLOYMENT_TARGET"] {
+            if let Some(value) = env(variable) {
+                let set = format!("{variable}={value} ");
+                assert!(producer.contains(&set), "{name}: {set}");
+            }
+        }
+        taken += 1;
+    }
+    assert!(taken > 0, "no step takes the kept library");
+}
+
 /// Both modes on both hosts must build the archive whenever CTest asks for it (#3791).
 #[test]
 fn runtime_builds_and_tests_follow_the_same_inputs() {

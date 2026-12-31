@@ -732,6 +732,13 @@ paths. The programs that link it get those of the runtime library, the SDK
 and the dependencies. Its debug information names the sources where they
 were compiled. A test of how the library is made unsets the variable.
 
+The packed SDK tests take the library that the builder keeps on their host.
+The two `[[resource]]` entries of `recipe.toml`, `hglrt/plain` and
+`hglrt/sanitized`, make it with `scripts/pack/keep-runtime` when an input
+changes. The steps of `tests.toml` may only read it. Without one that is
+whole, or with a changed input that it was not made from, a step builds the
+library in its own cache. The library of a debug build is not kept there.
+
 What differs between the two families is said in one place, `Family` in
 `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
 `-Wl,--disable-new-dtags`, so that the SDK's libraries find their

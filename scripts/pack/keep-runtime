@@ -1,0 +1,45 @@
+#!/bin/sh
+# keep-runtime MODE OUTPUT: leaves in the new directory OUTPUT the runtime library that the
+# packed SDK tests take, `KEY/runtime` and `KEY/digest`, as HGL_NATIVE_LIBRARIES names it
+# (#4138). `hgl` makes it and its key. The compiler, its variables and the flags are those
+# of the steps of tests.toml, which would not find the key otherwise: a test compares them.
+set -eu
+mode=$1
+output=$2
+case "$mode" in
+  plain) flags="" ;;
+  sanitized) flags="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined" ;;
+  *) echo "keep-runtime: no mode $mode" >&2; exit 2 ;;
+esac
+sdk="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"
+[ -f "$sdk/hgl-sdk.txt" ] || { echo "missing SDK manifest $sdk/hgl-sdk.txt" >&2; exit 1; }
+work="$output.work"
+rm -rf "$output" "$work"
+mkdir -p "$output" "$work"
+trap 'rm -rf "$work"' EXIT
+
+# Cargo runs before the SDK is on any path. It shares the test programs' settings.
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_STRIP=symbols \
+  cargo build --locked -p hgl_cli --bin hgl --message-format=json-render-diagnostics > "$work/cargo.json"
+hgl=$(sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' "$work/cargo.json" | tail -n 1)
+[ -x "$hgl" ] || { echo "keep-runtime: Cargo named no hgl" >&2; exit 1; }
+
+case "$(uname -s)" in
+  Darwin) export CC=clang CXX=clang++ MACOSX_DEPLOYMENT_TARGET=26.0 ;;
+  *) export CXX=g++-15 LD_LIBRARY_PATH="$HGL_SDK_HGRAPH_DEPS/lib" ;;
+esac
+export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+export HGL_HGRAPH_SDK="$sdk" HGL_HGRAPH_DEPS="$HGL_SDK_HGRAPH_DEPS" HGL_CPP_FLAGS="$flags"
+export HGL_NATIVE_LIBRARIES="$output" HGL_NATIVE_CACHE="$work/cache"
+# One compile for each processor can take 26 GB.
+export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+# Any program has its library built first. Nothing built here is run.
+printf 'module demo.kept\nexport fn pulse(const value: i64) -> i64 { yield 1s: value }\n' > "$work/kept.hgl"
+"$hgl" build --target hgraph --no-pch --optimise none "$work/kept.hgl"
+
+# `hgl` only warns where it could not keep the library.
+set -- "$output"/*
+if [ $# -ne 1 ] || [ ! -f "$1/digest" ] || [ ! -d "$1/runtime/lib" ]; then
+  echo "keep-runtime: hgl kept no library in $output" >&2
+  exit 1
+fi
