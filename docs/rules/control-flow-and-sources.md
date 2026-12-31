@@ -273,8 +273,11 @@ lowering: partial
 
 - A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
-  A covered default contributes no exit or assignment. An ordinary switch folded
-  to a single default keeps that body (#4814).
+  A covered default contributes no exit or assignment, including to an
+  enclosing temporal selection. Its writes still wire within the default
+  and leave the incoming designation available after the selection
+  (CTRL-14, FN-16, #4988). An ordinary switch folded to a single default
+  keeps that body (#4814).
 - An ordinary switch with no matching case and no default raises
   `switch.unmatched` in wiring, in a temporal arm that is never selected too
   (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
@@ -506,10 +509,14 @@ hgraph: partial
   `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
-- Left: a position of a growing list that follows a source of its own and is published again with no change in the
-  cycle of such a sample keeps an update with an empty delta (CTRL-13.1): its index is not known there. A position
-  that had no value and gets an empty set or dictionary from a writer that is not the library's has no update: only
-  the library's writers note the vacancy (`writing_position`; #4991).
+- Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
+  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
+  loss is expected for a first empty dictionary, which these cases do not exercise. A position
+  following its own source keeps an empty update when that source republishes an unchanged set. The reader
+  needs the position's index in the list even when the position forwards, and whether that index held a
+  value at the start of the cycle. hgraph's previous size only tells which indices existed. The library's
+  `writing_position` records vacancies only for writes it handles. A per-position first-value marker like
+  dictionary `slot_added` would let direct writes supply the missing history.
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.

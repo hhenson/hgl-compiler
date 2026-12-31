@@ -163,11 +163,15 @@ test a_stored_change {
 
 # TYPE-16b: a delta as the type argument travels whole.
 struct Kept<T> { value: T }
+# GEN-2e, TYPE-16
+const fn kept_change() -> delta<atomic<Kept<f64>?>> => Kept(value: 1)
+
 fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
     when all_valid(kept) { return kept.value.added }
 }
 
 test a_delta_argument {
+    assert kept_change().value != null
     assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
 }
 
