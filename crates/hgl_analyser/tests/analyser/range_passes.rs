@@ -167,6 +167,33 @@ fn an_operator_that_is_hgl_code_keeps_the_range_and_its_index() {
     );
 }
 
+/// GEN-4a, CTRL-16, GEN-17: such a bound is not known to give no pass, so what
+/// the loop's body applies is checked, in a graph and in value code (#3924).
+#[test]
+fn a_bound_that_is_hgl_code_leaves_out_no_struct() {
+    let program = concat!(
+        "module m\n",
+        "const SECOND: i64 = 1\n",
+        "struct Pick<...Ts> { value: Ts[SECOND] }\n",
+        "fn graph(x: i64) -> i64 {\n",
+        "    for i in 0..<(0 + 0) { let held: Pick<i64>? = null }\n",
+        "    return x\n",
+        "}\n",
+        "const fn value() -> i64 {\n",
+        "    for i in 0..<(0 + 0) { let held: Pick<i64>? = null }\n",
+        "    return 0\n",
+        "}\n",
+    );
+    let checked = with_hgl_addition(program);
+    let reports = [
+        "m.hgl:5:38 type/pack.name GEN-17",
+        "m.hgl:9:38 type/pack.name GEN-17",
+    ];
+    assert_eq!(checked.summary(), reports, "{}", checked.report);
+    let native = check(&[("m.hgl", program)]);
+    assert!(native.findings.is_empty(), "{}", native.report);
+}
+
 /// CTRL-16, EXPR-7 (#4491): the ordinary reading keeps the guard and its
 /// index together in one loop.
 #[test]
