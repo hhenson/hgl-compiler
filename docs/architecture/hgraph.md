@@ -1143,7 +1143,7 @@ step also checks the Core documentation on Linux. The SDK step runs
 step. To run both gate selections together from a relocated pack, use
 `hgl_build_tool packed-sdk gate`.
 
-With object sharing enabled, each passing gate prints a digest row per
+With object sharing enabled, each passing initial gate run prints a row per
 distinct key and totals for launcher requests, distinct keys and bypasses
 (#4905). Save one complete log per gate and group. Compare consecutive groups
 on the same platform and gate with
@@ -1158,7 +1158,10 @@ the fewest differing components among previous candidates, breaking ties
 by key. Paths include arguments containing a slash. The step-root digest
 covers both the relocated tree and the pack directory containing its sibling
 SDK. Both paths remain in the key. A recording error fails the launcher.
-Failed gates omit the survey so partial counts cannot be compared.
+The gate passes one `HGL_PACKED_OBJECT_SURVEY` file to all jobs, including
+those that use private object stores. Failed runs and selective retries
+omit the survey. Comparison requires version 2 logs because earlier surveys
+could omit private stores or cover only a retry.
 
 These are run-local keys. They assume fixed SDK and system headers within
 the step. No log authorizes reuse across runs. Full runs bypass the launcher.

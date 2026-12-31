@@ -16,7 +16,7 @@ use crate::Result;
 mod survey;
 use survey::Key;
 pub(crate) use survey::compare_logs;
-pub(super) use survey::{report, start};
+pub(super) use survey::report;
 
 /// The compiler and PCH can be large. Memoize their content digests for
 /// unchanged files in this run, including inode change time for replacements.
@@ -204,11 +204,9 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
         let status = Command::new(compiler).args(args).status()?;
         Ok(crate::test_pack::exit_code(status))
     };
-    let store = env::var_os("HGL_PACKED_OBJECTS").map(PathBuf::from);
+    let survey = env::var_os("HGL_PACKED_OBJECT_SURVEY").map(PathBuf::from);
     let bypass = || {
-        if let Some(store) = &store {
-            survey::record(store, None)?;
-        }
+        survey::record(survey.as_deref(), None)?;
         run()
     };
     let [.., md, mf, dep, c, source, o, object] = args else {
@@ -223,11 +221,11 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     {
         return bypass();
     }
-    let store = store.as_deref().ok_or("missing object store")?;
-    let Ok(Some(key)) = key(store, command, Path::new(source)) else {
+    let store = PathBuf::from(env::var_os("HGL_PACKED_OBJECTS").ok_or("missing object store")?);
+    let Ok(Some(key)) = key(&store, command, Path::new(source)) else {
         return bypass();
     };
-    survey::record(store, Some(&key))?;
+    survey::record(survey.as_deref(), Some(&key))?;
     let entry = store.join(key.id());
     let lock = File::options()
         .create(true)
@@ -246,7 +244,7 @@ pub(crate) fn compile(command: &[OsString]) -> Result<u8> {
     }
     let code = run()?;
     if code == 0 {
-        let temp = tempfile::tempdir_in(store)?;
+        let temp = tempfile::tempdir_in(&store)?;
         fs::copy(object, temp.path().join("object"))?;
         fs::copy(dep, temp.path().join("deps"))?;
         fs::rename(temp.path(), entry)?;

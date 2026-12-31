@@ -21,10 +21,9 @@ const PARTS: [&str; 7] = [
     "pch",
     "compiler",
 ];
-const SURVEY: &str = "survey";
-const REQUESTS: &str = "requests";
-const ROW: &str = "SDK object v1 ";
-const END: &str = "SDK objects v1 ";
+// Version 1 could omit private stores or describe only a retry.
+const ROW: &str = "SDK object v2 ";
+const END: &str = "SDK objects v2 ";
 
 /// The full key decides equality. Short component digests only explain misses.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -74,21 +73,12 @@ impl Key {
     }
 }
 
-/// Only the two separate landing gates create a survey directory.
-pub(in crate::packed) fn start(store: &Path) -> io::Result<()> {
-    let survey = store.join(SURVEY);
-    std::fs::create_dir(&survey)?;
-    File::create_new(survey.join(REQUESTS))?;
-    Ok(())
-}
-
-/// One entry per launcher call, including bypasses and run-local hits.
-pub(super) fn record(store: &Path, key: Option<&Key>) -> io::Result<()> {
-    let survey = store.join(SURVEY);
-    if !survey.try_exists()? {
+/// One entry per launcher call, independent of the selected object cache.
+pub(super) fn record(survey: Option<&Path>, key: Option<&Key>) -> io::Result<()> {
+    let Some(path) = survey else {
         return Ok(());
-    }
-    let mut file = File::options().append(true).open(survey.join(REQUESTS))?;
+    };
+    let mut file = File::options().append(true).open(path)?;
     file.lock()?;
     writeln!(file, "{}", serde_json::to_string(&key)?)
 }
@@ -215,11 +205,11 @@ impl Survey {
     }
 }
 
-/// Print the survey before the private store disappears.
-pub(in crate::packed) fn report(store: &Path, mut out: impl Write) -> Result<()> {
+/// Print the shared inventory after all gate jobs finish.
+pub(in crate::packed) fn report(path: &Path, mut out: impl Write) -> Result<()> {
     let previous = env::var_os("HGL_PACKED_PREVIOUS_LOG");
     let other = env::var_os("HGL_PACKED_OTHER_GATE_LOG");
-    let survey = collect(store)?;
+    let survey = collect(path)?;
     survey.emit(&mut out)?;
     if let Some(path) = previous {
         let prior = Survey::previous(Path::new(&path), other.as_deref().map(Path::new))?;
@@ -228,9 +218,9 @@ pub(in crate::packed) fn report(store: &Path, mut out: impl Write) -> Result<()>
     Ok(())
 }
 
-fn collect(store: &Path) -> Result<Survey> {
+fn collect(path: &Path) -> Result<Survey> {
     let mut survey = Survey::default();
-    for line in BufReader::new(File::open(store.join(SURVEY).join(REQUESTS))?).lines() {
+    for line in BufReader::new(File::open(path)?).lines() {
         match serde_json::from_str::<Option<Key>>(&line?)? {
             Some(key) => *survey.counts.entry(key).or_default() += 1,
             None => survey.bypass += 1,
@@ -257,16 +247,18 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn reject_logs_that_could_describe_only_a_retry() {
+        let old = b"SDK objects v1 requests=0 distinct=0 bypass=0\n";
+        assert!(Survey::read(old.as_slice()).is_err());
+    }
+
+    #[test]
     fn recording_errors_propagate_only_for_enabled_surveys() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = dir.path();
-        record(store, None)?;
-        start(store)?;
-        let requests = store.join(SURVEY).join(REQUESTS);
-        fs::remove_file(&requests)?;
-        assert!(record(store, None).is_err());
-        fs::create_dir(requests)?;
-        assert!(record(store, None).is_err());
+        record(None, None)?;
+        let missing = dir.path().join("missing");
+        assert!(record(Some(&missing), None).is_err());
+        assert!(record(Some(dir.path()), None).is_err());
         Ok(())
     }
 
@@ -315,7 +307,7 @@ mod tests {
             counts: BTreeMap::from([(original.clone(), 1)]),
             bypass: 0,
         };
-        start(store)?;
+        let survey = tempfile::NamedTempFile::new()?;
         for request in [
             Some(&original),
             Some(&original),
@@ -323,10 +315,10 @@ mod tests {
             Some(&text),
             None,
         ] {
-            record(store, request)?;
+            record(Some(survey.path()), request)?;
         }
         let mut log = Vec::new();
-        collect(store)?.emit(&mut log)?;
+        collect(survey.path())?.emit(&mut log)?;
         let mut replay = b"diagnostic \xff\n\xfe ".to_vec();
         replay.extend_from_slice(&log);
         let current = Survey::read(replay.as_slice())?;

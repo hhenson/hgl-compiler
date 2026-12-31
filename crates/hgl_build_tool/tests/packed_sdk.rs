@@ -293,3 +293,63 @@ fn concurrent_programs_share_only_matching_generated_inputs() {
     );
     assert_eq!(calls(), 3);
 }
+
+/// #4905: both SDK jobs use private caches as packed_objects_match_uncached_builds
+/// does. Count cold and warm calls together, never a selective retry.
+#[test]
+fn survey_spans_private_stores_and_skips_retries() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    fs::create_dir(root.join("scripts")).unwrap();
+    script(
+        &root.join("compiler"),
+        r#"echo compiled >> "$HGL_TEST_ROOT/calls"
+           echo object > unit.o
+           echo 'unit.o: unit.cpp' > unit.d"#,
+    );
+    script(
+        &root.join("scripts/check-hgraph-sdk.sh"),
+        r#"cd "$TMPDIR"
+           export HGL_PACKED_OBJECTS="$TMPDIR/private"
+           mkdir "$HGL_PACKED_OBJECTS"
+           echo 'int x;' > unit.cpp
+           for build in cold warm; do
+               "$HGL_PACKED_CXX" packed-compile -- "$HGL_TEST_ROOT/compiler" -MD -MF unit.d -c unit.cpp -o unit.o
+           done"#,
+    );
+    let mut gate = Command::new(packed_tool());
+    gate.current_dir(root)
+        .args(["packed-sdk", "gate-sdk"])
+        .env("HGL_AI_RETRY_PROGRAMS", "1")
+        .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
+        .env_remove("HGL_PACKED_PREVIOUS_LOG")
+        .env_remove("HGL_CPP_FLAGS")
+        .env_remove("HGL_SDK_OBJECTS")
+        .env("HGL_PACKED_OBJECT_SURVEY", root.join("unused"));
+    let first = gate.output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let log = String::from_utf8_lossy(&first.stdout);
+    assert!(
+        log.contains("SDK objects v2 requests=4 distinct=1 bypass=0"),
+        "{log}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+
+    let retry = gate
+        .env("HGL_AI_RETRY_PROGRAM_IDS", r#"["sdk:gate-rest"]"#)
+        .output()
+        .unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    let log = String::from_utf8_lossy(&retry.stdout);
+    assert!(log.contains("hgl-test-programs-complete 1"), "{log}");
+    assert!(
+        !log.contains("SDK objects v2") && !log.contains("SDK object v2"),
+        "{log}"
+    );
+}
