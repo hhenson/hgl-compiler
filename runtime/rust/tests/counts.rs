@@ -166,6 +166,35 @@ fn a_cycle_allocates_nothing() {
     }
 }
 
+/// TYPE-5. A struct and a list that are written whole and read by their parts.
+/// The parts lie in the output of the one node that gives them.
+#[test]
+fn parts_in_place_allocate_nothing() {
+    use common::composites::{Ladder, Split, Spread, Total};
+
+    let cycles = if cfg!(miri) { 3 } else { 1000 };
+    let mut wiring = Wiring::new();
+    let source = wiring.node::<Ticks>(cycles, ());
+    let quote = wiring.node::<Split>((), (source,));
+    let quote = wiring.parts(quote);
+    let spread = wiring.node::<Spread>((), (quote.rest.first, quote.first));
+    let ladder = wiring.node::<Ladder>((), (spread,));
+    let ladder = wiring.parts(ladder);
+    let total = wiring.node::<Total>((), (ladder,));
+    wiring.result(total);
+    let plan = Arc::new(wiring.plan());
+    assert_eq!(plan.nodes(), 5);
+    let mut run = Alone::start(&plan, START).expect("it starts");
+    let ((), made) = counted(|| {
+        for time in 1..=cycles {
+            run.wake(source.node());
+            run.cycle(START + time).expect("no node fails");
+        }
+    });
+    assert_eq!((made.allocations, made.bytes), (0, 0));
+    run.stop().expect("it stops");
+}
+
 /// The frame, at every size.
 #[test]
 fn a_start_allocates_the_same_at_every_size() {

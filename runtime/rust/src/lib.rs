@@ -41,6 +41,8 @@
 //!   adaptor. A subscription gathers one set of keys across the root and
 //!   its members, with [`Wiring::feedback_subscription`] for a delayed input.
 //! - [`Source`] drives a source body from one [`Yield`] to the next.
+//! - [`composite`] has the structs, tuples and fixed lists that a node reads or
+//!   gives, each part in place, and [`Wiring::parts`] the parts of an output.
 //! - [`StructWire`] is a connection of a struct while a graph is built (`shape`):
 //!   it keeps the leaf under an abstract parent, and is no node.
 //! - [`Wiring::replay`] is a source of the engine's own: it publishes the values
@@ -70,6 +72,7 @@ mod capture;
 #[allow(unsafe_code, reason = "`stored!` writes it, in another crate unseen")]
 #[allow(dead_code, reason = "these tests take some of the programs")]
 mod common;
+pub mod composite;
 mod config;
 mod due;
 mod failure;

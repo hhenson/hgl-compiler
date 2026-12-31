@@ -35,17 +35,17 @@ use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
+use crate::composites::{Shape, port_type};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
 use crate::program::place;
-use crate::windows::port_type;
 use crate::{TARGET, codes};
 
 mod lifted;
 mod structs;
 mod test_body;
 
-pub(crate) use structs::uncarried;
+pub(crate) use structs::{WIRE as STRUCT_WIRE, given_apart, put_together, uncarried};
 
 /// What one function or one test is written as.
 #[derive(Default)]
@@ -272,12 +272,16 @@ impl<'a> Writer<'a> {
             return structs::WIRE.to_string();
         }
         self.piece.engine.insert("Wire");
+        // TYPE-5: a tuple or a fixed list is a connection for each part.
+        if let Some(shape) = Shape::of(self.lowered.program, ty) {
+            return shape.wires();
+        }
         format!("Wire<{}>", self.port(ty, at))
     }
 
-    /// The Rust of what a connection of `ty` carries, which is no struct.
+    /// The Rust of what a connection of `ty` carries, which has no parts.
     fn port(&mut self, ty: &Type, at: Location) -> String {
-        port_type(ty).unwrap_or_else(|| self.scalar(ty, at).to_string())
+        port_type(self.lowered.program, ty).unwrap_or_else(|| self.scalar(ty, at).to_string())
     }
 
     /// `statements`, at `depth`. `ends` where they are a value-returning

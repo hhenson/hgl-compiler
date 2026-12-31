@@ -16,6 +16,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::slice;
 
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
@@ -29,6 +30,7 @@ mod capture;
 mod lifted;
 mod map;
 mod mesh;
+mod parts;
 mod reduce;
 mod refs;
 
@@ -36,6 +38,7 @@ pub use branch::{BranchScalar, Cases};
 pub use capture::Captured;
 use map::Outer;
 pub use map::Splits;
+pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
 
@@ -163,6 +166,9 @@ pub(crate) struct Wired {
     /// Where its inputs begin in [`Graph::edges`]. They end where those of the
     /// next node begin.
     edges: u32,
+    /// Which leaf of a composite output it is, from 1 (TYPE-5). It then has the
+    /// `kind` and `of_kind` of the node that gives the output, its one input.
+    part: Option<NonZeroU32>,
 }
 
 /// The nodes and connections, without their types.
@@ -173,6 +179,8 @@ pub(crate) struct Graph {
     terminal: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
+    /// The nodes that are parts of outputs. They have readers and nothing else.
+    pub(crate) parts: Vec<u32>,
 }
 
 impl Graph {
@@ -183,6 +191,15 @@ impl Graph {
             (count as u32).div_ceil(64)
         } else {
             0
+        }
+    }
+
+    /// The node whose output holds what `node` gives: another one where that is a
+    /// part (TYPE-5).
+    pub(crate) fn giver(&self, node: u32) -> u32 {
+        match self.nodes[node as usize].part {
+            Some(_) => self.inputs(node)[0].node(),
+            None => node,
         }
     }
 
@@ -317,11 +334,22 @@ impl Kinds {
     }
 
     /// Finds a placed node's output or resolution links. A type mismatch panics.
-    fn links<L: 'static>(&self, node: &Wired) -> L {
+    fn links<L: Copy + 'static>(&self, node: &Wired) -> L {
         #[cfg(test)]
         LINKS.update(|links| links + 1);
         let mut found: Option<L> = None;
-        self.all[node.kind as usize].link(node.of_kind, &mut found);
+        let kind = &self.all[node.kind as usize];
+        if let Some(part) = node.part {
+            let mut nth = 0;
+            kind.parts(node.of_kind, &mut |_, link| {
+                nth += 1;
+                if nth == part.get() {
+                    found = link.downcast_ref::<L>().copied();
+                }
+            });
+        } else {
+            kind.link(node.of_kind, &mut found);
+        }
         found.expect("a wire has the type of its node's output")
     }
 
@@ -476,6 +504,8 @@ trait Kind: Any {
     fn place(&mut self, node: u32, readers: usize, layout: &mut Layout, room: &mut Room) -> Hooks;
     /// Sets the output link, or both resolution links for a followed producer.
     fn link(&self, node: u32, into: &mut dyn Any);
+    /// Shows the parts of the output, if it has any: see [`Stored::parts`].
+    fn parts(&self, _: u32, _: &mut dyn FnMut(u32, &dyn Any)) {}
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records);
 }
 
@@ -522,6 +552,12 @@ impl<P: Piece> Kind for KindOf<P> {
     fn link(&self, node: u32, into: &mut dyn Any) {
         if let Some(into) = into.downcast_mut::<Option<Link<P::Out>>>() {
             *into = self.0[node as usize].at.map(Off::link);
+        }
+    }
+
+    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if let Some(at) = self.0[node as usize].at {
+            <P::Out as Stored>::parts(at.link(), show);
         }
     }
 
@@ -608,6 +644,8 @@ pub struct Wiring {
     lifted: HashMap<lifted::Call, u32>,
     /// FN-3: a table of scalar bindings for each generated piece type.
     written: HashMap<TypeId, Box<dyn Any>>,
+    /// The first part of each composite output that was taken apart (TYPE-5).
+    parts: HashMap<u32, u32>,
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
@@ -647,6 +685,7 @@ impl Wiring {
             kinds: Kinds::default(),
             lifted: HashMap::new(),
             written: HashMap::new(),
+            parts: HashMap::new(),
             sinks: Vec::new(),
             result: None,
             mesh_aliases: Vec::new(),
@@ -771,6 +810,7 @@ impl Wiring {
             of_kind,
             rank,
             edges: first,
+            part: None,
         });
         self.wire(index)
     }
@@ -835,6 +875,7 @@ impl Wiring {
         // Release the sharing tables before allocating the plan.
         self.lifted = HashMap::new();
         self.written = HashMap::new();
+        self.parts = HashMap::new();
         plan::assemble(self)
     }
 }

@@ -1602,6 +1602,7 @@ fn place_of(source: &str, part: &str) -> String {
 /// each a program of its own, whose one call of `g` is given the box.
 #[test]
 fn an_omitted_default_is_boxed_whole() {
+    const BLOCK: &str = "::hglrt::constant_value<::hglrt::any>([&]() -> ::hglrt::any { return ";
     let node = "fn g(x: i64, const n: any = NONE) -> i64 { when { return x } }\n";
     let graph = format!("module m\n{node}fn wired(x: i64) -> i64 => g(x)\n");
     let eval = format!("module m\n{node}test t {{ assert eval g(x: [1]) == [1] }}\n");
@@ -1632,8 +1633,11 @@ fn an_omitted_default_is_boxed_whole() {
                 } else {
                     given
                 };
+                // FN-1: a constant argument is evaluated in one block, which
+                // gives the box itself.
+                let operand = operand.strip_prefix(BLOCK).unwrap_or(operand);
                 assert!(
-                    operand.starts_with("::hglrt::any::box_nullable("),
+                    operand.starts_with("::hglrt::any::box_nullable(::hgl::m_hgl::m_::NONE_hgl())"),
                     "{path}: {given}\n{}",
                     file.text
                 );

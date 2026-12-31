@@ -1,12 +1,12 @@
 //! Conditions over the struct of a connection (`wire::condition`), and the
-//! leaves of a struct's trace (`simple::struct_leaves`).
+//! leaves of a struct's trace (`simple::leaves`).
 
 use hgl_diagnostics::Diagnostics;
 
 use super::{LIMITS, PASSES, declaration, each_cell, program};
 use crate::selection::Step;
 use crate::services::BodyId;
-use crate::simple::{Leaf, Simple, struct_leaves};
+use crate::simple::{self, Leaf, Simple};
 use crate::wire::condition::{Carried, Condition};
 
 const TYPES: &str = "module m
@@ -87,7 +87,7 @@ fn a_struct_test_is_decided_as_the_graph_is_built() {
 fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
     let source = format!("{TYPES}fn f(x: {ty}) {{ when {{ }} }}\ntest t {{ eval f({trace}) }}\n");
     each_cell(&source, |program, ty, cell| {
-        let leaves = struct_leaves(program, ty, cell.value.as_ref()?)?;
+        let leaves = simple::leaves(program, ty, cell.value.as_ref()?)?;
         let leaf = |(path, leaf): &(Vec<String>, Leaf)| {
             let value = match leaf {
                 Leaf::Text(text) => format!("{text:?}"),
@@ -99,6 +99,26 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
         };
         Some(leaves.iter().map(leaf).collect::<Vec<_>>().join(" "))
     })
+}
+
+/// TST-5, TYPE-16, EXPR-9: a tuple and a fixed list give each position, and the
+/// delta of a list those that it updates. One that takes a value away is not
+/// written out.
+#[test]
+fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
+    let some = |text: &str| Some(text.to_string());
+    assert_eq!(
+        leaves("tuple<f64, bool>", "[(1, true)]"),
+        [some("0=1.0 1=Bool(true)")]
+    );
+    assert_eq!(
+        leaves(
+            "list<f64, 3>",
+            "[[1.0, 2.0, 3.0], delta<list<f64, 3>>(updated: {1: 5.0}), \
+              delta<list<f64, 3>>(removed: {1,})]"
+        ),
+        [some("0=1.0 1=2.0 2=3.0"), some("1=5.0"), None]
+    );
 }
 
 /// TST-5, TYPE-16, EXPR-5: a whole struct gives each of its fields, and a delta
