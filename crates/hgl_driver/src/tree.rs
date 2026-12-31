@@ -5,8 +5,10 @@
 //! Source discovery carries that to each file, so a target driver can find
 //! what a library keeps beside its manifest for one of its modules, and
 //! knows whether the tree is the user's own. The lookup is by file: a
-//! project that is no library has modules of any name (LIB-16).
+//! project that is no library has modules of any name but its libraries'
+//! (LIB-16).
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,6 +42,33 @@ pub struct Tree {
     pub release: Option<String>,
     /// Whose tree it is.
     pub kind: TreeKind,
+}
+
+impl Tree {
+    /// Whether a file of this tree may be of `module`, a dotted path, in a
+    /// program that uses `libraries` (LIB-16). `Err` says why not.
+    pub(crate) fn owns(&self, module: &str, libraries: &BTreeSet<&str>) -> Result<(), String> {
+        // `split` gives the whole path where it has no dot.
+        let first = module.split('.').next().unwrap_or(module);
+        let library = match self.kind {
+            TreeKind::Project | TreeKind::Tests if libraries.contains(first) => {
+                return Err(format!(
+                    "module `{module}` is in the names of the library `{first}`, to which a \
+                     project cannot add"
+                ));
+            }
+            // The tests of a library are not given to who uses it.
+            TreeKind::Tests => None,
+            TreeKind::Project | TreeKind::Path | TreeKind::Fetched => self.library.as_deref(),
+        };
+        match library {
+            Some(library) if library != first => Err(format!(
+                "module `{module}` is not `{library}` and does not begin with `{library}.`, as \
+                 each module of the library `{library}` does"
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// A source root, or a source file found under one, and its tree. `Arc`
@@ -119,6 +148,14 @@ impl SourceTrees {
     /// The tree of each input in order, where it has one.
     pub fn by_file(&self) -> impl Iterator<Item = Option<&Tree>> {
         self.files.iter().map(|file| file.tree.as_deref())
+    }
+
+    /// The names of the libraries the project uses, by their files.
+    pub(crate) fn libraries(&self) -> BTreeSet<&str> {
+        self.all()
+            .filter(|tree| matches!(tree.kind, TreeKind::Path | TreeKind::Fetched))
+            .filter_map(|tree| tree.library.as_deref())
+            .collect()
     }
 
     /// The tree of each file that has one, a tree once for each of its files.
@@ -202,6 +239,58 @@ mod tests {
             assert_eq!(trees[..3], [Some(&*project), Some(&*library), None]);
             assert_eq!(trees.len(), 3 + parsed.supplied);
             assert!(parsed.supplied > 0 && trees[3..].iter().all(Option::is_none));
+        }
+    }
+
+    /// LIB-16: a library's name is compared as a whole name of the path. A
+    /// project adds nothing to a library it uses, in its tests neither, and
+    /// is held to its own name where it is a library.
+    #[test]
+    fn a_module_belongs_to_the_library_it_begins_with() {
+        let at = Path::new("t");
+        let libraries = BTreeSet::from(["pricing", "std"]);
+        for (library, kind, module, owned) in [
+            (Some("pricing"), TreeKind::Fetched, "pricing", true),
+            (Some("pricing"), TreeKind::Fetched, "pricing.curve", true),
+            (Some("pricing"), TreeKind::Fetched, "pricingx.curve", false),
+            (Some("pricing"), TreeKind::Path, "std.curve", false),
+            (Some("pricing"), TreeKind::Path, "curve.pricing", false),
+            (None, TreeKind::Project, "pricingx.curve", true),
+            (None, TreeKind::Project, "pricing.extra", false),
+            (None, TreeKind::Tests, "pricing", false),
+            (Some("mine"), TreeKind::Project, "mine.a", true),
+            (Some("mine"), TreeKind::Project, "app", false),
+            (Some("mine"), TreeKind::Tests, "cases", true),
+            (Some("mine"), TreeKind::Tests, "std.cases", false),
+        ] {
+            let result = tree(at, library, kind).owns(module, &libraries);
+            assert_eq!(result.is_ok(), owned, "{library:?} {kind:?} {module}");
+        }
+    }
+
+    /// LIB-12, LIB-16: the report is at the module's path, and a root given
+    /// on the command line has none.
+    #[test]
+    fn a_module_outside_its_library_is_reported_at_its_path() {
+        let dir = tempdir().unwrap();
+        let dir = dir.path();
+        write(dir.join("lib/a.hgl"), "module pricing.curve\n");
+        write(dir.join("lib/b.hgl"), "module pricingx.curve\n");
+        let library = tree(dir, Some("pricing"), TreeKind::Path);
+        for (root, wanted) in [
+            (root(dir.join("lib"), &library), 1),
+            (SourcePath::given(dir.join("lib")), 0),
+        ] {
+            let Ok(parsed) = parse_program(&[root], Limits::DEFAULT, false) else {
+                panic!("the sources are read");
+            };
+            let found = parsed.diagnostics.as_slice();
+            assert_eq!(found.len(), wanted, "{found:?}");
+            for diagnostic in found {
+                assert_eq!(diagnostic.code.as_str(), crate::source::MODULE_OWNER);
+                let file = parsed.sources.file(diagnostic.primary.file);
+                assert_eq!(file.slice(diagnostic.primary.span), "pricingx.curve");
+            }
         }
     }
 

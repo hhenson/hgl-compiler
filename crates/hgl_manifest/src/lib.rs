@@ -3,8 +3,9 @@
 //! This crate sits beside the pipeline, not in it: it reads the two files
 //! that name the libraries a project uses and gives the rest of the compiler
 //! typed values. It has no command of its own, uses no network and reads no
-//! file beyond the ones it is told to ([`find_manifest`] and
-//! [`Manifest::read`] are the two that touch the disk). Fetching a library,
+//! file beyond the ones it is told to with [`find_manifest`] and
+//! [`Manifest::read`]. Two entries that name directories are compared by where
+//! the directories are. Fetching a library,
 //! the cache and every command that uses these types are other crates' work.
 //!
 //! * [`Release`]: a release `YEAR.MONTH.COUNT`, compared number by number, and
@@ -37,7 +38,7 @@ pub use error::{Error, Warning};
 pub use lock::{Library, Lock, OutOfStep, Source, check_in_step};
 pub use manifest::{
     Entries, LOCK_FILE, LibraryTable, MANIFEST_FILE, Manifest, Parsed, Requirement, STD_ADDRESS,
-    find_manifest,
+    find_manifest, is_remote,
 };
 pub use release::{Release, compiler_release};
 pub use resolve::{Tree, resolve};

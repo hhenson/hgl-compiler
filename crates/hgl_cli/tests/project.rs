@@ -492,8 +492,8 @@ fn refusal(dir: &Path, message: &str) -> String {
     error
 }
 
-/// LIB-10, LIB-11: missing and stale locks, changed path dependencies and
-/// an absent locked commit each give the recovery command (#1929).
+/// LIB-10, LIB-11: missing and stale locks, changed path dependencies and,
+/// under `--offline`, an absent locked commit each give the recovery command.
 #[test]
 fn lock_and_tree_refusals_ask_for_fetch_before_reading_source() {
     let dir = tempdir().unwrap();
@@ -509,9 +509,97 @@ fn lock_and_tree_refusals_ask_for_fetch_before_reading_source() {
     local(dir, "[dependencies]\nstd = '2026.12.1'\n");
     assert!(refusal(dir, "run `hgl fetch`").contains("pricing"));
     locked(dir, false);
-    assert!(refusal(dir, "run `hgl fetch`").contains(COMMIT));
-    let output = run(dir, &["check", "--ignore-library-compiler"], 2);
-    assert!(text(&output.stderr).contains("run `hgl fetch`"));
+    for args in COMMANDS
+        .iter()
+        .copied()
+        .chain([&["check", "--ignore-library-compiler"][..], &["prepare"]])
+    {
+        let output = run(dir, &[args, &["--offline"]].concat(), 2);
+        let error = text(&output.stderr);
+        assert!(
+            error.contains("run `hgl fetch`") && error.contains(COMMIT),
+            "{args:?}: {error}"
+        );
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!dir.join("libraries").exists());
+}
+
+/// LIB-10 to LIB-12: a library that only a path library names is read from
+/// where that library says, and its row is held to what names it.
+#[test]
+fn a_path_librarys_own_library_is_used() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "[dependencies]\nrates = { path = '../rates' }\n");
+    write(
+        dir,
+        "rates/hgl.toml",
+        "source = ['lib']\n[library]\nname = 'rates'\n",
+    );
+    write(
+        dir,
+        "rates/lib/r.hgl",
+        "module rates\nexport fn rate() {}\n",
+    );
+    write(
+        dir,
+        "local/lib/p.hgl",
+        "module pricing\nuse rates::{rate}\nexport fn quote() {}\n",
+    );
+    write(dir, "src/app.hgl", "module app\nuse pricing::{quote}\n");
+    assert!(refusal(dir, "run `hgl fetch`").contains("pricing"));
+    run(dir, &["fetch"], 0);
+    let checked = run(dir, &["check"], 0);
+    assert!(text(&checked.stdout).contains("checked 3 files"));
+
+    let lock = std::fs::read_to_string(dir.join("hgl.lock")).unwrap();
+    assert!(lock.contains("path = \"local/../rates\""), "{lock}");
+    let marked = lock.replace(
+        "path = \"local/../rates\"\n",
+        "path = \"local/../rates\"\ntest = true\n",
+    );
+    assert_ne!(marked, lock);
+    write(dir, "hgl.lock", &marked);
+    assert!(refusal(dir, "run `hgl fetch`").contains("rates"));
+}
+
+/// LIB-16: a library has the modules that begin with its whole name, and a
+/// project adds none to them. LIB-12: roots given are not held to either.
+#[test]
+fn a_module_outside_its_librarys_names_is_refused() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "");
+    write(dir, "src/app.hgl", "module app\n");
+    write(dir, "local/lib/p.hgl", "module pricing.curve\n");
+    run(dir, &["check"], 0);
+
+    write(dir, "local/lib/p.hgl", "module pricingx.curve\n");
+    for args in COMMANDS {
+        let error = text(&run(dir, args, 1).stderr);
+        assert!(
+            error.contains("module.owner")
+                && error.contains("pricingx.curve")
+                && error.contains("p.hgl"),
+            "{args:?}: {error}"
+        );
+    }
+    run(dir, &["check", "src", "local/lib"], 0);
+
+    write(dir, "local/lib/p.hgl", "module pricing.curve\n");
+    for module in ["pricing.extra", "pricing.curve part more"] {
+        write(dir, "src/app.hgl", &format!("module {module}\n"));
+        let error = text(&run(dir, &["check"], 1).stderr);
+        assert!(
+            error.contains("module.owner") && error.contains("a project cannot add"),
+            "{error}"
+        );
+        run(dir, &["check", "src", "local/lib"], 0);
+    }
+    // A name that only begins alike is the project's to use.
+    write(dir, "src/app.hgl", "module pricingx.curve\n");
+    run(dir, &["check"], 0);
 }
 
 /// LIB-6, LIB-10, LIB-11: fetch cannot repair an invalid lock or an

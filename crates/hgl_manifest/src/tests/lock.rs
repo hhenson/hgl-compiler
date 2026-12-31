@@ -246,12 +246,11 @@ fn lock_of(project: &Manifest) -> Lock {
     Lock::new(project, libraries)
 }
 
-/// A step check with the manifests of the `path` libraries as they are.
+/// A step check with the manifest of each library, none of which uses another.
 fn step(lock: &Lock, project: &Manifest) -> Result<(), OutOfStep> {
-    let paths = lock
+    let manifests = lock
         .libraries
         .iter()
-        .filter(|l| matches!(l.source, Source::Path { .. }))
         .map(|l| {
             (
                 l.name.clone(),
@@ -259,7 +258,7 @@ fn step(lock: &Lock, project: &Manifest) -> Result<(), OutOfStep> {
             )
         })
         .collect();
-    check_in_step(Some(lock), project, &paths)
+    check_in_step(Some(lock), project, &manifests)
 }
 
 fn project_lock() -> (Manifest, Lock) {
@@ -597,6 +596,80 @@ fn a_row_that_no_manifest_names_is_out_of_step() {
             name: "extra".into()
         })
     );
+}
+
+/// The manifest of the library `name` with `dependencies` in its table.
+fn library(name: &str, dependencies: &str) -> (String, Manifest) {
+    let text = format!("[library]\nname = \"{name}\"\n[dependencies]\n{dependencies}");
+    (name.to_owned(), manifest(&text))
+}
+
+/// A fetched library's row at `release` and commit `1`s.
+fn row(name: &str, at: &str, test: bool) -> Library {
+    Library {
+        name: name.into(),
+        source: Source::Release {
+            release: release(at),
+            git: format!("https://e.org/{name}"),
+            commit: commit('1'),
+        },
+        test,
+    }
+}
+
+#[test]
+fn what_a_fetched_library_names_is_held_to_the_lock() {
+    // LIB-3, LIB-9, LIB-10
+    let a = "a = { git = \"https://e.org/a\", release = \"2026.1.1\" }\n";
+    let b = "b = { git = \"https://e.org/b\", release = \"2026.1.2\" }\n";
+    let project = manifest(&format!("[dependencies]\n{a}"));
+    let lock = |rows: &[Library]| Lock::new(&project, rows.to_vec());
+    let known = BTreeMap::from([library("a", b), library("b", "")]);
+    let check = |rows: &[Library]| check_in_step(Some(&lock(rows)), &project, &known);
+    let used = row("a", "2026.1.1", false);
+
+    let good = [used.clone(), row("b", "2026.1.2", false)];
+    assert_eq!(check(&good), Ok(()));
+    // A later release than any names stays, as the project's own does.
+    assert_eq!(check(&[used.clone(), row("b", "2026.1.3", false)]), Ok(()));
+    let wrong = Err(OutOfStep::Library { name: "b".into() });
+    assert_eq!(check(&[used.clone(), row("b", "2026.1.1", false)]), wrong);
+    assert_eq!(check(&[used.clone(), row("b", "2026.1.2", true)]), wrong);
+    assert_eq!(
+        check(std::slice::from_ref(&used)),
+        Err(OutOfStep::NoLibrary { name: "b".into() })
+    );
+    let extra = [
+        used.clone(),
+        row("b", "2026.1.2", false),
+        row("c", "2026.1.1", true),
+    ];
+    let orphan = Err(OutOfStep::Orphan { name: "c".into() });
+    assert_eq!(check(&extra), orphan);
+
+    // Without the manifest of `a`, what it names cannot be told, and the
+    // rows it may account for are left to the check that has it.
+    let unread = |rows: &[Library]| check_in_step(Some(&lock(rows)), &project, &BTreeMap::new());
+    assert_eq!(unread(&good), Ok(()));
+    assert_eq!(unread(&extra), Ok(()));
+}
+
+#[test]
+fn a_test_mark_follows_what_reaches_the_library() {
+    // LIB-10: `b` is named by the tests, and `a`, which is ordinary, uses it.
+    let a = "a = { git = \"https://e.org/a\", release = \"2026.1.1\" }\n";
+    let b = "b = { git = \"https://e.org/b\", release = \"2026.1.1\" }\n";
+    let project = manifest(&format!("[dependencies]\n{a}[test-dependencies]\n{b}"));
+    let check = |test: bool, uses: &str| {
+        let rows = vec![row("a", "2026.1.1", false), row("b", "2026.1.1", test)];
+        let known = BTreeMap::from([library("a", uses), library("b", "")]);
+        check_in_step(Some(&Lock::new(&project, rows)), &project, &known)
+    };
+    let wrong = Err(OutOfStep::Library { name: "b".into() });
+    assert_eq!(check(false, b), Ok(()));
+    assert_eq!(check(true, b), wrong);
+    assert_eq!(check(true, ""), Ok(()));
+    assert_eq!(check(false, ""), wrong);
 }
 
 fn lock_of_rev(project: &Manifest) -> Lock {

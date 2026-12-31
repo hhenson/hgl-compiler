@@ -79,6 +79,99 @@ impl Requirement {
             other => other.clone(),
         }
     }
+
+    /// The release named, for an entry that names one.
+    pub(crate) fn release(&self) -> Option<Release> {
+        match self {
+            Requirement::Release { release, .. } => Some(*release),
+            _ => None,
+        }
+    }
+
+    /// Whether one library's tree can serve both entries for `name` (LIB-3,
+    /// LIB-9): two releases at one address, of which the greater is used, one
+    /// commit, or one directory. Relative directories are taken from
+    /// `project`, the project's directory.
+    pub(crate) fn agrees(&self, other: &Requirement, name: &str, project: &Path) -> bool {
+        let same_address = || match (self.address(name), other.address(name)) {
+            (Some(a), Some(b)) => {
+                a == b
+                    || (!is_remote(a)
+                        && !is_remote(b)
+                        && same_directory(&project.join(a), &project.join(b)))
+            }
+            _ => false,
+        };
+        match (self, other) {
+            (Requirement::Release { .. }, Requirement::Release { .. }) => same_address(),
+            (Requirement::Rev { rev: a, .. }, Requirement::Rev { rev: b, .. }) => {
+                a == b && same_address()
+            }
+            (Requirement::Path { path: a }, Requirement::Path { path: b }) => {
+                same_directory(&project.join(a), &project.join(b))
+            }
+            _ => false,
+        }
+    }
+
+    /// This entry of the `path` library at `library`, as the project's own
+    /// manifest would write it: a relative directory starts at the manifest
+    /// that names it (LIB-7), and the lock's start at the project (LIB-10).
+    pub(crate) fn from_library(&self, library: &Path) -> Requirement {
+        let moved = |text: &str| {
+            let base = library.to_string_lossy();
+            if Path::new(text).has_root() || base.is_empty() {
+                text.to_owned()
+            } else {
+                // `/` on every system, so a lock is the same text on each.
+                format!("{}/{text}", base.trim_end_matches('/'))
+            }
+        };
+        let mut entry = self.clone();
+        match &mut entry {
+            Requirement::Path { path } => *path = moved(&path.to_string_lossy()).into(),
+            Requirement::Release { git: Some(git), .. } | Requirement::Rev { git, .. }
+                if !is_remote(git) =>
+            {
+                *git = moved(git);
+            }
+            _ => {}
+        }
+        entry
+    }
+
+    /// Whether the entry means another tree in another checkout: a `path`, or
+    /// an address that is a relative directory.
+    pub(crate) fn is_local(&self) -> bool {
+        match self {
+            Requirement::Path { .. } => true,
+            Requirement::Release { git: Some(git), .. } | Requirement::Rev { git, .. } => {
+                !is_remote(git) && !Path::new(git).has_root()
+            }
+            Requirement::Release { git: None, .. } => false,
+        }
+    }
+}
+
+/// Whether `address` is an `https` or `ssh` address, a URL or git's
+/// `host:path` form, rather than a directory (LIB-7). On Windows a colon
+/// after one letter is a drive, so `C:\libs\x` is a directory there; on
+/// other systems `g:team/pricing` is the host `g`, as git reads it.
+pub fn is_remote(address: &str) -> bool {
+    if address.contains("://") {
+        return true;
+    }
+    match address.split_once(':') {
+        Some((host, _)) if cfg!(windows) && host.len() == 1 => false,
+        Some((host, _)) => !host.is_empty() && !host.contains(['/', '\\']),
+        None => false,
+    }
+}
+
+/// Whether two paths are one directory, whatever links or `..` each goes
+/// through. Paths that cannot be resolved are compared as written.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The `[library]` table (LIB-6).
@@ -273,6 +366,15 @@ pub(crate) struct Wanted {
     pub table: &'static str,
     /// Only `[test-dependencies]` name the library.
     pub test_only: bool,
+}
+
+impl Wanted {
+    /// Whether the project's entry decides the library whatever its libraries
+    /// name (LIB-9): a `rev` or a `path` does, and a release is a minimum
+    /// (LIB-3).
+    pub(crate) fn decides(&self) -> bool {
+        self.requirement.release().is_none()
+    }
 }
 
 /// The text of `file`.

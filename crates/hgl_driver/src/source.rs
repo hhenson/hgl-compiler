@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 
 use hgl_analyser::{ParsedFile, Program};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lexer::{lex, literal};
 use hgl_parser::ast::{self, AstNode};
 use hgl_parser::{Entry, HasSpan, Limits};
@@ -18,6 +18,11 @@ use walkdir::WalkDir;
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
 use crate::tree::{SourcePath, SourceTrees, closeness};
+
+/// The local code of a module outside the names its manifest gives it, or in
+/// those of a library of the build (LIB-16). The specification catalogues
+/// none: the library rules are not its own.
+pub const MODULE_OWNER: &str = "module.owner";
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -500,6 +505,7 @@ fn parse_sources_inner(
         }
         files.push(parsed);
     }
+    check_owners(&inputs.trees, &files, &mut diagnostics);
     // A program that brings its own `module core` is checked with that
     // one: this is how core itself is checked. A file whose `module core`
     // line is annotated owns a rejection case and is omitted from the
@@ -555,6 +561,29 @@ fn parse_sources_inner(
         supplied,
         trees: inputs.trees.clone(),
     })
+}
+
+/// LIB-16: a library's modules begin with its name, and a project adds none
+/// to those of a library it uses. A file under a root given on the command
+/// line has no manifest to be held to (LIB-12).
+fn check_owners(trees: &SourceTrees, files: &[ParsedFile], diagnostics: &mut Diagnostics) {
+    let libraries = trees.libraries();
+    for file in files {
+        let (Some(tree), Some(module)) = (trees.tree(file.file), declared_module(file)) else {
+            continue;
+        };
+        let Err(message) = tree.owns(&module, &libraries) else {
+            continue;
+        };
+        let path = ast::SourceFile::cast(file.root.clone())
+            .and_then(|source| source.module_decl()?.path())
+            .expect("a declared module has a path");
+        let at = Location::new(file.file, path.syntax().span());
+        diagnostics.emit(
+            Diagnostic::error(Category::Module, Code::Local(MODULE_OWNER), at, message)
+                .with_rule("LIB-16"),
+        );
+    }
 }
 
 /// UNIT-1, UNIT-11: only a complete path can supply a module to assembly.
