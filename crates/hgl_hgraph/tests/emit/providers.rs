@@ -745,6 +745,43 @@ fn a_struct_is_declared_once_for_two_adaptors() {
     assert!(!whole.contains("collections.h"), "{whole}");
 }
 
+/// CSVC-9.1, CSVC-20.7, SVC-41, TYPE-16a: a delta crosses whole in
+/// either direction. A window inside its argument publishes one sample.
+#[test]
+fn a_delta_value_crosses_once() {
+    let (found, reported) = provided(&[
+        (
+            "m.hgl",
+            "module m\n\
+             channel wire(send: delta<set<i64>>) -> delta<set<i64>>\n\
+             channel samples(send: delta<dict<i64, rolling_window<i64, 2>>>)\n\
+             native adaptor link serves wire\n\
+             native adaptor sink serves samples\n",
+        ),
+        (
+            "part.hgl",
+            "module m part provider\n\
+             native adaptor link serves wire { start; when; stop; }\n\
+             native adaptor sink serves samples { start; when; stop; }\n",
+        ),
+    ]);
+    assert_eq!(reported, [""; 0]);
+    let header = &found[0].text;
+    assert_eq!(marked(header.as_bytes()), Some(6));
+    let set = "::hglrt::set_delta<::hgraph::Int>";
+    let dict = "::hglrt::dict_delta<::hgraph::Int, ::hglrt::list<::hgraph::Int>, ::hgraph::Int>";
+    assert!(
+        header.contains(&format!("using connector = ::hglrt::connector<{set}>;")),
+        "{header}"
+    );
+    for ty in [set, dict] {
+        assert!(
+            header.contains(&format!("void on_input(const {ty}& value)")),
+            "{header}"
+        );
+    }
+}
+
 /// SVC-35: a type pack takes every type argument that is left, as it does where
 /// a run binds the adaptor.
 #[test]
@@ -1077,6 +1114,16 @@ fn a_header_of_format_1_leaves_a_later_adaptor_out() {
             left_out("it has no header: `hgl prepare` writes one")
         )
     );
+    // CSVC-20.7, NATIVE-7: format 5 omitted a delta-valued channel.
+    let delta = mixed.replace("dict<i64, str>", "delta<set<i64>>");
+    assert_eq!(
+        run(&delta, Committed::Format(5)),
+        (
+            vec![1],
+            left_out("its header has format 5, which leaves it out: `hgl prepare` writes it again")
+        )
+    );
+    assert_eq!(run(&delta, Committed::Format(6)), (vec![6], String::new()));
     // Each of the rest is held to all the module declares.
     for (source, committed) in [
         (mixed, Committed::Missing),

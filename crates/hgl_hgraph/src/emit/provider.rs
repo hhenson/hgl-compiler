@@ -18,7 +18,7 @@
 mod adaptors;
 mod natives;
 
-pub(super) use adaptors::declared_type;
+pub(super) use adaptors::{declared_type, provider_delta};
 pub(super) use natives::crosses;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,7 +50,13 @@ use super::types::BYTES;
 ///
 /// Format 5 is of a module with a native adaptor that has a buffer pool for an
 /// option (TIME-13), which no release before it had a type for.
-pub const FORMAT: u32 = 5;
+///
+/// Format 6 admits a delta as a value (CSVC-20.7). Earlier headers
+/// omitted declarations that needed one.
+pub const FORMAT: u32 = 6;
+
+/// The first format that carries a distinct delta as a value.
+const DELTA_VALUES: u32 = 6;
 
 /// The format that has an adaptor's option that is a buffer pool.
 const BUFFER_POOLS: u32 = 5;
