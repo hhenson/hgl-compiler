@@ -46,6 +46,23 @@ fn uses(checked: &Checked, path: &str) -> Vec<String> {
 
 // ---- UNIT-10: what a name resolves to ----
 
+/// UNIT-10, TIME-9, FN-9: only the call is a wake selector.
+#[test]
+fn bare_scheduled_needs_a_value_binding() {
+    let bare = module("const fn wake() -> bool => scheduled\n");
+    assert_eq!(bare.summary(), ["m.hgl:2:28 name/name.unknown UNIT-10"]);
+
+    let bound = module("const scheduled: bool = true\nconst fn wake() -> bool => scheduled\n");
+    assert!(bound.findings.is_empty(), "{}", bound.report);
+    assert_eq!(uses(&bound, "m"), ["scheduled 3:28 -> m constant"]);
+
+    let call = module("const fn wake() -> bool => scheduled()\n");
+    assert_eq!(
+        call.summary(),
+        ["m.hgl:2:28 phase/scheduled.outside_node FN-9"]
+    );
+}
+
 /// UNIT-10: "A name resolves to the one binding in scope for it: an
 /// earlier local or iteration binding of an enclosing block; a parameter
 /// of an enclosing function; a generic parameter of an enclosing
@@ -166,6 +183,13 @@ fn a_name_nothing_binds_is_left_for_the_prelude() {
 }
 
 // ---- UNIT-12 and UNIT-5: one binding for a name ----
+
+/// UNIT-12, FN-15: a mutable parameter binds for the whole body.
+#[test]
+fn a_var_parameter_hiding_a_constant_is_not_a_local_warning() {
+    let checked = module("const count: i64 = 7\nconst fn bump(var count: i64) { count += 1 }\n");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
 
 /// UNIT-12 permits lexical bindings to hide declarations and imports.
 /// UNIT-5 and UNIT-12 still reject duplicate lexical bindings.
