@@ -9,11 +9,13 @@ use std::sync::Arc;
 use hgl_diagnostics::Location;
 
 use super::{
-    Declaration, ResolveDefaults, builtin_operation, callback_arguments, is_core_length, key_value,
+    Declaration, ResolveDefaults, builtin_operation, callback_arguments, cmp_result_member_name,
+    comparison_answer, comparison_call, is_core_length, key_value,
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
+    Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
+    selected_case,
 };
 use crate::instance_set::Instance;
 use crate::program_tables::ConstInputFault;
@@ -289,6 +291,22 @@ impl<'a> Reader<'a> {
         else {
             return Err(Unread);
         };
+        if let Some((operator, comparison)) = comparison_answer(self.program, expression) {
+            let member = self.comparison_outcome(&comparison, depth, generics)?;
+            let value = match operator {
+                BinaryOperator::Equal => member == "equivalent",
+                BinaryOperator::NotEqual => member != "equivalent",
+                BinaryOperator::Less => member == "less",
+                BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
+                BinaryOperator::Greater => member == "greater",
+                BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
+                _ => return Err(Unread),
+            };
+            return Ok(Expr {
+                kind: ExprKind::Literal(Value::Bool(value)),
+                ..expression.clone()
+            });
+        }
         // FN-14, FN-19a.3: a direct anonymous call in a constant
         // guard can close over constants already substituted by the typer.
         if let Callee::Anonymous(function) = callee
@@ -419,6 +437,119 @@ impl<'a> Reader<'a> {
         self.functions = outer;
         self.frame = caller;
         result
+    }
+
+    /// OPS-14: evaluate Core's list and tuple outcomes using the
+    /// comparison answers selected for their positions.
+    fn comparison_outcome(
+        &mut self,
+        comparison: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<&'a str, ConstInputFault> {
+        use ConstInputFault::Unread;
+        let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
+        let program = self.program;
+        let core = program.core().ok_or(Unread)?;
+        if let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    requirements,
+                    test_candidates,
+                    ..
+                },
+            arguments,
+            ..
+        } = &comparison.kind
+            && *module == core
+            && let Detail::Callable(signature) = &program.modules[core].details[*declaration]
+            && let [lhs, rhs] = signature.parameters.as_slice()
+            && let [left, right] = arguments.as_slice()
+            && matches!(
+                (&lhs.ty, &rhs.ty),
+                (Type::List { .. }, Type::List { .. }) | (Type::Tuple(_), Type::Tuple(_))
+            )
+        {
+            let left = self.read(&left.value, depth, generics)?;
+            let right = self.read(&right.value, depth, generics)?;
+            let (left, right, repeated) = match (left.kind, right.kind) {
+                (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
+                    match left.len().cmp(&right.len()) {
+                        std::cmp::Ordering::Less => return Ok("less"),
+                        std::cmp::Ordering::Greater => return Ok("greater"),
+                        std::cmp::Ordering::Equal => {}
+                    }
+                    let [part] = requirements.as_slice() else {
+                        return Err(Unread);
+                    };
+                    (left, right, Some(part))
+                }
+                (ExprKind::Tuple(left), ExprKind::Tuple(right))
+                    if left.len() == right.len() && left.len() == requirements.len() =>
+                {
+                    (left, right, None)
+                }
+                _ => return Err(Unread),
+            };
+            for (index, (left, right)) in left.into_iter().zip(right).enumerate() {
+                self.step()?;
+                let answer = repeated.unwrap_or_else(|| &requirements[index]);
+                let part = comparison_call(
+                    program,
+                    answer,
+                    [left, right],
+                    (*test_candidates, comparison.at),
+                )
+                .ok_or(Unread)?;
+                let outcome = self.comparison_outcome(&part, depth, generics)?;
+                if outcome != "equivalent" {
+                    return Ok(outcome);
+                }
+            }
+            return Ok("equivalent");
+        }
+        // OPS-2, NUM-6: a native scalar leaf has no HGL body. Use the
+        // same exact scalar ordering as the Boolean comparison shortcut.
+        if let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    requirements,
+                    ..
+                },
+            arguments,
+            ..
+        } = &comparison.kind
+            && *module == core
+            && requirements.is_empty()
+            && matches!(
+                program.modules[core].declarations[*declaration].kind,
+                crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator))
+                    if operator.module == core
+                        && program.modules[core].declarations[operator.declaration].name == "compare_"
+            )
+            && let [left, right] = arguments.as_slice()
+        {
+            let left = self.scalar(&left.value, depth, generics)?;
+            let right = self.scalar(&right.value, depth, generics)?;
+            let number = |value: &ConstantValue| {
+                matches!(value, ConstantValue::Int(_) | ConstantValue::Float(_))
+            };
+            let nan = |value: &ConstantValue| matches!(value, ConstantValue::Float(value) if value.is_nan());
+            if number(&left) && number(&right) && (nan(&left) || nan(&right)) {
+                return Ok("unordered");
+            }
+            return match crate::constant::ordered(&left, &right).ok_or(Unread)? {
+                std::cmp::Ordering::Less => Ok("less"),
+                std::cmp::Ordering::Equal => Ok("equivalent"),
+                std::cmp::Ordering::Greater => Ok("greater"),
+            };
+        }
+        let outcome = self.call_value(comparison, depth, generics)?;
+        cmp_result_member_name(program, core, &outcome).ok_or(Unread)
     }
 
     /// FN-17: named and anonymous functions read arguments in the caller.

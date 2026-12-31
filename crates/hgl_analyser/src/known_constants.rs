@@ -18,8 +18,8 @@ use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt,
-    UnaryOperator, Value, ValueCategory,
+    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt, Value,
+    ValueCategory,
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
@@ -1627,16 +1627,15 @@ pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
                 requirements,
                 comparison,
                 &[],
-                &mut Vec::new(),
             )
         }
         _ => false,
     }
 }
 
-/// True when `(module, declaration)` is Core's native value candidate,
-/// or an HGL implementation in Core whose body and resolved requirements
-/// implement Core's OPS-12 comparison semantics for `comparison`.
+/// OPS-12: the closed comparison identity determines its semantics.
+/// A scalar shortcut is safe only when the selected requirement chain
+/// also stays in Core. Other chains are evaluated through their answers.
 fn is_builtin_candidate(
     program: &Program,
     module: usize,
@@ -1644,77 +1643,40 @@ fn is_builtin_candidate(
     requirements: &[Answer],
     comparison: Option<BinaryOperator>,
     supplied_slots: &[usize],
-    visiting: &mut Vec<usize>,
 ) -> bool {
-    let Some(core) = program.core() else {
-        return false;
-    };
-    if module != core || visiting.contains(&declaration) {
+    if program.core() != Some(module) {
         return false;
     }
-    let owner = &program.modules[core];
-    let Some(declared) = owner.declarations.get(declaration) else {
+    let owner = &program.modules[module];
+    let Some(candidate) = owner.declarations.get(declaration) else {
         return false;
     };
-    match declared.kind {
-        crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator)) => {
-            operator.module == core
-                && owner
-                    .declarations
-                    .get(operator.declaration)
-                    .is_some_and(|op| comparison.is_none_or(|wanted| op.name == wanted.identity()))
-                && comparison.is_none_or(|_| {
-                    exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
-                })
-                && requirements.iter().all(|answer| {
-                    matches!(
-                        answer,
-                        Answer::Candidate {
-                            module,
-                            declaration,
-                            requirements,
-                            ..
-                        } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
-                    )
-                })
-        }
-        crate::DeclarationKind::Implementation(Role::Value, Some(operator)) => {
-            let Some(op) = comparison.filter(|op| {
-                matches!(
-                    op,
-                    BinaryOperator::Equal
-                        | BinaryOperator::NotEqual
-                        | BinaryOperator::Less
-                        | BinaryOperator::LessEqual
-                        | BinaryOperator::Greater
-                        | BinaryOperator::GreaterEqual
-                )
-            }) else {
-                return false;
-            };
-            if operator.module != core
-                || owner
-                    .declarations
-                    .get(operator.declaration)
-                    .is_none_or(|decl| decl.name != op.identity())
-                || !exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
-            {
-                return false;
-            }
-            visiting.push(declaration);
-            let recognized = is_builtin_comparison_body(
-                program,
-                core,
-                declaration,
-                requirements,
-                op,
-                visiting,
-            );
-            visiting.pop();
-            recognized
-        }
-        _ => false,
+    let (operator, native) = match candidate.kind {
+        crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator)) => (operator, true),
+        crate::DeclarationKind::Implementation(Role::Value, Some(operator)) => (operator, false),
+        _ => return false,
+    };
+    if operator.module != module {
+        return false;
     }
+    let name = &owner.declarations[operator.declaration].name;
+    if comparison.is_some_and(|op| name != op.identity()) {
+        return false;
+    }
+    let closed = matches!(name.as_str(), "eq_" | "ne_" | "lt_" | "le_" | "gt_" | "ge_");
+    if !native && !closed
+        || closed
+            && !exact_comparison_omitted_defaults(program, module, declaration, supplied_slots)
+    {
+        return false;
+    }
+    requirements.iter().all(|answer| {
+        matches!(
+            answer,
+            Answer::Candidate { module, declaration, requirements, .. }
+                if is_builtin_candidate(program, *module, *declaration, requirements, None, &[])
+        )
+    })
 }
 
 /// Positional `(lhs, rhs)` slots of a binary comparison candidate; all
@@ -1790,231 +1752,157 @@ fn exact_comparison_default(
     }
 }
 
-/// Resolve a direct or required callee inside Core's HGL candidate body.
-fn resolve_inner_callee<'a>(
-    program: &'a Program,
-    core: usize,
-    callee: &'a Callee,
-    requirements: &'a [Answer],
-    expected_operator: &'static str,
-) -> Option<(usize, &'a [Answer])> {
-    let owner = &program.modules[core];
-    match callee {
-        Callee::Candidate {
-            operator,
-            module,
-            declaration,
-            requirements,
-            ..
-        } if *module == core
-            && operator.0 == core
-            && owner
-                .declarations
-                .get(operator.1)
-                .is_some_and(|decl| decl.name == expected_operator) =>
-        {
-            Some((*declaration, requirements.as_slice()))
-        }
-        Callee::Required {
-            operator,
-            requirement,
-            ..
-        } if operator.0 == core
-            && owner
-                .declarations
-                .get(operator.1)
-                .is_some_and(|decl| decl.name == expected_operator) =>
-        {
-            let Some(Answer::Candidate {
-                module,
-                declaration,
-                requirements,
-                ..
-            }) = requirements.get(*requirement)
-            else {
-                return None;
-            };
-            (*module == core).then_some((*declaration, requirements.as_slice()))
-        }
-        _ => None,
-    }
-}
-
-/// True when `body` of `(core, declaration)` matches Core's OPS-12 comparison
-/// semantics for `op` and all its resolved requirements stay in Core.
-fn is_builtin_comparison_body(
-    program: &Program,
-    core: usize,
-    declaration: usize,
-    requirements: &[Answer],
-    op: BinaryOperator,
-    visiting: &mut Vec<usize>,
-) -> bool {
-    let owner = &program.modules[core];
-    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-        return false;
-    };
-    let Some(body) = owner.bodies.get(declaration).and_then(Option::as_ref) else {
-        return false;
-    };
-    let Some((lhs, rhs)) = comparison_operand_slots(signature) else {
-        return false;
-    };
-    if requirements
-        .iter()
-        .any(|answer| !matches!(answer, Answer::Candidate { module, .. } if *module == core))
-    {
-        return false;
-    }
-
-    match (op, body.statements.as_slice()) {
-        (
-            BinaryOperator::Equal | BinaryOperator::Less | BinaryOperator::Greater,
-            [
-                Stmt::Return {
-                    value: Some(expr), ..
-                },
-            ],
-        ) => {
-            let expected = match op {
-                BinaryOperator::Equal => "equivalent",
-                BinaryOperator::Less => "less",
-                BinaryOperator::Greater => "greater",
-                _ => unreachable!(),
-            };
-            if cmp_outcome_member_check(program, core, expr, |target| {
-                is_cmp_outcome_of_compare(program, core, target, lhs, rhs, requirements, visiting)
-            }) == Some(expected)
-            {
-                return true;
-            }
-            op == BinaryOperator::Equal
-                && is_forwarded_comparison_call(
-                    program,
-                    core,
-                    declaration,
-                    signature,
-                    expr,
-                    (lhs, rhs),
-                    BinaryOperator::Equal,
-                    true,
-                    requirements,
-                    visiting,
-                )
-        }
-        (
-            BinaryOperator::LessEqual | BinaryOperator::GreaterEqual,
-            [
-                Stmt::Declare {
-                    local: outcome,
-                    value: Some(init),
-                },
-                Stmt::Return {
-                    value: Some(expr), ..
-                },
-            ],
-        ) => {
-            if !is_cmp_outcome_of_compare(program, core, init, lhs, rhs, requirements, visiting) {
-                return false;
-            }
-            let Some((BinaryOperator::Or, left, right)) = expr.kind.binary() else {
-                return false;
-            };
-            let is_outcome = |target: &Expr| matches!(target.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == *outcome);
-            let first = cmp_outcome_member_check(program, core, left, is_outcome);
-            let second = cmp_outcome_member_check(program, core, right, is_outcome);
-            let expected_order = if op == BinaryOperator::LessEqual {
-                "less"
-            } else {
-                "greater"
-            };
-            matches!(
-                (first, second),
-                (Some(a), Some("equivalent")) if a == expected_order
-            ) || matches!(
-                (first, second),
-                (Some("equivalent"), Some(b)) if b == expected_order
-            )
-        }
-        (
-            BinaryOperator::NotEqual,
-            [
-                Stmt::Return {
-                    value: Some(expr), ..
-                },
-            ],
-        ) => {
-            if let Some((UnaryOperator::Not, operand)) = expr.kind.unary()
-                && matches!(expr.kind, ExprKind::Unary { .. })
-                && is_forwarded_comparison_call(
-                    program,
-                    core,
-                    declaration,
-                    signature,
-                    operand,
-                    (lhs, rhs),
-                    BinaryOperator::Equal,
-                    true,
-                    requirements,
-                    visiting,
-                )
-            {
-                return true;
-            }
-            is_forwarded_comparison_call(
-                program,
-                core,
-                declaration,
-                signature,
-                expr,
-                (lhs, rhs),
-                BinaryOperator::NotEqual,
-                true,
-                requirements,
-                visiting,
-            )
-        }
-        _ => false,
-    }
-}
-
-/// Unwrap Core's unexported `cmp_outcome_number(arg)` call.
-fn cmp_outcome_number_arg<'a>(program: &Program, core: usize, expr: &'a Expr) -> Option<&'a Expr> {
-    let owner = &program.modules[core];
+/// OPS-12: turn the resolved compare_ answer into the call that supplies
+/// a closed Core comparison's outcome, independent of its implementation body.
+fn comparison_answer(program: &Program, expression: &Expr) -> Option<(BinaryOperator, Expr)> {
+    let core = program.core()?;
     let ExprKind::Call {
         callee:
-            Callee::Function {
+            Callee::Candidate {
+                operator,
                 module,
                 declaration,
+                requirements,
+                test_candidates,
                 ..
             },
-        form: Form::Named,
         arguments,
+        form: Form::Binary(op),
         ..
-    } = &expr.kind
+    } = &expression.kind
     else {
         return None;
     };
-    if *module != core {
-        return None;
-    }
-    let [arg] = arguments.as_slice() else {
+    let [left, right] = arguments.as_slice() else {
         return None;
     };
-    let declared = owner.declarations.get(*declaration)?;
-    (declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
-        && declared.name == "cmp_outcome_number")
-        .then_some(&arg.value)
+    let owner = &program.modules[core];
+    if *module != core
+        || operator.0 != core
+        || !matches!(
+            op,
+            BinaryOperator::Equal
+                | BinaryOperator::NotEqual
+                | BinaryOperator::Less
+                | BinaryOperator::LessEqual
+                | BinaryOperator::Greater
+                | BinaryOperator::GreaterEqual
+        )
+        || owner.declarations[operator.1].name != op.identity()
+        || !exact_comparison_omitted_defaults(program, core, *declaration, &[])
+    {
+        return None;
+    }
+    let core_answers = |operator: (usize, usize), name: &str| {
+        operator.0 == core && owner.declarations[operator.1].name == name
+    };
+    let answers = if *op == BinaryOperator::NotEqual {
+        let [
+            Answer::Candidate {
+                operator,
+                module,
+                requirements,
+                ..
+            },
+        ] = requirements.as_slice()
+        else {
+            return None;
+        };
+        if *module != core || !core_answers(*operator, "eq_") {
+            return None;
+        }
+        requirements
+    } else {
+        requirements
+    };
+    let [answer] = answers.as_slice() else {
+        return None;
+    };
+    let comparison = comparison_call(
+        program,
+        answer,
+        [left.value.clone(), right.value.clone()],
+        (*test_candidates, expression.at),
+    )?;
+    Some((*op, comparison))
 }
 
-/// Match `cmp_outcome_number(CmpResult.<member>)` and return `<member>`.
+/// Put the operands in the selected compare_ candidate's parameter slots.
+fn comparison_call(
+    program: &Program,
+    answer: &Answer,
+    [left, right]: [Expr; 2],
+    (test_candidates, at): (Option<crate::TestCandidateScope>, Location),
+) -> Option<Expr> {
+    let Answer::Candidate {
+        operator,
+        module,
+        declaration,
+        generics,
+        type_packs,
+        defaulted,
+        operator_defaulted,
+        requirements,
+    } = answer
+    else {
+        return None;
+    };
+    if program.core() != Some(operator.0)
+        || program.modules[operator.0].declarations[operator.1].name != "compare_"
+    {
+        return None;
+    }
+    let Detail::Callable(signature) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    let (lhs, rhs) = comparison_operand_slots(signature)?;
+    let ty = signature.result.clone()?;
+    Some(Expr {
+        kind: ExprKind::Call {
+            callee: Callee::Candidate {
+                operator: *operator,
+                module: *module,
+                declaration: *declaration,
+                generics: generics.clone(),
+                type_packs: type_packs.clone(),
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
+                requirements: requirements.clone(),
+                operator_generics: Vec::new(),
+                operator_type_packs: Vec::new(),
+                test_candidates,
+            },
+            arguments: vec![
+                Argument {
+                    parameter: Some(lhs),
+                    pack: None,
+                    value: left,
+                },
+                Argument {
+                    parameter: Some(rhs),
+                    pack: None,
+                    value: right,
+                },
+            ],
+            form: Form::Named,
+            text: None,
+            braced: Vec::new(),
+            lifted: false,
+        },
+        at,
+        ty,
+        category: ValueCategory::Value,
+        widened: false,
+    })
+}
+
+/// The member produced by evaluating Core's comparison outcome.
 fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) -> Option<&'a str> {
-    let arg = cmp_outcome_number_arg(program, core, expr)?;
     let ExprKind::EnumMember {
         module,
         declaration,
         member,
-    } = &arg.kind
+    } = &expr.kind
     else {
         return None;
     };
@@ -2036,205 +1924,6 @@ fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) ->
         .members
         .get(*member)
         .map(|entry| entry.name.as_str())
-}
-
-/// Match `target == cmp_outcome_number(CmpResult.<member>)` (in either order)
-/// using Core's native `eq_` on `i64`.
-fn cmp_outcome_member_check<'a>(
-    program: &'a Program,
-    core: usize,
-    expr: &Expr,
-    mut is_target: impl FnMut(&Expr) -> bool,
-) -> Option<&'a str> {
-    let owner = &program.modules[core];
-    let ExprKind::Call {
-        callee:
-            Callee::Candidate {
-                module,
-                declaration,
-                requirements,
-                ..
-            },
-        form: Form::Binary(BinaryOperator::Equal),
-        arguments,
-        ..
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let [left, right] = arguments.as_slice() else {
-        return None;
-    };
-    if *module != core
-        || !requirements.is_empty()
-        || !exact_comparison_omitted_defaults(program, core, *declaration, &[])
-        || !owner.declarations.get(*declaration).is_some_and(|decl| {
-            matches!(
-                decl.kind,
-                crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
-                    if op.module == core
-                        && owner
-                            .declarations
-                            .get(op.declaration)
-                            .is_some_and(|op_decl| op_decl.name == "eq_")
-            )
-        })
-    {
-        return None;
-    }
-    if is_target(&left.value) {
-        cmp_result_member_name(program, core, &right.value)
-    } else if is_target(&right.value) {
-        cmp_result_member_name(program, core, &left.value)
-    } else {
-        None
-    }
-}
-
-/// Match `cmp_outcome_number(compare_(lhs, rhs))` calling Core's native `compare_`.
-fn is_cmp_outcome_of_compare(
-    program: &Program,
-    core: usize,
-    expr: &Expr,
-    lhs: usize,
-    rhs: usize,
-    requirements: &[Answer],
-    visiting: &mut Vec<usize>,
-) -> bool {
-    let Some(compare_expr) = cmp_outcome_number_arg(program, core, expr) else {
-        return false;
-    };
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &compare_expr.kind
-    else {
-        return false;
-    };
-    let Some((callee_decl, callee_reqs)) =
-        resolve_inner_callee(program, core, callee, requirements, "compare_")
-    else {
-        return false;
-    };
-    let owner = &program.modules[core];
-    if !owner.declarations.get(callee_decl).is_some_and(|decl| {
-        matches!(
-            decl.kind,
-            crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
-                if op.module == core
-                    && owner
-                        .declarations
-                        .get(op.declaration)
-                        .is_some_and(|op_decl| op_decl.name == "compare_")
-        )
-    }) || !callee_reqs.iter().all(|answer| {
-        matches!(
-            answer,
-            Answer::Candidate {
-                module,
-                declaration,
-                requirements,
-                ..
-            } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
-        )
-    }) {
-        return false;
-    }
-    let Some(Detail::Callable(inner_sig)) = owner.details.get(callee_decl) else {
-        return false;
-    };
-    let Some((inner_lhs, inner_rhs)) = comparison_operand_slots(inner_sig) else {
-        return false;
-    };
-    let [first, second] = arguments.as_slice() else {
-        return false;
-    };
-    first.parameter == Some(inner_lhs)
-        && second.parameter == Some(inner_rhs)
-        && matches!(first.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == lhs)
-        && matches!(second.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == rhs)
-}
-
-/// Match a forwarding call `eq_(lhs, rhs, ...)` or `ne_(rhs, lhs, ...)`
-/// whose forwarded and omitted defaults stay exact and whose target stays builtin.
-#[allow(clippy::too_many_arguments)]
-fn is_forwarded_comparison_call(
-    program: &Program,
-    core: usize,
-    outer_declaration: usize,
-    outer_signature: &Signature,
-    expr: &Expr,
-    (lhs, rhs): (usize, usize),
-    inner_op: BinaryOperator,
-    allow_swap: bool,
-    requirements: &[Answer],
-    visiting: &mut Vec<usize>,
-) -> bool {
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &expr.kind
-    else {
-        return false;
-    };
-    let Some((callee_decl, callee_reqs)) =
-        resolve_inner_callee(program, core, callee, requirements, inner_op.identity())
-    else {
-        return false;
-    };
-    let owner = &program.modules[core];
-    let Some(Detail::Callable(inner_sig)) = owner.details.get(callee_decl) else {
-        return false;
-    };
-    let Some((inner_lhs, inner_rhs)) = comparison_operand_slots(inner_sig) else {
-        return false;
-    };
-    let mut given_lhs = None;
-    let mut given_rhs = None;
-    let mut supplied_slots = Vec::new();
-    for argument in arguments {
-        let Some(slot) = argument.parameter else {
-            return false;
-        };
-        let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = argument.value.kind else {
-            return false;
-        };
-        if slot == inner_lhs {
-            if given_lhs.replace(local).is_some() {
-                return false;
-            }
-        } else if slot == inner_rhs {
-            if given_rhs.replace(local).is_some() {
-                return false;
-            }
-        } else {
-            let Some(outer_param) = outer_signature.parameters.get(local) else {
-                return false;
-            };
-            let Some(inner_param) = inner_sig.parameters.get(slot) else {
-                return false;
-            };
-            if outer_param.name != inner_param.name
-                || !exact_comparison_default(program, core, outer_declaration, local)
-                || supplied_slots.contains(&slot)
-            {
-                return false;
-            }
-            supplied_slots.push(slot);
-        }
-    }
-    let valid_operands = matches!(
-        (given_lhs, given_rhs),
-        (Some(a), Some(b)) if (a == lhs && b == rhs) || (allow_swap && a == rhs && b == lhs)
-    );
-    valid_operands
-        && is_builtin_candidate(
-            program,
-            core,
-            callee_decl,
-            callee_reqs,
-            Some(inner_op),
-            &supplied_slots,
-            visiting,
-        )
 }
 
 /// Encode a normalized const input within the specialization key budget.
@@ -2593,15 +2282,21 @@ const D: dict<i64, i64> = {3: 4, 1: 2}
                 "m.hgl",
                 r#"module m
 struct Box {
-    value: i64
+    value: i64 = 0
 }
-impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .equivalent
+impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .less
 const OK: bool = 1.0 == 1
+const fn list_condition() -> bool => [Box(value: 5)] < [Box(value: 2)]
+const fn tuple_condition() -> bool => (Box(value: 5),) < (Box(value: 2),)
+const fn nested_tuple_condition() -> bool => [(Box(value: 5),)] < [(Box(value: 2),)]
+struct EqualBox { value: i64 }
+impl const fn compare_(lhs: EqualBox, rhs: EqualBox) -> CmpResult => .equivalent
+const fn mixed_tuple_condition() -> bool => (EqualBox(value: 5), 1) < (EqualBox(value: 2), 2)
 "#,
             )
             .unwrap();
         files.push(file);
-        let program = analyse_files(&sources, &files, &mut diagnostics);
+        let mut program = analyse_files(&sources, &files, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
 
         let core = program.core().expect("core module");
@@ -2686,16 +2381,14 @@ const OK: bool = 1.0 == 1
             &[core_answer],
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
             core,
             eq_impl,
-            &[user_answer],
+            std::slice::from_ref(&user_answer),
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
@@ -2704,7 +2397,6 @@ const OK: bool = 1.0 == 1
             &[Answer::Stated(0)],
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
@@ -2713,7 +2405,6 @@ const OK: bool = 1.0 == 1
             &[Answer::Unread],
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
@@ -2722,44 +2413,113 @@ const OK: bool = 1.0 == 1
             &[],
             None,
             &[],
-            &mut Vec::new(),
         ));
 
-        let foreign_call = Expr {
+        // The Core candidate can have a native body or a different HGL
+        // implementation. Folding follows its selected compare_ answer.
+        let lt_op = program.modules[core].scope["lt_"][0];
+        let lt_impl = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(decl.kind, crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                if op.module == core && op.declaration == lt_op)
+            })
+            .unwrap();
+        let Detail::Callable(signature) = &program.modules[user_module].details[user_compare]
+        else {
+            panic!("compare_ signature");
+        };
+        let box_decl = program.modules[user_module].scope["Box"][0];
+        let source_value = Expr {
+            kind: ExprKind::Construct {
+                module: user_module,
+                declaration: box_decl,
+                arguments: Vec::new(),
+                infer_types: false,
+                defaulted: Vec::new(),
+                pending: Default::default(),
+            },
+            at: program.modules[user_module].declarations[box_decl].at,
+            ty: signature.parameters[0].ty.clone(),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let call = |operator, declaration, form, requirements| Expr {
             kind: ExprKind::Call {
-                callee: Callee::Function {
-                    module: user_module,
-                    declaration: program.modules[core].declarations.len() + 10,
+                callee: Callee::Candidate {
+                    operator: (core, operator),
+                    module: core,
+                    declaration,
+                    operator_defaulted: Box::default(),
+                    operator_generics: Vec::new(),
+                    operator_type_packs: Vec::new(),
                     generics: Vec::new(),
                     type_packs: Vec::new(),
                     defaulted: Vec::new(),
-                    requirements: Vec::new(),
-                    defer_pack_members: false,
-                    contextual: Vec::new(),
+                    requirements,
                     test_candidates: None,
-                    options: None,
                 },
-                arguments: vec![Argument {
-                    parameter: Some(0),
-                    pack: None,
-                    value: Expr {
-                        kind: ExprKind::Literal(Value::Int(0)),
-                        at: program.modules[user_module].declarations[0].at,
-                        ty: Type::Scalar(Scalar::I64),
-                        category: ValueCategory::Value,
-                        widened: false,
+                arguments: vec![
+                    Argument {
+                        parameter: Some(0),
+                        pack: None,
+                        value: source_value.clone(),
                     },
-                }],
-                form: Form::Named,
+                    Argument {
+                        parameter: Some(1),
+                        pack: None,
+                        value: source_value.clone(),
+                    },
+                ],
+                form,
                 text: None,
                 braced: Vec::new(),
                 lifted: false,
             },
-            at: program.modules[user_module].declarations[0].at,
-            ty: Type::Scalar(Scalar::I64),
+            at: source_value.at,
+            ty: Type::Scalar(Scalar::Bool),
             category: ValueCategory::Value,
             widened: false,
         };
-        assert!(cmp_outcome_number_arg(&program, core, &foreign_call).is_none());
+        let cmp = call(
+            lt_op,
+            lt_impl,
+            Form::Binary(BinaryOperator::Less),
+            vec![user_answer],
+        );
+        program.modules[core].bodies[lt_impl] = None;
+        let folded = Reader::new(&program)
+            .call_value(&cmp, INPUT_DEPTH, &[])
+            .unwrap();
+        assert!(matches!(folded.kind, ExprKind::Literal(Value::Bool(true))));
+
+        for name in [
+            "list_condition",
+            "tuple_condition",
+            "nested_tuple_condition",
+            "mixed_tuple_condition",
+        ] {
+            let function = program.modules[user_module].scope[name][0];
+            let body = program.modules[user_module].bodies[function]
+                .as_ref()
+                .unwrap();
+            let [
+                Stmt::Return {
+                    value: Some(condition),
+                    ..
+                },
+            ] = body.statements.as_slice()
+            else {
+                panic!("expected the source comparison in a return statement");
+            };
+            let mut reader = Reader::new(&program);
+            reader.frame = Some(Vec::new());
+            let folded = reader.read(condition, INPUT_DEPTH, &[]).unwrap();
+            assert!(
+                matches!(folded.kind, ExprKind::Literal(Value::Bool(true))),
+                "{name}"
+            );
+        }
     }
 }
