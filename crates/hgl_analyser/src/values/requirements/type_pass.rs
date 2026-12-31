@@ -181,7 +181,13 @@ pub(super) fn each_holds(
     }
     // A fixed witness or counterexample returned above. Otherwise the
     // result still depends on the untried suffix (GEN-10a).
-    held.filter(|_| !reflected || suffix.is_some())
+    held.filter(|_| {
+        !reflected
+            || suffix.is_some()
+            || pack
+                .forwarded_from
+                .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+    })
 }
 
 /// GEN-10, GEN-17: the same over the keys of `pack`, the callee's at `pack_at`.

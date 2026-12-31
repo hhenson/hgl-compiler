@@ -78,28 +78,49 @@ pub(super) struct Trials {
     pub(super) selections: Vec<Vec<hir::TypePackArgument>>,
 }
 
+/// GEN-17: callback templates can reflect the same source after
+/// different fixed inputs. Choose the suffix once for all those slots.
+struct Suffix {
+    source: Location,
+    slots: Vec<usize>,
+    types: Vec<Type>,
+}
+
 /// Build the shared views for one binding of the ordinary generics.
 pub(super) fn trials(
-    program: &Program,
+    typer: &Typer<'_>,
     callee: (usize, usize),
     (generics, packs): (&[Argument], &[hir::TypePackArgument]),
     views: &[View],
 ) -> Option<Trials> {
+    let program = typer.env.program;
     let (parameters, condition) = required(program, callee)?;
     let map: Vec<_> = parameters.iter().map(|p| p.at).zip(generics).collect();
     let slot = |at| parameters.iter().position(|p| p.at == at);
-    let mut classes: Vec<(usize, Vec<Type>)> = Vec::new();
+    let mut classes: Vec<Suffix> = Vec::new();
     let mut other = Vec::new();
     for view in views {
         let parameter = slot(view.pack)?;
+        let source = packs
+            .iter()
+            .find(|pack| pack.parameter == parameter)?
+            .forwarded_from?;
         let index = classes
             .iter()
-            .position(|(i, _)| *i == parameter)
+            .position(|suffix| suffix.source == source)
             .unwrap_or_else(|| {
-                classes.push((parameter, vec![view.bound.clone()]));
+                classes.push(Suffix {
+                    source,
+                    slots: Vec::new(),
+                    types: vec![view.bound.clone()],
+                });
                 classes.len() - 1
             });
-        let types = &mut classes[index].1;
+        let suffix = &mut classes[index];
+        if !suffix.slots.contains(&parameter) {
+            suffix.slots.push(parameter);
+        }
+        let types = &mut suffix.types;
         other.extend_from_slice(&view.other);
         for operand in &view.operands {
             let ty = substitute_within(operand, &map);
@@ -138,31 +159,55 @@ pub(super) fn trials(
             }
         }
     }
-    // Each class doubles the number of subsets. Check the same bound
-    // as combinations before allocating any trial packs.
-    let count: usize = classes.iter().map(|(_, types)| types.len()).sum();
-    if count > crate::INSTANCES.ilog2() as usize {
+    let mut choices = Vec::new();
+    for suffix in &classes {
+        let subsets = suffixes(&suffix.types, typer.stated_widths(suffix.source))?;
+        choices.push((suffix.slots.as_slice(), subsets));
+    }
+    let selections = combinations(&choices);
+    if selections.len() > crate::INSTANCES {
         return None;
     }
-    let choices: Vec<_> = classes
-        .iter()
-        .flat_map(|(slot, types)| types.iter().map(move |ty| ((*slot, ty), vec![false, true])))
-        .collect();
-    let selections = combinations(&choices)
+    let selections = selections
         .into_iter()
         .map(|selection| {
-            classes
-                .iter()
-                .map(|(slot, _)| {
-                    let types = selection
-                        .iter()
-                        .filter(|((i, _), present)| *present && i == slot)
-                        .map(|((_, ty), _)| (*ty).clone())
-                        .collect();
-                    hir::TypePackArgument::positional(*slot, types)
-                })
-                .collect()
+            let mut views = Vec::new();
+            for (slots, types) in selection {
+                for &slot in slots {
+                    let entries = types.iter().copied().cloned().collect();
+                    views.push(hir::TypePackArgument::positional(slot, entries));
+                }
+            }
+            views
         })
         .collect();
     Some(Trials { other, selections })
+}
+
+/// GEN-10a, GEN-17: each distinct type needs a separate suffix entry.
+/// Any nonempty selection can reach the minimum by repeating a type.
+/// Keep the empty selection only if the suffix itself may be empty.
+fn suffixes(types: &[Type], (minimum, maximum): (u64, Option<u64>)) -> Option<Vec<Vec<&Type>>> {
+    if maximum.is_some_and(|limit| limit < minimum) {
+        return Some(Vec::new());
+    }
+    let mut subsets = vec![Vec::new()];
+    for ty in types {
+        // Extend only subsets from before this type, at most once each.
+        for index in 0..subsets.len() {
+            if maximum.is_some_and(|limit| subsets[index].len() as u64 >= limit) {
+                continue;
+            }
+            let mut extended = subsets[index].clone();
+            extended.push(ty);
+            subsets.push(extended);
+            if subsets.len() > crate::INSTANCES + usize::from(minimum > 0) {
+                return None;
+            }
+        }
+    }
+    if minimum > 0 {
+        subsets.remove(0);
+    }
+    Some(subsets)
 }

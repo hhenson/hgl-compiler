@@ -1640,7 +1640,7 @@ impl<'a> Typer<'a> {
         // GEN-10a: one choice of input types serves every witness and
         // universal check, including every pass of an enclosing quantifier.
         if let Some(views) = &pending.views
-            && let Some(trials) = reflected_types::trials(self.env.program, callee, given, views)
+            && let Some(trials) = reflected_types::trials(self, callee, given, views)
         {
             for selection in &trials.selections {
                 let mark = self.mark();

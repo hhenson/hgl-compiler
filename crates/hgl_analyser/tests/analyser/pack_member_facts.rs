@@ -1310,6 +1310,60 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R 
     ));
 }
 
+/// GEN-7c, GEN-10a, GEN-17: the leading str is fixed. A one-entry
+/// suffix can supply i64 or bool, but cannot witness both (#4213).
+#[test]
+fn reflected_witnesses_fit_the_forwarded_suffix() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires (any T in types(Ps) { T == i64 }) && (any U in types(Ps) { U == bool }) => f(...args)
+const fn relay<R, ...Ps{1}, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, "a", 2)
+"#;
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("U == bool", "U == str"));
+    accepts(&source.replace("U == bool", "U == i64"));
+    let wider = source
+        .replace("Ps{1}", "Ps{2}")
+        .replace("need(f, \"a\", 2)", "need(f, \"a\", 2, true)");
+    accepts(&wider);
+    // The callback can state the bound on the view instead of the declaration.
+    let on_view = source
+        .replace("Ps{1}", "Ps")
+        .replace("str, ...{Ps}", "str, ...{Ps}{1}");
+    rejects(&on_view, "constraint/requires.unmet");
+}
+
+/// GEN-7c, GEN-17: reflecting the same one-entry suffix twice does
+/// not give it room for two incompatible witnesses (#4213).
+#[test]
+fn two_reflections_of_one_suffix_share_its_witnesses() {
+    let source = "module m
+const fn need<...Ps, ...Qs, ...As>(f: const fn(...{Ps}) -> i64, g: const fn(...{Qs}) -> i64, args: ...{As for f}) -> i64
+    requires (any T in types(Ps) { T == i64 }) && (any U in types(Qs) { U == bool }) => f(...args)
+const fn relay<...Us{1}>(f: const fn(...{Us}) -> i64) -> i64 => need(f, f, 1)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace("U == bool", "U == i64"));
+}
+
+/// GEN-10a, GEN-17: a positive minimum rules out the empty selection.
+/// A repeated type can occupy both entries of a two-entry pack (#4213).
+#[test]
+fn reflected_minimum_counts_entries_including_repetitions() {
+    let source = "module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(Ps) { T == i64 && T == bool } => f(...args)
+const fn relay<R, ...Ps{2}, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, 2)
+";
+    rejects(source, "constraint/requires.unmet");
+    accepts(&source.replace(" && T == bool", ""));
+    accepts(
+        &source
+            .replace("Ps{2}", "Ps{0}")
+            .replace("need(f, 1, 2)", "need(f)"),
+    );
+}
+
 /// GEN-3c.3, GEN-10b.5: a list cannot match the first integer (#4330).
 #[test]
 fn a_list_alternative_cannot_change_the_rank_of_an_integer() {
