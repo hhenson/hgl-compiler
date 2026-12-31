@@ -200,11 +200,11 @@ impl Writer<'_> {
         format!("{parts}::given({from})")
     }
 
-    /// TYPE-16c, EXPR-2. A struct's change of the shape `shape`, its properties
+    /// TYPE-16c, EXPR-2. The change of a struct or a tuple of the shape `shape`, its properties
     /// evaluated in the order written. One that is null, or left out, changes nothing.
     fn make_change(&mut self, make: &Make, shape: &Shape, depth: usize) -> String {
         let Shape::Members(members) = shape else {
-            unreachable!("lowering plans the change of a struct alone");
+            unreachable!("lowering plans the change of a struct or a tuple alone");
         };
         let mut parts = vec!["::std::default::Default::default()".to_owned(); members.len()];
         let mut text = String::from("{ ");

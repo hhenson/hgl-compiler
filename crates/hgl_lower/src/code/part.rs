@@ -1,7 +1,7 @@
 //! Parts of a struct, a tuple, a fixed list or a dictionary in a node's hooks: a
 //! read or a question of a part of an input (TIME-1, TIME-9) or of an entry of
 //! `out` (TIME-7), a read of a part of an ordinary value in a local, and a value or
-//! a struct's change put together from its parts (TYPE-5, TYPE-16, EXPR-8, EXPR-9).
+//! the change of a struct or a tuple put together from its parts (TYPE-5, TYPE-16, EXPR-8, EXPR-9).
 //!
 //! Both stay typed leaves ([`super::ValueKind::Typed`]), as an
 //! [element](super::Element) does. What they evaluate stands beside them in
@@ -122,8 +122,8 @@ impl Values<'_> {
     }
 
     /// What `whole` is made of, where it is a struct, a tuple or a fixed list
-    /// with every part written, or a struct's change with the fields that it sets
-    /// (TYPE-16). `None` where a field takes its default, whose value has a scope of
+    /// with every part written, or the change of a struct or a tuple with the parts
+    /// that it sets, each null where it has no update (TYPE-16c). `None` where a field takes its default, whose value has a scope of
     /// its own (TYPE-5), and for a change that names what it removes.
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
         let parts = match (&whole.kind, &whole.ty) {
@@ -144,6 +144,9 @@ impl Values<'_> {
                     Some((field, self.apart(&argument.value)))
                 };
                 arguments.iter().map(part).collect::<Option<_>>()?
+            }
+            (ExprKind::Delta { arguments }, Type::Delta(of)) if matches!(**of, Type::Tuple(_)) => {
+                self.entries(crate::simple::updated_positions(arguments)?)
             }
             (ExprKind::Tuple(entries), Type::Tuple(positions))
                 if entries.len() == positions.len() =>

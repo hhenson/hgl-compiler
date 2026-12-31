@@ -201,6 +201,12 @@ fn pair_of(book: dict<i64, tuple<i64, bool>>) -> bool {
     let pair = book[1]
     return pair[1]
 }
+fn counted(n: i64, x: i64) -> dict<i64, tuple<i64, bool>> {
+    when {
+        if x == 1 { return {n: (x, true)} }
+        return delta<dict<i64, tuple<i64, bool>>>(updated: {n: (x, null)})
+    }
+}
 fn dropped(id: str, x: i64) -> dict<str, Quote> {
     inject out
     when {
@@ -254,6 +260,13 @@ test in_a_graph {
         delta<dict<i64, Quote>>(removed: {1,}),
     ], [1, _, 2, 2]) == [2, _, 7, _]
     assert eval pair_of([{1: (1, true)}, delta<dict<i64, tuple<i64, bool>>>(updated: {2: (1, false)}), {1: (2, false)}]) == [true, _, false]
+}
+test a_position_of_a_tuple {
+    assert eval counted([7, 7, 8], [1, 2, 3]) == [
+        {7: (1, true)},
+        delta<dict<i64, tuple<i64, bool>>>(updated: {7: (2, null)}),
+        delta<dict<i64, tuple<i64, bool>>>(updated: {8: (3, null)}),
+    ]
 }
 test a_value_taken_away {
     assert eval dropped([\"a\", \"b\", \"b\"], [1, -1, 0]) == [
