@@ -167,6 +167,7 @@ parser: done
 
 - `constant_decl`: `const name: T = expression`, with `export` before it
 - `const` before a name begins a constant, and before `fn` a function
+- After a missing value, recovery keeps a following named `fn` or `const fn` declaration intact
 - The type and the value are both written, the value on the declaration's line
 
 analyser: partial
