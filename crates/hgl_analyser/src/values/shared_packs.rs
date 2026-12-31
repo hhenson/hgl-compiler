@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 
 use super::call_terms::Place;
-use super::candidates::Given;
+use super::candidates::{Given, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, reflected_bounds};
 use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
 use super::inference::{
@@ -638,8 +638,16 @@ impl Typer<'_> {
         // tuple after them is fitted to those types (EXPR-5), whether or not
         // a concrete function follows. A pack the call wrote, or a result
         // place gave, has no tuple to fit.
+        // EXPR-5, GEN-2: restoring a projected suffix leaves the written
+        // prefix contextual even when an equality settles the callback.
+        // A tuple passed by name keeps its own fixed types.
+        let contextual_prefix = pack.forwarded_from.is_some()
+            && shared
+                .assigned
+                .iter()
+                .any(|entry| entry.slot == tuple && typed_by_place(&entry.value));
         let leading: Vec<&TypePackArgument> = match tuple {
-            Some(tuple) if tuple_first => callbacks
+            Some(tuple) if tuple_first || contextual_prefix => callbacks
                 .iter()
                 .filter(|callback| callback.slot < tuple)
                 .filter_map(|callback| callback.reflected.as_deref())

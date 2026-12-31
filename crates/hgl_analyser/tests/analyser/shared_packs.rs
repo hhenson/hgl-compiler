@@ -3023,6 +3023,29 @@ fn a_rebuilt_tuple_proves_the_forwarded_tail_in_either_order() {
             ));
             accepts(&format!("{declaration}{pair}"));
         }
+        // EXPR-5, GEN-2: only a preceding callback gives the literal
+        // its f64 place. Stating the projected suffix preserves that fit.
+        let numeric = prefixed
+            .replace("fn(str,", "fn(f64,")
+            .replace(r#""tag""#, "1");
+        if arguments.starts_with("g,") {
+            for declaration in [&function, &operator] {
+                accepts(&format!("{declaration}{numeric}"));
+                accepts(&format!(
+                    "{declaration}{}",
+                    numeric.replace(" requires tuple<...Us> == tuple<i64>", "")
+                ));
+            }
+            rejects(
+                &format!("{function}{}", numeric.replace("(1, xs", "(true, xs")),
+                "type/type.mismatch",
+            );
+        } else {
+            expect(
+                &format!("{function}{numeric}"),
+                &[("type/type.mismatch", "g")],
+            );
+        }
         expect(
             &format!("{function}{wrong}"),
             &[("type/type.mismatch", later)],
