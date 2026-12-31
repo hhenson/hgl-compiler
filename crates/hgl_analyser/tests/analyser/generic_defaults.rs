@@ -1028,6 +1028,47 @@ fn an_inherited_default_has_the_type_of_the_parameter_it_names() {
     );
 }
 
+/// GEN-13a, GEN-3, UNIT-8: the tested type can be an abstract one, beside a
+/// `requires` of its parent, and a call can still give the argument.
+#[test]
+fn a_default_tests_for_an_abstract_kind_of_its_argument() {
+    let checked = module(concat!(
+        "abstract struct Trade { book: str }\n",
+        "struct Spot : Trade {}\n",
+        "abstract struct Deferred : Trade {}\n",
+        "struct Forward : Deferred { months: i64 }\n",
+        "const fn label<T>(trade: T, later: bool = T is Deferred) -> str requires T is Trade =>\n",
+        "    if later { trade.book + \" later\" } else { trade.book + \" now\" }\n",
+        "const fn spot() -> str => label(Spot(book: \"a\"))\n",
+        "const fn forward() -> str => label(Forward(book: \"b\", months: 1))\n",
+        "const fn given() -> str => label(Forward(book: \"b\", months: 1), false)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13a, EXPR-34: `T is S` asks of a type or of a value, so a default that
+/// tests `T` does not make it a value. `T == 1` still does.
+#[test]
+fn a_type_test_in_a_default_does_not_make_its_parameter_a_value() {
+    let checked = module(concat!(
+        "struct Round { radius: i64 }\n",
+        "const fn tested<T>(x: T, d: bool = T is Round) -> bool => d\n",
+        "const fn grouped<T>(x: T, d: bool = (T) is Round) -> bool => d\n",
+        "const fn branch<T>(x: T, d: i64 = if T is i64 { 1 } else { 2 }) -> i64 => d\n",
+        "const fn both<T, U>(x: T, y: U, d: bool = T is U) -> bool => d\n",
+        "const fn alone<T>(d: bool = T is Round) -> bool => d\n",
+        "const fn used() -> bool => tested(1) || grouped(1) || both(1, 2) || alone<Round>()\n",
+        "const fn chosen() -> i64 => branch(1) + branch(\"a\")\n",
+        "const fn valued<T>(x: T, d: bool = T == 1) -> bool => d\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:36 type/generic.kind_conflict GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2, GEN-2e, GEN-8: a generic default can hold a call that is chosen by
 /// its result where a constructor's field or a written type argument gives
 /// that result. The call that leaves the default out chooses it, or is

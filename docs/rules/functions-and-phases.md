@@ -55,6 +55,7 @@ analyser: partial
 - So does value code, a test's outside an `eval` or a `run` and an application's statements, where a temporal function called is `call.role`, the code proposed (TST-3, UNIT-14)
 - A node's hook is read as value code: a temporal parameter that is not `ref` is a value of its declared type, a `ref` one an endpoint (FN-16), and a temporal function called there is rejected (`call.role`)
 - A graph's body calls any function: a temporal parameter and the result of a temporal or lifted call are connections, and a connection given to a `const` parameter, or as a tuple's index (EXPR-7, #1611), is rejected (`connection.as_constant`)
+- An entry of a temporal pack is a connection, and so is the result of a call that spreads one: of a temporal function or a function parameter that composes one, or of any call where the pack, or the slice of it, cannot be empty or where another argument is a connection. Given to a `const` parameter either rejects where it is written, through a `let`, a `var`, a slice or a loop too (FN-1, FN-17, FN-19, #1496, tested in `phases.rs`). A call of a value function or an operator given only a pack that can be empty, and an entry of a pack declared for a function or made by a loop, wait for the instance
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - The `graph.recursive` check excludes dispatch calls. The program checks dispatch rounds separately, including calls through function parameters (GEN-39g, tests in `dispatch.rs`).
@@ -137,7 +138,7 @@ analyser: partial
 - Nested anonymous callbacks given to pairs reuse phase checks across unread lexical locals, branches, and monotonic temporal probes, and skip redundant inner committed reads while probing a role so each callback is read a bounded number of times at arbitrary nesting depth. A referenced local whose category or type affects selection still keeps its actual phase and type. In a generic pair, an unresolved callback input leaves independent result and parameter-annotation evidence in declared argument order (GEN-2, FN-17).
 - While the role of a pair is probed, an argument of an operator call in a callback is read in the place of each candidate, also where that place names the callback input whose type is still inferred. An operator call inside a constructor or a generic call can give another type there than alone, so the callback selects the candidates that it selects with its input type written (GEN-5, #4579). Left: an argument that itself holds an anonymous function keeps the type it has alone there (#4508).
 - A call in value code takes the value definition. An eval's target takes the temporal definition where it exists.
-- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666). The parameter's type can come from a written generic, or be the element type of a homogeneous pack (GEN-8, FN-8).
+- An operand whose type only its place says, such as a call whose candidates differ in their results, is read as the parameter it is given to, the value definition's first, to say whether the call has a connection (GEN-5, #666). The parameter's type can come from a written generic, or be the element type of a homogeneous pack (GEN-8, FN-8). In a generic pair it can also come from the type that the call's place expects of the result, as in `let v: i64 = same(made())`, through a pair in the operand too (GEN-2b, #2924). Tests: `written_selection`.
 
 ## FN-5
 
@@ -314,6 +315,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
 
@@ -385,6 +387,11 @@ lowering: partial
 - Choice lowering counts an anonymous function's captures as reads of the
   enclosing locals, including bindings from a preceding switch (UNIT-12, CTRL-6, #3444).
 - Left: value code keeps the typed tree for the targets to write.
+
+hgl-rust: partial
+
+- An anonymous graph function takes the connections and the ordinary values that it captures after its parameters (#4736). Tests: `maps_tests`, `generated::maps`.
+- Left: an anonymous value function over connections.
 
 ## FN-15
 
@@ -559,6 +566,11 @@ hgraph: partial
 - The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
 - An endpoint operation on an input that a value callback captures asks the caller's endpoint, and a read it guards waits for the answer (FN-14, TIME-9, #397).
 - A value callback that reads one admitted child of an input, or of an entry of a pack, captures the input's endpoint and reads that child alone: its siblings can have no value yet (FN-14, TIME-1, #4425).
+
+hgl-rust: partial
+
+- A call of an anonymous graph function, that of a `map` among them, is a Rust function of its own in that of the graph (#4736). A named function is given to a `map` as its call.
+- Left: a function specialized with a callable argument, and an anonymous value function over connections.
 
 ## FN-18
 

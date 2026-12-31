@@ -1,0 +1,7 @@
+module sheet.documented
+
+/** The lots of one block trade. */
+export const BLOCK_LOTS: i64 = 100
+
+# `hgl check --deny missing-docs` rejects this export: `denied.missing_docs`.
+export const ODD_LOTS: i64 = 7
