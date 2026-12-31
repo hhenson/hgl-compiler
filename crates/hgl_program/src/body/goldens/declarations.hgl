@@ -72,3 +72,6 @@ const fn rounded{places: i64 = 2}(value: f64) -> f64
     return value
 }
 # eval-run: golden, 2 tests: Body-tree builder goldens: built and printed, never analysed or run #1437
+
+# GEN-45: an order statement has its own origin and declares no binder.
+native fn order_marker{ordered: false}()

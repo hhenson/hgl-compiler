@@ -203,6 +203,8 @@ pub struct Finding {
     pub message: String,
     /// The lines of help under the message, without the rule.
     pub notes: Vec<String>,
+    /// Related spans and their labels.
+    pub related: Vec<hgl_diagnostics::Related>,
 }
 
 /// What the compiler makes of a program.
@@ -430,6 +432,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                         rule,
                         message: diagnostic.message.clone(),
                         notes: diagnostic.notes.clone(),
+                        related: diagnostic.related.clone(),
                     }
                 })
                 .collect()
@@ -609,6 +612,7 @@ fn check_configured(
                     rule,
                     message: diagnostic.message.clone(),
                     notes: diagnostic.notes.clone(),
+                    related: diagnostic.related.clone(),
                 }
             })
             .collect()

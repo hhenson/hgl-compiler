@@ -1183,10 +1183,11 @@ const fn calls() -> i64 => measured(len, 3) + measured(len, 3.0)
 }
 
 /// FN-20, UNIT-13, CTRL-12: bind both names and stop at the first false line.
-/// CTRL-17: rebinding the dictionary leaves the remaining passes intact.
+/// CTRL-17, FN-15: rebind a local copy. The caller gives a read-only parameter.
 #[test]
 fn a_condition_loops_over_dictionary_entries() {
-    let source = r#"const fn total(var book: dict<str, i64>) -> i64 {
+    let source = r#"const fn total(input: dict<str, i64>) -> i64 {
+    var book = input
     var sum = 0
     for name, size in book {
         book = {"other": 99}
@@ -1207,10 +1208,10 @@ const fn d(book: dict<str, i64>) -> i64 => first(1, book)
     assert_eq!(
         found_deep(source),
         [
-            r#"14 constraint/order.lot first(1, {"a": 0})"#,
-            r#"15 constraint/order.price first(5, {"a": 2, "b": 1})"#,
-            "16 constraint/order.lot first(1, {:})",
-            "17 constraint/order.price first(1, book)",
+            r#"15 constraint/order.lot first(1, {"a": 0})"#,
+            r#"16 constraint/order.price first(5, {"a": 2, "b": 1})"#,
+            "17 constraint/order.lot first(1, {:})",
+            "18 constraint/order.price first(1, book)",
         ]
     );
 }
