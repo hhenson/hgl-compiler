@@ -1781,12 +1781,12 @@ fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Arg
 
 /// The instance a call, function reference, or struct construction makes.
 pub(in crate::values) fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    if let Some((callee, constants)) = program.made_const_inputs(expression) {
+    for (at, callee, constants) in program.all_made_const_inputs(expression) {
         // EXPR-5, CTRL-12: two readings of one site can supply
         // different argument types. Ask before grouping by instance.
         make_call(
             callee,
-            expression.at,
+            at,
             constants,
             rejected_call(program, expression),
             made,

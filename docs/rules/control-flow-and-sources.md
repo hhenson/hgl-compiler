@@ -198,6 +198,12 @@ lowering: partial
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
   The report names the first loop whose range alone is past what is left of the
   budget, and with none the first whose written copies exceed it (#1591).
+- CTRL-5, CTRL-14 (#1571). In every graph, including one without loops,
+  each continuing arm after the first adds a copy of the remaining statements.
+  Two such guards in sequence add three copies, one at the first guard and
+  two at the second. Lowering counts these separately against the same target
+  budget (128 for hgraph and hgl-rust). It reports `CONTINUATION_LIMIT` at
+  the first top-level statement that takes the graph over budget.
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -522,6 +528,7 @@ lowering: partial
   In an outputless graph a bare return ends its temporal branch; the
   continuation of each other branch owns its writes, ordinary `var` copies
   included, and the selection gives nothing (#1656, CTRL-5).
+- The continuation copy limit under CTRL-5 applies with or without a result.
 - Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
   range are reported (#1042, incorporating #986).
 

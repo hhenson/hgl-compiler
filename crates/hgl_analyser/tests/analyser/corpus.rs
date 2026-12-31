@@ -1,10 +1,22 @@
 //! The analyser over the HGL of the pinned specification and core.
 //!
-//! The analyser reads modules, declarations, imports, names and written
-//! types so far, so this checks that much of each example: its
-//! declarations do not clash, its parts assemble, and its types are
-//! formed as the rules require. It says nothing yet of what an
-//! expression is.
+//! The example modules and the modules of core's conformance packs are
+//! analysed, typed bodies included, and nothing is run. The packs' files
+//! under `programs/` are left out. In three files of the rejected pack each
+//! rejection owner is checked apart from the others (TST-13).
+//!
+//! What is reported must be what is expected:
+//!
+//! - of an example, what its text states, by an `# expect-error` or in its
+//!   prose ([`STATED_IN_PROSE`]), and one warning of `examples.type_text`
+//!   that the test itself names;
+//! - of a pack, its `# expect-error` lines, and the warnings listed in
+//!   `tests/conformance_warnings.toml`.
+//!
+//! What the analyser does not do yet is listed with its reason:
+//! [`PENDING_MODULES`] and two declarations of `examples.function_parameters`
+//! for the examples, and the `[rejections]` of
+//! `crates/hgl_hgraph/ci/unsupported_cases.toml` for core's cases.
 
 use crate::common;
 
@@ -195,11 +207,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.trace_tolerance",
         "TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
-    ),
-    (
-        "hgl_spec/spec/language/errors-and-diagnostics.md",
-        "examples.held_endpoints",
-        "ERR-14, FN-16, TYPE-12: a `let` that holds a whole `ref` parameter or a `signal` (#2463)",
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",

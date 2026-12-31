@@ -476,7 +476,7 @@ impl<'a> Typer<'a> {
         // `atomic<S>`, or a `let` that holds one or a child.
         let input = self.held_input(local).unwrap_or(local);
         let declared = &self.flow.locals()[input].ty;
-        let endpoint = self.flow.bound_children().contains_key(&local)
+        let endpoint = self.flow.holds_child(local)
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
                 && !matches!(declared.omission_removed(), Type::Atomic(_));
@@ -896,28 +896,41 @@ impl<'a> Typer<'a> {
             // One report for one `var`.
             self.flow.assign(local);
         }
-        if self.flow.bound_children().contains_key(&local)
+        if self.flow.holds_child(local)
             && let Type::Endpoint(payload) = &self.flow.locals()[local].ty
         {
-            let value = self.child_read(
+            // GEN-7: a trial of a listed member reads the child as of it.
+            let ty = self.membership_type((**payload).clone());
+            let mut value = self.child_read(
                 node.view(),
                 Expr {
                     kind: ExprKind::BoundChild(local),
-                    ty: (**payload).clone(),
+                    ty,
                     at,
                     category: ValueCategory::Unsettled,
                     widened: false,
                 },
             );
+            // GEN-7: an instance reads the operand again outside its hook,
+            // where the read is still of the value held (TYPE-9, TYPE-11).
+            if self.modes.hook().is_none() && !self.continues_chain(node.view(), &value.ty) {
+                value.ty = held_type(self.env.program, &value.ty);
+            }
             // ERR-12 refines the value read by this alias. Where the
             // alias names its endpoint, ERR-14 still takes the locator.
+            let proved = match &value.ty {
+                Type::Nullable(inner) if self.flow.present().contains(&Fact::Present(local)) => {
+                    Some((**inner).clone())
+                }
+                Type::Nullable(_) => self.proved_again(&value),
+                _ => None,
+            };
             if self.modes.naming() != Some(at)
                 && self.modes.binding_child() != Some(at)
-                && self.flow.present().contains(&Fact::Present(local))
-                && let Type::Nullable(inner) = &value.ty
+                && let Some(ty) = proved
             {
                 return Expr {
-                    ty: (**inner).clone(),
+                    ty,
                     kind: ExprKind::PresentChild(Box::new(value)),
                     at,
                     category: ValueCategory::Unsettled,
