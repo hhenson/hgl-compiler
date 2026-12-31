@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{CoreBase, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
@@ -28,7 +28,7 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for &(name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
+    for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
@@ -37,6 +37,8 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    let core = CoreBase::shared().expect("bundled core has no report");
+    parsed.extend(core.attach(&mut sources));
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));

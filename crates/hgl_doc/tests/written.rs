@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
+use hgl_analyser::{
+    CORE_FILES, CoreBase, Declaration, ModuleFile, ParsedFile, Program, analyse, written,
+};
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_lexer::lex;
 use hgl_parser::ast::{AstNode, SourceFile, TestDecl};
@@ -282,12 +284,7 @@ fn collect(root: &Path, sources: &mut SourceMap, files: &mut Vec<FileId>) {
     }
 }
 
-fn parse_file(
-    sources: &SourceMap,
-    file: FileId,
-    compiler_supplied: bool,
-    diagnostics: &mut Diagnostics,
-) -> ParsedFile {
+fn parse_file(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> ParsedFile {
     let tokens = lex(sources, file, diagnostics);
     let tree = parse(
         sources,
@@ -298,20 +295,17 @@ fn parse_file(
         diagnostics,
     );
     let mut input = ParsedFile::new(file, &tree);
-    input.compiler_supplied = compiler_supplied;
-    if !compiler_supplied {
-        input.examples = parse_examples(sources, file, &input.root, Limits::DEFAULT, diagnostics);
-    }
+    input.examples = parse_examples(sources, file, &input.root, Limits::DEFAULT, diagnostics);
     input
 }
 
-fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[FileId]) {
+fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[ParsedFile]) {
     assert!(!files.is_empty());
     let mut diagnostics = Diagnostics::new();
     let parsed: Vec<_> = files
         .iter()
-        .chain(supplied)
-        .map(|&file| parse_file(sources, file, supplied.contains(&file), &mut diagnostics))
+        .map(|&file| parse_file(sources, file, &mut diagnostics))
+        .chain(supplied.iter().cloned())
         .collect();
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let program = analyse(&parsed, &mut diagnostics);
@@ -389,6 +383,10 @@ fn written_interfaces_match_syntax() {
         .map(|(name, text)| sources.add(name, text).unwrap())
         .collect();
     compare("Core", &sources, &core, &[]);
+    // The other programs only use core, so they share one parse (UNIT-11).
+    let core = CoreBase::shared()
+        .expect("bundled core has no report")
+        .attach(&mut sources);
     let mut examples = Vec::new();
     collect(Path::new("../../examples"), &mut sources, &mut examples);
     compare("examples", &sources, &examples, &core);
@@ -423,7 +421,7 @@ fn fixture(source: &str) -> (Program, Diagnostics) {
     let mut sources = SourceMap::new();
     let file = sources.add("m.hgl", source).unwrap();
     let mut diagnostics = Diagnostics::new();
-    let files = [parse_file(&sources, file, false, &mut diagnostics)];
+    let files = [parse_file(&sources, file, &mut diagnostics)];
     let program = analyse(&files, &mut diagnostics);
     check_inputs(&program, &files);
     (program, diagnostics)

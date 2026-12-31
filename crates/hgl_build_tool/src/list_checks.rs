@@ -97,6 +97,7 @@ const STATIC: &[Check] = &[
             "boundary::tests::no_file_hides_a_written_form",
             "boundary::tests::converted_readers_must_use_lexical_lookups",
             "boundary::tests::pipeline_names_parsed_files_only_in_its_entry_points",
+            "boundary::tests::core_is_parsed_on_exact_lines_of_its_own_file",
         ],
     },
     Check {

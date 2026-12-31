@@ -95,8 +95,9 @@ looks an exact span up. It has three tables of exact counts for each file:
 predicate) and `SOURCE_READS` (joins from typed HIR by location). A count
 that moves changes its row in the same change.
 
-For UNIT-11 the driver and analyser tests share a process-local
-`Arc<CoreBase>` (#3221). It holds bundled source, tokens and green parses
+For UNIT-11 the driver, the analyser's tests and those of the stages after
+it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
+`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 

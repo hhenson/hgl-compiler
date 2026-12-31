@@ -1,7 +1,7 @@
 //! Real analysed programs for tests of the facts lowering exposes to targets.
 
 use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
-use hgl_analyser::{Detail, Module, ParsedFile, Program, Signature, Type, analyse};
+use hgl_analyser::{CoreBase, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
@@ -42,7 +42,8 @@ mod writes;
 /// `.gitattributes` does not reach, so a Windows checkout may hold them with
 /// CRLF. LEX-15 counts a CRLF as one line break, so line numbers hold, but the
 /// goldens keep byte offsets into those files and each CRLF would shift every
-/// later offset by a byte (#2044).
+/// later offset by a byte (#2044). Only such a checkout reads core in each
+/// case: the others share one parse of it, as the compiler does (UNIT-11).
 pub(super) fn program(files: &[(&str, &str)]) -> Program {
     analysed(files).1
 }
@@ -52,7 +53,10 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for (index, &(name, text)) in files.iter().chain(&hgl_analyser::CORE_FILES).enumerate() {
+    let core = &hgl_analyser::CORE_FILES;
+    let crlf = core.iter().any(|(_, text)| text.contains("\r\n"));
+    let read: &[(&str, &str)] = if crlf { core } else { &[] };
+    for (index, &(name, text)) in files.iter().chain(read).enumerate() {
         let text = text.replace("\r\n", "\n");
         let file = if index < files.len() {
             sources.add(name, text)
@@ -71,6 +75,10 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
             &mut diagnostics,
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+    }
+    if !crlf {
+        let core = CoreBase::shared().expect("bundled core has no report");
+        parsed.extend(core.attach(&mut sources));
     }
     let program = analyse(&parsed, &mut diagnostics);
     assert!(

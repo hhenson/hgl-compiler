@@ -2,7 +2,8 @@
 //! `hgl_program` outside its `body` is checked, including integration tests and new files.
 //! Parser and rowan names are checked as tokens, including renamed imports
 //! and re-exports. The only exceptions are exact lines for comment text,
-//! test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
+//! the parsing of bundled core in `core_base.rs`, test parsing in
+//! `tests/analyser/common/mod.rs` and test stack sizing.
 //! The check also covers `hgl_doc/src`, allowing only text-based SDOC
 //! layout helpers. The former accessors stay forbidden even through type
 //! inference (#1653). The lexical reader checks (#1553) apply
@@ -693,6 +694,21 @@ const ENTRIES: &[&str] = &[
     "files: &'a [ParsedFile],",
 ];
 
+/// The bundled core, which is parsed before any pass runs.
+const CORE_BASE: &str = "src/core_base.rs";
+
+/// UNIT-11: exact lines that parse core's files and find the tests in them to
+/// leave out (TST-14). The trees go only to `CoreInput::new`.
+const CORE_PARSING: &[&str] = &[
+    "use hgl_parser::ast::{AstNode, TestDecl};",
+    "use hgl_parser::{Entry, HasSpan, Limits, Parse, SyntaxNode, parse};",
+    "use crate::{CORE_FILES, CoreInput, ParsedFile};",
+    "let omit = supplied_omissions(&tree.syntax());",
+    "pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {",
+    "pub fn supplied_omissions(root: &SyntaxNode) -> Vec<Span> {",
+    ".map(|test| test.syntax().span())",
+];
+
 /// Exact lines of the test input adapter. Its root goes only to
 /// `ParsedFile::new`, the SDOC-9 example parser, and TST-12/13 test metadata.
 const PARSING: &[&str] = &[
@@ -1103,7 +1119,8 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
             || file == "hgl_doc/src/view/comment.rs" && code == DOC_LAYOUT
             || file == COMMON && PARSING.contains(&code)
             || own_tests && STACK.contains(&code)
-            || file == PIPELINE && ENTRIES.contains(&code);
+            || file == PIPELINE && ENTRIES.contains(&code)
+            || file == CORE_BASE && CORE_PARSING.contains(&code);
         if !allowed {
             if let Some(&item) = FORBIDDEN.iter().find(|&&item| item == word) {
                 found.push((token.line, item));
@@ -2170,6 +2187,26 @@ mod tests {
             assert!(!violations_in(PIPELINE, text).is_empty(), "{text}");
         }
         assert!(violations_in(PIPELINE, "let omitted = file.omit.as_slice();").is_empty());
+    }
+
+    /// UNIT-11: only the bundled core's file may parse, on its exact lines,
+    /// and each of those lines is still there.
+    #[test]
+    fn core_is_parsed_on_exact_lines_of_its_own_file() {
+        let text = include_str!("core_base.rs");
+        for line in CORE_PARSING {
+            assert!(text.lines().any(|code| code.trim() == *line), "{line}");
+        }
+        for file in ["src/new.rs", "hgl_program/src/core_base.rs", PIPELINE] {
+            assert!(!violations_in(file, text).is_empty(), "{file}");
+        }
+        for text in [
+            "use hgl_parser::ast::FnDecl;",
+            "fn peek(file: &ParsedFile) {}",
+            "let root = tree.syntax();",
+        ] {
+            assert!(!violations_in(CORE_BASE, text).is_empty(), "{text}");
+        }
     }
 
     /// #1443: exemptions are scoped to files and lines. Token matching

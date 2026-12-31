@@ -61,11 +61,12 @@ clean-up itself.
 | 14 | Instances | The checks after body typing (`values/instance_checks`), including the walk over the instances that calls make (`values/instance_walk`) and the walks over forwarded pack instances (`values/forwarding_walk`) and over omitted defaults (`values/omitted_defaults`); a generic declaration for the types of one call; the const inputs a check demands of it (`const_inputs`); the types bound to global store keys (`store_keys`) |
 | 15 | Whole-program checks | Constant and time cycles, coverage of a dispatch or a mesh, and dispatch rounds. Dispatch and monomorphisation share the callback bindings in `call_inputs` (GEN-39g, MAP-1). The checks a command asks for with `--deny` (`denied`) |
 | 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
-| 17 | Entry | The order of the passes |
+| 17 | Entry | The order of the passes; core's files, parsed once for every program (`core_base`) |
 
 Layers 7 to 12 rest on call direction, not on a written design; the stage that
 reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
-(`analyse` and the others) and `analyse_store`, the order of the passes.
+(`analyse` and the others) and `analyse_store`, the order of the passes. Beside it is
+`core_base.rs`, which makes an input of the entry points and which no pass uses.
 
 ## Doors
 

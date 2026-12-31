@@ -8,7 +8,7 @@
 //! it gives to a reference input, beside a value route where it also
 //! projects one (ERR-7; #2105).
 
-use hgl_analyser::{ParsedFile, analyse};
+use hgl_analyser::{CoreBase, ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
 use hgl_lexer::{lex, literal};
@@ -26,7 +26,7 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for &(name, text) in files.iter().chain(hgl_analyser::CORE_FILES.iter()) {
+    for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
@@ -40,6 +40,8 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    let core = CoreBase::shared().expect("bundled core has no report");
+    parsed.extend(core.attach(&mut sources));
     let program = analyse(&parsed, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
