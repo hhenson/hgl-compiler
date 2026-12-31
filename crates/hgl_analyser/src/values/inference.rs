@@ -1171,17 +1171,8 @@ impl<'a> Typer<'a> {
                         changed = true;
                     }
                     Some(Err(Misfit::Type(described))) => {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            at,
-                            format!(
-                                "this leaves `{}` to its default, {described}, and `{}` is \
-                                 `{expected}` here",
-                                generic.name, generic.name
-                            ),
-                            "GEN-13",
-                        ));
+                        let report = misfit_report(&generic.name, &described, &expected, at);
+                        self.results.diagnostics.emit(report);
                         break 'fit;
                     }
                     None => {}
@@ -1236,7 +1227,18 @@ impl<'a> Typer<'a> {
     ) {
         let before = self.results.diagnostics.len();
         self.check_default_operators(at, declaration, generics, &[index], found);
-        if self.results.diagnostics.len() == before {
+        // ERR-9: an operator that no call can give a candidate is reported
+        // where the default is declared, and is why it has no value.
+        let declared = || {
+            let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+            let default = generic_default(self.env.program, declaration, &generics[index])?;
+            let GenericKind::Value(ty) = &generics[index].kind else {
+                return None;
+            };
+            let expected = generic_value_place(ty, &own, found);
+            self.omitted_operator_error(&default, None, &expected, &own, found)
+        };
+        if self.results.diagnostics.len() == before && declared().is_none() {
             let report = NoDefault::Unknown.report((&generics[index].name, text), "call", at);
             self.results.diagnostics.emit(report);
         }
@@ -1268,7 +1270,7 @@ impl<'a> Typer<'a> {
                 && default.has_value_operator()
                 && crate::laws::predicate(default.body(), default.used).is_none()
                 && let Some(mut report) =
-                    self.omitted_operator_error(&default, ty, &expected, &own, found)
+                    self.omitted_operator_error(&default, Some(ty), &expected, &own, found)
             {
                 let site = report.primary;
                 report.primary = at;
@@ -1283,10 +1285,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-13, EXPR-6: use the written operands, including any skipped
     /// by evaluation. The folded argument no longer records those reads.
+    /// `declared` is the parameter's type as written, to leave out what is
+    /// reported at the declaration; `None` gives that too.
     fn omitted_operator_error(
         &self,
         default: &SourceUse,
-        declared: &Type,
+        declared: Option<&Type>,
         expected: &Type,
         own: &[Location],
         found: &[Option<Argument>],
@@ -1316,7 +1320,8 @@ impl<'a> Typer<'a> {
             .filter_map(|(&at, value)| Some((at, value.as_ref()?)))
             .collect();
         self.read_default_in_instance((module, owner, signature), default, &map, |reader| {
-            reader.default_operator_error(default, expected, Some((&signature.generics, declared)))
+            let declaration = declared.map(|ty| (signature.generics.as_slice(), ty));
+            reader.default_operator_error(default, expected, declaration)
         })
     }
 
@@ -2250,6 +2255,7 @@ impl<'a> Typer<'a> {
             checked: placed.checked,
             found: learned.found,
             by_argument: learned.by_argument,
+            by_tuples: learned.by_tuples,
             unknown,
             omitted,
             contextual: placed.contextual,
@@ -3714,6 +3720,8 @@ pub(super) struct Inferred {
     pub(super) found: Vec<Option<Argument>>,
     /// Which bindings came from arguments and can still change in a graph instance (GEN-2b).
     pub(super) by_argument: Vec<bool>,
+    /// The parameters that the tuples among the arguments decided together (GEN-3, GEN-10).
+    pub(super) by_tuples: Vec<usize>,
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
@@ -3789,6 +3797,8 @@ struct Learned<'s> {
     evidence: Vec<(Type, Type)>,
     /// The parameter each tuple equation came from, in `evidence`'s order.
     evidence_slots: Vec<usize>,
+    /// The parameters that no argument decided alone and those equations did.
+    by_tuples: Vec<usize>,
     /// TYPE-5: the connections of `signal` that would decide a
     /// field's type parameter, reported once inference is done.
     signal_fields: Vec<(Location, &'s str)>,
@@ -3810,6 +3820,7 @@ impl Learned<'_> {
             pending: HashSet::new(),
             evidence: Vec::new(),
             evidence_slots: Vec::new(),
+            by_tuples: Vec::new(),
             signal_fields: Vec::new(),
         }
     }
@@ -4624,6 +4635,25 @@ pub(super) enum Misfit {
     Type(String),
     /// It is of the type, and two members or keys are one in it (EXPR-9).
     Repeats(Repeated),
+}
+
+/// GEN-13: the report of the call at `at`, which leaves the parameter `name`
+/// to a default that is `described`, where the call makes it an `expected`.
+fn misfit_report(
+    name: &str,
+    described: &str,
+    expected: &Type,
+    at: Location,
+) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!(
+            "this leaves `{name}` to its default, {described}, and `{name}` is `{expected}` here"
+        ),
+        "GEN-13",
+    )
 }
 
 /// True where `value` is a lambda kept as its reading made it

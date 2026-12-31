@@ -1278,8 +1278,8 @@ fn bind_candidate_generics(
                 _ => (pattern, requested),
             });
     if let Some((cand_res, req_res)) = result
-        // Only a bare parameter could bind the wrapper itself. A
-        // structured pattern already selects the payload (GEN-6).
+        // Only a bare parameter could bind the wrapper itself. A structured
+        // pattern already selects the payload (GEN-6).
         && !(matches!(cand_res, Type::Parameter { .. })
             && matches!(req_res, Type::Nullable(_) | Type::Result { .. }))
     {

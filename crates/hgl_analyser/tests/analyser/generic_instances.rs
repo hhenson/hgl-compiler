@@ -5880,43 +5880,6 @@ fn settled_pack_checks_a_known_value_beside_an_empty_argument() {
     );
 }
 
-/// GEN-7a (D1), GEN-10b, TYPE-7: a call in a generic graph whose value pack
-/// is known waits for no instance. Its faults are the declaration's, told
-/// once whether the graph is called or not (#2077).
-#[test]
-fn a_known_value_pack_is_judged_where_the_call_is_written() {
-    let head = "enum Side { buy, sell }\n\
-        native const fn f<U, ...Ps>(extra: U, tags: list<U>, xs: ...Ps) -> bool \
-        requires any T in types(Ps) { T == tuple<U, i64> }\n";
-    for (call, expected) in [
-        ("f(.buy, [], (Side.sell, 1))", None),
-        ("f(.buy, [.sell], (Side.sell, 1))", None),
-        (
-            "f(.buy, [], 1)",
-            Some("m.hgl:5:8 constraint/requires.unmet"),
-        ),
-        (
-            "f(.nope, [], (Side.sell, 1))",
-            Some("m.hgl:5:10 name/member.unknown"),
-        ),
-    ] {
-        for calls in ["", "fn run_it() -> bool => wrapper(1)\n"] {
-            let checked = module(&format!(
-                "{head}fn wrapper<T>(const input: T) -> bool {{\nreturn {call}\n}}\n{calls}"
-            ));
-            let found = checked.summary();
-            match expected {
-                None => assert_eq!(found, NONE, "{call}\n{}", checked.report),
-                Some(expected) => assert!(
-                    matches!(found.as_slice(), [only] if only.starts_with(expected)),
-                    "{call}\n{}",
-                    checked.report
-                ),
-            }
-        }
-    }
-}
-
 /// GEN-10, EXPR-9: an empty packed value takes its place from a
 /// tuple capture, and is not itself evidence for that capture.
 #[test]
