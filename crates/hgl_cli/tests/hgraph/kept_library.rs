@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 
 use super::executable::publish_executable;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
@@ -21,7 +22,10 @@ exec "$HGL_TEST_REAL_TOOL" "$@"
 "#;
 
 /// The first run compiles the library and keeps it. The second has another
-/// cache, compiles no library, and its program runs.
+/// cache, compiles no library, and its program runs. The third has other
+/// flags, and so another key. Where the directory is marked read-only, it
+/// builds the library in its own cache and leaves none there. The records
+/// for the log of a step tell what each run did (#4138).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_second_cache_takes_the_kept_runtime_library() {
@@ -46,9 +50,24 @@ fn a_second_cache_takes_the_kept_runtime_library() {
     let traced = argument(&trace);
     let store = root.join("libraries");
     let libraries = argument(&store);
-    // CMake quotes the run paths of a cache with a space in its path.
-    for name in ["first", "second cache"] {
+    let flags = std::env::var("HGL_CPP_FLAGS").unwrap_or_default();
+    let others = format!("{flags} -DHGL_TEST_KEPT=1");
+    let suite = std::env::var_os("HGL_PACKED_SDK_TIMING").filter(|path| !path.is_empty());
+    // Each run, its flags, what it does for its library, and how many builds
+    // there are after it. CMake quotes the run paths of a cache with a space
+    // in its path.
+    for (name, flags, did, built) in [
+        ("first", &flags, "built", 1),
+        ("second cache", &flags, "taken", 1),
+        ("third", &others, "built", 2),
+    ] {
+        if name == "third" {
+            fs::write(store.join(".read-only"), "").unwrap();
+        }
         let cache = argument(&root.join(name));
+        let records = root.join(format!("{name} records"));
+        fs::create_dir(&records).unwrap();
+        let timing = argument(&records);
         let output = hgl_in(
             &["test", &source, "--target", "hgraph"],
             &[
@@ -57,6 +76,8 @@ fn a_second_cache_takes_the_kept_runtime_library() {
                 ("HGL_TEST_CMAKE_TRACE", &traced),
                 ("HGL_NATIVE_CACHE", &cache),
                 ("HGL_NATIVE_LIBRARIES", &libraries),
+                ("HGL_CPP_FLAGS", flags),
+                ("HGL_PACKED_SDK_TIMING", &timing),
             ],
             &[],
         );
@@ -67,9 +88,29 @@ fn a_second_cache_takes_the_kept_runtime_library() {
             "{name}: {said}"
         );
         assert!(!said.contains("is not kept"), "{name}: {said}");
-        // The second run adds no build to the first one's.
         let builds = fs::read_to_string(&trace).unwrap();
-        assert_eq!(builds.lines().count(), 1, "{name}: {builds}");
-        assert_eq!(fs::read_dir(&store).unwrap().count(), 1, "{name}");
+        assert_eq!(builds.lines().count(), built, "{name}: {builds}");
+        let kept = fs::read_dir(&store)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name() != ".read-only");
+        assert_eq!(kept.count(), 1, "{name}");
+        let mut recorded = String::new();
+        for record in fs::read_dir(&records).unwrap() {
+            let record = record.unwrap();
+            recorded += &fs::read_to_string(record.path()).unwrap();
+            // The report of the whole suite counts these runs too.
+            if let Some(suite) = &suite {
+                let file = record.file_name();
+                let file = format!("kept-library-{name}-{}", file.to_str().unwrap());
+                fs::copy(record.path(), Path::new(suite).join(file)).unwrap();
+            }
+        }
+        for kind in ["built", "taken"] {
+            assert_eq!(
+                recorded.contains(&format!("runtime-{kind}\t")),
+                kind == did,
+                "{name}: {recorded}"
+            );
+        }
     }
 }
