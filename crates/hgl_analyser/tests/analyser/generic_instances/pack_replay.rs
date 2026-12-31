@@ -252,7 +252,8 @@ fn settled_pack_completes_a_callback_from_a_written_fallback() {
     let checked = late(program);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:23 type/type.mismatch EXPR-5"],
+        // GEN-7a.4: the call names no generic parameter, so its result is known.
+        ["m.hgl:8:12 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
     );

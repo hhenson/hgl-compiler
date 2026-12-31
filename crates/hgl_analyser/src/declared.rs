@@ -86,6 +86,7 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
                     parameter: &|_| None,
                     arguments: &[],
                     type_packs: &[],
+                    present: &[],
                     constants: &constants,
                 };
                 Detail::Enum(enum_members(

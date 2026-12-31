@@ -82,6 +82,7 @@ fn a_key_that_holds_a_result_is_reported() {
     for (declared, ty) in [
         ("", "set<Key>"),
         ("", "set<Outer>"),
+        ("", "set<set<Key>>"),
         ("", "dict<Key, i64>"),
         ("struct Book { keys: set<Key> }\n", "Book"),
         ("struct Book { rows: dict<tuple<Key, i64>, i64> }\n", "Book"),

@@ -2881,7 +2881,7 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ if !widening && adapting::widened(given, ty) => false,
+            _ if !widening && adapting::widened(self.env.program, given, ty) => false,
             _ if undecided(given) => self.adapted_argument_admits(given, ty, widening),
             _ => {
                 self.typed_argument_admits(

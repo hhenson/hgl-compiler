@@ -433,10 +433,26 @@ impl Typer<'_> {
             if !whole(resolved) {
                 return None;
             }
-            let fits = |ty: &Type| {
-                self.typed_value(default.view(), Some(ty))
+            // GEN-13, GEN-6g: an own default names the candidate's
+            // parameters, of the types this trial gives them, and one the
+            // operator writes names the operator's.
+            let inherited;
+            let (named, arguments) = if candidate.owner == Some(default.owner) {
+                (signature.generics.as_slice(), trial.generics)
+            } else if self.checking_defaults.contains(&default.at()) {
+                (trial.public.generics.as_slice(), &[][..])
+            } else {
+                inherited = self.inherited_arguments(trial, written);
+                (trial.public.generics.as_slice(), inherited.as_slice())
+            };
+            let given: Vec<_> = (named.iter().map(|generic| generic.at))
+                .zip(arguments)
+                .collect();
+            let fits_with = |ty: &Type, given: &[(Location, &Argument)]| {
+                self.typed_default(&default, Some(ty), (named, given))
                     .and_then(|read| crate::constant::fit(read, Some(ty), program))
             };
+            let fits = |ty: &Type| fits_with(ty, &given);
             let calls = || {
                 default.operations().any(|node| {
                     matches!(
@@ -478,7 +494,8 @@ impl Typer<'_> {
                     (!self.default_expression_fits(trial, written, &default, resolved, false))
                         .then_some(false)
                 }
-                Err(_) => Some(fits(declared).is_err()),
+                // ERR-9: reported where declared only where no call decides it.
+                Err(_) => Some(fits_with(declared, &[]).is_err()),
             }
         })
     }
@@ -493,6 +510,30 @@ impl Typer<'_> {
         let wanted = (trial.place, written);
         let found = self.public_inputs_at_call(trial.public, trial.taken, wanted, trial.given);
         self.public_arguments(trial.operator, trial.public, &[], found)
+    }
+
+    /// GEN-6g: what a default that the operator writes reads for each of the
+    /// operator's parameters in `trial`: what the candidate's of that name
+    /// has, or else what the call gives the operator.
+    fn inherited_arguments(
+        &self,
+        trial: &CandidateTrial<'_>,
+        written: Option<&[Option<Argument>]>,
+    ) -> Vec<Argument> {
+        let (asked, _) = self.trial_public_arguments(trial, written);
+        let own = |name: &str| {
+            let mut declared = trial.declared.generics.iter();
+            let index = declared.position(|own| own.name == name)?;
+            trial.generics.get(index)
+        };
+        (trial.public.generics.iter().enumerate())
+            .map(|(slot, parameter)| {
+                own(&parameter.name)
+                    .or_else(|| asked.get(slot))
+                    .cloned()
+                    .unwrap_or(Argument::Type(Type::Unknown))
+            })
+            .collect()
     }
 
     /// GEN-6g: an option absent from the implementation has no slot in
@@ -563,24 +604,7 @@ impl Typer<'_> {
                 trial.generics,
             )
         } else {
-            let (asked, _) = self.trial_public_arguments(trial, written);
-            public = trial
-                .public
-                .generics
-                .iter()
-                .enumerate()
-                .map(|(slot, parameter)| {
-                    trial
-                        .declared
-                        .generics
-                        .iter()
-                        .position(|own| own.name == parameter.name)
-                        .and_then(|i| trial.generics.get(i))
-                        .or_else(|| asked.get(slot))
-                        .cloned()
-                        .unwrap_or(Argument::Type(Type::Unknown))
-                })
-                .collect::<Vec<_>>();
+            public = self.inherited_arguments(trial, written);
             let unit = &program.modules[trial.operator.module];
             (
                 unit,

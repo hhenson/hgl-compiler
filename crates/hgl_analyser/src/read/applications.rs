@@ -1956,6 +1956,7 @@ impl Reader<'_> {
             parameter,
             arguments: &[],
             type_packs: &[],
+            present: &[],
             constants: &self.constants,
         };
         read(&scope)
@@ -2190,6 +2191,7 @@ impl Reader<'_> {
             parameter: &|at| types[index(at)?].clone(),
             arguments: &[],
             type_packs: &[],
+            present: &[],
             constants: &self.constants,
         };
         while let Some(node) = pending.pop() {
@@ -2263,6 +2265,7 @@ impl Reader<'_> {
                     parameter: &|at| types.get(own.iter().position(|own| *own == at)?)?.clone(),
                     arguments: &[],
                     type_packs: &[],
+                    present: &[],
                     constants: &self.constants,
                 };
                 crate::constant::read((owner, default), expected.as_ref(), &scope)

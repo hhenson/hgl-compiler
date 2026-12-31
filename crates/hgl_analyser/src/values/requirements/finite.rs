@@ -1393,6 +1393,19 @@ impl FiniteDomains {
         )
     }
 
+    /// Whether `choices` have more combinations than can be tried, told
+    /// without listing any. Parameters of one class have one choice between
+    /// them, as in [`Self::ordinary_trials`].
+    pub(super) fn past_limit(&self, choices: &[(Location, Vec<Argument>)]) -> bool {
+        let groups = Self::grouped(
+            choices,
+            |at| self.group(&FiniteSlot::Parameter(*at)),
+            equal_members,
+        );
+        let count = (groups.iter()).fold(1usize, |all, (_, one)| all.saturating_mul(one.len()));
+        count > crate::INSTANCES
+    }
+
     /// Enumerate once per class, then assign that choice to each used slot.
     /// Independent classes still form a product, subject to the usual limit.
     fn trials<K: Clone, V: Clone>(
@@ -1401,6 +1414,23 @@ impl FiniteDomains {
         group_of: impl Fn(&K) -> Option<usize>,
         same: impl Fn(&V, &V) -> Option<bool>,
     ) -> Vec<Vec<(K, V)>> {
+        combinations(&Self::grouped(choices, group_of, same))
+            .into_iter()
+            .map(|trial| {
+                trial
+                    .into_iter()
+                    .flat_map(|(keys, value)| keys.into_iter().map(move |key| (key, value.clone())))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The keys of each class that `choices` use, with the choices they share.
+    fn grouped<K: Clone, V: Clone>(
+        choices: &[(K, Vec<V>)],
+        group_of: impl Fn(&K) -> Option<usize>,
+        same: impl Fn(&V, &V) -> Option<bool>,
+    ) -> Vec<(Vec<K>, Vec<V>)> {
         let mut groups: Vec<(Option<usize>, Vec<K>, Vec<V>)> = Vec::new();
         for (key, values) in choices {
             let group = group_of(key);
@@ -1414,18 +1444,9 @@ impl FiniteDomains {
                 groups.push((group, vec![key.clone()], values.clone()));
             }
         }
-        let groups: Vec<_> = groups
+        groups
             .into_iter()
             .map(|(_, keys, values)| (keys, values))
-            .collect();
-        combinations(&groups)
-            .into_iter()
-            .map(|trial| {
-                trial
-                    .into_iter()
-                    .flat_map(|(keys, value)| keys.into_iter().map(move |key| (key, value.clone())))
-                    .collect()
-            })
             .collect()
     }
 }

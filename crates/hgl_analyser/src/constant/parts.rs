@@ -150,6 +150,7 @@ fn plain_scope<'s>(program: &'s Program, file: FileId, constants: &'s Constants)
         parameter: &none,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants,
     }
 }
@@ -575,6 +576,7 @@ fn read_from_its_name(
         parameter: &|_| None,
         arguments: &[],
         type_packs: &[],
+        present: &[],
         constants,
     };
     let (ty, _) = type_of_read(Some(place), &mut steps, &scope)?;

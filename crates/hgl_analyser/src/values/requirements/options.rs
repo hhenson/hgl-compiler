@@ -240,6 +240,7 @@ pub(super) fn check_options(
                 parameter: &parameter,
                 arguments: &[],
                 type_packs: &[],
+                present: &[],
                 constants: &crate::constant::Constants::default(),
             };
             let mut fault = None;

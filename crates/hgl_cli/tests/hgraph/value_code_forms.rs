@@ -1,7 +1,7 @@
 //! Check the lines printed by lifted format patterns on the hgraph SDK.
 
-use super::formatting::run_test_case;
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+use super::formatting::printed_cases;
+use super::sdk_named;
 
 /// FN-6, FMT-3, DBG-1: a lifted call of a helper whose pattern is a constant,
 /// and the lines `debug_print` writes of connections it has no graph
@@ -12,21 +12,8 @@ fn lifted_patterns_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("lifted_patterns");
     let source = include_str!("../fixtures/demo.lifted_patterns.hgl");
-    let file = write(&root, "demo.lifted_patterns.hgl", source);
-    let kept = root.join("build");
-    let arguments = ["test", &file, "--target", "hgraph", "--keep"];
-    let kept_at = argument(&kept);
-    let output = hgl_in(&[&arguments[..], &[&kept_at]].concat(), &[], &[]);
-    let stdout = text(&output.stdout);
-    let stderr = text(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(
-        stdout.contains("executable cases: 8 passed, 0 failed, 0 not run\n"),
-        "{stdout}{stderr}"
-    );
-    let results = root.join("results");
+    let run = printed_cases("lifted_patterns", "demo.lifted_patterns", source, 8);
     for (case, expected) in [
         ("sinks", "a 1\nb 1\na 2\nb 2\n"),
         ("a_list", "v [1]\nv [2]\n"),
@@ -35,8 +22,6 @@ fn lifted_patterns_run_on_the_sdk() {
             "book [7] on 2026-01-05\nbook [9] on 2026-01-05\nbook [9] on 2026-01-06\n",
         ),
     ] {
-        let output = run_test_case(&kept, &results, "demo.lifted_patterns", case);
-        assert!(output.status.success(), "{case}: {}", text(&output.stderr));
-        assert_eq!(text(&output.stdout), expected, "{case}");
+        assert_eq!(run(case), expected, "{case}");
     }
 }
