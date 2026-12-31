@@ -106,6 +106,72 @@ fn seen(book: Book) -> i64 {
     ]);
 }
 
+/// TYPE-9, TYPE-11 (#4607): a type argument is taken as its fields hold it. A
+/// window holds a list of tuples whole, and a field that is the list does not.
+#[test]
+fn a_generic_struct_holds_its_argument_as_its_field_does() {
+    for (field, refused) in [("rolling_window<T, 3, 1>", false), ("T", true)] {
+        let emitted = emit(&[(
+            "m.hgl",
+            &format!(
+                "module m
+struct Held<T> {{ prices: {field} }}
+fn seen(held: Held<list<tuple<i64, i64>>>) -> i64 {{
+    when modified(held) {{ return 1 }}
+}}
+"
+            ),
+        )]);
+        let reported = emitted
+            .reported
+            .iter()
+            .any(|line| line.contains("does not write a temporal value of `Held<"));
+        assert_eq!(reported, refused, "{field}: {:?}", emitted.reported);
+    }
+}
+
+/// TYPE-5, TYPE-14 (#2871): the child of a field that may be left out has the
+/// form of what is under its `?`, and the bundle says that it may be.
+#[test]
+fn a_field_that_may_be_left_out_has_the_form_under_its_mark() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Depth {
+    levels: atomic<list<i64>?>?
+    prices: rolling_window<f64, 5>?
+}
+fn seen(depth: Depth) -> i64 {
+    when modified(depth) { return 1 }
+}
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"levels\", ::hglrt::omitted_value<::hglrt::whole_value<::std::optional<::hglrt::list<::hgraph::Int>>>>>",
+        "::hgraph::Field<\"levels\", ::hgraph::TS<::std::optional<::hglrt::list<::hgraph::Int>>>>",
+        "::hgraph::Field<\"prices\", ::hgraph::TSW<::hgraph::Float, 5, 5>>",
+    ]);
+}
+
+/// TYPE-9 (#2732): hgraph projects a held form of a tuple from its `Tuple`.
+#[test]
+fn a_tuple_field_of_an_applied_atomic_is_a_fixed_tuple() {
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Order { lots: i64 }
+struct Box<T> { value: T }
+struct Entry { part: tuple<i64, Box<atomic<Order>>> }
+fn seen(entry: Entry) -> i64 {
+    when modified(entry) { return 1 }
+}
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&["::hgraph::Field<\"part\", ::hgraph::FixedTuple<::hgraph::Int, "]);
+}
+
 /// TYPE-11: a window of a `timezone` or a `zoned_time` is written, and one of
 /// the nullable of either is not yet.
 #[test]

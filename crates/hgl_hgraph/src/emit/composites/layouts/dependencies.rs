@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
 use hgl_lower::types::{fixed_list_size, structs_in};
 
+use crate::emit::structs::doubly_nullable;
+
 use super::{ApplicationEntry, Decl, changes_whole, indirect_payload};
 
 type Application = (Decl, Vec<Argument>);
@@ -105,10 +107,7 @@ fn delta_structs_in(ty: &Type, required: &mut Vec<Application>) {
 fn value_of(ty: &Type) -> &Type {
     match ty {
         Type::Atomic(held) => value_of(held),
-        Type::Nullable(held) if matches!(&**held, Type::Atomic(inner) if matches!(**inner, Type::Nullable(_))) => {
-            value_of(held)
-        }
-        other => other,
+        other => doubly_nullable(other).map_or(other, value_of),
     }
 }
 

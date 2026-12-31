@@ -1,0 +1,164 @@
+module demo.omitted_fields
+
+# eval-run: compiler, 7 tests: the bundle schema and the publication of a field whose `?` says only that it may be left out, and of an atomic collection (#2871)
+# TYPE-5, TYPE-14: null leaves such a field out, and a connected null is a value.
+
+struct Depth {
+    bid: f64
+    levels: atomic<list<i64>?>?
+}
+fn omitted(bid: f64) -> Depth => Depth(bid: bid)
+fn written_null(bid: f64) -> Depth => Depth(bid: bid, levels: null)
+fn given(bid: f64, levels: atomic<list<i64>?>) -> Depth => Depth(bid: bid, levels: levels)
+fn has_levels(depth: Depth) -> bool { when modified(depth) { return valid(depth.levels) } }
+fn whole_size(depth: Depth) -> i64 {
+    when all_valid(depth) {
+        if depth.levels == null { return -1 }
+        return len(depth.levels)
+    }
+}
+const fn size(depth: Depth) -> i64 {
+    if depth.levels == null { return -1 }
+    return len(depth.levels)
+}
+fn omitted_valid(bid: f64) -> bool => has_levels(omitted(bid))
+fn null_valid(bid: f64) -> bool => has_levels(written_null(bid))
+fn given_valid(bid: f64, levels: atomic<list<i64>?>) -> bool => has_levels(given(bid, levels))
+fn null_size(bid: f64) -> i64 => whole_size(written_null(bid))
+fn given_size(bid: f64, levels: atomic<list<i64>?>) -> i64 => whole_size(given(bid, levels))
+fn lifted_size(bid: f64, levels: atomic<list<i64>?>) -> i64 => size(given(bid, levels))
+fn lifted_null(bid: f64) -> i64 => size(written_null(bid))
+fn arrived(depth: Depth) -> atomic<list<i64>?> { when modified(depth.levels) { return delta_value(depth.levels) } }
+fn arrivals(bid: f64, levels: atomic<list<i64>?>) -> atomic<list<i64>?> => arrived(given(bid, levels))
+test left_out {
+    assert eval omitted_valid([1.0, 2.0]) == [false, false]
+    assert eval null_valid([1.0, 2.0]) == [false, false]
+    assert eval null_size([1.0]) == [-1]
+    assert eval lifted_null([1.0]) == [-1]
+}
+test connected {
+    assert eval given_valid(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+    assert eval given_size(bid: [1.0, 2.0, 3.0], levels: [_, null, [1, 2]]) == [-1, -1, 2]
+    assert eval lifted_size(bid: [1.0, 2.0, 3.0], levels: [_, null, [1, 2]]) == [-1, -1, 2]
+    assert eval arrivals(bid: [1.0, 2.0, 3.0], levels: [_, null, [1, 2]]) == [_, null, [1, 2]]
+}
+
+struct Book {
+    bid: f64
+    prices: rolling_window<f64, 3, 1>?
+}
+fn no_prices(bid: f64) -> Book => Book(bid: bid)
+fn null_prices(bid: f64) -> Book => Book(bid: bid, prices: null)
+fn kept(price: f64) -> rolling_window<f64, 3, 1> { when { return price } }
+fn priced(bid: f64, price: f64) -> Book => Book(bid: bid, prices: kept(price))
+fn holds(book: Book) -> bool { when modified(book) { return valid(book.prices) } }
+fn whole(book: Book) -> bool { when modified(book) { return all_valid(book) } }
+fn count(book: Book) -> i64 {
+    when modified(book) {
+        if valid(book.prices) { return 1 }
+        return -1
+    }
+}
+fn last(book: Book) -> f64 { when modified(book.prices) { return delta_value(book.prices) } }
+fn omits_prices(bid: f64) -> bool => holds(no_prices(bid))
+fn nulls_prices(bid: f64) -> bool => holds(null_prices(bid))
+fn gives_prices(bid: f64, price: f64) -> bool => holds(priced(bid, price))
+fn whole_without(bid: f64) -> bool => whole(no_prices(bid))
+fn counted(bid: f64, price: f64) -> i64 => count(priced(bid, price))
+fn last_price(bid: f64, price: f64) -> f64 => last(priced(bid, price))
+test windows {
+    assert eval omits_prices([1.0]) == [false]
+    assert eval nulls_prices([1.0]) == [false]
+    assert eval gives_prices(bid: [1.0, 2.0], price: [_, 5.0]) == [false, true]
+    assert eval whole_without([1.0]) == [true]
+    assert eval counted(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [-1, 1, 1]
+    assert eval last_price(bid: [1.0, 2.0, 3.0], price: [_, 5.0, 6.0]) == [_, 5.0, 6.0]
+}
+fn made(n: i64) -> Depth {
+    when {
+        if n == 0 { return Depth(bid: 1.0, levels: null) }
+        return Depth(bid: 1.0, levels: [n])
+    }
+}
+fn made_valid(n: i64) -> bool => ask(made(n))
+fn ask(depth: Depth) -> bool { when modified(depth) { return valid(depth.levels) } }
+test from_a_node {
+    assert eval made([0, 3, 0]) == [Depth(bid: 1.0, levels: null), Depth(bid: 1.0, levels: [3]), Depth(bid: 1.0, levels: null)]
+    assert eval made_valid([0, 3, 0]) == [false, true, false]
+}
+fn held(n: i64) -> atomic<Depth> {
+    when {
+        if n == 0 { return Depth(bid: 1.0) }
+        return Depth(bid: 1.0, levels: [n])
+    }
+}
+fn held_size(depth: atomic<Depth>) -> i64 {
+    when {
+        if depth.levels == null { return -1 }
+        return len(depth.levels)
+    }
+}
+fn through(n: i64) -> i64 => held_size(held(n))
+test atomic_whole { assert eval through([0, 3, 0]) == [-1, 1, -1] }
+
+struct Lines {
+    tag: i64
+    whole: atomic<list<i64>>
+    members: atomic<set<i64>>?
+    pair: atomic<tuple<i64, str>>?
+    maybe: atomic<dict<str, i64>?>
+}
+fn few_lines(tag: i64, whole: atomic<list<i64>>, maybe: atomic<dict<str, i64>?>) -> Lines => Lines(tag: tag, whole: whole, maybe: maybe)
+fn all_lines(tag: i64, whole: atomic<list<i64>>, members: atomic<set<i64>>, pair: atomic<tuple<i64, str>>, maybe: atomic<dict<str, i64>?>) -> Lines =>
+    Lines(tag: tag, whole: whole, members: members, pair: pair, maybe: maybe)
+fn parts(lines: Lines) -> i64 {
+    when all_valid(lines) {
+        if lines.members == null { return -len(lines.whole) }
+        return len(lines.whole) + len(lines.members) * 10
+    }
+}
+fn sure(lines: Lines) -> i64 {
+    when valid(lines.members) && modified(lines.members) {
+        if lines.members == null { return -1 }
+        return len(lines.members)
+    }
+}
+fn first(lines: Lines) -> list<i64> { when modified(lines.whole) { return lines.whole } }
+fn without_members(tag: i64, whole: atomic<list<i64>>, maybe: atomic<dict<str, i64>?>) -> i64 => parts(few_lines(tag, whole, maybe))
+fn with_members(tag: i64, whole: atomic<list<i64>>, members: atomic<set<i64>>, pair: atomic<tuple<i64, str>>, maybe: atomic<dict<str, i64>?>) -> i64 => parts(all_lines(tag, whole, members, pair, maybe))
+fn members_alone(tag: i64, whole: atomic<list<i64>>, members: atomic<set<i64>>, pair: atomic<tuple<i64, str>>, maybe: atomic<dict<str, i64>?>) -> i64 => sure(all_lines(tag, whole, members, pair, maybe))
+fn whole_alone(tag: i64, whole: atomic<list<i64>>, maybe: atomic<dict<str, i64>?>) -> list<i64> => first(few_lines(tag, whole, maybe))
+test collections {
+    assert eval without_members(tag: [1, 2], whole: [_, [1, 2]], maybe: [_, _]) == [_, -2]
+    assert eval with_members(tag: [1, 2], whole: [[1], _], members: [_, {5, 6}], pair: [_, (1, "a")], maybe: [null, _]) == [-1, 21]
+    assert eval members_alone(tag: [1, 2], whole: [[1], _], members: [_, {5, 6}], pair: [_, (1, "a")], maybe: [null, _]) == [_, 2]
+    assert eval whole_alone(tag: [1], whole: [[1, 2]], maybe: [null]) == [[1, 2]]
+}
+
+struct Leg { id: str }
+struct Order {
+    lots: i64
+    leg: atomic<Leg>?
+    sizes: atomic<list<i64>?>?
+}
+fn book(n: i64) -> atomic<dict<str, Order>> {
+    when { return {"a": Order(lots: n), "b": Order(lots: n, leg: Leg(id: "x"), sizes: [n])} }
+}
+fn sized(order: Order) -> i64 {
+    when all_valid(order) {
+        if order.sizes == null { return -1 }
+        return len(order.sizes)
+    }
+}
+fn lots(n: i64, name: str) -> i64 {
+    let order = book(n)[name]
+    return order.lots
+}
+fn sizes(n: i64, name: str) -> i64 {
+    let order = book(n)[name]
+    return sized(order)
+}
+test entries {
+    assert eval lots(n: [1, 2], name: ["a", "b"]) == [1, 2]
+    assert eval sizes(n: [1, 2], name: ["a", "b"]) == [-1, 1]
+}

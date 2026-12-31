@@ -30,13 +30,12 @@ use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
-use super::composites::indirect_payload;
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::structs::{abstract_atomic, bundled, carried};
+use super::structs::{abstract_atomic, bundled, carried, recursive_whole};
 use crate::runtime;
 
 /// The family of whole collections and distinct delta values.
@@ -65,7 +64,7 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
                 ..
             } => {
                 // TYPE-6: that of a struct that holds itself is one opaque value.
-                if !indirect_payload(emitter.program, inner)
+                if !recursive_whole(emitter.program, inner)
                     && bundled(emitter.program, inner).is_none()
                     && !abstract_atomic(emitter.program, inner)
                     && !carried(emitter.program, inner)

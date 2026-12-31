@@ -5742,7 +5742,7 @@ fn composite_forms_not_written_yet_are_reported() {
             "module m\n",
             "struct Node {\n",
             "    value: i64\n",
-            "    next: atomic<Node?> = null\n",
+            "    parts: atomic<dict<str, Node>> = {:}\n",
             "}\n",
             "struct Made {\n",
             "    value: i64 = {\n",
@@ -6631,10 +6631,10 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
 
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs
 /// with composite `atomic<...>` fields emit their ordinary payload values;
-/// recursive structs through `atomic<Node?>` or `atomic<list<Tree>>` remain
-/// reported by the target's TYPE-6 layout limit.
+/// so do recursive structs through `atomic<Node?>` and `atomic<list<Tree>>`,
+/// while a recursion that needs the struct complete stays reported (TYPE-6).
 #[test]
-fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported() {
+fn composite_and_recursive_atomic_field_constructors_emit() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -6696,7 +6696,7 @@ fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported(
                 "const fn n2() -> Node => Node(value: 1, next: Node(value: 2))\n",
                 "const fn t1() -> Tree => Tree(children: [Tree()])\n",
                 "test recursive_reads {\n",
-                "    assert n2().next.value == 2\n",
+                "    assert n2().next != null\n",
                 "    assert n1().next == null\n",
                 "    assert t1().children == [Tree()]\n",
                 "}\n",
@@ -6704,11 +6704,36 @@ fn composite_atomic_field_constructors_emit_and_recursive_layouts_stay_reported(
         )],
         &|name| name.starts_with("eq_"),
     );
+    assert_eq!(recursive.reported, Vec::<String>::new());
+    let text: String = recursive
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    for written in [
+        "::hglrt::recursive<::hgl::m_hgl::m_::Node_hgl> next",
+        "::hglrt::list<::hgl::m_hgl::m_::Tree_hgl> children",
+        "::hglrt::whole_value<::hglrt::recursive<::hgl::m_hgl::m_::Node_hgl>>",
+        "::hglrt::whole_value<::hglrt::list<::hgl::m_hgl::m_::Tree_hgl>>",
+    ] {
+        assert!(text.contains(written), "{written}:\n{text}");
+    }
+
+    // C++ needs the element of these complete where the struct is defined.
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Pairs { parts: atomic<list<tuple<i64, Pairs>>> = [] }\n",
+            "struct Named { parts: atomic<dict<str, Named>> = {:} }\n",
+        ),
+    )]);
     assert_eq!(
-        recursive.reported,
+        refused.reported,
         [
             "m.hgl:2:8 the hgraph target does not write a struct that holds itself yet",
-            "m.hgl:6:8 the hgraph target does not write a struct that holds itself yet",
+            "m.hgl:3:8 the hgraph target does not write a struct that holds itself yet",
         ]
     );
 }

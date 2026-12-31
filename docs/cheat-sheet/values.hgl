@@ -271,6 +271,33 @@ test a_kept_entry_of_an_atomic {
     assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
 }
 
+# TYPE-5, TYPE-14: null leaves `sizes` out, and a connected null is a value of it.
+struct Depth {
+    bid: i64
+    sizes: atomic<list<i64>?>?
+}
+fn has_sizes(depth: Depth) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn no_sizes(bid: i64) -> bool => has_sizes(Depth(bid: bid, sizes: null))
+fn given_sizes(bid: i64, sizes: atomic<list<i64>?>) -> bool => has_sizes(Depth(bid: bid, sizes: sizes))
+
+test a_field_left_out {
+    assert eval no_sizes(bid: [1]) == [false]
+    assert eval given_sizes(bid: [1, 2], sizes: [_, null]) == [false, true]
+}
+
+# TYPE-6: a struct holds its own kind through an atomic.
+struct Step {
+    lots: i64
+    next: atomic<Step?> = null
+}
+struct Desks { parts: atomic<list<Desks>> = [] }
+
+test a_struct_of_its_own_kind {
+    let next = Step(lots: 1, next: Step(lots: 2)).next
+    assert next != null && next.lots == 2
+    assert len(Desks(parts: [Desks(), Desks()]).parts) == 2
+}
+
 test an_entry_of_an_atomic {
     let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}
     assert eval named_lots(lots: [lots, _, lots], name: ["a", "b", _]) == [1, 2, 2]

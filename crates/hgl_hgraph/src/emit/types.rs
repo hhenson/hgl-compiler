@@ -75,6 +75,11 @@ pub(super) fn cpp_type_in_with(
     within: Option<Declaring>,
     keeps: &mut composites::Keeps,
 ) -> Option<String> {
+    // TYPE-14, TYPE-15: the value of an `atomic<W?>?` is a `W?`, with one null.
+    // Whether a field of it was left out is its endpoint's to say.
+    if let Some(held) = super::structs::doubly_nullable(ty) {
+        return cpp_type_in_with(program, held, within, keeps);
+    }
     Some(match ty {
         Type::TypeValue => "::hglrt::type_value".to_string(),
         Type::Scalar(scalar) => scalar_type(*scalar)?.to_string(),
@@ -102,11 +107,6 @@ pub(super) fn cpp_type_in_with(
         // its delta is itself.
         Type::Delta(inner) if matches!(**inner, Type::Scalar(_)) => {
             cpp_type_in_with(program, inner, None, keeps)?
-        }
-        // TYPE-14, TYPE-15: the value of an `atomic<W?>?` is a `W?`, with one
-        // null. Whether a field of it was left out is its endpoint's to say.
-        Type::Nullable(inner) if matches!(&**inner, Type::Atomic(held) if matches!(**held, Type::Nullable(_))) => {
-            cpp_type_in_with(program, inner, within, keeps)?
         }
         Type::Nullable(inner) => {
             let payload = cpp_type_in_with(program, inner, within, keeps)?;

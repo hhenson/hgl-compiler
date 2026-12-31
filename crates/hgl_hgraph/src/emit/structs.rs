@@ -28,6 +28,7 @@
 //! | An ordinary struct wired into an `atomic` of it (FN-3) | `::hglrt::constant<S, ::hgraph::TS<S>>`, one publication of the whole struct |
 //! | A window field of a nullable, a collection or a tuple, `prices: rolling_window<f64?, 3>` (TYPE-11) | the window's own form; the struct's nominal bundle holds its samples whole, `::hglrt::window_value<::std::optional<::hgraph::Float>>` |
 //! | A field `of: atomic<Order?>` of a struct with no parent, child or parameter (TYPE-9) | the `wholes` family's `TS<::std::optional<Order>>`; the bundle holds the same value, `::hglrt::whole_value<::std::optional<Order>>` |
+//! | A field `levels: atomic<list<i64>?>?` or `prices: rolling_window<f64, 5>?` of such a struct (TYPE-5, TYPE-14) | the form of what is under the `?`; the bundle holds it as `::hglrt::omitted_value<...>`, and a null leaves the child with no value |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
 //!
 //! An atomic struct that holds an optional field, at any depth, is one
@@ -515,7 +516,7 @@ fn member_field(
                 // As the optional alone takes it (`wholes`), a leaf that
                 // only its abstract parent holds among them. TYPE-6: one of a
                 // struct that holds itself is opaque, which ends the schema.
-                if !indirect_payload(program, inner)
+                if !recursive_whole(program, inner)
                     && bundle_field(program, inner, depth, checked).is_none()
                     && !carried_in(program, inner, depth + 1, checked)
                 {
@@ -528,6 +529,26 @@ fn member_field(
         },
         _ => bundle_field(program, ty, depth, checked),
     }
+}
+
+/// The `atomic<W?>` of an `atomic<W?>?`, whose value is a `W?` as well: the outer
+/// `?` says only that it may be left out (TYPE-14).
+pub(super) fn doubly_nullable(ty: &Type) -> Option<&Type> {
+    match ty {
+        Type::Nullable(inner) if matches!(&**inner, Type::Atomic(held) if matches!(**held, Type::Nullable(_))) => {
+            Some(inner)
+        }
+        _ => None,
+    }
+}
+
+/// True where `payload`, of an `atomic<S?>`, is a concrete struct that holds
+/// itself, whose optional is one opaque value (TYPE-6). An abstract one is
+/// refused, as an atomic of it is.
+pub(super) fn recursive_whole(program: &Program, payload: &Type) -> bool {
+    matches!(payload, Type::Named { module, declaration, .. }
+        if !inherited(program, *module, *declaration))
+        && indirect_payload(program, payload)
 }
 
 /// True where `payload`, of an atomic, is a collection, a tuple or a nullable

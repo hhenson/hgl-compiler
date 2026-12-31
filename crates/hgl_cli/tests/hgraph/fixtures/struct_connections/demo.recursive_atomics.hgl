@@ -1,0 +1,116 @@
+module demo.recursive_atomics
+
+# eval-run: compiler, 6 tests: the layout and endpoints of a struct that holds itself in an atomic, and of an atomic tuple with a recursive nullable (#1357)
+
+struct Node {
+    value: i64
+    next: atomic<Node?> = null
+}
+struct Chain {
+    value: i64
+    next: atomic<Chain>? = null
+}
+struct Tree {
+    children: atomic<list<Tree>> = []
+}
+struct Named {
+    name: str
+    kids: atomic<list<Named>> = []
+}
+const fn n1() -> Node => Node(value: 1, next: null)
+const fn n2() -> Node => Node(value: 1, next: Node(value: 2))
+const fn t1() -> Tree => Tree(children: [Tree()])
+const fn total(node: Node) -> i64 {
+    var sum = 0
+    let next = node.next
+    sum += node.value
+    if next != null { sum += total(next) }
+    return sum
+}
+const fn count(tree: Named) -> i64 {
+    var sum = 1
+    for kid in tree.kids { sum += count(kid) }
+    return sum
+}
+test nodes {
+    let next = n2().next
+    assert next != null && next.value == 2
+    assert n1().next == null
+    assert n2() != n1() && n2() == n2()
+    assert total(Node(value: 1, next: Node(value: 2, next: Node(value: 3)))) == 6
+    assert Chain(value: 1, next: Chain(value: 2)) != Chain(value: 1)
+}
+test trees {
+    assert t1().children == [Tree()]
+    assert len(t1().children) == 1 && t1() != Tree()
+    let grown = Named(name: "a", kids: [Named(name: "b", kids: [Named(name: "c")]), Named(name: "d")])
+    assert count(grown) == 4
+    assert grown.kids[0].kids[0].name == "c"
+}
+
+# TYPE-9: an atomic tuple holds the nullable of a struct that holds itself.
+struct Link { tail: Link? = null }
+fn paired(n: i64) -> atomic<tuple<i64, Link?>> {
+    when {
+        if n == 0 { return (n, null) }
+        return (n, Link(tail: Link()))
+    }
+}
+fn no_link(pair: atomic<tuple<i64, Link?>>) -> bool { when { return pair[1] == null } }
+fn ends(n: i64) -> bool => no_link(paired(n))
+
+test tuples { assert eval ends([0, 1]) == [true, false] }
+
+fn whole_node(n: i64) -> atomic<Node> { when { return Node(value: n, next: Node(value: n + 1)) } }
+fn after(node: atomic<Node>) -> i64 {
+    when {
+        let next = node.next
+        if next == null { return -1 }
+        return next.value
+    }
+}
+fn walk(n: i64) -> i64 => after(whole_node(n))
+
+test atomics { assert eval walk([1, 5]) == [2, 6] }
+
+# TYPE-9: `next` and `kids` are one endpoint each, of the whole value.
+fn node(n: i64) -> Node {
+    when {
+        if n == 0 { return Node(value: 0) }
+        return Node(value: n, next: Node(value: n + 1))
+    }
+}
+fn next_of(node: Node) -> atomic<Node?> { when modified(node.next) { return delta_value(node.next) } }
+fn next_value(node: Node) -> i64 {
+    when all_valid(node) {
+        let next = node.next
+        if next == null { return -1 }
+        return next.value
+    }
+}
+fn nexts(n: i64) -> atomic<Node?> => next_of(node(n))
+fn values(n: i64) -> i64 => next_value(node(n))
+fn is_last(n: i64) -> bool => node(n).next == null
+fn made(value: i64) -> Node => Node(value: value)
+fn made_value(value: i64) -> i64 => next_value(made(value))
+
+test node_connections {
+    assert eval nexts([0, 4]) == [null, Node(value: 5)]
+    assert eval values([0, 4]) == [-1, 5]
+    assert eval is_last([0, 4]) == [true, false]
+    assert eval made_value([7]) == [-1]
+    assert eval node([0, 4]) == [Node(value: 0), Node(value: 4, next: Node(value: 5))]
+}
+
+fn named(n: i64) -> Named {
+    when { return Named(name: "a", kids: [Named(name: "b"), Named(name: "c", kids: [Named(name: "d")])]) }
+}
+fn width(tree: Named) -> i64 { when valid(tree.kids) { return len(tree.kids) } }
+fn first(tree: Named) -> str { when valid(tree.kids) { return tree.kids[1].kids[0].name } }
+fn widths(n: i64) -> i64 => width(named(n))
+fn firsts(n: i64) -> str => first(named(n))
+
+test tree_connections {
+    assert eval widths([1]) == [2]
+    assert eval firsts([1]) == ["d"]
+}
