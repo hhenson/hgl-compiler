@@ -2415,7 +2415,7 @@ instantiate op<i64>
     let checked = module(source);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert_eq!(
-        requested_values(&checked.modules()[0]),
+        requested_values(checked.modules()[0]),
         [vec![None, Some(3)]]
     );
     let checked = module(
