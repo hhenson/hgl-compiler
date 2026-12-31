@@ -1,6 +1,6 @@
 module review.moved_members
 
-# eval-run: compiler, 10 tests: the members that hgraph's links say a set's reader held before it moved #3021
+# eval-run: compiler, 11 tests: the members that hgraph's links say a set's reader held before it moved #3021
 # CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c: a move to another set adds what the
 # reader did not hold and removes what it holds no more. Two sets with the same
 # members give a tick that names no change.
@@ -161,4 +161,32 @@ test an_equal_place_has_no_update {
         [false, true, false]
     assert eval in_place(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) ==
         [(false, true), (true, true), (false, false)]
+}
+
+# CTRL-13.1, TYPE-16c: a fixed list in a fixed list. A first selection gives each
+# position. A scalar is an update also where it is equal, and an equal set is none.
+fn no_row_of_sets_changed(rows: list<list<set<i64>, 1>, 1>) -> bool {
+    when modified(rows) {
+        for index, row in delta_value(rows).updated { return false }
+        return true
+    }
+}
+fn by_rows_of_sets(side: bool, a: list<list<set<i64>, 1>, 1>, b: list<list<set<i64>, 1>, 1>) -> bool =>
+    no_row_of_sets_changed(if side { a } else { b })
+fn number_told(rows: list<list<i64, 1>, 1>) -> i64 {
+    when modified(rows) {
+        for index, row in delta_value(rows).updated {
+            for place, number in row.updated { return number }
+        }
+        return 0
+    }
+}
+fn by_rows_of_numbers(side: bool, a: list<list<i64, 1>, 1>, b: list<list<i64, 1>, 1>) -> i64 =>
+    number_told(if side { a } else { b })
+
+test a_list_in_a_list_follows_what_it_holds {
+    assert eval by_rows_of_sets(side: [true, false], a: [[[{1, 2}]]], b: [[[{1, 2}]], _, [[{3,}]]]) ==
+        [false, true, false]
+    assert eval by_rows_of_sets(side: [true, false], a: [[[{1, 2}]]], b: [[[{1, 3}]]]) == [false, false]
+    assert eval by_rows_of_numbers(side: [true, false], a: [[[9]]], b: [[[9]], _, [[7]]]) == [9, 9, 7]
 }
