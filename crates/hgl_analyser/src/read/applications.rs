@@ -11,7 +11,10 @@ use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
+use crate::substitution::infer;
+use crate::types::{
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, NamedKind, Type, WrittenType,
+};
 use crate::{codes, error, local_error};
 
 use super::declarations::{DescriptorUse, Form, Kind, generic_forms};
@@ -72,47 +75,122 @@ fn bare_value(
     Some(value.value.clone())
 }
 
-/// GEN-10b: the size that `ty` has wherever `pattern` names one of `own` as
-/// a list's size, with the position of that parameter. The caller compares
-/// the two types with these in place.
-fn sizes_taken(pattern: &Type, ty: &Type, own: &[Location], found: &mut Vec<(usize, Constant)>) {
-    match (pattern, ty) {
-        (
-            Type::List { element, size },
-            Type::List {
-                element: other,
-                size: given,
+/// GEN-2d.2: what the `requires` of a struct named bare binds, before its
+/// defaults and again after them.
+struct BareEqualities {
+    /// The parameters of the struct, each a value.
+    generics: Vec<GenericParameter>,
+    /// GEN-3c: a side of an equality that is one of them, by its position,
+    /// and the other side.
+    values: Vec<(usize, Constant)>,
+    /// GEN-10b: each positive `any` over the fields of a struct.
+    fields: Vec<FieldEquality>,
+}
+
+impl BareEqualities {
+    /// Fills each empty slot of `found` that an equality decides.
+    fn bind(&self, found: &mut [Option<Argument>]) {
+        if self.values.is_empty() && self.fields.is_empty() {
+            return;
+        }
+        let own: Vec<Location> = self.generics.iter().map(|generic| generic.at).collect();
+        crate::constant_terms::take_defaults(
+            found,
+            |index, found| {
+                let given = |at| bare_value(&own, found, at);
+                let value = self.values.iter().find_map(|(slot, offer)| {
+                    if *slot != index {
+                        return None;
+                    }
+                    let value = offer.value.substituted(&given);
+                    (crate::constant::worked_out(&value)
+                        && !crate::constant::contains_unknown(&value)
+                        && !value.names_one_of(&own))
+                    .then(|| {
+                        Argument::Constant(Constant {
+                            text: offer.text.clone(),
+                            value,
+                        })
+                    })
+                });
+                value.or_else(|| {
+                    let offers = self.fields.iter();
+                    offers
+                        .filter_map(|any| any.offer(&self.generics, found))
+                        .find_map(|(slot, size)| (slot == index).then_some(size))
+                })
             },
-        ) => {
-            if let (Some(size), Some(given)) = (size, given)
-                && let ConstantValue::Parameter { at, .. } = &size.value
-                && let Some(index) = own.iter().position(|place| place == at)
-                && matches!(given.value, ConstantValue::Int(_))
-                && !found.iter().any(|(taken, _)| *taken == index)
-            {
-                found.push((index, given.clone()));
+            |_| {},
+        );
+    }
+}
+
+/// GEN-10b, GEN-2d.2: a positive `any T in field_types(Row) { T == list<i64, N> }`
+/// in the `requires` of a struct named bare.
+struct FieldEquality {
+    /// The type equated with a field: `list<i64, N>`.
+    pattern: Type,
+    /// The types of the fields, in order. `None` for one that this pass does
+    /// not read and that may fit.
+    fields: Vec<Option<Type>>,
+    /// Whether the `any` is the whole `requires`: the first field that fits
+    /// decides it then. Beside another conjunct all that fit have to agree
+    /// (GEN-3c, condition 3).
+    first: bool,
+}
+
+impl FieldEquality {
+    /// The list size it binds, with the position of its parameter, given what
+    /// is `found`. GEN-3c.1, GEN-10b.3: it binds one parameter, where every
+    /// other that the type names is resolved.
+    fn offer(
+        &self,
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+    ) -> Option<(usize, Argument)> {
+        let known: Vec<_> = generics
+            .iter()
+            .zip(found)
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let pattern = substitute_within(&self.pattern, &known);
+        let mut unresolved = generics.iter().enumerate().filter(|(index, generic)| {
+            found[*index].is_none() && crate::declared::mentions(&pattern, &[generic.at])
+        });
+        let (Some((slot, generic)), None) = (unresolved.next(), unresolved.next()) else {
+            return None;
+        };
+        let mut bound: Option<Argument> = None;
+        for field in &self.fields {
+            let field = field.as_ref()?;
+            let mut trial = vec![None; generics.len()];
+            infer(&pattern, field, generics, &mut trial);
+            let size = trial[slot].take();
+            let map: Vec<_> = size.iter().map(|size| (generic.at, size)).collect();
+            // A parameter named twice, `list<list<i64, N>, N>`, took its
+            // first size, and is held to the other here.
+            match crate::declared::same_type(&substitute_within(&pattern, &map), field) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => return None,
             }
-            sizes_taken(element, other, own, found);
-        }
-        (Type::Nullable(left), Type::Nullable(right)) | (Type::Set(left), Type::Set(right)) => {
-            sizes_taken(left, right, own, found);
-        }
-        (
-            Type::Dict { key, value },
-            Type::Dict {
-                key: other_key,
-                value: other_value,
-            },
-        ) => {
-            sizes_taken(key, other_key, own, found);
-            sizes_taken(value, other_value, own, found);
-        }
-        (Type::Tuple(left), Type::Tuple(right)) => {
-            for (left, right) in left.iter().zip(right) {
-                sizes_taken(left, right, own, found);
+            let size = size?;
+            let Argument::Constant(Constant {
+                value: ConstantValue::Int(_),
+                ..
+            }) = &size
+            else {
+                return None;
+            };
+            if bound.as_ref().is_some_and(|bound| *bound != size) {
+                return None;
+            }
+            bound = Some(size);
+            if self.first {
+                break;
             }
         }
-        _ => {}
+        Some((slot, bound?))
     }
 }
 
@@ -2131,7 +2209,7 @@ impl Reader<'_> {
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
         let read = read.map(|read| {
             if place.is_some() {
-                read.keeping_nullable_alias(expected)
+                read.keeping_alias()
             } else {
                 read
             }
@@ -2234,20 +2312,37 @@ impl Reader<'_> {
     }
 
     /// GEN-3c: a bare type has only value parameters. Collect the two
-    /// possible directions of each positive equality, and what a positive
-    /// `any` over a struct's fields binds ([`Self::field_offers`]), leaving
-    /// negations and disjunctions for the ordinary requirement check.
+    /// possible directions of each positive equality, and each positive `any`
+    /// over a struct's fields ([`Self::field_equality`]), leaving negations
+    /// and disjunctions for the ordinary requirement check.
     fn bare_equalities(
         &self,
         target: Id,
         own: &[Location],
         types: &[Option<Type>],
-    ) -> Vec<(usize, Constant)> {
-        let Some((owner, body)) = self.body_of(target) else {
-            return Vec::new();
+    ) -> BareEqualities {
+        let mut offers = BareEqualities {
+            generics: Vec::new(),
+            values: Vec::new(),
+            fields: Vec::new(),
         };
+        let Some((owner, body)) = self.body_of(target) else {
+            return offers;
+        };
+        let forms = generic_forms(body);
+        let slots = own.iter().zip(&forms).zip(types);
+        offers.generics = slots
+            .map(|((at, (_, name, _)), ty)| GenericParameter {
+                name: name.text.to_string(),
+                at: *at,
+                kind: GenericKind::Value(ty.clone().unwrap_or(Type::Unknown)),
+                inferred_list_size: false,
+                stated_types: None,
+                result_only: false,
+                keyed_by_name: false,
+            })
+            .collect();
         let mut pending: Vec<_> = body.root(Slot::Requires).into_iter().collect();
-        let mut offers = Vec::new();
         let index = |at| own.iter().position(|&place| place == at);
         let scope = Scope {
             program: self.program,
@@ -2276,10 +2371,9 @@ impl Reader<'_> {
                 } => {
                     if let Some(name) = binders.first().and_then(|binder| binder.name.as_ref()) {
                         let bound = Location::new(own[0].file, name.span);
-                        offers.extend(self.field_offers(
+                        offers.fields.extend(self.field_equality(
                             (owner, body),
                             (*domain, bound, *test),
-                            own,
                             alone == Some(node),
                         ));
                     }
@@ -2302,7 +2396,7 @@ impl Reader<'_> {
                             crate::constant::read((owner, other), types[i].as_ref(), &scope)
                     {
                         let text = walk::text(body, other);
-                        offers.push((i, Constant { text, value }));
+                        offers.values.push((i, Constant { text, value }));
                     }
                 }
             }
@@ -2310,91 +2404,64 @@ impl Reader<'_> {
         offers
     }
 
-    /// GEN-10b, GEN-2d.2: the list sizes that a positive
-    /// `any T in field_types(Row) { T == list<i64, N> }` binds for a bare
-    /// struct. The quantifier is given as what it ranges over, where its
-    /// name is bound and its body; `own` are the struct's parameters.
-    ///
-    /// The fields that fit have to agree, unless `first` says that the `any`
-    /// is the whole `requires`, where the first of them decides. Nothing is
-    /// offered where this pass cannot tell: a `Row` with parameters or
-    /// parents, a field whose type it does not read and that may fit, and
-    /// fields that disagree beside another conjunct (GEN-3c, condition 3).
-    fn field_offers(
+    /// GEN-10b, GEN-2d.2: a positive
+    /// `any T in field_types(Row) { T == list<i64, N> }`, read for what it
+    /// binds for a bare struct ([`FieldEquality`]). The quantifier is given
+    /// as what it ranges over, where its name is bound and its body.
+    /// `first` says that it is the whole `requires`. `None` where this pass
+    /// cannot tell: a `Row` with parameters or parents.
+    fn field_equality(
         &self,
         (owner, body): (OwnerId, &OwnerBody),
         (domain, bound, test): (Use, Location, Use),
-        own: &[Location],
         first: bool,
-    ) -> Vec<(usize, Constant)> {
-        let Some(pattern) = self.field_pattern((owner, body), (bound, test)) else {
-            return Vec::new();
-        };
-        let Some(id) = self.viewed_struct((owner, body), domain) else {
-            return Vec::new();
-        };
-        let Some((row_owner, row)) = self.body_of(id) else {
-            return Vec::new();
-        };
+    ) -> Option<FieldEquality> {
+        let pattern = self.field_pattern((owner, body), (bound, test))?;
+        let id = self.viewed_struct((owner, body), domain)?;
+        let (row_owner, row) = self.body_of(id)?;
         let inherits = (row.roots.iter()).any(|(slot, _)| matches!(slot, Slot::Base(_)));
         if inherits || !row.declaration.generics.is_empty() {
-            return Vec::new();
+            return None;
         }
         let unit = &self.program.modules[id.0];
         let file = unit.files[unit.declarations[id.1].file].file;
         let members = row.declaration.members.iter();
-        let mut found: Option<Vec<(usize, Constant)>> = None;
+        let mut fields = Vec::new();
         for field in members.filter(|member| member.policy == Policy::Field) {
-            let Some(written) = written_type(row, field.annotation) else {
-                return Vec::new();
-            };
-            let read = crate::constant::written_type(
-                (row_owner, row, written),
-                self.program,
-                file,
-                &self.constants,
-            );
-            let Some(ty) = read else {
-                // A declared type is none of the built-in forms, whatever
-                // its arguments are.
-                let declared = matches!(
+            let written = written_type(row, field.annotation);
+            let read = written.and_then(|written| {
+                crate::constant::written_type(
+                    (row_owner, row, written),
+                    self.program,
+                    file,
+                    &self.constants,
+                )
+            });
+            // A declared type is none of the built-in forms, whatever its
+            // arguments are.
+            let declared = written.is_some_and(|written| {
+                matches!(
                     row.term(walk::own(row, written).term),
                     Term::Ref(NameKey::Lexical(_))
                         | Term::Apply {
                             head: Head::Primitive(Primitive::Specialize),
                             ..
                         }
-                );
-                if declared && !matches!(pattern, Type::Named { .. } | Type::Parameter { .. }) {
-                    continue;
-                }
-                return Vec::new();
-            };
-            let mut sizes = Vec::new();
-            sizes_taken(&pattern, &ty, own, &mut sizes);
-            let given: Vec<(Location, Argument)> = sizes
-                .iter()
-                .map(|(index, size)| (own[*index], Argument::Constant(size.clone())))
-                .collect();
-            let map: Vec<(Location, &Argument)> =
-                given.iter().map(|(at, size)| (*at, size)).collect();
-            // A parameter named twice, `list<list<i64, N>, N>`, took its
-            // first size, and is held to the other here.
-            match crate::declared::same_type(&substitute_within(&pattern, &map), &ty) {
-                Some(true) => {}
-                Some(false) => continue,
-                None => return Vec::new(),
+                )
+            });
+            if read.is_none()
+                && declared
+                && !matches!(pattern, Type::Named { .. } | Type::Parameter { .. })
+            {
+                continue;
             }
-            match &found {
-                None => found = Some(sizes),
-                Some(taken) if *taken == sizes => {}
-                Some(_) => return Vec::new(),
-            }
-            if first {
-                break;
-            }
+            fields.push(read);
         }
-        found.unwrap_or_default()
+        Some(FieldEquality {
+            pattern,
+            fields,
+            first,
+        })
     }
 
     /// GEN-10b: the type that `test`, the body of a quantifier, equates with
@@ -2541,34 +2608,7 @@ impl Reader<'_> {
         // GEN-2d.2–4: close equalities before any defaults, then again
         // after all reachable defaults have been taken together.
         let offers = self.bare_equalities((module, index), &own, &types);
-        let bind = |found: &mut [Option<Argument>]| {
-            if offers.is_empty() {
-                return;
-            }
-            crate::constant_terms::take_defaults(
-                found,
-                |index, found| {
-                    let given = |at| bare_value(&own, found, at);
-                    offers.iter().find_map(|(slot, offer)| {
-                        if *slot != index {
-                            return None;
-                        }
-                        let value = offer.value.substituted(&given);
-                        (crate::constant::worked_out(&value)
-                            && !crate::constant::contains_unknown(&value)
-                            && !value.names_one_of(&own))
-                        .then(|| {
-                            Argument::Constant(Constant {
-                                text: offer.text.clone(),
-                                value,
-                            })
-                        })
-                    })
-                },
-                |_| {},
-            );
-        };
-        bind(&mut arguments);
+        offers.bind(&mut arguments);
         let at_name = self.at(name.span);
         let resolve = |position: usize, arguments: &[Option<Argument>]| {
             let (default, value, dependencies) = &defaults[position];
@@ -2613,7 +2653,7 @@ impl Reader<'_> {
             };
             Some(Argument::Constant(Constant { text, value }))
         };
-        crate::constant_terms::take_defaults(&mut arguments, resolve, bind);
+        crate::constant_terms::take_defaults(&mut arguments, resolve, |found| offers.bind(found));
         if arguments.iter().any(Option::is_none) {
             self.diagnostics.emit(error(
                 Category::Type,

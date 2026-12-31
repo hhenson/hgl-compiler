@@ -841,6 +841,44 @@ const fn good(x: Hold<F>) -> i64 => take<F>() + maybe<F>() + maybe<M>()
     }
 }
 
+/// GEN-8, EXPR-5, TYPE-3: a constant declared with a parent's type and given
+/// a child is a value of the parent, also where the type applies a struct. It
+/// is refused where the child is required, whatever it holds.
+#[test]
+fn a_constant_of_a_parents_type_is_no_value_of_the_child() {
+    let shared = "\
+abstract struct Base<T> { v: T }
+struct Child: Base<i64> { x: i64 }
+const F: Child = Child(v: 1, x: 2)
+const M: Base<i64>? = F
+const R: Base<i64> = F
+const K: Base<i64>? = M
+const fn narrow<const V: Child?>() -> i64 => 1
+const fn child<const V: Child>() -> i64 => V.x
+const fn base<const V: Base<i64>>() -> i64 => V.v
+const fn maybe<const V: Base<i64>?>() -> i64 => 1
+struct Hold<const V: Child?> { x: i64 }
+const fn good(x: Hold<F>) -> i64 => narrow<F>() + child<F>() + base<F>() + base<R>() + maybe<R>()
+const fn also() -> i64 => maybe<F>() + maybe<M>() + maybe<K>()
+";
+    assert_eq!(findings(shared), [] as [&str; 0]);
+    for (bad, at) in [
+        ("const fn bad() -> i64 => narrow<M>()", 33),
+        ("const fn bad() -> i64 => narrow<K>()", 33),
+        ("const fn bad() -> i64 => narrow<R>()", 33),
+        ("const fn bad() -> i64 => child<R>()", 32),
+        ("const fn bad() -> i64 => base<M>()", 31),
+        ("const fn bad(x: Hold<M>) -> i64 => x.x", 22),
+        ("instantiate narrow<M>", 20),
+    ] {
+        assert_eq!(
+            findings(&format!("{shared}{bad}\n")),
+            [format!("14:{at} type/type.mismatch")],
+            "{bad}"
+        );
+    }
+}
+
 /// GEN-8, EXPR-5: a struct applied inside a type that a request writes is
 /// checked at its own argument, once for each time it is written.
 #[test]

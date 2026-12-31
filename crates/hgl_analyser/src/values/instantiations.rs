@@ -162,9 +162,9 @@ fn trial_request(
     let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
         return Vec::new();
     };
-    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &|index| {
-        crate::read::generic_location(body, check.request, index, check.at)
-    });
+    let entries = crate::read::generic_entries(body, check.request);
+    let written = |index| crate::read::entry_location(body, &entries, index, check.at);
+    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &written);
     if typer.results.diagnostics.as_slice()[before..]
         .iter()
         .any(|report| report.severity == Severity::Error)
@@ -177,11 +177,9 @@ fn trial_request(
     if typer.misforwarded(
         &callee_decl.name,
         &signature.generics,
-        given.enumerate().map(|(index, (slot, argument))| {
-            (slot, argument, move || {
-                crate::read::generic_location(body, check.request, index, check.at)
-            })
-        }),
+        given
+            .enumerate()
+            .map(|(index, (slot, argument))| (slot, argument, move || written(index))),
     ) {
         return Vec::new();
     }

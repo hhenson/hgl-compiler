@@ -293,9 +293,9 @@ pub(crate) struct Typed {
     /// in an element of a list or a tuple too: EXPR-6 skips an evaluation, and
     /// no check of a type.
     mistyped: bool,
-    /// TYPE-14: true for a constant declared with a nullable type that is not
-    /// read yet, `const M: Box<i64>? = F`. Its value goes by the name `F`.
-    nullable_alias: bool,
+    /// GEN-8: the constant this is read from where its value goes by the name
+    /// of another: `M` of `const M: Box<i64>? = F`, which is held as `F`.
+    alias: Option<(usize, usize)>,
 }
 
 /// How a constant read with no type expected may still take its
@@ -462,21 +462,16 @@ impl Typed {
             failed: false,
             invalid_operands: false,
             mistyped: false,
-            nullable_alias: false,
+            alias: None,
         }
     }
 
-    /// TYPE-14, GEN-8: record on the name that this constant goes by that it
-    /// was declared nullable, for the check of a required slot once the types
-    /// are read. A slot known to take null, or a box, needs no such record.
-    pub(crate) fn keeping_nullable_alias(mut self, expected: Option<&Type>) -> Self {
-        let takes_null = expected
-            .is_some_and(|ty| matches!(ty, Type::Nullable(_)) || *ty == Type::Scalar(Scalar::Any));
-        if self.nullable_alias
-            && !takes_null
-            && let ConstantValue::Named { nullable, .. } = &mut self.value
-        {
-            *nullable = true;
+    /// GEN-8, EXPR-5: record on the name that this value goes by the constant
+    /// it was written as, for the check against that one's declared type once
+    /// the types are read.
+    pub(crate) fn keeping_alias(mut self) -> Self {
+        if let ConstantValue::Named { alias, .. } = &mut self.value {
+            *alias = self.alias.map(Box::new);
         }
         self
     }
@@ -2201,6 +2196,7 @@ fn constant_expression(
                 declaration,
                 offset_left_out,
                 nullable: matches!(ty, Some(Type::Nullable(_))),
+                alias: None,
             },
             ty,
         )
@@ -2266,19 +2262,11 @@ fn constant_expression(
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
-            // TYPE-14: a type that applies a struct is not read yet. That it
-            // is nullable is told by its constructor.
+            // GEN-8: this one may be declared with a wider type than the
+            // constant it names, `const M: Base<i64>? = CHILD`.
             Ok(value) => Ok(Typed {
-                nullable_alias: ty.is_none()
-                    && written.is_some_and(|written| {
-                        matches!(
-                            body.term(own(body, written).term),
-                            Term::Apply {
-                                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                                ..
-                            }
-                        )
-                    }),
+                alias: matches!(value, ConstantValue::Named { .. })
+                    .then_some((module, declaration)),
                 ..Typed::of(value, ty)
             }),
             Err(Fault::NotConstant) => Ok(named(ty)),
@@ -3250,7 +3238,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         failed: read.failed || fails,
         invalid_operands,
         mistyped: read.mistyped || of_no_bool,
-        nullable_alias: false,
+        alias: None,
     })
 }
 
@@ -3619,7 +3607,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         failed,
         invalid_operands,
         mistyped: left.mistyped || right.mistyped,
-        nullable_alias: false,
+        alias: None,
     }
 }
 

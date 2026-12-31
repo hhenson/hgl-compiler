@@ -2618,6 +2618,51 @@ fn bare_structs_bind_a_list_size_from_a_field_before_defaults() {
     }
 }
 
+/// GEN-3c.1, GEN-10b.3: a positive `any` over fields binds one size, once
+/// every other that its type names is resolved. While two are open it binds
+/// neither, and the `requires` is held to the defaults. A size named twice
+/// is one.
+#[test]
+fn a_field_binds_one_unresolved_size_of_a_bare_struct() {
+    let any = |ty: &str, row: &str| format!("any T in field_types({row}) {{ T == {ty} }}");
+    let shared = concat!(
+        "struct Nest { grid: list<list<i64, 5>, 7> }\n",
+        "struct Square { grid: list<list<i64, 5>, 5> }\n",
+    );
+    let two = any("list<list<i64, N>, M>", "Nest");
+    let sizes = "const N: i64 = 2, const M: i64 = 3";
+    for (parameters, requires, bound) in [
+        (sizes, format!("{two} && M == 7"), "5, 7"),
+        (sizes, format!("M == 7 && {two}"), "5, 7"),
+        (sizes, format!("{two} && N == 5"), "5, 7"),
+        (
+            "const N: i64 = 2",
+            any("list<list<i64, N>, N>", "Square"),
+            "5",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+    for (parameters, requires) in [
+        (sizes, two),
+        ("const N: i64 = 2", any("list<list<i64, N>, N>", "Nest")),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> i64 => w.v\n"
+            ),
+            &["5 requires.unmet"],
+        );
+    }
+}
+
 /// GEN-2d, GEN-8: defaults depend on bindings in either direction.
 /// A chain resolves to the same arguments in a bare type and a call.
 #[test]
