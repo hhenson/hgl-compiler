@@ -5,8 +5,7 @@
 use super::*;
 use crate::values::Fact;
 use crate::values::inference::{
-    infer_complete, known_arguments, may_widen, revisit_tuple_inputs, widenable_parameter,
-    widening_input,
+    infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
 use crate::values::lifting::{fill_type, settle_type};
 use crate::values::operands::{generic_default, has_ordered_block};
@@ -1294,36 +1293,34 @@ impl<'a> Typer<'a> {
                 inputs.push((parameter.ty.clone(), ty, &[]));
             }
         }
+        let generics = &signature.generics;
         inputs.append(&mut last);
         for (pattern, actual, partial) in &inputs {
-            let actual = actual.clone();
-            let widenable = widenable_parameter(pattern, &signature.generics)
-                .filter(|&index| inferred_here[index] && may_widen(&found[index]));
-            let tuple = has_tuple_equation(pattern, &signature.generics);
+            let widenable = widenable(pattern, generics, Takes::Parameters, &inferred_here, found);
+            let tuple = has_tuple_equation(pattern, generics);
             if !tuple
                 && widenable.is_none()
-                && !signature
-                    .generics
+                && !generics
                     .iter()
                     .zip(found.iter())
                     .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
             {
                 continue;
             }
-            let actual = without_packs(pattern, actual, &signature.generics, partial);
-            let actual = self.inference_input(pattern, &actual, &signature.generics, found, None);
+            let actual = without_packs(pattern, actual.clone(), generics, partial);
+            let actual = self.inference_input(pattern, &actual, generics, found, None);
             // GEN-2: a later abstract parent can widen a parameter
             // inferred from an earlier argument.
             if widenable.is_some() {
-                if let Some((index, actual)) = widening_input(pattern, actual, &signature.generics)
-                    && let Some(Argument::Type(decided)) = &found[index]
-                    && self.widens(decided, actual)
-                {
-                    found[index] = Some(Argument::Type(actual.clone()));
-                }
-                continue;
+                widen_inputs(
+                    &[(pattern, actual)],
+                    generics,
+                    &inferred_here,
+                    found,
+                    &|a, b| self.widens(a, b),
+                );
             }
-            infer_complete(pattern, actual, &signature.generics, found);
+            infer_complete(pattern, actual, generics, found);
             if tuple {
                 evidence.push((pattern, actual.clone()));
             }
@@ -1332,7 +1329,10 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(pattern, actual): &(&Type, Type)| (*pattern, actual))
             .collect();
-        revisit_tuple_inputs(&inputs, &signature.generics, found, infer_complete);
+        revisit_tuple_inputs(&inputs, generics, found, infer_complete);
+        widen_inputs(&inputs, generics, &inferred_here, found, &|a, b| {
+            self.widens(a, b)
+        });
         true
     }
 

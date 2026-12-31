@@ -260,6 +260,16 @@ mod tests {
             kind: Kind::Tuple,
             parts: &[("", NUMBER), ("", NUMBER)],
         };
+        // FMT-5. An empty tuple expectation omits the all-null update.
+        assert_eq!(
+            <Quote as EntryParts>::describe_change(
+                &change(Moved::Kept, Moved::Kept),
+                &pair,
+                true,
+                &[]
+            ),
+            given("delta<tuple<i64, i64>>()")
+        );
         assert_eq!(<Quote as EntryParts>::text(&quote(1, 2), &pair), "(1, 2)");
         assert_eq!(
             <Quote as EntryParts>::change_text(&change(Moved::Lost, Moved::Given(2)), &pair),

@@ -2,6 +2,7 @@
 //! Each translated expression evaluates its operands where the IR puts them,
 //! including reads inside short-circuiting conditions and branch blocks.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
@@ -66,8 +67,21 @@ impl Writer<'_> {
         Some((None, self.entries(ty)?.value()))
     }
 
-    /// CTRL-5. Preserve statement order, including Publish followed by Leave.
+    /// EXPR-18. Decide the representation at declaration time. Expression
+    /// blocks start a separate scan, so an append there cannot change the
+    /// representation of a variable already declared outside it.
     pub(super) fn block(&mut self, block: &Block, depth: usize) -> String {
+        let mut appended = HashSet::new();
+        // TST-3. Nested assertions use a separate writer. Both writers
+        // must agree on the shared locals' ordinary Str representation.
+        if !self.testing {
+            append_targets(block, &mut appended);
+        }
+        self.statements(block, depth, &appended)
+    }
+
+    /// CTRL-5. Preserve statement order, including Publish followed by Leave.
+    fn statements(&mut self, block: &Block, depth: usize, appended: &HashSet<LocalId>) -> String {
         let mut text = String::new();
         let tab = indent(depth);
         for statement in &block.statements {
@@ -89,10 +103,10 @@ impl Writer<'_> {
                 StatementKind::If(choice) => {
                     // CTRL-10. Branches keep their own scopes.
                     let cond = self.value(&choice.cond, depth);
-                    let then = self.block(&choice.then, depth + 1);
+                    let then = self.statements(&choice.then, depth + 1, appended);
                     let _ = write!(text, "{tab}if {cond} {{\n{then}{tab}}}");
                     if let Some(otherwise) = &choice.otherwise {
-                        let other = self.block(otherwise, depth + 1);
+                        let other = self.statements(otherwise, depth + 1, appended);
                         let _ = write!(text, " else {{\n{other}{tab}}}");
                     }
                     text.push('\n');
@@ -163,6 +177,22 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
+                    // EXPR-18. Keep mutable text in one allocation across appends.
+                    if ty == crate::graphs::STR && appended.contains(local) {
+                        self.buffers.insert(*local);
+                        let init = value.as_ref().map_or_else(String::new, |value| {
+                            format!(
+                                " = ({}).to_string()",
+                                self.fitted(value, repr.as_ref(), depth)
+                            )
+                        });
+                        let _ = writeln!(
+                            text,
+                            "{tab}let mut {}: ::std::string::String{init};",
+                            self.locals[*local]
+                        );
+                        continue;
+                    }
                     let init = match value {
                         Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
                         None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
@@ -182,7 +212,10 @@ impl Writer<'_> {
                 } => {
                     let form = self.local_form(&self.bindings[*local].ty);
                     let repr = form.and_then(|(repr, _)| repr);
-                    let from = self.fitted(value, repr.as_ref(), depth);
+                    let mut from = self.fitted(value, repr.as_ref(), depth);
+                    if self.buffers.contains(local) {
+                        from = format!("({from}).to_string()");
+                    }
                     let _ = writeln!(text, "{tab}{} = {from};", self.name(*local));
                 }
                 StatementKind::SetPart {
@@ -212,6 +245,10 @@ impl Writer<'_> {
                             writeln!(text, "{tab}temp0.push_str(&({}));", self.value(part, depth));
                     }
                     let name = self.name(*local);
+                    if self.buffers.contains(local) {
+                        let _ = writeln!(text, "{tab}{name}.push_str(&temp0); }}");
+                        continue;
+                    }
                     let _ = writeln!(
                         text,
                         "{tab}{name} = ::hgl_engine::types::Str::from([&*{name}, &temp0].concat()); }}"
@@ -236,7 +273,7 @@ impl Writer<'_> {
                 }
                 StatementKind::While { cond, body, .. } => {
                     let cond = self.value(cond, depth);
-                    let pass = self.block(body, depth + 1);
+                    let pass = self.statements(body, depth + 1, appended);
                     let _ = writeln!(text, "{tab}while ({cond}) {{\n{pass}{tab}}}");
                 }
                 StatementKind::For {
@@ -246,7 +283,7 @@ impl Writer<'_> {
                 } if binds.len() == 1 => {
                     let lo = self.value(from, depth);
                     let hi = self.value(to, depth);
-                    let pass = self.block(body, depth + 1);
+                    let pass = self.statements(body, depth + 1, appended);
                     let _ = writeln!(
                         text,
                         "{tab}for {} in ({lo})..({hi}) {{\n{pass}{tab}}}",
@@ -263,7 +300,7 @@ impl Writer<'_> {
                     if let [(local, _)] = binds.as_slice() {
                         let name = self.locals[*local].clone();
                         if let Some(head) = self.each_part(value, &name, &tab) {
-                            let pass = self.block(body, depth + 1);
+                            let pass = self.statements(body, depth + 1, appended);
                             let _ = writeln!(text, "{head}{pass}{tab}}}");
                             continue;
                         }
@@ -296,7 +333,7 @@ impl Writer<'_> {
                             continue;
                         }
                     };
-                    let pass = self.block(body, depth + 1);
+                    let pass = self.statements(body, depth + 1, appended);
                     let _ = writeln!(
                         text,
                         "{tab}for {pattern} in ({sequence}) {{\n{first}{pass}{tab}}}"
@@ -311,19 +348,19 @@ impl Writer<'_> {
                     cases,
                     otherwise,
                 } => {
-                    text.push_str(&self.block(reserve, depth));
+                    text.push_str(&self.statements(reserve, depth, appended));
                     let selector = self.value(on, depth);
                     let _ = writeln!(text, "{tab}match {selector} {{");
                     for (label, arm) in cases {
                         let label = self.value(label, depth);
-                        let arm = self.block(arm, depth + 2);
+                        let arm = self.statements(arm, depth + 2, appended);
                         let _ = writeln!(
                             text,
                             "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
                         );
                     }
                     let other = match otherwise {
-                        Otherwise::Default(arm) => self.block(arm, depth + 2),
+                        Otherwise::Default(arm) => self.statements(arm, depth + 2, appended),
                         Otherwise::Covered => "unreachable!()".into(),
                         Otherwise::Unmatched => {
                             let at = place(self.lowered, self.module, statement.at);
@@ -384,7 +421,7 @@ impl Writer<'_> {
                 }
             }
             K::Literal(Constant::Member(module, declaration, index))
-                if Some(*module) == self.lowered.program.core()
+                if Some(*module) == self.names.core
                     && self.lowered.program.modules[*module].declarations[*declaration].name
                         == "CmpResult" =>
             {
@@ -393,7 +430,7 @@ impl Writer<'_> {
             K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
-                    None => self.constant((*module, *declaration), at),
+                    None => self.constant((*module, *declaration), at, false),
                     Some(literal) => {
                         let written = self.literal(literal, repr, at);
                         if matches!(repr, Some(Repr::Optional(_)))
@@ -575,14 +612,19 @@ impl Writer<'_> {
 
     /// UNIT-13. The value of the computed constant `id`, which its function works out
     /// where it is first read and keeps.
-    fn constant(&mut self, id: (usize, usize), at: Location) -> String {
+    pub(super) fn constant(&mut self, id: (usize, usize), at: Location, borrow: bool) -> String {
         let constants = &self.lowered.constants;
         let written = constants.get(id, None).and_then(|of| of.result.as_ref());
         if written.is_none_or(|ty| self.repr(ty).is_none()) {
             return self.missing(at, "a computed named constant");
         }
-        self.piece.reach.uses.insert((id.0, id.1, None));
-        format!("{}()?", self.names.path(self.module, id, None))
+        self.piece.uses((id.0, id.1, None), at, self.names.core);
+        let path = self.names.path(self.module, id, None);
+        if !borrow && matches!(written, Some(Type::List { .. })) {
+            format!("{path}()?.clone()")
+        } else {
+            format!("{path}()?")
+        }
     }
 
     /// NATIVE-7, ERR-17.3. Choose the same operation body as a lifted call
@@ -629,7 +671,8 @@ impl Writer<'_> {
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(
                 self.lowered,
-                (module, declaration),
+                self.names.core == Some(module),
+                declared,
                 &call.generics,
                 match call.instance {
                     hgl_lower::code::Instance::Made(position) => Some(position),
@@ -685,10 +728,10 @@ impl Writer<'_> {
     /// crate uses that of core.
     pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
         let program = self.lowered.program;
-        if module == self.module || program.core() == Some(module) {
+        if module == self.module || self.names.core == Some(module) {
             return true;
         }
-        if program.core() == Some(self.module) {
+        if self.names.core == Some(self.module) {
             self.decline(at, "a core specialization that calls back into the program");
             return false;
         }
@@ -750,7 +793,11 @@ impl Writer<'_> {
             .map(|index| format!("temp{}", index + 3))
             .collect::<Vec<_>>()
             .join(", ");
-        if natives::boolean_equality(self.lowered.program, id.0, id.1, &call.generics) {
+        if natives::boolean_equality(
+            self.names.core == Some(id.0),
+            &self.lowered.program.modules[id.0].declarations[id.1],
+            &call.generics,
+        ) {
             let body =
                 super::boolean_equality(self.lowered, self.names, self.module, function, &args);
             let result = self.piece.expression(body);
@@ -760,10 +807,11 @@ impl Writer<'_> {
             return format!("{{ {before}{PATH}::get({args}) }}");
         }
         let path = self.names.path(self.module, id, instance);
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            call.site,
+            self.names.core,
+        );
         format!("{{ {before}{path}({args})? }}")
     }
 
@@ -920,6 +968,9 @@ impl Writer<'_> {
             }
             Role::Setting | Role::Plain | Role::Cell => {
                 let name = self.name(local);
+                if self.buffers.contains(&local) {
+                    return format!("::hgl_engine::types::Str::from({name}.as_str())");
+                }
                 match self.repr(&self.bindings[local].ty) {
                     Some(repr) if repr.copied() => name,
                     // `None` where a node has the engine's form of it.
@@ -995,4 +1046,44 @@ fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Arg
     args.clone()
         .filter(|(_, a)| !a.last)
         .chain(args.filter(|(_, a)| a.last))
+}
+
+/// EXPR-18. A loop or conditional may append to a variable of its enclosing
+/// block. Visit each lowered statement once, including planned hook actions.
+fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+    for statement in &block.statements {
+        match statement.plan.as_deref().unwrap_or(&statement.kind) {
+            StatementKind::Append {
+                local,
+                kind: Append::Text,
+                ..
+            } => {
+                targets.insert(*local);
+            }
+            StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
+                append_targets(body, targets);
+            }
+            StatementKind::If(choice) => {
+                append_targets(&choice.then, targets);
+                if let Some(other) = &choice.otherwise {
+                    append_targets(other, targets);
+                }
+            }
+            StatementKind::Switch {
+                reserve,
+                cases,
+                otherwise,
+                ..
+            } => {
+                append_targets(reserve, targets);
+                for (_, arm) in cases {
+                    append_targets(arm, targets);
+                }
+                if let Otherwise::Default(arm) = otherwise {
+                    append_targets(arm, targets);
+                }
+            }
+            _ => {}
+        }
+    }
 }

@@ -90,14 +90,14 @@ fn ask(p: f64) -> f64 {
             "::hgl_engine::composite::all_valid(&q)",
             "(q.rest.first.value().cloned()).ok_or_else(|| \
              ::hgl_engine::Fault::new(\"value.unset_read\", crate::at(6)))?",
-            "first: whole.field::<f64>(\"bid\"), rest: ",
+            "first: whole.field_or_silent::<f64>(\"bid\", wiring), rest: ",
             "[q.first.node(), q.rest.first.node()]",
             "fn quote(wiring: &mut Wiring, p: Wire<f64>) -> ::hgl_engine::StructWire {",
             &format!("type Out = ::hgl_engine::composite::InPlace<{both}>;"),
             "let temp0 = wiring.parts(temp0);",
             "(\"bid\", temp0.first.into()), (\"ask\", temp0.rest.first.into()), ])",
             "temp0.write(temp2);",
-            ".field::<f64>(\"ask\")",
+            ".field_or_silent::<f64>(\"ask\", wiring)",
         ],
     );
     let written = text.find("let temp4: f64 = ").unwrap();
@@ -283,4 +283,49 @@ fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
             "13: `Pass::Entries` in a call of `len`",
         ]
     );
+}
+
+/// TST-7, TYPE-16. Dense rows retain time order around a sparse update.
+#[test]
+fn a_wide_trace_keeps_unnamed_positions() {
+    let row = (0..512)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let rows = vec![format!("[{row}]"); 100].join(",");
+    let (text, said) = module(&format!(
+        "module m
+fn second(xs: list<i64, 512>) -> i64 => xs[1]
+test t {{ eval second([{rows}, delta<list<i64, 512>>(updated: {{1: 900}})]) }}
+"
+    ));
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &["(99, 0)])", "(99, 1), (100, 900)])", "(99, 511)])"],
+    );
+}
+
+/// TST-4, TST-5, TYPE-16c. A null omits an update. An explicitly present
+/// child with an empty delta cannot be represented by leaf updates alone.
+#[test]
+fn an_empty_child_update_cannot_match_an_omitted_child() {
+    let (text, said) = module(
+        "module m
+struct Quote { bid: i64 }
+struct Book {
+    main: Quote
+    depth: i64
+}
+fn book(x: Book) -> Book => x
+test null_field_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book>(main: null, depth: 2)] }
+test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book>(main: delta<Quote>(), depth: 2)] }
+",
+    );
+    assert_eq!(said, ["9: an empty nested delta in a trace expectation"]);
+    holds(
+        &text,
+        &["fn null_field_case(", "Moved::Kept", "Moved::Given(2)"],
+    );
+    assert!(!text.contains("fn empty_child_case("));
 }

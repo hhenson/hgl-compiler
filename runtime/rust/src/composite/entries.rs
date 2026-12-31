@@ -120,6 +120,9 @@ pub trait EntryParts: Placed<Value: Clone + PartialEq + Stored> {
     /// What a reader of the parts finds in this cycle: which were published, and
     /// which lost the value that they had before it.
     fn moved(views: &Self::Views<'_>) -> Self::Change;
+    /// TYPE-16i. Append one validity bit per leaf, in the order of the change.
+    #[doc(hidden)]
+    fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>);
     /// The whole, or `None` where a part has no value (TIME-1).
     fn read(views: &Self::Views<'_>) -> Option<Self::Value>;
 
@@ -156,17 +159,29 @@ pub trait EntryParts: Placed<Value: Clone + PartialEq + Stored> {
     /// The text of a change of it, where that gives any part a value.
     #[doc(hidden)]
     fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
-        Self::describe_change(change, names, false)
+        Self::describe_change(change, names, false, &[])
     }
-    /// At the root of a recorded result a loss alone can leave the whole valid.
+    /// TYPE-16i. A recorded result supplies leaf validity for a partial value.
+    /// An expectation or a dictionary edit has no such views.
     #[doc(hidden)]
-    fn describe_change(change: &Self::Change, names: &Names, root: bool) -> Moved<String>;
+    fn describe_change(
+        change: &Self::Change,
+        names: &Names,
+        root: bool,
+        valid: &[bool],
+    ) -> Moved<String>;
     /// The texts of the members of a struct or a tuple, this one's and those after it.
     #[doc(hidden)]
     fn member_texts(_: &Self::Value, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
     /// The same of a change.
     #[doc(hidden)]
-    fn member_changes(_: &Self::Change, _: &[(&'static str, Names)], _: &mut Vec<Moved<String>>) {}
+    fn member_changes(
+        _: &Self::Change,
+        _: &[(&'static str, Names)],
+        _: &[bool],
+        _: &mut Vec<Moved<String>>,
+    ) {
+    }
 }
 
 impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
@@ -182,6 +197,10 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             None if view.held_before() => Moved::Lost,
             _ => Moved::Kept,
         }
+    }
+
+    fn validity(view: &In<'_, T>, bits: &mut Vec<bool>) {
+        bits.push(view.valid());
     }
 
     fn read(view: &In<'_, T>) -> Option<T> {
@@ -273,7 +292,7 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         out
     }
 
-    fn describe_change(change: &Moved<T>, names: &Names, _: bool) -> Moved<String> {
+    fn describe_change(change: &Moved<T>, names: &Names, _: bool, _: &[bool]) -> Moved<String> {
         match change {
             Moved::Kept => Moved::Kept,
             Moved::Given(value) => Moved::Given(<Self as EntryParts>::text(value, names)),
@@ -289,6 +308,8 @@ impl EntryParts for () {
     fn given((): ()) -> Self::Change {}
 
     fn moved((): &()) -> Self::Change {}
+
+    fn validity((): &(), _: &mut Vec<bool>) {}
 
     fn read((): &()) -> Option<()> {
         Some(())
@@ -321,7 +342,7 @@ impl EntryParts for () {
         String::new()
     }
 
-    fn describe_change((): &(), _: &Names, _: bool) -> Moved<String> {
+    fn describe_change((): &(), _: &Names, _: bool, _: &[bool]) -> Moved<String> {
         Moved::Kept
     }
 }
@@ -341,6 +362,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
             first: A::moved(&views.first),
             rest: B::moved(&views.rest),
         }
+    }
+
+    fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>) {
+        A::validity(&views.first, bits);
+        B::validity(&views.rest, bits);
     }
 
     fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
@@ -404,10 +430,15 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         format!("{}({})", names.ty, fields.join(", "))
     }
 
-    fn describe_change(change: &Self::Change, names: &Names, root: bool) -> Moved<String> {
+    fn describe_change(
+        change: &Self::Change,
+        names: &Names,
+        root: bool,
+        valid: &[bool],
+    ) -> Moved<String> {
         let mut texts = Vec::with_capacity(names.parts.len());
-        Self::member_changes(change, names.parts, &mut texts);
-        if !root && let Some(whole) = moved_whole(&texts) {
+        Self::member_changes(change, names.parts, valid, &mut texts);
+        if !root && let Some(whole) = moved_whole(&texts, valid) {
             return whole;
         }
         let mut properties = Vec::new();
@@ -426,14 +457,17 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
                 properties.push(format!("removed: {}", set_literal(&removed)));
             }
         } else {
-            let updated: Vec<_> = texts
-                .iter()
-                .map(|text| match text {
-                    Moved::Given(text) => text.clone(),
-                    Moved::Kept | Moved::Lost => "null".to_owned(),
-                })
-                .collect();
-            properties.push(format!("updated: {}", tuple_text(&updated)));
+            // FMT-5. An empty or removal-only tuple omits updated.
+            if texts.iter().any(|part| matches!(part, Moved::Given(_))) {
+                let updated: Vec<_> = texts
+                    .iter()
+                    .map(|text| match text {
+                        Moved::Given(text) => text.clone(),
+                        Moved::Kept | Moved::Lost => "null".to_owned(),
+                    })
+                    .collect();
+                properties.push(format!("updated: {}", tuple_text(&updated)));
+            }
             if texts.contains(&Moved::Lost) {
                 properties.push(format!("removed: {}", lost_positions(&texts)));
             }
@@ -451,11 +485,15 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     fn member_changes(
         change: &Self::Change,
         names: &[(&'static str, Names)],
+        valid: &[bool],
         texts: &mut Vec<Moved<String>>,
     ) {
         if let Some(((_, first), rest)) = names.split_first() {
-            texts.push(A::change_text(&change.first, first));
-            B::member_changes(&change.rest, rest, texts);
+            let (head, tail) = valid
+                .split_at_checked(A::LEAVES as usize)
+                .unwrap_or_default();
+            texts.push(A::describe_change(&change.first, first, false, head));
+            B::member_changes(&change.rest, rest, tail, texts);
         }
     }
 }
@@ -469,6 +507,12 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
         Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+    }
+
+    fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>) {
+        for view in views {
+            P::validity(view, bits);
+        }
     }
 
     fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
@@ -521,12 +565,24 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         format!("[{}]", texts.join(", "))
     }
 
-    fn describe_change(change: &Self::Change, names: &Names, root: bool) -> Moved<String> {
+    fn describe_change(
+        change: &Self::Change,
+        names: &Names,
+        root: bool,
+        valid: &[bool],
+    ) -> Moved<String> {
         let parts = change.0.iter();
         let texts: Vec<_> = parts
-            .map(|part| P::change_text(part, element(names)))
+            .enumerate()
+            .map(|(index, part)| {
+                let width = P::LEAVES as usize;
+                let bits = valid
+                    .get(index * width..(index + 1) * width)
+                    .unwrap_or_default();
+                P::describe_change(part, element(names), false, bits)
+            })
             .collect();
-        if !root && let Some(whole) = moved_whole(&texts) {
+        if !root && let Some(whole) = moved_whole(&texts, valid) {
             return whole;
         }
         let updated = texts.iter().enumerate();
@@ -550,14 +606,13 @@ fn element(names: &Names) -> &Names {
     element
 }
 
-/// What a change of these parts is to the whole that has them, where it gives none of
-/// them a value. No write takes the value of one part alone yet, so a whole that lost
-/// some and was given none has lost its own.
-fn moved_whole(parts: &[Moved<String>]) -> Option<Moved<String>> {
+/// TYPE-16i. A loss removes the child only if no sibling inside it is
+/// still valid. A quiet child with a held value still has no update.
+fn moved_whole(parts: &[Moved<String>], valid: &[bool]) -> Option<Moved<String>> {
     if parts.iter().any(|part| matches!(part, Moved::Given(_))) {
         None
     } else if parts.contains(&Moved::Lost) {
-        Some(Moved::Lost)
+        (!valid.contains(&true)).then_some(Moved::Lost)
     } else {
         Some(Moved::Kept)
     }
