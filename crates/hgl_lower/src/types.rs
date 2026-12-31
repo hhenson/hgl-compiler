@@ -4,7 +4,8 @@
 //! asks it what a type is before it writes the type's form.
 
 use hgl_analyser::{
-    Argument, Constant, ConstantValue, Detail, Member, NamedKind, Program, Type, omission_removed,
+    Argument, Constant, ConstantValue, Detail, LayoutChecks, Member, NamedKind, Program,
+    StructType, Type, omission_removed,
 };
 
 mod deltas;
@@ -148,6 +149,24 @@ pub fn property_type(program: &Program, field: &Type) -> Type {
         nullable @ Type::Nullable(_) => nullable,
         delta => Type::Nullable(Box::new(delta)),
     }
+}
+
+/// TYPE-14, TYPE-16a: whether `arguments` make the `?` of `field`, of the
+/// struct `read`, a mark of omission that its delta leaves out, where the
+/// template, which does not know them, keeps it.
+pub fn argument_marks_omission(
+    program: &Program,
+    read: &StructType,
+    arguments: &[Argument],
+    field: &Type,
+) -> bool {
+    let left_out =
+        |ty: &Type| Type::delta(omission_removed(program, ty).clone()) != Type::delta(ty.clone());
+    matches!(field, Type::Nullable(_))
+        && !left_out(field)
+        && program
+            .checked_struct_type(read, arguments, field)
+            .is_some_and(|given| left_out(&given))
 }
 
 /// TYPE-9: whether `ty` names an atomic at the root or in a component type.

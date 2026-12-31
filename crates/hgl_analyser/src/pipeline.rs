@@ -314,54 +314,12 @@ fn reported_by_its_local(program: &Program, input: &read::OrdinaryInput) -> bool
         return false;
     };
     let kept = matches!(binder.policy, body::Policy::State | body::Policy::Cache);
-    (kept || holds_a_value(program, input.owner, around))
+    (kept || phases::holds_a_value(program, input.owner, around))
         && program
             .written_of(input.owner, annotation)
             .is_some_and(|written| {
                 !matches!(values::struct_with_a_window(program, &written.ty), Ok(None))
             })
-}
-
-/// Whether a local with the terms `around` it, innermost first, is read in a
-/// hook or in a statement of a source that can yield (SOURCE-1). One in the
-/// initializer of a `state` or a `cache`, in what an `inject` configures, in
-/// the operand of a `type(...)` or in the signature is in neither.
-fn holds_a_value(
-    program: &Program,
-    owner: body::OwnerId,
-    around: impl Iterator<Item = body::Use>,
-) -> bool {
-    use body::terms::{Head, Primitive, Term};
-
-    let body = program.body_tree.owner(owner);
-    let mut outermost = None;
-    for parent in around {
-        outermost = Some(parent.term);
-        match body.term(parent.term) {
-            Term::Apply {
-                head: Head::Primitive(Primitive::Hook(_)),
-                ..
-            } => return true,
-            Term::Apply {
-                head: Head::Primitive(Primitive::Capability | Primitive::TypeQuery),
-                ..
-            } => return false,
-            Term::Bind { binder }
-                if matches!(binder.policy, body::Policy::State | body::Policy::Cache) =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-    }
-    outermost.and_then(|term| body.parents.root(term)) == Some(body::Slot::Body)
-        && program.module_of(owner).is_some_and(|module| {
-            module
-                .declarations
-                .iter()
-                .zip(&module.sources)
-                .any(|(declaration, source)| *source && declaration.owner == Some(owner))
-        })
 }
 
 /// Checks ordinary positions once inherited fields and declaration-level

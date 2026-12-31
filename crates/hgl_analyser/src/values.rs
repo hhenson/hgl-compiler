@@ -200,7 +200,9 @@ pub(crate) use members::has_dependent_index;
 mod node;
 mod publications;
 pub(crate) use publications::republished;
-// Omitted configuration defaults in selected operator calls (GEN-6, UNIT-8).
+// The walk over the defaults that calls and constructions leave out (UNIT-8, TYPE-5).
+mod omitted_defaults;
+// The defaults an operator gives its candidates, read and fitted (GEN-6, UNIT-8).
 mod operator_defaults;
 pub(crate) use operator_defaults::{
     applied_parameter, fit_operator_default, fit_required_configuration, operator_default_answers,

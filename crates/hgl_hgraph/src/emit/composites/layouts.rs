@@ -6,12 +6,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::{
     Argument as GenericArgument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind,
-    Program, StructType, Type, omission_removed,
+    Program, Type,
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, holds_atomic, holds_itself, holds_window, is_nullable_any, property_type,
-    structs_in, visit_structs, walk_types,
+    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable_any,
+    property_type, structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -694,24 +694,6 @@ fn template_keeps_body(
             .collect();
         given.is_some_and(|given| template_keeps(program, of, &given, keeps))
     })
-}
-
-/// TYPE-14, TYPE-16a: whether `arguments` make the `?` of `field`, of the
-/// struct `read`, a mark of omission that its delta leaves out, where the
-/// template, which does not know them, keeps it.
-fn argument_marks_omission(
-    program: &Program,
-    read: &StructType,
-    arguments: &[GenericArgument],
-    field: &Type,
-) -> bool {
-    let left_out =
-        |ty: &Type| Type::delta(omission_removed(program, ty).clone()) != Type::delta(ty.clone());
-    matches!(field, Type::Nullable(_))
-        && !left_out(field)
-        && program
-            .checked_struct_type(read, arguments, field)
-            .is_some_and(|given| left_out(&given))
 }
 
 /// A constant generic argument of a struct (GEN-8) as a C++ template
@@ -1627,7 +1609,7 @@ mod tests {
     use hgl_parser::{Entry, Limits, parse};
     use hgl_source::SourceMap;
 
-    use super::{Keeps, template_keeps};
+    use super::{Keeps, cpp_type, template_keeps};
 
     /// The program of the module `m` that `source` is, with core.
     fn analysed(source: &str) -> Program {
@@ -1692,19 +1674,7 @@ mod tests {
         let kept: Vec<bool> = uses
             .members
             .iter()
-            .map(|member| {
-                let Type::Named {
-                    module,
-                    declaration,
-                    arguments,
-                    ..
-                } = &member.ty
-                else {
-                    panic!("an application");
-                };
-                let of = (*module, *declaration);
-                template_keeps(&program, of, arguments, &mut Keeps::default())
-            })
+            .map(|member| cpp_type(&program, &member.ty).is_some())
             .collect();
         assert_eq!(kept, [false, true, true]);
     }

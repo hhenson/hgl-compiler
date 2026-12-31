@@ -193,9 +193,9 @@ const fn whole<T>(x: T?) -> bool => x == null
 const fn is_present<T>(x: T?) -> bool => x != null
 fn settled<T>(x: T, const y: T? = null) -> i64 { when { return 1 } }
 fn mixed<T>(xs: list<T?>, const y: T? = null) -> i64 { when { return 1 } }
-fn turned<T>(const y: T?, xs: list<T?>) -> i64 { when { return 1 } }
+fn turned<T>(const y: list<T>, xs: list<T?>) -> i64 { when { return 1 } }
 fn g() -> i64 => mixed<RecentPrices>([]) #! type/type.not_ordinary GEN-1a, FN-1
-fn h() -> i64 => turned<RecentPrices>(null, []) #! type/type.not_ordinary GEN-1a, FN-1
+fn h() -> i64 => turned<RecentPrices>([], []) #! type/type.not_ordinary GEN-1a, FN-1
 fn a() -> bool => whole<RecentPrices>(null) #! type/type.not_ordinary FN-1
 fn b() -> bool => is_present<RecentPrices>(null) #! type/type.not_ordinary FN-1
 const fn c() -> bool => is_present<list<RecentPrices>>(null) #! type/type.not_ordinary FN-1

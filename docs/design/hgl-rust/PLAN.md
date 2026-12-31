@@ -148,6 +148,11 @@ and gives one whole, a graph reads the parts of that, and an `atomic` struct is 
 statement. The second part has writes and `invalidate` of one part, a list of readers for each part, deltas,
 the facts on writes, and stamps at the end of an evaluation above 8.
 
+Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
+one by key, whole or as a change, and a graph follows one entry. Left of slice 3b on generated code: a
+dictionary of structs, of fixed lists or of dictionaries, a key that is an `atomic` struct or has chosen
+fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
 `step` in the scalar example from #3071. The stateful `check` node (2b)

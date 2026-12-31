@@ -30,11 +30,13 @@ mod tests;
 macro_rules! each {
     ($dict:expr, $table:ident => $what:expr) => {
         match &$dict.store {
-            Store::Own(dict::Dict { table: $table }) => $what,
+            Store::Own($crate::table::dict::Dict { table: $table }) => $what,
             Store::Members($table, ..) => $what,
         }
     };
 }
+
+mod writes;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
 /// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked

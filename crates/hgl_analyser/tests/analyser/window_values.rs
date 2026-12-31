@@ -454,7 +454,7 @@ fn source_initialized() -> i64 {
         let xs: list<RecentPrices>? = null #! type/type.not_ordinary TYPE-14
         1
     } else { 0 }
-    yield 1s: 1
+    for x in [1] { yield 1us: x }
 }
 fn sourced() -> i64 {
     let v: RecentPrices? = null #! type/type.not_ordinary TYPE-12
