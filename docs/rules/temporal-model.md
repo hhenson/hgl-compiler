@@ -143,6 +143,10 @@ hgraph: partial
 - An unrelated captured failure leaves an empty designation or a switch
   away from a target publishing for the first time quiet (TIME-10, ERR-8,
   #4360). Tests: `demo.wake_guard`.
+- A failed key read that attachment handles interrupts no evaluation. A later
+  switch from a target publishing for the first time to one with no value is
+  no loss (CAP-6, ERR-8, #4420). Tested in
+  `runtime/hgraph/tests/timing_run_tests.cpp`.
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.

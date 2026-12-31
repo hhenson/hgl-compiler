@@ -1,6 +1,7 @@
-//! Sets and dictionaries in a node's hooks: one written out (EXPR-9), a change of
-//! one (TYPE-16), what an input published (END-3), a write of one entry of `out` or
-//! of a part of it (TIME-7) and an `invalidate` of `out` or of an entry of it (END-11).
+//! Sets and dictionaries: one written out in any value code (EXPR-9), and in a node's
+//! hooks a change of one (TYPE-16), what an input published (END-3), a write of one
+//! entry of `out` or of a part of it (TIME-7) and an `invalidate` of `out` or of an
+//! entry of it (END-11).
 //!
 //! Each stays a typed leaf or a typed statement. What it evaluates stands beside it,
 //! in [`Value::collection`] or in [`Statement::plan`](super::Statement::plan), for a
