@@ -12,6 +12,11 @@ const fn branch_rate(a: bool, b: bool) -> f64 {
     let rate = if a { 1.5 } else if b { 2 } else { 3 }
     return rate
 }
+# CTRL-10, TYPE-14. The null path survives widening.
+const fn optional_rate(a: bool, b: bool) -> f64? {
+    let rate = if a { 1.5 } else if b { 2 } else { null }
+    return rate
+}
 const fn doubled(size: i64) -> i64 {
     let kept = if size < 0 { return 0 } else { size }
     return kept * 2
@@ -36,7 +41,15 @@ const fn flag_sign(b: bool?) -> i64 {
     }
 }
 
+# LEX-10, CTRL-6
+const fn selected_case() -> i64 {
+    var case = 0
+    switch true { case true: case = 1 }
+    return case
+}
+
 test in_value_code {
+    assert selected_case() == 1
     assert price(true) == 100
     assert maybe(false) == null
     assert fee(2) == 20
@@ -44,6 +57,8 @@ test in_value_code {
     assert branch_rate(true, false) == 1.5
     assert branch_rate(false, true) == 2.0
     assert branch_rate(false, false) == 3.0
+    assert optional_rate(false, true) == 2.0
+    assert optional_rate(false, false) == null
     assert doubled(-1) == 0
     assert doubled(2) == 4
     assert sign(.sell) == -1
