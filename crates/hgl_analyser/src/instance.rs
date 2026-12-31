@@ -527,20 +527,32 @@ impl Program {
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
-            recheck.then(|| {
-                let mut sources = sources
-                    .or_else(|| {
-                        self.graph_sources
-                            .get(&declared.declarations[declaration].typing_owner())
-                            .cloned()
-                    })
-                    .unwrap_or_default();
+            if !graph {
+                return None;
+            }
+            let sources = sources.or_else(|| {
+                self.graph_sources
+                    .get(&declared.declarations[declaration].typing_owner())
+                    .cloned()
+            });
+            // EXPR-18: a deferred first assignment needs its own check
+            // even when no other destination waits for this instance.
+            let compound = sources
+                .as_ref()
+                .and_then(|sources| sources.records.as_ref())
+                .is_some_and(|records| {
+                    records
+                        .keys()
+                        .any(|(_, role, _)| *role == crate::program_tables::Read::UnassignedPlace)
+                });
+            (recheck || compound).then(|| {
+                let mut sources = sources.unwrap_or_default();
                 // GEN-7: what a kept entry relies on names the parameters too.
                 if let Some(entries) = &mut sources.entries {
                     let entries = std::sync::Arc::make_mut(entries);
                     arguments.project_facts(entries.values_mut().flatten());
                 }
-                crate::values::GraphDestinations::pending(body, sources)
+                crate::values::GraphDestinations::pending(body, sources, compound)
             })
         };
         let mut destinations = pending(&body, reread_sources);

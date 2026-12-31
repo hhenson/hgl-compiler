@@ -162,7 +162,9 @@ pub(super) fn each_holds(
             continue;
         }
         let entry = pack_at.map(|pack| (pack, position));
-        let optional = source.is_some() && bounds.is_none_or(|(minimum, _)| minimum == 0);
+        let optional = source.is_some()
+            && bounds.is_none_or(|(minimum, _)| minimum == 0)
+            && !visiting(keys, pack_at, position);
         match after_unresolved(Some(scope), held.is_none() || optional, || {
             type_pass(&body, of, scope, keys, (bound, ty), entry)
         }) {
@@ -187,6 +189,17 @@ pub(super) fn each_holds(
             || pack
                 .forwarded_from
                 .is_some_and(|source| (scope.caller_pack)(source).is_empty())
+    })
+}
+
+/// GEN-10a, GEN-17a: an enclosing pass over either view witnesses this
+/// entry on this pass only. A different splice in the pack may still be
+/// empty, and the witness tells us nothing about the spelling of its key.
+fn visiting(keys: &[ConstraintKey<'_>], pack: Option<Location>, position: usize) -> bool {
+    keys.iter().any(|key| {
+        key.entry
+            .as_ref()
+            .is_some_and(|entry| Some(entry.pack) == pack && entry.position == position)
     })
 }
 
@@ -274,7 +287,9 @@ fn keys_hold(
             ..*of
         };
         let empty = |at| (scope.caller_pack)(at).lengths().0 == 0;
-        let optional = !pack.keys_from_arguments && source.is_some_and(empty);
+        let optional = !pack.keys_from_arguments
+            && source.is_some_and(empty)
+            && !visiting(keys, pack_at, position);
         let checked = after_unresolved(Some(scope), held.is_none() || optional, || {
             holds_with_packs(&body, &here, Some(scope), &nested)
         });

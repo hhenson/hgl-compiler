@@ -484,7 +484,7 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let callee = self.written_callee(node, &mut kids);
-        if node.kind() == SyntaxKind::UndecidedConstructor {
+        if self.angles.guards_call(node) {
             self.angles.guards.insert(node.span(), callee);
         }
         let mut inputs = Vec::new();
