@@ -13,6 +13,7 @@ use hgl_lower::code::{
 };
 use hgl_lower::nodes::Role;
 
+use crate::collections::Keyed;
 use crate::natives::{self, Native};
 use crate::program::place;
 
@@ -26,6 +27,8 @@ pub(super) enum Repr {
     Optional(&'static str),
     Elements(&'static str),
     Entries(&'static str, &'static str),
+    /// The change of a set or a dictionary (TYPE-16).
+    Delta(Keyed),
     /// The engine's form of a composite, for the result of a node and what it is
     /// made of (`composites`). It is only expected: a list in a local is
     /// [`Elements`](Self::Elements), of a fixed length too.
@@ -47,6 +50,7 @@ impl Repr {
             Type::Dict { key, value } => {
                 Some(Self::Entries(scalar_type(key)?, scalar_type(value)?))
             }
+            Type::Delta(of) => Keyed::of(of).map(Self::Delta),
             Type::Scalar(Scalar::Bytes) => Some(Self::Scalar(BYTES)),
             Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Bytes) => {
                 Some(Self::Optional(BYTES))
@@ -61,6 +65,7 @@ impl Repr {
             Self::Scalar(ty) => ty.into(),
             Self::Elements(ty) => format!("::std::vec::Vec<{ty}>"),
             Self::Entries(key, value) => format!("::std::vec::Vec<({key}, {value})>"),
+            Self::Delta(of) => of.value("Delta"),
             Self::Optional(ty) => format!("::std::option::Option<{ty}>"),
             Self::Composite => unreachable!("no type of its own has this form"),
         }
@@ -99,6 +104,13 @@ impl Writer<'_> {
                         let _ = write!(text, " else {{\n{other}{tab}}}");
                     }
                     text.push('\n');
+                }
+                StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(keyed) = self.publishes_keyed() => {
+                    let written = self.publish_keyed(keyed, (to, value), statement.at, depth);
+                    text.push_str(&written);
                 }
                 StatementKind::Publish {
                     to: _,
@@ -229,7 +241,10 @@ impl Writer<'_> {
                         }
                     }
                     // CTRL-17. Read one snapshot even if the body changes the source.
-                    let sequence = self.value(value, depth);
+                    let sequence = match self.looped(value) {
+                        Some(entries) => entries,
+                        None => self.value(value, depth),
+                    };
                     let pattern = match (Repr::of(&value.ty), binds.as_slice()) {
                         (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
                         (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
@@ -406,6 +421,7 @@ impl Writer<'_> {
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
             K::Typed(_) if let Some(of) = &value.part => self.part(of, value, depth),
+            K::Typed(_) if let Some(of) = &value.collection => self.collection(of, value, depth),
             K::Typed(_) if let Some(make) = &value.make => {
                 if composite {
                     self.make(make, value, depth)
@@ -455,8 +471,11 @@ impl Writer<'_> {
         if let Some((_, _, stop)) = &call.stop {
             return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
         }
-        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_list_length(*id)) {
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_length(*id)) {
             return self.length(call, depth);
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
+            return self.membership(call, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::boolean_equality(program, module, declaration, &call.generics)
@@ -484,7 +503,7 @@ impl Writer<'_> {
     }
 
     /// UNIT-7. A default has its own local IDs and can call other functions.
-    fn argument(
+    pub(super) fn argument(
         &mut self,
         argument: &hgl_lower::code::Argument,
         repr: Repr,
@@ -681,6 +700,9 @@ impl Writer<'_> {
                 if let Some(list) = self.window_list(local, at) {
                     return list;
                 }
+                if let Some(read) = self.read_keyed(local, at) {
+                    return read;
+                }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
@@ -699,6 +721,7 @@ impl Writer<'_> {
                     Some(
                         Repr::Elements(_)
                         | Repr::Entries(..)
+                        | Repr::Delta(_)
                         | Repr::Scalar(crate::graphs::STR | BYTES)
                         | Repr::Optional(crate::graphs::STR | BYTES),
                     ) => {
