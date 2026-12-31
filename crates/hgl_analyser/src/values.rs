@@ -93,11 +93,13 @@ mod call_reads;
 mod candidate_contracts;
 #[cfg(test)]
 pub(crate) use candidate_contracts::take_core_searches;
-pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts};
+pub(crate) use candidate_contracts::{CoreTies, check_candidate_contracts, warn_ties};
 // The candidate of an operator a call selects (GEN-5).
 mod binds;
 mod candidates;
 mod channels;
+#[cfg(test)]
+pub(crate) use channels::CHANNEL_SCANS;
 // Capabilities, and the uses of one that reject (TIME-8).
 mod capabilities;
 // The read of a child of a type with children, and the endpoint a child is
@@ -120,6 +122,7 @@ pub(crate) use crate::pack_types::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
 mod env;
+mod equal_types;
 // A declaration's `expect` lines, read where it is declared (FN-20).
 mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;

@@ -64,6 +64,9 @@ function compares two values of any struct field by field.
   `report_label<VENUES<3>()` ([GEN-14][generics]).
 - The helper `start_batch` wraps a first reading in a list whose element type
   is the reading's type ([GEN-7d][generics]).
+- `start_shared_batch` puts readings of two feeds in one list. Its two
+  equalities, `Batch == list<Backup> && Batch == list<Primary>`, make the
+  feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
@@ -398,6 +401,20 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 }
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+```
+
+The graph visits both fields of an atomic amount. Only the pass for
+`minor` wires a subtraction, so the currency text never enters the
+calculation ([CTRL-15][control], [CTRL-16][control]).
+
+```hgl
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
 ```
 
 `first_venue` names one child of its input, `let first = venues[0]`. The
@@ -791,6 +808,10 @@ test amounts_carry_their_currency {
     assert pounds.minor == 400
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 ```
 

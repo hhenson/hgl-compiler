@@ -17,7 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 use super::fit::{nullable, open, whole};
 use super::forms::{atomic_payload, index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
-use super::{CapturedOutput, Typer};
+use super::{CapturedOutput, Typer, non_null_read};
 use crate::hir::{
     AnonymousFunction, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LabelValue,
     Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes,
@@ -1246,22 +1246,15 @@ pub(super) fn record_with(
                     if let ExprKind::DeferredPresent(local) = value.kind {
                         let binding = &locals[local];
                         if binding.category != Unsettled && whole(&binding.ty) {
-                            let narrowed = matches!(
-                                (&binding.ty, binding.category),
-                                (Type::Nullable(_), ValueCategory::Value)
-                            );
-                            value.ty = match (&binding.ty, binding.category) {
-                                (Type::Nullable(payload), ValueCategory::Value) => {
-                                    (**payload).clone()
-                                }
-                                (ty, _) => ty.clone(),
-                            };
-                            // ERR-12: the read the test proved is not null.
-                            value.kind = if narrowed {
-                                ExprKind::Narrowed(local)
+                            // ERR-12, TYPE-9: a late connection keeps the same
+                            // proof and atomic boundary as a known one.
+                            if let Some(read) = non_null_read(&binding.ty) {
+                                value.ty = read.into_owned();
+                                value.kind = ExprKind::Narrowed(local);
                             } else {
-                                ExprKind::Local(local)
-                            };
+                                value.ty = binding.ty.clone();
+                                value.kind = ExprKind::Local(local);
+                            }
                             settling = true;
                         }
                         return;
@@ -1771,7 +1764,9 @@ fn settled_type(
             inferred
         }
         ExprKind::Block { .. } | ExprKind::Tuple(_) => contextual_type(value, None)?,
-        ExprKind::Local(local) | ExprKind::Narrowed(local) => locals.get(*local)?.ty.clone(),
+        ExprKind::Local(local) => locals.get(*local)?.ty.clone(),
+        // ERR-12, GEN-7: complete the proved payload, not its nullable binding.
+        ExprKind::Narrowed(local) => non_null_read(&locals.get(*local)?.ty)?.into_owned(),
         // ERR-12: a read keeps the operand's payload type as it settles,
         // with its original null failure still recorded on the read.
         ExprKind::NullRead { value, .. } => match &value.ty {

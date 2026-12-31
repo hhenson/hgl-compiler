@@ -14,6 +14,10 @@ const fn use_callback(type: const fn(i64) -> i64) -> i64 => 1
 
 const fn ordinary(type: i64) -> i64 => type
 
+# UNIT-12, FN-15. The parameter hides the constant throughout the body.
+const count: i64 = 7
+const fn bump(var count: i64) { count += 1 }
+
 # FN-17, UNIT-5: written names in one callback signature must be distinct.
 # expect-error(name, "name.duplicate")
 const fn duplicate_labels(f: const fn(x: i64, x: i64) -> i64) -> i64 => f(1, 2)
@@ -92,6 +96,40 @@ fn latest(lots: i64) -> i64 => composed(fn(n: i64) -> i64 {
     # expect-error(phase, "node.in_composition")
     when { return n }
 }, lots)
+
+# GEN-13a, GEN-6f: a literal decides the kind of a plain parameter.
+operator count_units<N>(x: f64) -> i64
+impl const fn count_units<N>(x: f64) -> i64 requires type(N) in {i64} => 1
+# FN-17d.5: an operator reference supplies the same value.
+const fn read_units(f: const fn(f64) -> i64) -> i64 => f(1.0)
+test written_value {
+    assert count_units<4>(1.0) == 1
+    assert read_units(count_units<4>) == 1
+}
+
+# GEN-5b, FN-15: the graph lifts only the candidate without var.
+operator advance_count<T>(value: T) -> i64
+impl const fn advance_count(var value: i64) -> i64 {
+    value += 1
+    return value
+}
+impl const fn advance_count<T>(value: T) -> i64 => 0
+fn wired(count: i64) -> i64 => advance_count(count)
+
+# GEN-6j: a temporal callback needs a temporal candidate.
+operator adjust<V>(f: fn(V) -> V, x: V) -> V
+impl const fn adjust(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+impl fn adjust(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn next_tick(x: i64) -> i64 { when { return x + 1 } }
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_adjust(x: i64) -> i64 => adjust(next_tick, x)
+fn same_tick<T>(x: T) -> T => x
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_specialize(x: i64) -> i64 => adjust(same_tick<i64>, x)
+
+# GEN-5d, GEN-16: a text conversion cannot create an optional delta.
+# expect-error(operator, "operator.no_candidate")
+const fn nullable_text(value: str?) -> str => convert<str>(value)
 
 # GEN-6g, EXPR-5, FN-6: the omitted factors become a list<f64>.
 operator calibrated<T, C>(reading: T, factors: C = [1]) -> T
@@ -210,40 +248,6 @@ test operator_with_its_pack_written {
     assert passes(filled<i64, str>, (3, "east"))
     assert !passes(filled<i64, str>, (0, "east"))
 }
-
-# GEN-13a, GEN-6f: a literal decides the kind of a plain parameter.
-operator count_units<N>(x: f64) -> i64
-impl const fn count_units<N>(x: f64) -> i64 requires type(N) in {i64} => 1
-# FN-17d.5: an operator reference supplies the same value.
-const fn read_units(f: const fn(f64) -> i64) -> i64 => f(1.0)
-test written_value {
-    assert count_units<4>(1.0) == 1
-    assert read_units(count_units<4>) == 1
-}
-
-# GEN-5b, FN-15: the graph lifts only the candidate without var.
-operator bump<T>(value: T) -> i64
-impl const fn bump(var value: i64) -> i64 {
-    value += 1
-    return value
-}
-impl const fn bump<T>(value: T) -> i64 => 0
-fn wired(count: i64) -> i64 => bump(count)
-
-# GEN-6j: a temporal callback needs a temporal candidate.
-operator adjust<V>(f: fn(V) -> V, x: V) -> V
-impl const fn adjust(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
-impl fn adjust(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
-fn next_tick(x: i64) -> i64 { when { return x + 1 } }
-# expect-error(operator, "operator.no_candidate")
-const fn cannot_adjust(x: i64) -> i64 => adjust(next_tick, x)
-fn same_tick<T>(x: T) -> T => x
-# expect-error(operator, "operator.no_candidate")
-const fn cannot_specialize(x: i64) -> i64 => adjust(same_tick<i64>, x)
-
-# GEN-5d, GEN-16: a text conversion cannot create an optional delta.
-# expect-error(operator, "operator.no_candidate")
-const fn nullable_text(value: str?) -> str => convert<str>(value)
 
 # GEN-7c, GEN-13b. Prove both requirements at the forwarding call.
 const fn labelled<T, Name>(x: T) -> T requires T == i64 && type(Name) == str => x

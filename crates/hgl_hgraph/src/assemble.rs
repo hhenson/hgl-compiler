@@ -1280,6 +1280,10 @@ fn unit_text(
 ) -> String {
     let path = &program.modules[index].path;
     let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
+    // TST-2, TST-3: the test bodies use the host's assertions and statement markers.
+    if !content.tests.is_empty() {
+        unit.push_str(&format!("#include <{}>\n", runtime::TEST_HEADER));
+    }
     // ERR-8: the SDK exposes fixed children only in its full wiring API.
     if content
         .pieces()
@@ -1287,6 +1291,10 @@ fn unit_text(
         .any(|piece| piece.capture)
     {
         unit.push_str("#include <hgraph/types/subgraph_wiring.h>\n");
+    } else if content.pieces().any(|piece| piece.stop_readers) {
+        // MAP-7: only the call site knows the private key and book schemas.
+        // The capture header above already includes this resolver.
+        unit.push_str("#include <hgraph/types/graph_wiring.h>\n");
     }
     if content
         .pieces()

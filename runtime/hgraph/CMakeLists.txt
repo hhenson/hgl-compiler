@@ -26,7 +26,7 @@
 # macOS, as the SDK's is (scripts/provision-hgraph-sdk.sh).
 #
 # What it gives: the shared library `libhglrt.so` (`libhglrt.dylib` on
-# macOS; target `hglrt`), whose one header for generated code is
+# macOS; target `hglrt`), whose common header for generated code is
 # <hglrt/hglrt.h>, in the build tree and where it is installed. It exports
 # no CMake package: `hgl` links the installed files.
 cmake_minimum_required(VERSION 3.25)
@@ -310,6 +310,8 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 include(CTest)
 if(BUILD_TESTING)
+    set_source_files_properties(src/services.cpp tests/services_tests.cpp
+        PROPERTIES COMPILE_DEFINITIONS HGLRT_COUNT_WITHDRAWALS)
     # The macOS runtime CTest jobs run this case with CMake 3.27 or newer,
     # which added support for linking shared libraries through text stubs.
     if(APPLE AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.27)
