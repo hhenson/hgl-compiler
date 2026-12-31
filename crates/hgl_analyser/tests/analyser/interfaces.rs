@@ -256,3 +256,22 @@ fn documentation_is_no_input_to_checking_or_selection() {
         format!("{:?}", suggestive.defaults)
     );
 }
+
+/// SDOC-1, SDOC-3: an `application` has no parameters and no generic
+/// parameters for its comment to name.
+#[test]
+fn a_key_of_an_applications_comment_names_nothing() {
+    let source = |section: &str| {
+        format!(
+            "/** Runs once.\n\n{section}*/\napplication demo.app\n\n\
+             fn started() -> i64 => 1\neval started()\n"
+        )
+    };
+    for section in ["Args:\n    absent: None.\n", "Type Args:\n    T: None.\n"] {
+        assert_eq!(
+            check(&[("app.hgl", &source(section))]).summary(),
+            ["app.hgl:4:5 name/doc.unknown_key SDOC-3"]
+        );
+    }
+    assert_eq!(check(&[("app.hgl", &source(""))]).summary(), NONE);
+}
