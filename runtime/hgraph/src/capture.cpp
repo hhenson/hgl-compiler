@@ -6,6 +6,8 @@
 
 #include <hglrt/capture.h>
 #include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
+#include <hglrt/references.h>
 
 #include <hgraph/runtime/graph.h>
 #include <hgraph/runtime/nested_bindings.h>
@@ -485,19 +487,15 @@ std::optional<hgraph::WiringPortRef> crossed_designation(const hgraph::WiringPor
     return std::nullopt;
 }
 
-/// Whether `name` is that of a node that designates an element of its first
-/// input: at a live index (`FixedElement`), or one that the compiler writes for
-/// an index of a growing list or a dictionary's key, `MODULE:element` and
-/// `MODULE:entry`. A function of either name is `MODULE::entry`.
+/// Whether `type` is that of a node that designates an element of its first
+/// input: at a live index of a fixed list (`FixedElement`) or of a growing one
+/// (`SelectedElement`), or at a dictionary's key (`SelectedEntry`).
 bool selects_element(const hgraph::NodeTypeMetaData& type) {
     if (!type.display_name || !type.output_schema || type.output_schema->kind != hgraph::TSTypeKind::REF) {
         return false;
     }
     const std::string_view name{type.display_name};
-    const auto written = [name](std::string_view suffix) {
-        return name.ends_with(suffix) && !name.substr(0, name.size() - suffix.size()).ends_with(':');
-    };
-    return name == "hgl.list_element" || written(":element") || written(":entry");
+    return name == fixed_element_name || name == selected_element_name || name == selected_entry_name;
 }
 
 /// EXPR-7, FN-16: where `port` is of an element that a node selects from a

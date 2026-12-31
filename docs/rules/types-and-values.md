@@ -164,8 +164,10 @@ hgl-rust: partial
 
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
-- Left: a field left to its default in a node, a generic or an abstract struct, and
-  a struct in a tuple or a list.
+- Value code puts together and reads a struct or a tuple of any ordinary values, a
+  generic struct too, and a node gives one that a function made (#4683).
+- Left: a field left to its default, a write of a field of a local, and in a connection
+  a generic or an abstract struct and a struct in a tuple or a list.
 
 ## TYPE-6
 
@@ -570,8 +572,9 @@ hgl-rust: partial
 - A fixed list of scalars, tuples or fixed lists is a connection for each element,
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
-- Left: an empty fixed list, a growing one and one of structs, `len` of a fixed list, and
-  a list held in a local as a node's result.
+- Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
+- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one and one
+  of structs, `len` of a fixed list, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -806,7 +809,8 @@ hgl-rust: partial
 
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
-- Left: nullable temporal interfaces, temporal widening and collection key checks.
+- Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
+- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
