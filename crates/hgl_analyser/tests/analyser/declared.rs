@@ -925,6 +925,165 @@ const fn j() -> i64 => passes(1)
 const fn k() -> i64 => passes(1, "a")
 const fn l() -> i64 => passes_first(1) #! type/pack.name GEN-17
 const fn m() -> i64 => passes_first(1, "a")
+const fn o() -> i64 => passes() + passes_first()
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7a, GEN-7j: a struct applied with written types waits for the
+/// instance where a key of the pack decides its arm or its loop's passes. One
+/// that the declaration composes rejects there (#3924).
+#[test]
+fn a_written_application_waits_for_the_arm_that_holds_it() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+struct Pick<...Ts> { value: Ts[SECOND] }
+const fn guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { let held: Pick<i64>? = null }
+    return 0
+}
+const fn otherwise<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { return 1 } else { let held: Pick<i64>? = null }
+    return 0
+}
+const fn uncalled<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { let held: Pick<i64>? = null }
+    return 0
+}
+const fn every<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Pick<i64>? = null }
+    return 0
+}
+const fn open<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Pick<...Us>? = null }
+    return 0
+}
+const fn count<const N: i64, ...Us>(items: ...Us) -> i64 {
+    for i in 0..<N { let held: Pick<i64>? = null }
+    for i in 0..<N { let held: Pick<...Us>? = null }
+    for i in 0..<0 { let held: Pick<i64>? = null }
+    return 0
+}
+const fn always<...Us>(items: ...Us) -> i64 {
+    let held: Pick<i64>? = null #! type/pack.name GEN-17
+    return 0
+}
+const fn fields() -> i64 {
+    for name in POINT {
+        if name == "y" { let held: Pick<i64>? = null }
+    }
+    return 0
+}
+const fn field() -> i64 {
+    for name in POINT {
+        if name == "x" { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return 0
+}
+const fn a() -> i64 => guarded(1)
+const fn b() -> i64 => guarded(1, "a") #! type/pack.name GEN-17
+const fn c() -> i64 => otherwise(1) #! type/pack.name GEN-17
+const fn d() -> i64 => otherwise(1, "a")
+const fn e() -> i64 => every() + open()
+const fn f() -> i64 => every(1) #! type/pack.name GEN-17
+const fn g() -> i64 => open(1) #! type/pack.name GEN-17
+const fn h() -> i64 => open(1, "a")
+const fn i() -> i64 => count<0>(1)
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-8c: in a graph the number of a constant range selects the arm
+/// of each pass, and a struct in an arm that no number selects is not applied
+/// (#3924).
+#[test]
+fn a_graphs_range_applies_only_the_arms_its_numbers_select() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+fn past(x: i64) -> i64 {
+    for i in 0..<2 {
+        if i == 5 { let held: Pick<i64>? = null }
+    }
+    return x
+}
+fn within(x: i64) -> i64 {
+    for i in 0..<2 {
+        if i == 1 { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return x
+}
+fn sized<const N: i64>(x: i64) -> i64 {
+    for i in 0..<N {
+        if i == 1 { let held: Pick<i64>? = null }
+    }
+    return x
+}
+fn short(x: i64) -> i64 => sized<1>(x)
+fn long(x: i64) -> i64 => sized<2>(x) #! type/pack.name GEN-17
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7j: a branch that a test of a type selects applies only what
+/// the arms and the loops inside it compose, in the pass that selects it
+/// (#3924).
+#[test]
+fn a_selected_type_branch_applies_only_the_arms_inside_it() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const ZERO: i64 = 0
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+struct At<const k: i64, ...Ts> { value: Ts[k] }
+const fn outer<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        if SECOND in arg_keys(Us) { let held: Pick<...Us>? = null } else { let n = 1 }
+        for k in arg_keys(Us) { let held: Pick<...Us, i64>? = null }
+    }
+    return 0
+}
+const fn wrong<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        if SECOND in arg_keys(Us) { let n = 1 } else { let held: Pick<...Us>? = null }
+    }
+    return 0
+}
+const fn paired<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            if k != ZERO { let held: At<k, bool, ...Us>? = null }
+            if k == ZERO { let held: At<1, ...Us>? = null }
+        }
+    }
+    return 0
+}
+const fn next<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            if k != SECOND { let held: At<k + 1, ...Us>? = null }
+        }
+    }
+    return 0
+}
+const fn a() -> i64 => outer(1, true)
+const fn b() -> i64 => outer(1, true, "a")
+const fn c() -> i64 => outer("a", true)
+const fn d() -> i64 => outer(1)
+const fn e() -> i64 => wrong(1, true) #! type/pack.name GEN-17
+const fn f() -> i64 => wrong(1, true, "a")
+const fn g() -> i64 => paired("a", 1)
+const fn h() -> i64 => paired(1, 2)
+const fn i() -> i64 => paired(1) #! type/pack.name GEN-17
+const fn j() -> i64 => next(1, 2)
+const fn l() -> i64 => next(1) #! type/pack.name GEN-17
 "#,
     )]);
 }

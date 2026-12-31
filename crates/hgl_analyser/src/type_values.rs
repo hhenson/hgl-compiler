@@ -17,6 +17,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::program_tables::{StoredTypes, TypeStorage};
 use crate::type_parts::key_parameters;
+use crate::types::StructWidths;
 use crate::{
     Argument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program, StructType,
     Type,
@@ -351,12 +352,12 @@ pub(crate) fn constant_parameters(ty: &Type) -> HashSet<Location> {
 
 /// The structs whose fields lead to a type, the innermost first.
 pub(crate) struct Through {
-    pub(crate) id: (usize, usize),
-    pub(crate) outer: Option<Rc<Through>>,
+    id: (usize, usize),
+    outer: Option<Rc<Through>>,
 }
 
 /// Whether the fields of the struct `id` are among those that lead `through`.
-pub(crate) fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
+fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
     while let Some(at) = through {
         if at.id == id {
             return true;
@@ -369,7 +370,7 @@ pub(crate) fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -
 /// GEN-10c: the arguments of an application of `read` with each value that
 /// is in none of `keys`, so that selects no stored pack member, as `0`: an
 /// unused identity tag cannot grow a cycle.
-pub(crate) fn selecting_state(
+fn selecting_state(
     read: &StructType,
     arguments: &[Argument],
     widths: Option<&[usize]>,
@@ -390,6 +391,95 @@ pub(crate) fn selecting_state(
         }
     }
     state
+}
+
+/// The struct applications that one storage query has visited, with its bounds
+/// (GEN-13). `U` is how the query uses what an application stores.
+pub(crate) struct StorageVisits<U> {
+    seen: HashSet<(String, Option<StructWidths>, U)>,
+    instances: usize,
+    /// Those with a parameter still free that their own fields lead back to.
+    open_instances: usize,
+}
+
+// Derived, this would ask `U` for a default that no field needs.
+impl<U> Default for StorageVisits<U> {
+    fn default() -> Self {
+        Self {
+            seen: HashSet::new(),
+            instances: 0,
+            open_instances: 0,
+        }
+    }
+}
+
+/// The stored fields of a visited application, and the way to them.
+type Entered = (Vec<Type>, Rc<Through>);
+
+impl<U: Eq + std::hash::Hash> StorageVisits<U> {
+    /// The stored fields of an application of the struct `read`, with the way
+    /// to them, where no equal one was visited. `keys` are the parameters that
+    /// select what it stores. An error is a bound that ends the query.
+    pub(crate) fn enter(
+        &mut self,
+        program: &Program,
+        read: &StructType,
+        (id, name, arguments, widths): (
+            (usize, usize),
+            String,
+            Vec<Argument>,
+            Option<StructWidths>,
+        ),
+        (keys, usage): (&HashSet<Location>, U),
+        through: Option<Rc<Through>>,
+    ) -> Result<Option<Entered>, TypeStorageLimit> {
+        let state = selecting_state(read, &arguments, widths.as_deref(), keys);
+        // Reuse the existing GEN-13 depth and written-size guard before
+        // computing or following another state.
+        let key = crate::instance_set::bounded_instance_key(id, &state, &[], &[]);
+        let state = Type::Named {
+            widths: widths.clone(),
+            name,
+            module: id.0,
+            declaration: id.1,
+            arguments: state,
+            kind: NamedKind::Struct,
+        };
+        // Two open applications can select different members. One that its own
+        // fields lead back to, and that grows past a bound, is left to the
+        // instances (GEN-7, TYPE-6).
+        let recursive = state.identity().is_none() && leads_through(through.as_deref(), id);
+        let Some(key) = key else {
+            return if recursive {
+                Ok(None)
+            } else {
+                Err(TypeStorageLimit)
+            };
+        };
+        if !self.seen.insert((key, widths.clone(), usage)) {
+            return Ok(None);
+        }
+        if recursive {
+            self.open_instances += 1;
+            if self.open_instances > crate::INSTANCES {
+                return Ok(None);
+            }
+        } else {
+            self.instances += 1;
+            if self.instances > crate::INSTANCES {
+                return Err(TypeStorageLimit);
+            }
+        }
+        let mut fields = Vec::new();
+        for projected in program.project_storage(read, &arguments, widths.as_deref()) {
+            match projected {
+                Some(ty) => fields.push(ty),
+                None if recursive => {}
+                None => return Err(TypeStorageLimit),
+            }
+        }
+        Ok(Some((fields, Rc::new(Through { id, outer: through }))))
+    }
 }
 
 /// What types a type stores.
@@ -534,9 +624,7 @@ impl TypeStorage {
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
         let start: (Type, Option<Rc<Through>>) = (ty.clone(), None);
         let mut pending = VecDeque::from([start]);
-        let mut seen = HashSet::new();
-        let mut instances = 0;
-        let mut open_instances = 0;
+        let mut visits = StorageVisits::default();
         while let Some((ty, through)) = pending.pop_front() {
             let summary = StoredTypes::of(&ty, program, &self.structs);
             // This fact comes only from unconditional fields. Indexed
@@ -560,56 +648,12 @@ impl TypeStorage {
                         continue;
                     };
                     let keys = &self.structs[&(module, declaration)].keys;
-                    let state = selecting_state(read, &arguments, widths.as_deref(), keys);
-                    // Reuse the existing GEN-13 depth and written-size
-                    // guard before computing or following another state.
-                    let key = crate::instance_set::bounded_instance_key(
-                        (module, declaration),
-                        &state,
-                        &[],
-                        &[],
-                    );
-                    let state = Type::Named {
-                        widths: widths.clone(),
-                        name,
-                        module,
-                        declaration,
-                        arguments: state,
-                        kind: NamedKind::Struct,
-                    };
-                    // Two open applications can select different members. One
-                    // that its own fields lead back to, and that grows past a
-                    // bound, is left to the instances (GEN-7, TYPE-6).
                     let id = (module, declaration);
-                    let recursive =
-                        state.identity().is_none() && leads_through(through.as_deref(), id);
-                    let Some(key) = key else {
-                        if recursive {
-                            continue;
-                        }
-                        return Err(TypeStorageLimit);
-                    };
-                    if !seen.insert((key, widths.clone())) {
-                        continue;
-                    }
-                    if recursive {
-                        open_instances += 1;
-                        if open_instances > crate::INSTANCES {
-                            continue;
-                        }
-                    } else {
-                        instances += 1;
-                        if instances > crate::INSTANCES {
-                            return Err(TypeStorageLimit);
-                        }
-                    }
-                    let inside = Rc::new(Through { id, outer: through });
-                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
-                        match projected {
-                            Some(ty) => pending.push_back((ty, Some(inside.clone()))),
-                            None if recursive => {}
-                            None => return Err(TypeStorageLimit),
-                        }
+                    let applied = (id, name, arguments, widths);
+                    if let Some((fields, inside)) =
+                        visits.enter(program, read, applied, (keys, ()), through)?
+                    {
+                        pending.extend(fields.into_iter().map(|ty| (ty, Some(inside.clone()))));
                     }
                 }
                 Type::Tuple(types) => {

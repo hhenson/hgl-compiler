@@ -391,6 +391,10 @@ struct CallSource {
     independent: Option<HashSet<(Location, InstanceKey)>>,
     /// Its `expect` lines.
     lines: Option<LineCalls>,
+    /// Where the structs that its written types apply begin, the last calls.
+    types_from: usize,
+    /// What the declaration itself composes (CTRL-16).
+    branches: InstanceBranches,
 }
 
 impl BodyCalls {
@@ -469,9 +473,12 @@ impl BodyCalls {
         // UNIT-14: an application's sees the application's.
         let test_only = module.declarations[position].test_only;
         let scope = crate::TestCandidateScope::of(program, module, test_only);
+        let types_from = made.len();
         for (at, ty) in unselected_types(program, module.declarations[position].typing_owner()) {
             applied_in(program, ty, at, scope, &mut made);
         }
+        let places: Vec<_> = made[types_from..].iter().map(|call| call.at).collect();
+        let branches = InstanceBranches::at_declaration(program, (index, position), &places);
         self.note_rereads(program, (index, position), !declared.is_empty());
         let from = CallSource {
             fields: fields::field_values(program, (index, position)),
@@ -481,6 +488,8 @@ impl BodyCalls {
             line_calls,
             independent,
             lines,
+            types_from,
+            branches,
         };
         self.sort_calls(program, (index, position), made, &from, given, diagnostics);
         if let Some(lines) = from.lines {
@@ -567,6 +576,15 @@ impl BodyCalls {
             {
                 continue;
             }
+            // CTRL-16, GEN-7a: a struct that a type applies in an arm or a
+            // loop body is judged where that is composed, and by each
+            // instance where only an instance tells.
+            let of_type = call_index >= from.types_from;
+            if of_type && !from.branches.composes(call.at) {
+                continue;
+            }
+            let awaits_instance =
+                of_type && !declared.is_empty() && from.branches.awaits_instance(call.at);
             // ERR-9: a generic argument the body works out from its
             // own parameters, `times<(M * 2)>`, may fail where an
             // instance gives them: each is followed.
@@ -586,7 +604,7 @@ impl BodyCalls {
                     && of_line
                         .is_some_and(|lines| lines.provisional(&source_call_key(program, &call)))
             };
-            if needs_instance || call.depends_on_caller(declared) {
+            if needs_instance || awaits_instance || call.depends_on_caller(declared) {
                 self.passed.entry((index, position)).or_default().push(call);
             } else {
                 let checks_const_inputs = call.constants.limit.is_some()
@@ -1067,7 +1085,8 @@ impl InstanceWalk<'_> {
             values::dependent_packs::PackTypes::new(enclosing_packs, &given_packs);
         // GEN-7j: of the branches that a test of a type selects, only the
         // one this instance selects is judged, after the rest of the body.
-        let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs);
+        let places: Vec<_> = inner.iter().map(|call| call.at).collect();
+        let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs, &places);
         let judged = |key| branches.leave_to_each_instance(program, key);
         let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
         if chain.rejects_types(program, judged, project, reports.diagnostics)

@@ -17,6 +17,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::call_checks::fixed_expression;
 use super::constants::INTEGER;
+use super::constants::RangePasses;
 use super::expressions::{ExpressionFit, ListEntry};
 use super::fit::{no_context, not_null, nullable, open, pending_box, widen_tail};
 use super::forms::{iterates, received_type};
@@ -27,7 +28,6 @@ use super::lifting::{
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
 use super::operands::{branch_is_null, branch_needs_context};
-use super::range_passes::RangePasses;
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 

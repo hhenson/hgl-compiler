@@ -8,7 +8,7 @@
 
 use super::Written;
 use super::inference::mentions;
-use crate::body::terms::Predicate;
+use crate::body::terms::{Head, Operand, Predicate, Primitive, Term};
 use crate::body::{OwnerId, Slot, Use, walk};
 use crate::constant::ConstantSubstitution;
 use crate::declared::same_type;
@@ -19,11 +19,12 @@ use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::ops::Range;
 
 use super::env::{Env, InstanceInputs};
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
-use super::operands::{Read, SourceUse, written_generic_default};
+use super::operands::{Read, SourceUse, ungrouped, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use super::{PackInputs, PackTypes, Typer};
 use crate::constant::{ConstantLiterals, Constants, Fault, Refused, Scope, Typed};
@@ -103,6 +104,36 @@ fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
         ),
         "ERR-9",
     )
+}
+
+/// The passes of a loop whose body needs them one by one.
+pub(super) enum RangePasses {
+    /// The value of the name in each.
+    Known(Range<i64>),
+    /// A bound names a generic value parameter, or the name of a loop whose
+    /// passes are the instance's (GEN-7 I6).
+    InInstance,
+    /// More than are read one by one ([`crate::INSTANCES`]).
+    TooMany,
+}
+
+/// True where `node` is a range, `a..<b`.
+pub(super) fn is_range(node: &SourceUse) -> bool {
+    matches!(
+        ungrouped(node.clone()).term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Range),
+            ..
+        }
+    )
+}
+
+/// The constant `value` as the name of a pass is given it.
+pub(super) fn integer(value: i64) -> Argument {
+    Argument::Constant(Constant {
+        text: value.to_string(),
+        value: ConstantValue::Int(value),
+    })
 }
 
 impl<'a> Typer<'a> {
@@ -591,6 +622,55 @@ impl<'a> Typer<'a> {
             );
         }
         deferred
+    }
+
+    /// The constant expression `node` comes to, as
+    /// [`Typer::read_constant`] reads it, with what the instance being
+    /// read gives each generic value parameter of the declaration in
+    /// place ([`super::Env::instance`]), and what the declaration's `requires`
+    /// binds one to ([`Typer::bound`]): `mode: M` in an instance for `M =
+    /// .medium` is `.medium`, and under `requires M == .slow` is `.slow`.
+    pub(super) fn given_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<ConstantValue, Fault> {
+        let read = self.source_constant(node, expected)?;
+        if self.env.instance().is_empty() && self.flow.bound().is_empty() {
+            return Ok(read);
+        }
+        Ok(read.substituted(&|at| {
+            self.env
+                .instance()
+                .iter()
+                .chain(self.flow.bound())
+                .find(|(declared, _)| *declared == at)
+                .and_then(|(_, given)| match given {
+                    Argument::Constant(given) => Some(given.value.clone()),
+                    Argument::Type(_) | Argument::NoResult => None,
+                })
+        }))
+    }
+
+    /// The passes of a loop over the range `domain`, both of whose bounds are
+    /// compile-time constants (EXPR-16, GEN-8c). `None` where this compiler
+    /// does not work a bound out.
+    pub(super) fn range_bounds(&self, domain: &SourceUse) -> Option<RangePasses> {
+        let domain = ungrouped(domain.clone());
+        let bound = |slot| {
+            self.given_constant(&domain.operand(slot)?, Some(INTEGER))
+                .ok()
+        };
+        let (lower, upper) = (bound(Operand::Lower)?, bound(Operand::Upper)?);
+        match (&lower, &upper) {
+            (ConstantValue::Int(lower), ConstantValue::Int(upper)) => {
+                Some(RangePasses::Known(*lower..(*upper).max(*lower)))
+            }
+            _ if self.left_to_instances(&lower) || self.left_to_instances(&upper) => {
+                Some(RangePasses::InInstance)
+            }
+            _ => None,
+        }
     }
 
     /// True where `value` names a generic argument or a loop's name

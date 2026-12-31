@@ -14,18 +14,16 @@
 //! is read once for each pass by [`super::control`]. Where a bound names a
 //! generic value parameter, the passes are each instance's (GEN-7j).
 
-use std::ops::Range;
-
 use hgl_diagnostics::{Category, Location};
 
-use super::constants::INTEGER;
+use super::constants::{INTEGER, RangePasses, integer, is_range};
 use super::forms::{atomic_payload, indexed_payload};
 use super::operands::{SourceOperands, SourceUse, ungrouped};
 use super::read_results::Reports;
 use super::{BOOL, Typer};
 use crate::body::{
     Use,
-    terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Primitive, Role, Term},
+    terms::{CollectionMode, CoreName, Head, Match, Operand, Predicate, Role, Term},
     walk,
 };
 use crate::hir::{Expr, ExprKind, LocalId, PackKey, ValueCategory};
@@ -33,17 +31,6 @@ use crate::program::{Binding, LocalKind};
 use crate::program_tables::Entry;
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Type};
 use crate::{codes, error, local_error};
-
-/// The passes of a loop whose body needs them one by one.
-pub(super) enum RangePasses {
-    /// The value of the name in each.
-    Known(Range<i64>),
-    /// A bound names a generic value parameter, or the name of a loop whose
-    /// passes are the instance's (GEN-7 I6).
-    InInstance,
-    /// More than are read one by one ([`crate::INSTANCES`]).
-    TooMany,
-}
 
 /// How many passes are looked at for one index of a loop that is read once.
 /// Each only works the index out, and reads nothing else.
@@ -64,39 +51,7 @@ enum RangeIndex {
     TooMany,
 }
 
-/// True where `node` is a range, `a..<b`.
-fn is_range(node: &SourceUse) -> bool {
-    matches!(
-        ungrouped(node.clone()).term(),
-        Term::Apply {
-            head: Head::Primitive(Primitive::Range),
-            ..
-        }
-    )
-}
-
 impl Typer<'_> {
-    /// The passes of a loop over the range `domain`, both of whose bounds are
-    /// compile-time constants (EXPR-16, GEN-8c). `None` where this compiler
-    /// does not work a bound out.
-    fn range_bounds(&self, domain: &SourceUse) -> Option<RangePasses> {
-        let domain = ungrouped(domain.clone());
-        let bound = |slot| {
-            self.given_constant(&domain.operand(slot)?, Some(INTEGER))
-                .ok()
-        };
-        let (lower, upper) = (bound(Operand::Lower)?, bound(Operand::Upper)?);
-        match (&lower, &upper) {
-            (ConstantValue::Int(lower), ConstantValue::Int(upper)) => {
-                Some(RangePasses::Known(*lower..(*upper).max(*lower)))
-            }
-            _ if self.left_to_instances(&lower) || self.left_to_instances(&upper) => {
-                Some(RangePasses::InInstance)
-            }
-            _ => None,
-        }
-    }
-
     /// The passes in which `body` is to be read, of a loop that binds the name
     /// declared at `name` over the constant range `domain` (CTRL-16). `None`
     /// where one reading stands for all of them.
@@ -581,12 +536,4 @@ impl Typer<'_> {
             "EXPR-7",
         ));
     }
-}
-
-/// The constant `value` as the name of a pass is given it.
-fn integer(value: i64) -> Argument {
-    Argument::Constant(Constant {
-        text: value.to_string(),
-        value: ConstantValue::Int(value),
-    })
 }

@@ -557,15 +557,8 @@ impl Program {
     /// selects and no reading of the declaration has judged: an instance
     /// that selects it judges it.
     pub(crate) fn unjudged_branch_places(&self, owner: OwnerId) -> Vec<Location> {
-        let store = &self.body_tree;
-        unjudged_branches(self, owner)
-            .into_iter()
-            .map(|branch| {
-                let body = store.owner(branch.owner);
-                let file = store.files[body.key.file as usize].file;
-                Location::new(file, body.origin(branch.origin).span)
-            })
-            .collect()
+        let branches = unjudged_branches(self, owner).into_iter();
+        branches.map(|branch| place(self, branch)).collect()
     }
 
     /// Positions in publication order. A cold query can run before the
@@ -795,6 +788,14 @@ impl Program {
             Some(ty)
         })
     }
+}
+
+/// Where `site` is written.
+pub(super) fn place(program: &Program, site: Site) -> Location {
+    let store = &program.body_tree;
+    let body = store.owner(site.owner);
+    let file = store.files[body.key.file as usize].file;
+    Location::new(file, body.origin(site.origin).span)
 }
 
 /// The written site of `branch`, a branch of a conditional in `owner`.

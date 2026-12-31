@@ -25,9 +25,7 @@ use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
 use crate::type_parts::key_parameters;
-use crate::type_values::{
-    Through, TypeStorageLimit, constant_parameters, leads_through, selecting_state,
-};
+use crate::type_values::{StorageVisits, Through, TypeStorageLimit, constant_parameters};
 use crate::types::{
     Argument, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, StructType, Type,
     WrittenType,
@@ -248,10 +246,8 @@ impl FloatStorage {
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
         let start: (Type, FloatUse, Option<Rc<Through>>) = (ty.clone(), Whole, None);
         let mut pending = VecDeque::from([start]);
-        let mut seen = HashSet::new();
+        let mut visits = StorageVisits::default();
         let mut projections = HashSet::new();
-        let mut instances = 0;
-        let mut open_instances = 0;
         while let Some((ty, usage, through)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
             if summary.has_float {
@@ -288,54 +284,13 @@ impl FloatStorage {
                         continue;
                     };
                     let keys = &self.structs[&(module, declaration, usage)].keys;
-                    let state = selecting_state(read, &arguments, widths.as_deref(), keys);
-                    let key = crate::instance_set::bounded_instance_key(
-                        (module, declaration),
-                        &state,
-                        &[],
-                        &[],
-                    );
-                    let state = Type::Named {
-                        widths: widths.clone(),
-                        name,
-                        module,
-                        declaration,
-                        arguments: state,
-                        kind: NamedKind::Struct,
-                    };
-                    // Two open applications can select different members. One
-                    // that its own fields lead back to, and that grows past a
-                    // bound, is left to the instances (GEN-7, TYPE-6).
                     let id = (module, declaration);
-                    let recursive =
-                        state.identity().is_none() && leads_through(through.as_deref(), id);
-                    let Some(key) = key else {
-                        if recursive {
-                            continue;
-                        }
-                        return Err(TypeStorageLimit);
-                    };
-                    if !seen.insert((key, usage, widths.clone())) {
-                        continue;
-                    }
-                    if recursive {
-                        open_instances += 1;
-                        if open_instances > crate::INSTANCES {
-                            continue;
-                        }
-                    } else {
-                        instances += 1;
-                        if instances > crate::INSTANCES {
-                            return Err(TypeStorageLimit);
-                        }
-                    }
-                    let inside = Rc::new(Through { id, outer: through });
-                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
-                        match projected {
-                            Some(ty) => pending.push_back((ty, usage, Some(inside.clone()))),
-                            None if recursive => {}
-                            None => return Err(TypeStorageLimit),
-                        }
+                    let applied = (id, name, arguments, widths);
+                    if let Some((fields, inside)) =
+                        visits.enter(program, read, applied, (keys, usage), through)?
+                    {
+                        let fields = fields.into_iter();
+                        pending.extend(fields.map(|ty| (ty, usage, Some(inside.clone()))));
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {

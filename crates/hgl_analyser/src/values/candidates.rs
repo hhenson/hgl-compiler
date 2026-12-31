@@ -7,7 +7,6 @@
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
-use crate::constant::ConstantSubstitution;
 use crate::declared::{
     MemberTypes, agree, bind_result, names_parameter, substitute_within, weight,
 };
@@ -3253,34 +3252,6 @@ impl<'a> Typer<'a> {
             checking[position].value = value;
         }
         Some(Ok(checking))
-    }
-
-    /// The constant expression `node` comes to, as
-    /// [`Typer::read_constant`] reads it, with what the instance being
-    /// read gives each generic value parameter of the declaration in
-    /// place ([`super::Env::instance`]), and what the declaration's `requires`
-    /// binds one to ([`Typer::bound`]): `mode: M` in an instance for `M =
-    /// .medium` is `.medium`, and under `requires M == .slow` is `.slow`.
-    pub(super) fn given_constant(
-        &self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-    ) -> Result<ConstantValue, Fault> {
-        let read = self.source_constant(node, expected)?;
-        if self.env.instance().is_empty() && self.flow.bound().is_empty() {
-            return Ok(read);
-        }
-        Ok(read.substituted(&|at| {
-            self.env
-                .instance()
-                .iter()
-                .chain(self.flow.bound())
-                .find(|(declared, _)| *declared == at)
-                .and_then(|(_, given)| match given {
-                    Argument::Constant(given) => Some(given.value.clone()),
-                    Argument::Type(_) | Argument::NoResult => None,
-                })
-        }))
     }
 
     /// GEN-7 D2/D4, TYPE-18: when rereading a literal for one member,
