@@ -85,7 +85,7 @@ pub(super) fn judged(
             continue;
         }
         if (signature.is_some_and(|signature| takes_names(signature, at)) || !positional(pack))
-            && (!pack.keys_forwarded || !pack.holds_its_source() || !reads_types(at))
+            && (pack.key_source.is_none() || !pack.holds_its_source() || !reads_types(at))
         {
             names = true;
             continue;
@@ -145,7 +145,7 @@ pub(super) fn judged(
                     return pack.clone();
                 }
                 let expanded = with_lengths(pack, &now);
-                if pack.keys_forwarded && !expanded.types.is_empty() {
+                if pack.key_source.is_some() && !expanded.types.is_empty() {
                     named_types.push(expanded);
                     pack.clone()
                 } else {
