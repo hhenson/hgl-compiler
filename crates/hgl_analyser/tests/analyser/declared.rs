@@ -772,6 +772,417 @@ fn inherited_indexed_fields_must_agree_at_the_application() {
     }
 }
 
+/// GEN-17a, GEN-17b, GEN-10: an application whose pack has no entry for an
+/// indexed field rejects, written directly, constructed, nested, inherited or
+/// after a pack is passed on. A length still open waits (#3924).
+#[test]
+fn an_application_supplies_the_member_of_each_indexed_field() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+const LAST: i64 = -2
+struct Pick<...Ts> { value: Ts[SECOND] }
+struct Back<...Ts> { value: list<Ts[LAST]> }
+struct At<const k: i64, ...Ts> { value: Ts[k] }
+struct Wrap<...Us> { inner: Pick<...Us> }
+struct Longer<...Us> { inner: Pick<i64, ...Us> }
+abstract struct Base<...Ts> { value: Ts[SECOND] }
+struct Child<...Us> : Base<...Us> {}
+const fn direct(p: Pick<i64>) {} #! type/pack.name GEN-17
+const fn back(p: Back<i64>) {} #! type/pack.name GEN-17
+const fn keyed(p: At<1, i64>) {} #! type/pack.name GEN-17
+const fn nested(p: list<tuple<i64, Pick<i64>>>) {} #! type/pack.name GEN-17
+const fn forwarded(p: Wrap<i64>) {} #! type/pack.name GEN-17
+const fn inherited(p: Child<i64>) {} #! type/pack.name GEN-17
+struct Holder { inner: Pick<i64> } #! type/pack.name GEN-17
+const fn two(p: Pick<i64, str>, b: Back<i64, str>, a: At<1, i64, str>) -> str => p.value
+const fn two_forwarded(w: Wrap<i64, str>, l: Longer<str>, c: Child<i64, str>) -> str => w.inner.value
+const fn open<...Us>(p: Pick<...Us>, w: Wrap<i64, ...Us>) {}
+const fn make() -> Pick<i64, str> => Pick<i64, str>(value: "a")
+"#,
+    )]);
+}
+
+/// GEN-7, GEN-17a, GEN-17b: a function that passes its pack on to a struct
+/// is checked at the call that gives the pack its length (#3924).
+#[test]
+fn a_call_supplies_the_member_of_a_forwarded_indexed_field() {
+    let definitions = concat!(
+        "const SECOND: i64 = 1\n",
+        "struct Pick<...Ts> { value: Ts[SECOND] }\n",
+        "const fn hold<...Us>(items: ...Us) { let held: Pick<...Us>? = null }\n",
+    );
+    for (call, expected) in [("hold(1)", &["type/pack.name"][..]), ("hold(1, true)", &[])] {
+        let checked = module(&format!("{definitions}const fn call() {{ {call} }}\n"));
+        let codes: Vec<_> = (checked.judging())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, expected, "{call}\n{}", checked.report);
+    }
+}
+
+/// GEN-17a, TYPE-6, GEN-7j, ERR-9: a missing member is told once where the
+/// struct holds itself or is constructed, and not for an arm that the pack's
+/// keys leave out (#3924).
+#[test]
+fn a_missing_indexed_member_is_told_once_where_it_is_selected() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+struct Ring<...Ts> { value: Ts[SECOND]
+    next: atomic<Ring<...Ts>?> = null }
+abstract struct Left<...Ts> { value: Ts[SECOND] }
+abstract struct Right { value: bool }
+struct Both<...Us> : Left<...Us>, Right {}
+const fn guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) {
+        let held: Pick<...Us>? = null
+        return 1
+    }
+    return 0
+}
+const fn ring(r: Ring<i64>) {} #! type/pack.name GEN-17
+const fn ring_two(r: Ring<i64, str>) {}
+const fn both(b: Both<i64>) {} #! type/pack.name GEN-17
+const fn short() -> i64 => guarded(1)
+const fn long() -> i64 => guarded(1, "a")
+"#,
+    )]);
+    let checked = module(concat!(
+        "const SECOND: i64 = 1\n",
+        "struct Pick<...Ts> { value: Ts[SECOND] }\n",
+        "const fn made() { let p = Pick<i64>(value: 1) }\n",
+    ));
+    let missing = checked
+        .findings
+        .iter()
+        .filter(|f| f.code == "type/pack.name");
+    assert_eq!(missing.count(), 1, "{}", checked.report);
+}
+
+/// CTRL-16, GEN-7j, GEN-17: an arm of `if key in arg_keys(Us)` that the call's
+/// pack does not select applies no struct there, in either arm, nested, in a
+/// loop's pass and through another function. The selected one does (#3924).
+#[test]
+fn an_arm_that_the_pack_does_not_select_applies_no_struct() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+const THIRD: i64 = 2
+struct Pick<...Ts> { value: Ts[SECOND] }
+struct Third<...Ts> { value: Ts[THIRD] }
+const fn hold<...Us>(items: ...Us) -> i64 {
+    let held: Pick<...Us>? = null
+    return 1
+}
+const fn through<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { return hold(...items) }
+    return 0
+}
+const fn otherwise<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { return 0 } else {
+        let held: Pick<...Us>? = null
+        return 1
+    }
+}
+const fn nested<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) {
+        if THIRD in arg_keys(Us) { let held: Third<...Us>? = null }
+        let held: Pick<...Us>? = null
+    }
+    return 0
+}
+const fn too_far<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { let held: Third<...Us>? = null }
+    return 0
+}
+const fn passes<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if k == SECOND { let held: Pick<...Us>? = null } else { let n = 1 }
+    }
+    return 0
+}
+const fn passes_first<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if k != SECOND { let held: Pick<...Us>? = null }
+    }
+    return 0
+}
+const fn a() -> i64 => through(1)
+const fn b() -> i64 => through(1, "a")
+const fn c() -> i64 => otherwise(1) #! type/pack.name GEN-17
+const fn d() -> i64 => otherwise(1, "a")
+const fn e() -> i64 => nested(1)
+const fn f() -> i64 => nested(1, "a")
+const fn g() -> i64 => nested(1, "a", true)
+const fn h() -> i64 => too_far(1)
+const fn i() -> i64 => too_far(1, "a") #! type/pack.name GEN-17
+const fn j() -> i64 => passes(1)
+const fn k() -> i64 => passes(1, "a")
+const fn l() -> i64 => passes_first(1) #! type/pack.name GEN-17
+const fn m() -> i64 => passes_first(1, "a")
+const fn o() -> i64 => passes() + passes_first()
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7a, GEN-7j: a struct applied with written types waits for the
+/// instance where a key of the pack decides its arm or its loop's passes. One
+/// that the declaration composes rejects there (#3924).
+#[test]
+fn a_written_application_waits_for_the_arm_that_holds_it() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Point { x: i64 }
+const POINT: Point = Point(x: 1)
+struct Pick<...Ts> { value: Ts[SECOND] }
+const fn guarded<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { let held: Pick<i64>? = null }
+    return 0
+}
+const fn otherwise<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { return 1 } else { let held: Pick<i64>? = null }
+    return 0
+}
+const fn uncalled<...Us>(items: ...Us) -> i64 {
+    if SECOND in arg_keys(Us) { let held: Pick<i64>? = null }
+    return 0
+}
+const fn every<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Pick<i64>? = null }
+    return 0
+}
+const fn open<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) { let held: Pick<...Us>? = null }
+    return 0
+}
+const fn count<const N: i64, ...Us>(items: ...Us) -> i64 {
+    for i in 0..<N { let held: Pick<i64>? = null }
+    for i in 0..<N { let held: Pick<...Us>? = null }
+    for i in 0..<0 { let held: Pick<i64>? = null }
+    return 0
+}
+const fn always<...Us>(items: ...Us) -> i64 {
+    let held: Pick<i64>? = null #! type/pack.name GEN-17
+    return 0
+}
+const fn fields() -> i64 {
+    for name in POINT {
+        if name == "y" { let held: Pick<i64>? = null }
+    }
+    return 0
+}
+const fn field() -> i64 {
+    for name in POINT {
+        if name == "x" { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return 0
+}
+const fn a() -> i64 => guarded(1)
+const fn b() -> i64 => guarded(1, "a") #! type/pack.name GEN-17
+const fn c() -> i64 => otherwise(1) #! type/pack.name GEN-17
+const fn d() -> i64 => otherwise(1, "a")
+const fn e() -> i64 => every() + open()
+const fn f() -> i64 => every(1) #! type/pack.name GEN-17
+const fn g() -> i64 => open(1) #! type/pack.name GEN-17
+const fn h() -> i64 => open(1, "a")
+const fn i() -> i64 => count<0>(1)
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-8c: in a graph the number of a constant range selects the arm
+/// of each pass, and a struct in an arm that no number selects is not applied
+/// (#3924).
+#[test]
+fn a_graphs_range_applies_only_the_arms_its_numbers_select() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+fn past(x: i64) -> i64 {
+    for i in 0..<2 {
+        if i == 5 { let held: Pick<i64>? = null }
+    }
+    return x
+}
+fn within(x: i64) -> i64 {
+    for i in 0..<2 {
+        if i == 1 { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return x
+}
+fn sized<const N: i64>(x: i64) -> i64 {
+    for i in 0..<N {
+        if i == 1 { let held: Pick<i64>? = null }
+    }
+    return x
+}
+fn short(x: i64) -> i64 => sized<1>(x)
+fn long(x: i64) -> i64 => sized<2>(x) #! type/pack.name GEN-17
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-7j: a branch that a test of a type selects applies only what
+/// the arms and the loops inside it compose, in the pass that selects it
+/// (#3924).
+#[test]
+fn a_selected_type_branch_applies_only_the_arms_inside_it() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const ZERO: i64 = 0
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+struct At<const k: i64, ...Ts> { value: Ts[k] }
+const fn outer<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        if SECOND in arg_keys(Us) { let held: Pick<...Us>? = null } else { let n = 1 }
+        for k in arg_keys(Us) { let held: Pick<...Us, i64>? = null }
+    }
+    return 0
+}
+const fn wrong<T, ...Us>(x: T, items: ...Us) -> i64 {
+    if T is i64 {
+        if SECOND in arg_keys(Us) { let n = 1 } else { let held: Pick<...Us>? = null }
+    }
+    return 0
+}
+const fn paired<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            if k != ZERO { let held: At<k, bool, ...Us>? = null }
+            if k == ZERO { let held: At<1, ...Us>? = null }
+        }
+    }
+    return 0
+}
+const fn next<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            if k != SECOND { let held: At<k + 1, ...Us>? = null }
+        }
+    }
+    return 0
+}
+const fn a() -> i64 => outer(1, true)
+const fn b() -> i64 => outer(1, true, "a")
+const fn c() -> i64 => outer("a", true)
+const fn d() -> i64 => outer(1)
+const fn e() -> i64 => wrong(1, true) #! type/pack.name GEN-17
+const fn f() -> i64 => wrong(1, true, "a")
+const fn g() -> i64 => paired("a", 1)
+const fn h() -> i64 => paired(1, 2)
+const fn i() -> i64 => paired(1) #! type/pack.name GEN-17
+const fn j() -> i64 => next(1, 2)
+const fn l() -> i64 => next(1) #! type/pack.name GEN-17
+const fn m1() -> i64 => next("a", 1)
+const fn o() -> i64 => next(1, "a")
+const fn looped<...Us>(items: ...Us) -> i64 {
+    for k in arg_keys(Us) {
+        if Us[k] is i64 {
+            for j in arg_keys(Us) {
+                if j != k { let held: At<k + 1, ...Us>? = null }
+            }
+        }
+    }
+    return 0
+}
+const fn p() -> i64 => looped(1)
+const fn q() -> i64 => looped("a", 1) #! type/pack.name GEN-17
+const fn r() -> i64 => looped(1, "a")
+"#,
+    )]);
+}
+
+/// CTRL-16, GEN-4a: a comparison that the program adds is its own code, so both
+/// arms apply their structs, as the body reader checks both (#3924).
+#[test]
+fn a_comparison_of_the_programs_own_leaves_out_no_struct() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+impl const fn lt_(lhs: i64, rhs: i64) -> bool => true
+fn guard(x: i64) -> i64 {
+    for i in 0..<1 {
+        if i < 1 { let a = 1 } else { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return x
+}
+fn core(x: i64) -> i64 {
+    for i in 0..<1 {
+        if i == 0 { let a = 1 } else { let held: Pick<i64>? = null }
+    }
+    return x
+}
+fn around(x: i64) -> i64 {
+    for i in 0..<1 {
+        if i < 0 {
+            if i == 0 { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+        }
+    }
+    return x
+}
+fn given(const n: i64, x: i64) -> i64 {
+    for i in 0..<n {
+        if i == 5 { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    }
+    return x
+}
+fn gives(x: i64) -> i64 => given(1, x)
+"#,
+    )]);
+}
+
+/// CTRL-15, GEN-7a, GEN-7j: a list whose size names a parameter has its passes
+/// in each instance, and size 0 has none (#3924).
+#[test]
+fn a_list_of_a_parameters_size_applies_a_struct_where_it_has_a_pass() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const SECOND: i64 = 1
+struct Pick<...Ts> { value: Ts[SECOND] }
+const fn sized<const N: i64>(xs: list<i64, N>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn more<const N: i64>(xs: list<i64, N>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn uncalled<const N: i64>(xs: list<i64, N>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn open(xs: list<i64>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    return 0
+}
+const fn two(xs: list<i64, 2>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null } #! type/pack.name GEN-17
+    return 0
+}
+const fn zero(xs: list<i64, 0>) -> i64 {
+    for x in xs { let held: Pick<i64>? = null }
+    return 0
+}
+const fn none(xs: list<i64, 0>) -> i64 => sized<0>(xs)
+const fn some(xs: list<i64, 2>) -> i64 => more<2>(xs) #! type/pack.name GEN-17
+"#,
+    )]);
+}
+
 /// GEN-7, GEN-10 and GEN-17: a generic result fit depending on an indexed
 /// field is checked at each making call with the expanded struct arguments.
 #[test]
