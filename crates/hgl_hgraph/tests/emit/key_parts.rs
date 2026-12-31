@@ -138,8 +138,8 @@ fn a_split_set_gives_the_key_of_its_members() {
 }
 
 /// MAP-2, TYPE-25: the copy that a split dictionary's children read takes the
-/// keys inside an entry, at any depth. A value without such a key keeps the plain
-/// copy.
+/// keys inside an entry, at any depth, and through a `result`, a nullable and a
+/// tuple in a key (TYPE-25.9). A value without such a key keeps the plain copy.
 #[test]
 fn a_split_dictionary_takes_the_keys_inside_its_entries() {
     let unit = unit(concat!(
@@ -148,11 +148,19 @@ fn a_split_dictionary_takes_the_keys_inside_its_entries() {
         "fn same(x: i64) -> i64 { when valid(x) { return x } }\n",
         "fn held(books: dict<str, Basket>) -> dict<str, str> => map(ids, books)\n",
         "fn plain(book: dict<str, i64>) -> dict<str, i64> => map(same, book)\n",
+        "fn sizes(what: set<result<Bond with key {.id}, Bond with key {.id}>>) -> i64 ",
+        "{ when valid(what) { return len(what) } }\n",
+        "fn results(books: dict<str, set<result<Bond with key {.id}, Bond with key {.id}>>>) ",
+        "-> dict<str, i64> => map(sizes, books)\n",
+        "fn pairs(what: set<tuple<str, Bond? with key {.id}>>) -> i64 ",
+        "{ when valid(what) { return len(what) } }\n",
+        "fn paired(books: dict<str, set<tuple<str, Bond? with key {.id}>>>) ",
+        "-> dict<str, i64> => map(pairs, books)\n",
     ));
     assert_eq!(
         unit.matches("::hglrt::map_keyed_split<::hgraph::TSD<::hgraph::Str, ")
             .count(),
-        1,
+        3,
         "{unit}"
     );
     assert_eq!(unit.matches("::hglrt::map_split(").count(), 1, "{unit}");

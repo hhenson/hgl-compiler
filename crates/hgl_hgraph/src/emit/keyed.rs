@@ -129,47 +129,57 @@ pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
     .then(|| Type::Atomic(Box::new(key.clone())))
 }
 
+/// True where `ty` is or has in it, at any depth, a type that is `wanted`. The
+/// parts are those of a connection, a struct's fields, a tuple's positions and a
+/// list's elements, and with them those that `more` gives.
+fn has_part(
+    program: &Program,
+    ty: &Type,
+    wanted: fn(&Type) -> bool,
+    more: fn(&Type) -> Vec<&Type>,
+    seen: &mut Vec<Type>,
+) -> bool {
+    let ty = ty.omission_removed();
+    let mut within = |part: &Type| has_part(program, part, wanted, more, seen);
+    match ty {
+        ty if wanted(ty) => true,
+        Type::List { element, .. } => within(element),
+        Type::Tuple(positions) => positions.iter().any(within),
+        ty @ Type::Named { .. } => {
+            if seen.contains(ty) {
+                return false;
+            }
+            seen.push(ty.clone());
+            fields_of(program, ty).is_some_and(|fields| {
+                (fields.iter()).any(|(_, part)| has_part(program, part, wanted, more, seen))
+            })
+        }
+        ty => more(ty).into_iter().any(within),
+    }
+}
+
 /// True where a connection of `ty` has a dictionary in it, at any depth, whose
 /// keys can change with no tick (SET-1, MAP-10). The library's `KeyTicks` asks
 /// it of the form.
 pub(super) fn holds_dictionary(program: &Program, ty: &Type) -> bool {
-    fn within(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
-        match ty.omission_removed() {
-            Type::Dict { .. } => true,
-            Type::List { element, .. } => within(program, element, seen),
-            Type::Tuple(positions) => positions.iter().any(|part| within(program, part, seen)),
-            ty @ Type::Named { .. } if !seen.contains(ty) => {
-                seen.push(ty.clone());
-                fields_of(program, ty).is_some_and(|fields| {
-                    fields.iter().any(|(_, part)| within(program, part, seen))
-                })
-            }
-            _ => false,
-        }
-    }
-    within(program, ty, &mut Vec::new())
+    let wanted = |ty: &Type| matches!(ty, Type::Dict { .. });
+    has_part(program, ty, wanted, |_| Vec::new(), &mut Vec::new())
 }
 
-/// True where a connection of `ty` has a set or a dictionary in it, at any
-/// depth, that goes by parts of its keys (TYPE-25). An atomic is one endpoint,
-/// published whole. The library's `HeldKeys` asks it of the form.
+/// True where `ty` has a key in it, at any depth, that goes by its parts
+/// (TYPE-25.9), also inside another key, a `result` or a nullable. Which of
+/// these a connection holds apart, and so has to take after a switch, the
+/// library's `HeldKeys` asks of the form.
 pub(super) fn holds_selected_keys(program: &Program, ty: &Type) -> bool {
-    fn within(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
-        match ty.omission_removed() {
-            Type::Keyed(..) => true,
-            Type::Dict { key, value } => within(program, key, seen) || within(program, value, seen),
-            Type::Set(part) | Type::List { element: part, .. } => within(program, part, seen),
-            Type::Tuple(positions) => positions.iter().any(|part| within(program, part, seen)),
-            ty @ Type::Named { .. } if !seen.contains(ty) => {
-                seen.push(ty.clone());
-                fields_of(program, ty).is_some_and(|fields| {
-                    fields.iter().any(|(_, part)| within(program, part, seen))
-                })
-            }
-            _ => false,
+    fn more(ty: &Type) -> Vec<&Type> {
+        match ty {
+            Type::Dict { key, value } => vec![&**key, &**value],
+            Type::Result { value, error } => vec![&**value, &**error],
+            Type::Set(part) | Type::Nullable(part) | Type::Atomic(part) => vec![&**part],
+            _ => Vec::new(),
         }
     }
-    within(program, ty, &mut Vec::new())
+    has_part(program, ty, has_key_parts, more, &mut Vec::new())
 }
 
 /// True where `ty` is core's `requestor_id` or `request_id` (CSVC-6,

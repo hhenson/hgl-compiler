@@ -1627,7 +1627,7 @@ hgraph: partial
 - A split set is the dictionary of its members, a node's own (`map_members`). A member ticks as its child starts or as it enters, and not where the same member stays as the set comes to be another one (#4519). Tests: `demo.map_over_sets.hgl`, `keyed_tests.cpp`.
 - A set whose members are sets splits alike, each set the key of its child (TYPE-1, #4519).
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
-- After a switch a child reads the keys that the new set or dictionary holds, also in a set or a dictionary inside a member or an entry whose keys go by parts (the language's TYPE-25, #3966). Test: `demo.selected_keys`. Left: such a key inside a tuple that is itself a key there stays the earlier one.
+- After a switch a child reads the keys that the new set or dictionary holds, also in a set or a dictionary inside a member or an entry whose keys go by parts, with a value or without (the language's TYPE-25, SET-1, #3966). Test: `demo.selected_keys`.
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).

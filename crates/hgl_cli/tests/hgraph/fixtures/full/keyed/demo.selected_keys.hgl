@@ -368,6 +368,101 @@ test a_set_inside_a_member_is_that_of_the_set_switched_to {
         [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
 }
 
+# TYPE-25.9: also where the key is a `result` or a tuple with the struct in it.
+fn pick_outcomes(flag: bool, ref a: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>,
+        ref b: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>)
+        -> ref dict<str, set<result<Option with key {.id}, Option with key {.id}>>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+const fn outcome_strikes(held: set<result<Option with key {.id}, Option with key {.id}>>) -> f64 {
+    var total = 0.0
+    for outcome in held { if is_ok(outcome) { total += outcome.value.strike } }
+    return total
+}
+fn late_outcomes(what: set<result<Option with key {.id}, Option with key {.id}>>, y: i64) -> f64 {
+    when modified(y) && valid(what) { return outcome_strikes(what) }
+}
+fn outcomes_late(flag: bool, a: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>,
+        b: dict<str, set<result<Option with key {.id}, Option with key {.id}>>>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_outcomes, pick_outcomes(flag, a, b), y)
+
+fn pick_pairs(flag: bool, ref a: dict<str, set<tuple<i64, Option with key {.id}>>>,
+        ref b: dict<str, set<tuple<i64, Option with key {.id}>>>) -> ref dict<str, set<tuple<i64, Option with key {.id}>>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+const fn pair_strikes(held: set<tuple<i64, Option with key {.id}>>) -> f64 {
+    var total = 0.0
+    for pair in held { total += pair[1].strike }
+    return total
+}
+fn late_pairs(what: set<tuple<i64, Option with key {.id}>>, y: i64) -> f64 {
+    when modified(y) && valid(what) { return pair_strikes(what) }
+}
+fn pairs_late(flag: bool, a: dict<str, set<tuple<i64, Option with key {.id}>>>,
+        b: dict<str, set<tuple<i64, Option with key {.id}>>>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_pairs, pick_pairs(flag, a, b), y)
+
+test a_key_around_the_struct_is_that_of_the_dictionary_switched_to {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval outcomes_late(flag: [false, true], a: [{"n": {ok(low),}, "z": {ok(other),}}],
+        b: [{"n": {ok(high),}, "z": {ok(other),}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+    assert eval pairs_late(flag: [false, true], a: [{"n": {(1, low),}, "z": {(1, other),}}],
+        b: [{"n": {(1, high),}, "z": {(1, other),}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+}
+
+# SET-1, MAP-10: also in a row whose children have not published, which has keys
+# and no value.
+fn quiet(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+fn quiet_row(row: dict<Option with key {.id}, i64>) -> dict<Option with key {.id}, i64> => map(quiet, row)
+fn pick_rows(flag: bool, ref a: dict<str, dict<Option with key {.id}, i64>>,
+        ref b: dict<str, dict<Option with key {.id}, i64>>) -> ref dict<str, dict<Option with key {.id}, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+fn late_strikes(held: set<Option with key {.id}>, y: i64) -> f64 {
+    when modified(y) && valid(held) { return strikes(held) }
+}
+fn late_keys(what: dict<Option with key {.id}, i64>, y: i64) -> f64 => late_strikes(keys(what), y)
+fn rows_late(flag: bool, a: dict<str, dict<Option with key {.id}, i64>>,
+        b: dict<str, dict<Option with key {.id}, i64>>, y: dict<str, i64>) -> dict<str, f64> =>
+    map(late_keys, pick_rows(flag, map(quiet_row, a), map(quiet_row, b)), y)
+fn silent_row(what: dict<Option with key {.id}, i64>, y: i64) -> bool {
+    when modified(y) { return !valid(what) }
+}
+fn rows_silent(flag: bool, a: dict<str, dict<Option with key {.id}, i64>>,
+        b: dict<str, dict<Option with key {.id}, i64>>, y: dict<str, i64>) -> dict<str, bool> =>
+    map(silent_row, pick_rows(flag, map(quiet_row, a), map(quiet_row, b)), y)
+
+test a_key_without_a_value_is_that_of_the_row_switched_to {
+    let low = Option(id: "a", strike: 1.0)
+    let high = Option(id: "a", strike: 2.0)
+    let other = Option(id: "z", strike: 16.0)
+    assert eval rows_late(flag: [false, true], a: [{"n": {low: 0}, "z": {other: 1}}],
+        b: [{"n": {high: 0}, "z": {other: 1}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": 16.0}, _, delta<dict<str, f64>>(updated: {"n": 2.0})]
+    assert eval rows_silent(flag: [false, true], a: [{"n": {low: 0}, "z": {other: 1}}],
+        b: [{"n": {high: 0}, "z": {other: 1}}],
+        y: [{"z": 1}, _, delta<dict<str, i64>>(updated: {"n": 1})]) ==
+        [{"z": false}, _, delta<dict<str, bool>>(updated: {"n": true})]
+}
+
 # TIME-3: `valid(key)` asks for no other input, as one of the others has no entry.
 fn struck_either(key: Option, x: i64?, y: i64?) -> f64 {
     when modified(key) && valid(key) && all_valid(key) { return key.strike }
@@ -492,4 +587,4 @@ test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 18 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 20 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
