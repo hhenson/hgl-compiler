@@ -228,10 +228,77 @@ fn cleared(id: str) -> dict<str, Quote> {
             "::moved(&quote);",
             "if let Some(temp2) = book.changes() {",
             "temp0.change(temp2, crate::at(28))?;",
-            "::hgl_engine::composite::InPlace::of({ let temp3: f64 = ",
-            "temp0.replace(temp2, crate::at(29))?;",
+            "temp0.replace_wholes(temp2, crate::at(29))?;",
             "temp0.invalidate_entry(",
         ],
+    );
+}
+
+/// TIME-1, CTRL-12, TYPE-10: a dictionary read whole is a list of plain entries, in a
+/// local, in a loop and written out. A fixed list in a local is written back as an entry.
+#[test]
+fn a_dictionary_of_composites_is_an_ordinary_value() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn held(book: dict<str, Quote>, id: str) -> f64 {
+    when {
+        let snapshot: dict<str, Quote> = book
+        var sum = 0.0
+        for k, q in snapshot { sum += q.bid }
+        for k, q in {id: Quote(bid: 1.0, ask: 2.0)} { sum += q.ask }
+        return if has(snapshot, id) && len(snapshot) > 0 { sum } else { 0.0 }
+    }
+}
+fn copied(rows: dict<str, list<f64, 2>>) -> dict<str, list<f64, 2>> {
+    inject out
+    when { for k, row in rows { out[k] = row } }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let plain = "::hgl_engine::composite::Both<f64, ::hgl_engine::composite::Both<f64, ()>>";
+    holds(
+        &text,
+        &[
+            &format!(
+                "let snapshot: ::std::vec::Vec<(::hgl_engine::types::Str, {plain})> = \
+                 (book.wholes()).ok_or_else("
+            ),
+            "for (k, q) in (snapshot.clone()) {",
+            &format!("::hgl_engine::collections::dict::<::hgl_engine::types::Str, {plain}>("),
+            "let temp3 = &snapshot; ",
+            "snapshot.len()",
+            "let row = row.0.to_vec();",
+            "::given(::hgl_engine::composite::row::<f64, 2>(&row));",
+        ],
+    );
+}
+
+/// TYPE-16i: a cell whose entry is not written is named by the type of that entry.
+#[test]
+fn an_entry_of_a_trace_that_is_not_written_is_named() {
+    let (_, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn kept(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test t {
+    eval kept([
+        {\"a\": Quote(bid: 1.0, ask: 2.0)},
+        delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(removed: {\"ask\",})}),
+    ])
+}
+",
+    );
+    assert_eq!(
+        said,
+        ["10: this entry of the type `delta<Quote>` in a trace"]
     );
 }
 

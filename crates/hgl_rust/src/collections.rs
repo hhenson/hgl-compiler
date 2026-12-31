@@ -125,8 +125,13 @@ impl Entries {
         format!("::hgl_engine::Dict<{}, {}>", self.key, self.entry())
     }
 
+    /// The Rust type of a plain value of it.
+    pub(crate) fn value(&self) -> String {
+        format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
+    }
+
     /// The Rust type of an entry in the engine's table.
-    pub(crate) fn entry(&self) -> String {
+    fn entry(&self) -> String {
         format!("{}::InPlace<{}>", composites::PATH, self.shape.places())
     }
 }

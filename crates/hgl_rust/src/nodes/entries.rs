@@ -45,8 +45,8 @@ impl Writer<'_> {
         output.and_then(|output| self.entries(&output.ty))
     }
 
-    /// TIME-1, CTRL-12. The entries of the input `local`, each whole, for a loop. The
-    /// read fails where an entry has a part with no value.
+    /// TIME-1, CTRL-12. The entries of the input or the result `local`, each whole, as a
+    /// list of their own. The read fails where an entry has a part with no value.
     pub(super) fn whole_entries(&self, local: LocalId, at: Location) -> Option<String> {
         self.entries_of(local)?;
         let wholes = format!("{}.wholes()", self.view(local));
@@ -67,20 +67,9 @@ impl Writer<'_> {
         if let [Step::Key(key), parts @ ..] = to.path.as_slice() {
             return self.publish_part(entries, (&**key, parts), value, at, depth);
         }
-        if !to.path.is_empty() {
-            return self.missing(at, "a write of this part of the result");
-        }
-        // An input passed on is published as the change it received, and where it
-        // received none nothing is written.
-        if let ValueKind::Read(local) = value.kind
-            && self.bindings[local].role == Role::Input
-            && self.entries_of(local).as_ref() == Some(entries)
-        {
-            let view = self.view(local);
-            return format!(
-                "{tab}if let Some(temp2) = {view}.changes() {{\n{tab}    \
-                 temp0.change(temp2, {site})?;\n{tab}}}\n"
-            );
+        let same = |writer: &Self, local| writer.entries_of(local).as_ref() == Some(entries);
+        if let Some(passed) = self.passed_on((to, value), same, ["changes", "change"], at, depth) {
+            return passed;
         }
         let key = entries.key;
         let of = match &value.ty {
@@ -97,8 +86,7 @@ impl Writer<'_> {
                 "change",
             )
         } else {
-            let entry = entries.entry();
-            (format!("::std::vec::Vec<({key}, {entry})>"), "replace")
+            (entries.value(), "replace_wholes")
         };
         let from = self.value(value, depth);
         format!("{tab}let temp2: {ty} = {from};\n{tab}temp0.{method}(temp2, {site})?;\n")
@@ -243,12 +231,12 @@ impl Writer<'_> {
                     // An entry of a dictionary written out is a value, never an input
                     // passed on.
                     let held = self.fitted(held, Some(Repr::Composite), depth);
-                    format!("({key}, {PATH}::InPlace::of({held}))")
+                    format!("({key}, {held})")
                 });
                 let written: Vec<_> = written.collect();
                 Some(format!(
                     "{COLLECTIONS}::dict::<{key_ty}, {}>(::std::vec![{}])",
-                    entries.entry(),
+                    entries.shape.value(),
                     written.join(", ")
                 ))
             }

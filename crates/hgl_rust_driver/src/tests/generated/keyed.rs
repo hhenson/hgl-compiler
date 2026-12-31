@@ -221,6 +221,38 @@ fn barred(id: str) -> dict<str, Quote> {
         out[id].bid = 1
     }
 }
+fn snapped(book: dict<str, Quote>, id: str) -> i64 {
+    when {
+        let snapshot: dict<str, Quote> = book
+        var sum = 0
+        for k, q in snapshot { sum += q.bid }
+        for k, q in {id: Quote(bid: 10, ask: 20)} { sum += q.ask }
+        return if has(snapshot, id) { sum + len(snapshot) } else { -sum }
+    }
+}
+fn restored(book: dict<str, Quote>, x: i64) -> dict<str, Quote> {
+    inject out
+    when {
+        out = book
+        let before: dict<str, Quote> = out
+        out[\"x\"] = Quote(bid: x, ask: x)
+        if x < 0 { out = before }
+    }
+}
+fn copied(rows: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> {
+    inject out
+    when { for k, row in rows { out[k] = row } }
+}
+fn last(x: i64) -> list<i64, 2> {
+    when {
+        let xs: list<i64, 2> = [x, x + 1]
+        return xs
+    }
+}
+fn last_of(x: i64) -> i64 {
+    let xs = last(x)
+    return xs[1]
+}
 fn told(book: dict<str, Quote>, id: str) -> str {
     when {
         let one: bool = valid(book[id])
@@ -275,6 +307,18 @@ test a_value_taken_away {
         delta<dict<str, Quote>>(removed: {\"b\",}),
     ]
     assert raises(\"value.write_after_invalidate\") { eval barred([\"a\"]) }
+}
+test whole_values {
+    assert eval snapped([{\"a\": Quote(bid: 1, ask: 2), \"b\": Quote(bid: 3, ask: 4)}], [\"a\", \"c\"]) == [26, -24]
+    assert raises(\"value.unset_read\") {
+        eval snapped([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)})], [\"a\"])
+    }
+    assert eval restored([{\"a\": Quote(bid: 1, ask: 2)}], [5]) == [
+        {\"a\": Quote(bid: 1, ask: 2), \"x\": Quote(bid: 5, ask: 5)},
+    ]
+    assert eval restored([{\"a\": Quote(bid: 1, ask: 2)}], [-5]) == [{\"a\": Quote(bid: 1, ask: 2)}]
+    assert eval copied([{\"a\": [1, 2]}]) == [{\"a\": [1, 2]}]
+    assert eval last_of([1, 2]) == [2, 3]
 }
 test asked {
     assert eval told([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)}), {\"a\": Quote(bid: 1, ask: 1)}], [\"a\", _, \"b\"]) == [

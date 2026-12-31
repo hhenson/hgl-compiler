@@ -60,7 +60,8 @@ sets and dictionaries of scalars, windows, fixed composites and dictionaries who
 entries are such composites, and graphs with core's native arithmetic between
 connections. Of a dictionary of structs, tuples or fixed lists:
 
-- A node reads a part of an entry, an entry or each one whole, and asks whether a part
+- A node reads a part of an entry, an entry, each one whole in a loop or the whole
+  dictionary into a local, and asks whether a part
   is valid or ticked. It writes an entry or a part of one, a whole dictionary or a
   change, passes on an input, and removes or invalidates an entry.
 - A graph reads an entry by its key. Each part is a connection of its own.

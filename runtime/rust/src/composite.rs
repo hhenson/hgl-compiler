@@ -458,6 +458,12 @@ pub fn position<T: Copy>(parts: &[T], index: i64) -> Option<T> {
     parts.get(place_of(parts.len(), index)?).copied()
 }
 
+/// The first `N` elements of an ordinary list, for a local of a fixed length. Panics
+/// if it has fewer.
+pub fn row<T: Clone, const N: usize>(list: &[T]) -> Row<T, N> {
+    Row(std::array::from_fn(|nth| list[nth].clone()))
+}
+
 /// EXPR-7. The place of `index` in a list of this length, counted in the same way.
 pub fn place_of(length: usize, index: i64) -> Option<usize> {
     let at = if index < 0 {

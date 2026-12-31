@@ -75,24 +75,18 @@ pub trait Described: 'static {
 }
 
 /// What the parts of a dictionary's entry are to the engine, beside what those of
-/// any composite are.
-pub trait EntryParts: Placed {
-    /// The same parts as a plain value: [`Placed::Value`], with what a comparison
-    /// and a trace need of it.
-    type Plain: Clone + PartialEq + Send + Sync + 'static;
+/// any composite are. A comparison and a trace need more of the plain value.
+pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
     /// What happened to each of them.
     type Change: Clone + Default + PartialEq + Send + Sync + 'static;
 
-    /// The parts of `value`, not yet published.
-    #[doc(hidden)]
-    fn holding(value: Self::Plain) -> Self;
     /// The change that publishes each part of `value`.
-    fn given(value: Self::Plain) -> Self::Change;
+    fn given(value: Self::Value) -> Self::Change;
     /// What a reader of the parts finds in this cycle: which were published, and
     /// which lost the value that they had before it.
     fn moved(views: &Self::Views<'_>) -> Self::Change;
     /// The whole, or `None` where a part has no value (TIME-1).
-    fn read(views: &Self::Views<'_>) -> Option<Self::Plain>;
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value>;
 
     /// Parts with no value, after those of `previous`: each that had one loses it at
     /// `now` (TIME-7, CTRL-13).
@@ -126,25 +120,20 @@ pub trait EntryParts: Placed {
 
     /// The text of a value.
     #[doc(hidden)]
-    fn text(value: &Self::Plain, names: &Names) -> String;
+    fn text(value: &Self::Value, names: &Names) -> String;
     /// The text of a change of it, where that gives any part a value.
     #[doc(hidden)]
     fn change_text(change: &Self::Change, names: &Names) -> Moved<String>;
     /// The texts of the members of a struct or a tuple, this one's and those after it.
     #[doc(hidden)]
-    fn member_texts(_: &Self::Plain, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
+    fn member_texts(_: &Self::Value, _: &[(&'static str, Names)], _: &mut Vec<String>) {}
     /// The same of a change.
     #[doc(hidden)]
     fn member_changes(_: &Self::Change, _: &[(&'static str, Names)], _: &mut Vec<Moved<String>>) {}
 }
 
 impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
-    type Plain = T;
     type Change = Moved<T>;
-
-    fn holding(value: T) -> Self {
-        Stamped::never(value)
-    }
 
     fn given(value: T) -> Moved<T> {
         Moved::Given(value)
@@ -231,10 +220,7 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
 
 /// The end of the parts.
 impl EntryParts for () {
-    type Plain = ();
     type Change = ();
-
-    fn holding((): ()) -> Self {}
 
     fn given((): ()) -> Self::Change {}
 
@@ -281,17 +267,9 @@ impl EntryParts for () {
 }
 
 impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
-    type Plain = Both<A::Plain, B::Plain>;
     type Change = Both<A::Change, B::Change>;
 
-    fn holding(value: Self::Plain) -> Self {
-        Both {
-            first: A::holding(value.first),
-            rest: B::holding(value.rest),
-        }
-    }
-
-    fn given(value: Self::Plain) -> Self::Change {
+    fn given(value: Self::Value) -> Self::Change {
         Both {
             first: A::given(value.first),
             rest: B::given(value.rest),
@@ -305,7 +283,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         }
     }
 
-    fn read(views: &Self::Views<'_>) -> Option<Self::Plain> {
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
         Some(Both {
             first: A::read(&views.first)?,
             rest: B::read(&views.rest)?,
@@ -357,7 +335,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         B::select(wiring, on, nth);
     }
 
-    fn text(value: &Self::Plain, names: &Names) -> String {
+    fn text(value: &Self::Value, names: &Names) -> String {
         let mut texts = Vec::with_capacity(names.parts.len());
         Self::member_texts(value, names.parts, &mut texts);
         if names.kind != Kind::Struct {
@@ -407,7 +385,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         Moved::Given(format!("delta<{}>({})", names.ty, properties.join(", ")))
     }
 
-    fn member_texts(value: &Self::Plain, names: &[(&'static str, Names)], texts: &mut Vec<String>) {
+    fn member_texts(value: &Self::Value, names: &[(&'static str, Names)], texts: &mut Vec<String>) {
         if let Some(((_, first), rest)) = names.split_first() {
             texts.push(A::text(&value.first, first));
             B::member_texts(&value.rest, rest, texts);
@@ -427,14 +405,9 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
 }
 
 impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
-    type Plain = Row<P::Plain, N>;
     type Change = Row<P::Change, N>;
 
-    fn holding(value: Self::Plain) -> Self {
-        Row(value.0.map(P::holding))
-    }
-
-    fn given(value: Self::Plain) -> Self::Change {
+    fn given(value: Self::Value) -> Self::Change {
         Row(value.0.map(P::given))
     }
 
@@ -442,7 +415,7 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         Row(std::array::from_fn(|nth| P::moved(&views[nth])))
     }
 
-    fn read(views: &Self::Views<'_>) -> Option<Self::Plain> {
+    fn read(views: &Self::Views<'_>) -> Option<Self::Value> {
         let mut read = Vec::with_capacity(N);
         for view in views {
             read.push(P::read(view)?);
@@ -490,7 +463,7 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         }
     }
 
-    fn text(value: &Self::Plain, names: &Names) -> String {
+    fn text(value: &Self::Value, names: &Names) -> String {
         let parts = value.0.iter();
         let texts: Vec<_> = parts.map(|part| P::text(part, element(names))).collect();
         format!("[{}]", texts.join(", "))

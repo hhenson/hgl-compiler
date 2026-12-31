@@ -286,11 +286,19 @@ impl Writer<'_> {
     }
 
     /// TYPE-9. The whole of `local` in the engine's form, for a result. Only an
-    /// `atomic` holds that, and a local whose type has no other form.
+    /// `atomic` holds that, and a local.
     pub(super) fn whole(&mut self, local: LocalId, at: Location) -> String {
         let binding = &self.bindings[local];
-        if binding.role == Role::Plain && Repr::of(&binding.ty).is_none() {
-            return format!("{}.clone()", self.locals[local]);
+        if binding.role == Role::Plain {
+            let name = &self.locals[local];
+            match (Repr::of(&binding.ty), self.shape(&binding.ty)) {
+                (None, _) => return format!("{name}.clone()"),
+                // TYPE-10. A list of a fixed length is an ordinary one in a local.
+                (Some(Repr::Elements(ty)), Some(Shape::List(_, length))) => {
+                    return format!("{PATH}::row::<{ty}, {length}>(&{name})");
+                }
+                _ => {}
+            }
         }
         if !matches!(binding.role, Role::Input | Role::Out) {
             let what = format!("the local `{}` as a result with parts", binding.name);

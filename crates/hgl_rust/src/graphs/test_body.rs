@@ -351,15 +351,16 @@ impl Writer<'_> {
         written.join(", ")
     }
 
-    /// TST-5, TYPE-16. The cells of a trace of the set or the dictionary `ty`: each is
-    /// a whole value or a change, to be published or to be compared with what was.
-    fn keyed_cells(
+    /// TST-5, TYPE-16. The cells of a trace of the set or the dictionary `ty` that
+    /// publish, each with its time. `edit` writes one from what it gives, and is told
+    /// whether that is a whole value.
+    pub(super) fn edits(
         &mut self,
         cells: &[Cell],
-        (ty, keyed): (&Type, Keyed),
-        start: i64,
-        usage: TraceUse,
-    ) -> String {
+        ty: &Type,
+        (start, usage): (i64, TraceUse),
+        edit: impl Fn(&mut Self, simple::Entries<'_>, bool) -> String,
+    ) -> Vec<(i64, String)> {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
@@ -372,30 +373,47 @@ impl Writer<'_> {
                 self.decline(published.at, "a cell of a trace that is no literal");
                 continue;
             };
-            let given: Vec<_> = entries
-                .changed
-                .into_iter()
-                .map(|(key, value)| {
-                    let key = self.held_literal(key);
-                    match value {
-                        Some(value) => format!("({key}, {})", self.held_literal(value)),
-                        None => key,
-                    }
-                })
-                .collect();
-            let given = format!("vec![{}]", given.join(", "));
             let whole = !cell.publication.is_delta();
-            let content = if whole {
-                given
-            } else {
-                let removed = entries.removed.into_iter();
-                let removed: Vec<_> = removed.map(|key| self.held_literal(key)).collect();
-                keyed.delta(&given, &format!("vec![{}]", removed.join(", ")))
-            };
-            let made = keyed.made(if whole { "Edit::Whole" } else { "Edit::Delta" });
-            written.push(format!("({time}, {made}({content}))"));
+            written.push((time, edit(self, entries, whole)));
         }
-        written.join(", ")
+        written
+    }
+
+    /// The list of the keys or the members that a change takes away.
+    pub(super) fn removed_keys(&mut self, removed: Vec<&Expr>) -> String {
+        let removed = removed.into_iter().map(|key| self.held_literal(key));
+        format!("vec![{}]", removed.collect::<Vec<_>>().join(", "))
+    }
+
+    /// The cells of a trace of a set or a dictionary of scalars: each is a whole value or
+    /// a change, to be published or to be compared with what was.
+    fn keyed_cells(
+        &mut self,
+        cells: &[Cell],
+        (ty, keyed): (&Type, Keyed),
+        start: i64,
+        usage: TraceUse,
+    ) -> String {
+        let written = self.edits(cells, ty, (start, usage), |writer, entries, whole| {
+            let given = entries.changed.into_iter().map(|(key, value)| {
+                let key = writer.held_literal(key);
+                match value {
+                    Some(value) => format!("({key}, {})", writer.held_literal(value)),
+                    None => key,
+                }
+            });
+            let given = format!("vec![{}]", given.collect::<Vec<_>>().join(", "));
+            if whole {
+                return format!("{}({given})", keyed.made("Edit::Whole"));
+            }
+            let removed = writer.removed_keys(entries.removed);
+            let delta = keyed.delta(&given, &removed);
+            format!("{}({delta})", keyed.made("Edit::Delta"))
+        });
+        let written = written
+            .iter()
+            .map(|(time, edit)| format!("({time}, {edit})"));
+        written.collect::<Vec<_>>().join(", ")
     }
 
     /// TST-5. The cells that a result of the dictionary `ty` is held to, whose entries

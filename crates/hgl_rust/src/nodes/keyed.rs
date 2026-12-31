@@ -89,13 +89,12 @@ impl Writer<'_> {
         if (held.parameter, key.parameter) != (0, 1) || key.value.changes {
             return self.missing(call.site, "this call of `has`");
         }
-        let entries = self.keyed_view(&held.value);
-        let entries = entries.and_then(|_| self.entries(&held.value.ty));
+        const LISTED: &str = "temp3.iter().any(|temp5| temp5.0 == temp4)";
+        let entries = self.entries(&held.value.ty);
         let (ty, listed) = match Repr::of(&held.value.ty) {
-            // Only the engine's own is read, in place.
-            _ if let Some(entries) = &entries => (entries.key, ""),
+            _ if let Some(entries) = &entries => (entries.key, LISTED),
             Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
-            Some(Repr::Entries(ty, _)) => (ty, "temp3.iter().any(|temp5| temp5.0 == temp4)"),
+            Some(Repr::Entries(ty, _)) => (ty, LISTED),
             _ => {
                 let what = format!("the argument type `{}` of `has`", held.value.ty);
                 return self.missing(call.site, what);
@@ -233,6 +232,35 @@ impl Writer<'_> {
         self.missing(value.at, what)
     }
 
+    /// TIME-7. An input passed on is published as the change it received, and where it
+    /// received none nothing is written. `same` says whether an input has the type of
+    /// the result. The two methods give its change and publish that. `None` where
+    /// `value` is another one, which is to be written to the whole.
+    pub(super) fn passed_on(
+        &mut self,
+        (to, value): (&To, &Value),
+        same: impl Fn(&Self, LocalId) -> bool,
+        [received, publish]: [&str; 2],
+        at: Location,
+        depth: usize,
+    ) -> Option<String> {
+        if !to.path.is_empty() {
+            return Some(self.missing(at, "a write of this part of the result"));
+        }
+        let ValueKind::Read(local) = value.kind else {
+            return None;
+        };
+        if self.bindings[local].role != Role::Input || !same(self, local) {
+            return None;
+        }
+        let (tab, view) = (indent(depth), self.view(local));
+        let place = place(self.lowered, self.module, at);
+        Some(format!(
+            "{tab}if let Some(temp2) = {view}.{received}() {{\n{tab}    \
+             temp0.{publish}(temp2, {place})?;\n{tab}}}\n"
+        ))
+    }
+
     /// TIME-7. The statements that publish `value` to the part `to` of the result,
     /// which is `keyed`.
     pub(super) fn publish_keyed(
@@ -254,20 +282,9 @@ impl Writer<'_> {
                  temp0.put(temp2, temp3, {place})?;\n{tab}}}\n"
             );
         }
-        if !to.path.is_empty() {
-            return self.missing(at, "a write of this part of the result");
-        }
-        // An input passed on is published as the change it received, and where it
-        // received none nothing is written.
-        if let ValueKind::Read(local) = value.kind
-            && self.bindings[local].role == Role::Input
-            && self.keyed(local) == Some(keyed)
-        {
-            let view = self.view(local);
-            return format!(
-                "{tab}if let Some(temp2) = {view}.delta() {{\n{tab}    \
-                 temp0.apply(temp2, {place})?;\n{tab}}}\n"
-            );
+        let same = |writer: &Self, local| writer.keyed(local) == Some(keyed);
+        if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply"], at, depth) {
+            return passed;
         }
         let (repr, method) = match (&value.ty, keyed) {
             (Type::Delta(_), _) => (Repr::Delta(keyed), "apply"),

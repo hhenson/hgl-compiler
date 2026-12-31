@@ -6,6 +6,7 @@ use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
+use crate::table::dict;
 use crate::table::reads::walked;
 use crate::views::{In, Out, Time};
 
@@ -70,14 +71,34 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// that is not there is ignored, and a change of nothing makes only a dictionary
     /// with no value tick (END-3).
     pub fn apply(&mut self, delta: DictDelta<K, V>, at: Place) -> Result<(), Fault> {
-        self.admit(delta.updated.iter().map(|(key, _)| key), at)?;
+        self.apply_each(
+            delta,
+            at,
+            |_| true,
+            |dict, key, value| {
+                dict.set_endpoint(key, value);
+            },
+        )
+    }
+
+    /// Publishes a change that has a `C` for an entry. `gives` says whether one gives
+    /// the entry a value, which an `invalidate` bars, and `update` writes one.
+    pub(super) fn apply_each<C>(
+        &mut self,
+        delta: DictDelta<K, C>,
+        at: Place,
+        gives: impl Fn(&C) -> bool,
+        update: impl Fn(&mut dict::Dict<K, V>, K, C),
+    ) -> Result<(), Fault> {
+        let given = delta.updated.iter().filter(|(_, change)| gives(change));
+        self.admit(given.map(|(key, _)| key), at)?;
         let dict = self.edit();
         dict.table.wrote = true;
         for key in &delta.removed {
             dict.remove(key);
         }
-        for (key, value) in delta.updated {
-            dict.set_endpoint(key, value);
+        for (key, change) in delta.updated {
+            update(dict, key, change);
         }
         self.settle();
         Ok(())

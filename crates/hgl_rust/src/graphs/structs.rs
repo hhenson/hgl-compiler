@@ -783,54 +783,38 @@ impl Writer<'_> {
         let Some(held) = Entries::held(self.lowered.program, ty) else {
             unreachable!("the caller asked what its entries are");
         };
-        let mut written = Vec::new();
-        for (place, cell) in (0..).zip(cells) {
-            let Some(published) = &cell.value else {
-                continue;
-            };
-            let Some(time) = self.cell_time(cell, place, start, usage) else {
-                continue;
-            };
-            let Some(entries) = simple::entries(ty, published) else {
-                self.decline(published.at, NO_LITERAL);
-                continue;
-            };
-            let whole = !cell.publication.is_delta();
+        self.edits(cells, ty, (start, usage), |writer, entries, whole| {
             let mut given = Vec::new();
             for (key, value) in entries.changed {
-                let key = self.held_literal(key);
-                let leaves = value.and_then(|value| {
-                    let leaves = simple::leaves(self.lowered.program, held, value)?;
-                    Some((leaves, value.at))
-                });
-                let entry = leaves.and_then(|(leaves, at)| {
+                let key = writer.held_literal(key);
+                let value = value.expect("a key of a dictionary has a value");
+                let leaves = simple::leaves(writer.lowered.program, held, value);
+                let entry = leaves.and_then(|leaves| {
                     let path = &mut Vec::new();
                     if whole {
-                        self.plain(held, path, &leaves, at)
+                        writer.plain(held, path, &leaves, value.at)
                     } else {
-                        Some(self.moved(held, path, &leaves, at))
+                        Some(writer.moved(held, path, &leaves, value.at))
                     }
                 });
                 match entry {
                     Some(entry) => given.push(format!("({key}, {entry})")),
-                    None => self.decline(published.at, NO_LITERAL),
+                    None => {
+                        let what = format!("this entry of the type `{}` in a trace", value.ty);
+                        writer.decline(value.at, what);
+                    }
                 }
             }
-            let given = format!("vec![{}]", given.join(", "));
-            let edit = if whole {
-                format!("{EDIT}::Whole({given})")
-            } else {
-                let removed = entries.removed.into_iter();
-                let removed: Vec<_> = removed.map(|key| self.held_literal(key)).collect();
-                format!(
-                    "{EDIT}::Delta(::hgl_engine::collections::DictDelta {{ updated: {given}, \
-                     removed: vec![{}] }})",
-                    removed.join(", ")
-                )
-            };
-            written.push((time, edit));
-        }
-        written
+            let given = given.join(", ");
+            if whole {
+                return format!("{EDIT}::Whole(vec![{given}])");
+            }
+            let removed = writer.removed_keys(entries.removed);
+            format!(
+                "{EDIT}::Delta(::hgl_engine::collections::DictDelta {{ updated: vec![{given}], \
+                 removed: {removed} }})"
+            )
+        })
     }
 
     /// The replay of such a trace.

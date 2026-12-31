@@ -7,7 +7,7 @@
 
 use std::marker::PhantomData;
 
-use super::{DictDelta, Record, holding, listed, members_text, same_entries, same_members};
+use super::{DictDelta, Record, holding, listed, members_text};
 use crate::composite::{Described, EntryParts, InPlace, Moved, Names};
 use crate::piece::{Fault, Place};
 use crate::replay::Publishes;
@@ -20,7 +20,7 @@ use crate::views::{In, Out};
 /// (TST-5).
 pub enum EntriesEdit<K, P: EntryParts> {
     /// The dictionary of these entries, each whole.
-    Whole(Vec<(K, P::Plain)>),
+    Whole(Vec<(K, P::Value)>),
     /// A change.
     Delta(DictDelta<K, P::Change>),
 }
@@ -34,11 +34,7 @@ registered! {
 impl<K: Key, P: EntryParts> Publishes<Dict<K, InPlace<P>>> for EntriesEdit<K, P> {
     fn publish(&self, out: &mut Out<'_, Dict<K, InPlace<P>>>, at: Place) -> Result<(), Fault> {
         match self {
-            Self::Whole(entries) => {
-                let entries = entries.iter().cloned();
-                let entries = entries.map(|(key, whole)| (key, InPlace(P::holding(whole))));
-                out.replace(entries.collect(), at)
-            }
+            Self::Whole(entries) => out.replace_wholes(entries.clone(), at),
             Self::Delta(delta) => out.change(delta.clone(), at),
         }
     }
@@ -75,7 +71,7 @@ impl<K: Key, P: EntryParts, D: Described> EntriesCell<K, P, D> {
 /// What it holds is left out while an entry has a part with no value: there is no such
 /// value to read (TIME-1).
 pub struct EntriesRecord<K, P: EntryParts, D> {
-    record: Record<DictDelta<K, P::Change>, (K, P::Plain)>,
+    record: Record<DictDelta<K, P::Change>, (K, P::Value)>,
     of: PhantomData<fn(D) -> D>,
 }
 
@@ -118,16 +114,9 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
     /// Whether it is what `cell` expects, as [`SetRecord`](super::SetRecord) has it of
     /// a set.
     pub fn meets(&self, cell: &EntriesCell<K, P, D>) -> bool {
-        let Record { change, held } = &self.record;
         match &cell.edit {
-            EntriesEdit::Whole(entries) => {
-                let held = held.as_ref();
-                held.is_some_and(|held| same_entries(held, entries))
-            }
-            EntriesEdit::Delta(delta) => {
-                same_entries(&change.updated, &delta.updated)
-                    && same_members(&change.removed, &delta.removed)
-            }
+            EntriesEdit::Whole(entries) => self.record.holds(entries),
+            EntriesEdit::Delta(delta) => self.record.changed_by(delta),
         }
     }
 
@@ -149,7 +138,7 @@ fn entry_text<K: Value>(key: &K, entry: &str) -> String {
     text
 }
 
-fn wholes_text<K: Value, P: EntryParts>(entries: &[(K, P::Plain)], names: &Names) -> String {
+fn wholes_text<K: Value, P: EntryParts>(entries: &[(K, P::Value)], names: &Names) -> String {
     let entries = entries.iter();
     let texts = entries.map(|(key, whole)| entry_text(key, &P::text(whole, names)));
     listed(texts.collect())

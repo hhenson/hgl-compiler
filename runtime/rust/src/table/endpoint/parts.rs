@@ -13,6 +13,20 @@ use crate::table::EntryId;
 use crate::table::reads::walked;
 use crate::views::{In, Out};
 
+impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
+    /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
+    /// has a part without a value.
+    fn wholes<'c, V>(&'c self, view: In<'c, V>) -> Option<Vec<(K, P::Value)>> {
+        let entries = (0..self.slots().count()).filter_map(|at| {
+            let entry = self.value(at)?;
+            walked();
+            let whole = P::read(&P::views(Some(&entry.0), view));
+            Some(whole.map(|whole| (self.key(at), whole)))
+        });
+        entries.collect()
+    }
+}
+
 impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
     /// Publishes the parts of one entry that `change` gives, and leaves its others:
     /// `out[key].bid = value` (TIME-7). An entry that was not there has those alone.
@@ -32,18 +46,21 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
     /// Publishes a change of the dictionary, in which each entry is a change itself
     /// (TYPE-16c), as [`apply`](Out::apply) does one whose entries are whole.
     pub fn change(&mut self, delta: DictDelta<K, P::Change>, at: Place) -> Result<(), Fault> {
-        let given = delta.updated.iter().filter(|(_, change)| P::gives(change));
-        self.admit(given.map(|(key, _)| key), at)?;
-        let dict = self.edit();
-        dict.table.wrote = true;
-        for key in &delta.removed {
-            dict.remove(key);
-        }
-        for (key, change) in delta.updated {
+        self.apply_each(delta, at, P::gives, |dict, key, change| {
             dict.change_parts(key, change);
-        }
-        self.settle();
-        Ok(())
+        })
+    }
+
+    /// Publishes the dictionary of these plain entries, as [`replace`](Out::replace).
+    pub fn replace_wholes(&mut self, entries: Vec<(K, P::Value)>, at: Place) -> Result<(), Fault> {
+        let entries = entries.into_iter();
+        let entries = entries.map(|(key, whole)| (key, InPlace::of(whole)));
+        self.replace(entries.collect(), at)
+    }
+
+    /// Its entries after the writes so far, as [`In::wholes`] gives those of an input.
+    pub fn wholes(&self) -> Option<Vec<(K, P::Value)>> {
+        self.value()?.wholes(In::<()>::gone(self.now()))
     }
 
     /// The parts of an entry after the writes so far.
@@ -66,15 +83,8 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
 
     /// Its entries, each whole, in no promised order. `None` where it has no value, or
     /// one of them has a part without one (TIME-1).
-    pub fn wholes(self) -> Option<Vec<(K, P::Plain)>> {
-        let dict = self.value()?;
-        let entries = (0..dict.slots().count()).filter_map(|at| {
-            let entry = dict.value(at)?;
-            walked();
-            let whole = P::read(&P::views(Some(&entry.0), self));
-            Some(whole.map(|whole| (dict.key(at), whole)))
-        });
-        entries.collect()
+    pub fn wholes(self) -> Option<Vec<(K, P::Value)>> {
+        self.value()?.wholes(self)
     }
 
     /// What it published in this cycle, with what each entry did (END-3, TYPE-16c), or

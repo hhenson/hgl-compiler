@@ -75,15 +75,18 @@ impl Repr {
 }
 
 impl Writer<'_> {
-    /// The form of a local of the type `ty`, and its Rust type. A struct or a tuple has
-    /// one in a node alone, where lowering plans what is read of it.
-    fn local_form(&self, ty: &Type) -> Option<(Repr, String)> {
+    /// What is expected of the value of a local of the type `ty`, and the Rust type of
+    /// that. A struct, a tuple or a dictionary of some has a form in a node alone, where
+    /// lowering plans what is read of it. A dictionary has no other form to expect.
+    fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
         if let Some(repr) = Repr::of(ty) {
-            return Some((repr, repr.text()));
+            return Some((Some(repr), repr.text()));
         }
         self.node?;
-        let shape = self.shape(ty)?;
-        Some((Repr::Composite, shape.value()))
+        if let Some(shape) = self.shape(ty) {
+            return Some((Some(Repr::Composite), shape.value()));
+        }
+        Some((None, self.entries(ty)?.value()))
     }
 
     /// CTRL-5. Preserve statement order, including Publish followed by Leave.
@@ -97,7 +100,7 @@ impl Writer<'_> {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
                     if let Some((repr, ty)) = self.local_form(ty) {
-                        let from = self.fitted(value, Some(repr), depth);
+                        let from = self.fitted(value, repr, depth);
                         let name = &self.locals[*local];
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
                     } else if value.has_call_text() {
@@ -166,8 +169,8 @@ impl Writer<'_> {
                         continue;
                     };
                     let init = match value {
-                        Some(v) => format!(" = {}", self.fitted(v, Some(repr), depth)),
-                        None if matches!(repr, Repr::Optional(_)) => " = None".to_owned(),
+                        Some(v) => format!(" = {}", self.fitted(v, repr, depth)),
+                        None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
                         None => String::new(),
                     };
                     let _ = writeln!(text, "{tab}let mut {}: {ty}{init};", self.locals[*local]);
@@ -178,7 +181,7 @@ impl Writer<'_> {
                     effect: Effect::Store(local),
                 } => {
                     let form = self.local_form(&self.bindings[*local].ty);
-                    let from = self.fitted(value, form.map(|(repr, _)| repr), depth);
+                    let from = self.fitted(value, form.and_then(|(repr, _)| repr), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
                 }
                 StatementKind::Do { value, .. } => {
@@ -733,11 +736,10 @@ impl Writer<'_> {
                 if let Some(read) = self.read_keyed(local, at) {
                     return read;
                 }
-                let binding = &self.bindings[local];
-                if self.entries_of(local).is_some() {
-                    let what = format!("a read of the whole of the dictionary `{}`", binding.name);
-                    return self.missing(at, what);
+                if let Some(read) = self.whole_entries(local, at) {
+                    return read;
                 }
+                let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
                 }

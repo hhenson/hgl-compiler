@@ -195,18 +195,27 @@ impl<K: Key> SetRecord<K> {
     }
 }
 
+/// TST-5, for a dictionary whose change has a `C` for an entry that holds a `V`.
+impl<K: Eq + Hash, V: PartialEq, C: PartialEq> Record<DictDelta<K, C>, (K, V)> {
+    /// Whether the dictionary holds these entries, as far as it was asked for them.
+    fn holds(&self, entries: &[(K, V)]) -> bool {
+        let held = self.held.as_ref();
+        held.is_some_and(|held| same_entries(held, entries))
+    }
+
+    /// Whether it published this change.
+    fn changed_by(&self, delta: &DictDelta<K, C>) -> bool {
+        same_entries(&self.change.updated, &delta.updated)
+            && same_members(&self.change.removed, &delta.removed)
+    }
+}
+
 impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
     /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
     pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
         match cell {
-            DictEdit::Whole(entries) => {
-                let held = self.held.as_ref();
-                held.is_some_and(|held| same_entries(held, entries))
-            }
-            DictEdit::Delta(delta) => {
-                same_entries(&self.change.updated, &delta.updated)
-                    && same_members(&self.change.removed, &delta.removed)
-            }
+            DictEdit::Whole(entries) => self.holds(entries),
+            DictEdit::Delta(delta) => self.changed_by(delta),
         }
     }
 
@@ -236,6 +245,11 @@ impl<K: Value, V: Value> DictDelta<K, V> {
 }
 
 impl<K: Value> SetEdit<K> {
+    /// Whether it is held to what the set holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
@@ -246,6 +260,11 @@ impl<K: Value> SetEdit<K> {
 }
 
 impl<K: Value, V: Value> DictEdit<K, V> {
+    /// Whether it is held to what the dictionary holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {

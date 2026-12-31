@@ -169,9 +169,10 @@ impl Recorded for hgl_value_rules::compare::CmpResult {
 }
 
 /// TST-5. The result is a collection, its record the change with what it holds, and a
-/// cell the same edit that a trace gives. How the two are compared is the engine's.
+/// cell the same edit that a trace gives. How the two are compared is the engine's. The
+/// last argument is the method of the wiring that records it.
 macro_rules! recorded_collection {
-    ([$($of:tt)*] $collection:ty, $record:ty, $edit:ty) => {
+    ([$($of:tt)*] $record:ty, $edit:ty, $($observe:tt)+) => {
         impl<$($of)*> Recorded for $record {
             type Cell = $edit;
 
@@ -180,7 +181,7 @@ macro_rules! recorded_collection {
             }
 
             fn observe(wiring: &mut Wiring, held: Held) {
-                wiring.record_changes::<$collection>(held);
+                wiring.$($observe)+(held);
             }
         }
 
@@ -196,45 +197,22 @@ macro_rules! recorded_collection {
             }
 
             fn holds(&self) -> bool {
-                matches!(self, Self::Whole(_))
+                self.is_whole()
             }
         }
     };
 }
-recorded_collection!([K: Key] hgl_engine::Set<K>, SetRecord<K>, SetEdit<K>);
+recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_engine::Set<K>>);
 recorded_collection!(
     [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
-    hgl_engine::Dict<K, V>, DictRecord<K, V>, DictEdit<K, V>
+    DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
 );
 
-// The same for a dictionary whose entries have parts. `D` has their names.
-impl<K: Key, P: EntryParts, D: Described> Recorded for EntriesRecord<K, P, D> {
-    type Cell = EntriesCell<K, P, D>;
-
-    fn text(&self) -> String {
-        self.to_text()
-    }
-
-    fn observe(wiring: &mut Wiring, held: Held) {
-        wiring.record_entries::<K, P, D>(held);
-    }
-}
-
-impl<K: Key, P: EntryParts, D: Described> Cell for EntriesCell<K, P, D> {
-    type Of = EntriesRecord<K, P, D>;
-
-    fn met_by(&self, seen: &Self::Of) -> bool {
-        seen.meets(self)
-    }
-
-    fn cell_text(&self) -> String {
-        self.to_text()
-    }
-
-    fn holds(&self) -> bool {
-        self.is_whole()
-    }
-}
+// Of a dictionary whose entries have parts, `D` has the names of these.
+recorded_collection!(
+    [K: Key, P: EntryParts, D: Described]
+    EntriesRecord<K, P, D>, EntriesCell<K, P, D>, record_entries::<K, P, D>
+);
 
 impl Recorded for () {
     type Cell = Self;

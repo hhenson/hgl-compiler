@@ -139,7 +139,8 @@ impl Writer<'_> {
         } else if matches!(
             Repr::of(&value.ty),
             Some(Repr::Elements(_) | Repr::Entries(..))
-        ) {
+        ) || self.entries(&value.ty).is_some()
+        {
             format!("{}.len()", self.list(value, false, depth))
         } else {
             return self.missing(
