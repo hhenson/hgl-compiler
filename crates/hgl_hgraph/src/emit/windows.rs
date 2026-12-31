@@ -25,8 +25,8 @@
 //! END-9). What it publishes in the cycle is not read (TIME-9).
 //! The target reports windows of `timezone?` and `zoned_time?`, of nullable
 //! composites and native types, of `any` and of unbundled
-//! structs, a struct field that holds a window of a nullable, a collection or a
-//! tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
+//! structs, a tuple, a list or a dictionary in a struct's field that holds a window
+//! of a nullable, a collection or a tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
 //! select on their own window result, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
@@ -155,31 +155,40 @@ pub(super) fn holds_window(program: &Program, ty: &Type) -> bool {
 
 /// True where `value`, the V of a window, is a nullable, a collection or a
 /// tuple: what hgraph holds as a value of the library's own C++ type.
-fn whole_element(value: &Type) -> bool {
+pub(super) fn whole_element(value: &Type) -> bool {
     matches!(
         value,
         Type::Nullable(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
     )
 }
 
-/// TYPE-9, TYPE-11: true where `field`, a field of a struct, is or holds a
-/// window of a nullable, a collection or a tuple. The struct's bundle has
-/// the samples as hgraph's own `Optional`s, lists and sets
-/// (`structs::bundle_field`), where the window holds the library's value of
-/// each, and one struct cannot name both.
-pub(super) fn held_apart(program: &Program, field: &Type) -> bool {
-    holds_part(
-        program,
-        field,
-        &|part| matches!(part, Type::RollingWindow { value, .. } if whole_element(value)),
-        &mut Vec::new(),
-    )
+/// TYPE-9, TYPE-11: true where a window of a nullable, a collection or a
+/// tuple stands inside `field`, a field of a struct, in a tuple, a list or a
+/// dictionary. The struct's bundle has those samples as hgraph's own
+/// `Optional`s, lists and sets (`structs::bundle_field`), where the window
+/// holds the library's value of each, and one struct cannot name both. A field
+/// `declared` as such a window is in the bundle as the window holds it
+/// (`hglrt::window_value`); one that a type argument makes a window is not
+/// told from a list in the struct's template. A struct inside `field` answers
+/// for its own fields.
+pub(super) fn held_apart(declared: &Type, field: &Type) -> bool {
+    fn within(part: &Type) -> bool {
+        match part {
+            Type::RollingWindow { value, .. } => whole_element(value),
+            Type::Nullable(inner) => within(inner),
+            Type::List { element, .. } => within(element),
+            Type::Dict { value, .. } => within(value),
+            Type::Tuple(positions) => positions.iter().any(within),
+            _ => false,
+        }
+    }
+    !matches!(declared, Type::RollingWindow { .. }) && within(field)
 }
 
 /// True where hgraph maps every part of `value`, a tuple or a fixed list,
 /// which it holds natively and not as one opaque value: no part is an
-/// `any`, or a struct whose TYPE-9 bundle is declined.
-fn mapped(program: &Program, value: &Type) -> bool {
+/// `any`, or a struct that is not `held` as a TYPE-9 bundle.
+fn mapped(program: &Program, value: &Type, held: &dyn Fn(&Type) -> bool) -> bool {
     !holds_part(
         program,
         value,
@@ -188,11 +197,55 @@ fn mapped(program: &Program, value: &Type) -> bool {
             Type::Named {
                 kind: NamedKind::Struct,
                 ..
-            } => bundled(program, part).is_none(),
+            } => !held(part),
             _ => false,
         },
         &mut Vec::new(),
     )
+}
+
+/// The C++ type of `value`, the V of a window, where this family writes a
+/// window of it, alone or as a struct's field (`structs::member_field`).
+/// `held` says whether hgraph holds a struct as a bundle: a caller that is
+/// itself part of that check keeps its bound of the depth (TYPE-6).
+///
+/// Each V is held whole as hgraph's value of its C++ type, as the `TS` of a
+/// scalar or of an `atomic<V>` holds it (TYPE-9). A struct whose TYPE-9
+/// bundle is declined (an atomic tuple position, for example) is not
+/// written, nor is a nullable of a composite.
+pub(super) fn sample(
+    program: &Program,
+    value: &Type,
+    held: &dyn Fn(&Type) -> bool,
+) -> Option<String> {
+    let written = match value {
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
+        _ if is_native_value(program, value) => true,
+        Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        } => enumeration(program, value),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => held(value),
+        // TYPE-11: "It holds what arrived, a null among them": the
+        // optional, whose null is a value of the window as any other is.
+        Type::Nullable(inner) => {
+            matches!(
+                **inner,
+                Type::Scalar(scalar)
+                    if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
+            ) || enumeration(program, inner)
+        }
+        Type::Set(_) | Type::Dict { .. } => true,
+        // TYPE-10: a growing list is one opaque value, and a fixed one is
+        // mapped as a tuple is.
+        Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none() => true,
+        Type::List { .. } | Type::Tuple(_) => mapped(program, value, held),
+        _ => false,
+    };
+    written.then(|| cpp_type(program, value)).flatten()
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
@@ -210,44 +263,8 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     else {
         return None;
     };
-    // Each V is held whole as hgraph's value of its C++ type, as the `TS`
-    // of a scalar or of an `atomic<V>` holds it (TYPE-9). A struct whose
-    // TYPE-9 bundle is declined (an atomic tuple position, for example) is
-    // not written, nor is a nullable of a composite.
-    let element = match value.as_ref() {
-        Type::Scalar(Scalar::Any) => return None,
-        Type::Scalar(_) => cpp_type(emitter.program, value)?,
-        _ if is_native_value(emitter.program, value) => cpp_type(emitter.program, value)?,
-        Type::Named {
-            kind: NamedKind::Enum,
-            ..
-        } if enumeration(emitter.program, value) => cpp_type(emitter.program, value)?,
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        } if bundled(emitter.program, value).is_some() => cpp_type(emitter.program, value)?,
-        // TYPE-11: "It holds what arrived, a null among them": the
-        // optional, whose null is a value of the window as any other is.
-        Type::Nullable(inner)
-            if matches!(
-                **inner,
-                Type::Scalar(scalar)
-                    if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
-            ) || enumeration(emitter.program, inner) =>
-        {
-            cpp_type(emitter.program, value)?
-        }
-        Type::Set(_) | Type::Dict { .. } => cpp_type(emitter.program, value)?,
-        // TYPE-10: a growing list is one opaque value, and a fixed one is
-        // mapped as a tuple is.
-        Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none() => {
-            cpp_type(emitter.program, value)?
-        }
-        Type::List { .. } | Type::Tuple(_) if mapped(emitter.program, value) => {
-            cpp_type(emitter.program, value)?
-        }
-        _ => return None,
-    };
+    let program = emitter.program;
+    let element = sample(program, value, &|part| bundled(program, part).is_some())?;
     let minimum = minimum.as_ref().unwrap_or(maximum);
     let bounds = match (&maximum.value, &minimum.value) {
         // TYPE-11: "Tick sizes are positive".

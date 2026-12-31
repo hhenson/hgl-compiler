@@ -31,10 +31,11 @@ use hgl_lower::simple::{self, Leaf, Leaves, Simple};
 use hgl_lower::types::{ancestors, field_of, fields_of};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
-use hgl_lower::wire::{Operand, Parts, Position, Selector, StructOp, Wired};
+use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
+use crate::collections::Keyed;
 use crate::composites::{self, PATH, Shape, together};
 use crate::names::{self, ProgramNames};
 use crate::natives;
@@ -253,6 +254,17 @@ impl Writer<'_> {
                         None => format!("{of}.field::<{}>({name:?})", self.scalar(ty, at)),
                     });
                 }
+                // TIME-10, IDX-6: whichever entry the key has. A tick of another entry
+                // wakes no reader of this one.
+                Selector::Followed {
+                    by: Follow::Key,
+                    key,
+                    ..
+                } if matches!(Keyed::of(parent), Some(Keyed::Dict(..))) => {
+                    let of = self.taken(of, at);
+                    let key = self.taken(key, at);
+                    return Ok(format!("wiring.select({of}, {key})"));
+                }
                 by => return self.part(parent, of, by, at),
             },
             Wired::Made { ty, parts, .. } if struct_of(ty).is_some() => {
@@ -466,6 +478,9 @@ impl Writer<'_> {
         }
         match Shape::of(self.lowered.program, ty) {
             Some(shape) => silent_wires(&shape),
+            None if let Some(keyed) = Keyed::of(ty) => {
+                format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
+            }
             None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
         }
     }

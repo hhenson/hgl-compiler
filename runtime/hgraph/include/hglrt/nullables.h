@@ -26,6 +26,11 @@
 
 namespace hglrt {
 
+/// Whether a lifted call takes what `endpoint` holds (FN-11). It is defined in
+/// admitted.h, which includes this header.
+template <class E>
+bool fn_admitted(const E& endpoint);
+
 /// TYPE-9, TYPE-14 and TYPE-15: compare each publication of a nullable
 /// connection with null. An input that is not valid reads as null, as a
 /// lifted call's parameter does (FN-11), so one that loses its value gives
@@ -58,7 +63,8 @@ struct CompareNull {
 /// (FN-6): two nullables are equal where both hold nothing or both hold
 /// equal values, and a null raises nothing (ERR-15). An input that is not
 /// valid reads as null, as a lifted call's parameter does (FN-11), so the
-/// node runs while only one of them publishes. `Same`, where it is given,
+/// node runs while only one of them publishes. One whose V is partly valid
+/// holds the comparison back (LIFT-11). `Same`, where it is given,
 /// is the payload's equality the program selects (OPS-2: "A field, a
 /// position, and a value is equal as `==` of its own type has it"): its
 /// static `same(lhs, rhs)` compares the two optionals in place of C++'s `==`.
@@ -73,6 +79,11 @@ struct CompareNullable {
                      hgraph::In<"rhs", S, hgraph::InputValidity::Unchecked> rhs,
                      hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
         using value_t = schema_value_t<S>;
+        if constexpr (detail::null_or_schema<S>::value) {
+            if ((fn_valid(lhs) && !fn_admitted(lhs)) || (fn_valid(rhs) && !fn_admitted(rhs))) {
+                return;
+            }
+        }
         const value_t left = fn_valid(lhs) ? value_t{checked_whole(lhs)} : value_t{};
         const value_t right = fn_valid(rhs) ? value_t{checked_whole(rhs)} : value_t{};
         bool same = false;

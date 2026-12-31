@@ -55,3 +55,32 @@ test write_field { assert eval change_field(q: [Quote(bid: 1)], x: [5]) == [true
         );
     }
 }
+
+/// TYPE-9, TIME-9, GEN-21h (#3935): a field, a position and a slice of a nullable
+/// connection are selected from it, as those of a plain one are. None makes a
+/// node, and nothing evaluates.
+#[test]
+fn a_part_of_a_nullable_connection_makes_no_node() {
+    let program = concat!(
+        "module m\n",
+        "struct Quote {\n    bid: i64\n    name: str\n}\n",
+        "fn field(quote: Quote?) -> str => quote.name\n",
+        "fn direct(row: tuple<i64, str, i64>?) -> str => row[1]\n",
+        "fn sliced(row: tuple<i64, str, i64>?) -> tuple<str, i64> => row[1:]\n",
+        "fn proved(quote: Quote?) -> i64 => if quote != null { quote.bid } else { 0 }\n",
+    );
+    let emitted = emit_with(&[("m.hgl", program)], &hgl_hgraph::runtime::provides);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let files = &emitted.output.files;
+    let unit = files.iter().find(|file| file.path == "modules/mod-m.cpp");
+    let unit = &unit.expect("the module").text;
+    for selected in [
+        "::hglrt::held_port(quote_hgl)",
+        "::hglrt::held_port(row_hgl)",
+    ] {
+        assert!(unit.contains(selected), "{selected} in\n{unit}");
+    }
+    for made in ["ProjectNullablePayload", "static void eval("] {
+        assert!(!unit.contains(made), "{made} in\n{unit}");
+    }
+}

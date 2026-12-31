@@ -116,7 +116,7 @@ fn an_atomic_of_a_nullable_is_no_nullable_struct() {
     ));
     for form in [
         "::hgraph::TS<::std::optional<::hgl::m_hgl::m_::Quote_hgl>>",
-        "::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Quote_hgl>>",
+        "::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Quote_hgl>>",
         "::hgraph::TS<::hgraph::Optional<::hglrt::result<::hgraph::Int>>>",
     ] {
         assert!(unit.contains(form), "{form} in\n{unit}");
@@ -141,10 +141,10 @@ fn a_mapped_key_with_parts_is_taken_whole() {
     );
 }
 
-/// ERR-12, TYPE-14, hgl-compiler#2309: a nullable struct refined in a graph is
-/// projected to a port of the struct, whose fields a child then reads.
+/// ERR-12, TYPE-9, #1605: a nullable struct refined in a graph is a selection of
+/// the struct in it, whose fields a child then names.
 #[test]
-fn a_nullable_struct_refined_in_a_graph_is_projected() {
+fn a_nullable_struct_refined_in_a_graph_is_selected() {
     let unit = written(concat!(
         "module m\n",
         "struct Quote { bid: i64 }\n",
@@ -152,13 +152,11 @@ fn a_nullable_struct_refined_in_a_graph_is_projected() {
         "fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }\n",
     ));
     assert!(
-        unit.contains("::hglrt::CompareNull<::hgraph::TS<::hgraph::Optional<"),
+        unit.contains("::hglrt::CompareNull<::hglrt::null_or<"),
         "{unit}"
     );
-    assert!(
-        unit.contains("::hglrt::ProjectNullablePayload<::hgraph::TS<::hgraph::Optional<"),
-        "{unit}"
-    );
+    assert!(unit.contains("::hglrt::held_port(q_hgl)"), "{unit}");
+    assert!(!unit.contains("ProjectNullablePayload"), "{unit}");
 }
 
 /// TYPE-3, TYPE-9, hgl-compiler#2778 (part 1): `atomic<Shape>`, alone, in a

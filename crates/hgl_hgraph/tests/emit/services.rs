@@ -1069,7 +1069,11 @@ fn a_nullable_struct_holds_a_required_service_key_or_id() {
     ] {
         let text = written(&seen(key));
         assert!(
-            text.contains("::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Asked_hgl>>"),
+            // A pair is a tuple, whose field the plain bundle cannot hold.
+            text.contains("::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Asked_hgl>>")
+                || text.contains(
+                    "::hglrt::null_or<::hgraph::NominalTSB<::hgl::m_hgl::m_::Asked_hgl, "
+                ),
             "{key}"
         );
     }
@@ -1118,7 +1122,10 @@ fn a_nullable_request_key_round_trip_is_emitted() {
         ),
         "{unit}"
     );
-    assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
+    assert!(
+        unit.contains("::hglrt::child<0>(::hglrt::held_view(one_hgl))"),
+        "{unit}"
+    );
 }
 
 /// GEN-39e, SVC-13: the switch holds the selected client's service.

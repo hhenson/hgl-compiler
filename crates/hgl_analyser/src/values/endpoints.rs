@@ -25,9 +25,7 @@ use crate::hir::{
     walk_statement_nodes,
 };
 use crate::program::{DeclarationKind, Module, Phase, Role};
-use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
-};
+use crate::types::{Argument, CallArguments, ConstantValue, Detail, Scalar, Signature, Type};
 use crate::{codes, error};
 
 impl<'a> Typer<'a> {
@@ -408,7 +406,7 @@ if only.sequence() && only.view().entries().next().is_none());
                 if !ty.all_valid_shape() {
                     self.results
                         .diagnostics
-                        .emit(invalid_all_valid_shape(ty, given.at()));
+                        .emit(children::invalid_all_valid_shape(ty, given.at()));
                 }
             }
         }
@@ -565,7 +563,7 @@ if only.sequence() && only.view().entries().next().is_none());
             if operation == EndpointOperation::AllValid && !input.ty.all_valid_shape() {
                 self.results
                     .diagnostics
-                    .emit(invalid_all_valid_shape(&input.ty, input.at));
+                    .emit(children::invalid_all_valid_shape(&input.ty, input.at));
             }
             if operation == EndpointOperation::DeltaValue
                 && let Some((pack, _)) = packed
@@ -992,6 +990,11 @@ pub(crate) fn node_endpoint_reads(
 /// The shape of an endpoint.
 #[ext(EndpointShapes)]
 impl Type {
+    /// TIME-9: whether `all_valid` takes a value of this type.
+    pub fn all_valid_shape(&self) -> bool {
+        super::children::all_valid_shape(self)
+    }
+
     /// TIME-9a.3: these core calls can use the structure of a list or
     /// dictionary without taking an ordinary value from its children.
     pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
@@ -1012,42 +1015,6 @@ impl Type {
     pub fn has_window_field(&self, program: &crate::Program) -> bool {
         !matches!(super::held::struct_with_a_window(program, self), Ok(None))
     }
-
-    /// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
-    /// one (TYPE-9). An unknown or parameterised type can be checked where the
-    /// instance supplies it.
-    pub fn all_valid_shape(&self) -> bool {
-        matches!(
-            children::of_nullable(self),
-            Type::List { .. }
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-                | Type::RollingWindow { .. }
-                | Type::Parameter { .. }
-                | Type::Unknown
-        )
-    }
-}
-
-pub(super) fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
-    error(
-        Category::Phase,
-        codes::ENDPOINT_ARGUMENT,
-        at,
-        format!(
-            "`all_valid` takes a type with children (a list, a tuple, a struct or a dictionary) \
-             or a window, and `{ty}` is neither"
-        ),
-        "TIME-9",
-    )
-    .with_note(
-        "a type with children is a list, a tuple, a struct or a dictionary; a window is a \
-         `rolling_window`",
-    )
 }
 
 /// TIME-5: every input is passive in `stop`.

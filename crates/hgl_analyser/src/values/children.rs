@@ -21,7 +21,6 @@
 
 use super::children;
 use super::constants::INTEGER;
-use super::endpoints::EndpointShapes as _;
 use super::modes::Initializer;
 use super::modes::Modes;
 use super::{SourceUse, Written};
@@ -34,7 +33,7 @@ use crate::hir;
 use crate::layout_queries::LayoutChecks;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
 use super::held::{held_type, ordinary_place};
@@ -113,6 +112,36 @@ pub(super) fn of_nullable(ty: &Type) -> &Type {
         Type::Nullable(payload) if collection(payload) => payload,
         _ => ty,
     }
+}
+
+/// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
+/// one (TYPE-9). An unknown or parameterised type can be checked where the
+/// instance supplies it.
+pub(super) fn all_valid_shape(ty: &Type) -> bool {
+    let open = |ty: &Type| matches!(ty, Type::Parameter { .. } | Type::Unknown);
+    let shape = of_nullable(ty);
+    collection(shape)
+        || matches!(shape, Type::RollingWindow { .. })
+        || open(shape)
+        || matches!(shape, Type::Nullable(payload) if open(payload))
+}
+
+/// The report of an `all_valid` whose argument has no such type.
+pub(super) fn invalid_all_valid_shape(ty: &Type, at: Location) -> Diagnostic {
+    error(
+        Category::Phase,
+        codes::ENDPOINT_ARGUMENT,
+        at,
+        format!(
+            "`all_valid` takes a type with children (a list, a tuple, a struct or a dictionary) \
+             or a window, and `{ty}` is neither"
+        ),
+        "TIME-9",
+    )
+    .with_note(
+        "a type with children is a list, a tuple, a struct or a dictionary; a window is a \
+         `rolling_window`",
+    )
 }
 
 /// What the null read or the proof that `value` is stands on: the nullable that
@@ -1726,10 +1755,10 @@ impl<'a> Typer<'a> {
         } else {
             &child.ty
         };
-        if !ty.all_valid_shape() {
+        if !all_valid_shape(ty) {
             self.results
                 .diagnostics
-                .emit(super::endpoints::invalid_all_valid_shape(ty, child.at));
+                .emit(invalid_all_valid_shape(ty, child.at));
         }
     }
 

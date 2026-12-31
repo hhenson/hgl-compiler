@@ -6,6 +6,7 @@
 
 analyser: partial
 
+- A `V?` of a struct, a tuple or a fixed list is read whole under its `all_valid`, and a child of one under the child's own guard. A comparison with null needs `valid` alone (TYPE-9, TIME-9, ERR-12, #1605).
 - A temporal input's payload is read where its `when` header or a guard proves it valid, and nowhere else: unguarded in a `when` or in `stop` (`payload.unguarded`, TIME-4, TIME-5), in `start` (`input.lifecycle`), in a `state`'s initialiser (`state.input_read`) and in a `cache`'s, which runs on every start (`cache.input_read`, TIME-5 and TIME-6)
 - A read in an anonymous function is held to the admission where the function is written (FN-14), the callee of a call among them, which is read as any expression is
 - An endpoint operation observes an invalid endpoint with no guard
@@ -50,6 +51,7 @@ hgl-rust: partial
 - A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
 - A node reads a part of an input through its own view. One without a value fails
   with `value.unset_read` (#4543).
+- A node reads a set or a dictionary of scalars in place, whole or by key (#4599).
 - Left: a read of a whole struct, tuple or fixed list, or of a part that has parts.
 
 ## TIME-2
@@ -337,6 +339,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
+- A generated node writes one entry of a dictionary, a whole set or dictionary of
+  scalars, or a change of one, and invalidates it or an entry. A write after that
+  fails (#4599).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507). Reads of that
   result remain open.
@@ -411,7 +416,7 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
-- Forwarding a struct field or tuple position of a nullable connection projects the present payload before selecting the child (#3771, GEN-21h).
+- A struct field or tuple position of a nullable connection is selected from that connection (`Selector::Payload`), and nothing is read (TYPE-9, #3935, GEN-21h).
 - `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
   distinguish endpoints from payloads, and identifies optional reads under admission
   and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
@@ -424,8 +429,7 @@ hgraph: partial
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
-- A nullable struct or tuple that publishes null leaves its forwarded children invalid. A later present payload supplies the children again (`demo.graph_slices`, #3771).
-- Left: preserve independent child ticks on partial updates of a nullable struct (#3935).
+- A nullable struct or tuple has a child for each part. One ticks alone, a published null invalidates each valid child and wakes what reads it with `modified` false, and a value read through the null raises `value.null` (#1605, #3935). Tests: `demo.nullable_children`, `demo.nullable_ports`, `demo.graph_slices`.
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
@@ -552,7 +556,9 @@ hgl-rust: partial
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
-- General composite references and generated code remain open.
+- A generated graph selects an entry of a dictionary of scalars by key, and a tick
+  of another entry wakes no reader of it (#4599).
+- General composite references and other generated references remain open.
 
 ## TIME-11
 

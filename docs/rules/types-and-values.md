@@ -421,6 +421,15 @@ hgraph: partial
   in the same program (#2593). Left: a struct whose tuple field holds one,
   `part: tuple<i64, Box<atomic<S>>>`, is reported, as hgraph's `projected_bundle`
   takes no such field (#2732).
+- Holds an `atomic<S?>` field of a struct with no parent, child or generic
+  parameter as one value of the optional (`hglrt::whole_value`), so that struct is
+  a connection too (#4542). `S` may be a leaf that only its abstract parent holds. Left: such a field of any other struct, whose bundle
+  has it as one opaque value, and an optional or a collection atomic (#2871).
+- Holds a delta that a generic struct's type argument gives, `Box<delta<set<str>>>`,
+  as the one value its endpoint has (TYPE-16b, #4388).
+- Reports a set's element or a dictionary's key that is a struct with a `result`
+  at any depth, alone and in a struct's field: hgraph has no hash of one
+  (TYPE-1, #2873).
 - Writes an atomic growing list, `atomic<list<T>>`, as hgraph's `TS` of the whole list, of scalars, enums, bundled structs, a `result` of a scalar or an enum, or such lists: a `burst`'s result (SVC-16), a node's input and result, a constant and a trace.
 - Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
@@ -452,9 +461,10 @@ hgraph: partial
   Left: a key removed and given again in one evaluation, its nested set or
   dictionary as it was, ticks there as in a list; alone it does not (TIME-7, #2026).
 - Holds a struct's field of a nullable bundled struct, `working: Order?`, in
-  its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
+  its nominal bundle: as hgraph's `Optional` of the struct's schema in an atomic
+  whole, and as a child of the field's own form in a connection (#1605). Such a
   struct is an atomic struct's whole value, `atomic<Book>` (#1894), a
-  struct connection whose field is a `TS<Optional<Order>>` child, an eval's
+  struct connection, an eval's
   trace, a dictionary's atomic entry, and a window's and a fixed list's
   element, and takes partial deltas, the nullable field's among them.
 - Writes an atomic abstract struct, `atomic<Shape>`, alone, as `atomic<Shape?>`, in
@@ -468,7 +478,8 @@ hgraph: partial
 - Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
-  bundled list's or window's element,
+  bundled list's element, or as that of a window inside a field's tuple, list or
+  dictionary (a field that is the window holds it whole, TYPE-11),
   bundles with unsupported field or type argument schemas, atomic positions
   in tuple fields of structs, a nullable list, set or
   dictionary (#2351, #2587), nullable
@@ -479,8 +490,7 @@ hgraph: partial
   `zoned_time` and `any`, enums, optional scalars or enums, such bundled
   structs, or tuples of these (TYPE-14, #965, #1234, #1777, #2994); a
   nullable tuple with a collection or an atomic position is reported, and so is
-  a delta published to a nonempty nullable tuple (`tuple<>?` publishes whole,
-  since `delta<tuple<>>` is `tuple<>`), a key that is a set, a dictionary, a
+  a key that is a set, a dictionary, a
   fixed list or a nullable, or a tuple or list of one. The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
 
@@ -606,6 +616,8 @@ hgraph: partial
   A dictionary entry, struct field, tuple position or fixed or growing list
   position can hold a window endpoint. Parent deltas carry the arrival,
   and the child exposes its own validity, held samples, delta and removed value (#1325).
+  A struct's field that is a window of a nullable, a collection or a tuple has
+  its samples whole in the struct's bundle too (`hglrt::window_value`, #4092).
   Windows start afresh after the enclosing output is invalidated or a
   list position is removed, including in a map child (END-4, END-9, #2140).
   A keyed child that clears its own window restarts both count and
@@ -623,8 +635,9 @@ hgraph: partial
 - Left: Windows of `timezone?` and `zoned_time?` are declined. Windows of nullable composites and nullable native
   types, of `any`, of structs whose TYPE-9 bundle is declined (an atomic tuple
   position, say) and of tuples and fixed lists that hold either are declined. So is a
-  temporal struct with a field that holds a window of a nullable, a collection
-  or a tuple: its bundle has another form of the samples (#4092). A generic
+  temporal struct with a window of a nullable, a collection or a tuple inside a
+  tuple, a list or a dictionary of a field: its bundle has another form of the
+  samples there (#4092). A generic
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
@@ -734,12 +747,14 @@ hgraph: partial
   `T?`. Its output has the declared nullable schema (MAP-10).
 - Writes a nullable of a bundled struct whose fields (at any depth) are
   scalars, enums, optional scalars or enums, nested structs or atomic structs as
-  one endpoint, `TS<Optional<S>>`, that replays, records, reads, tests against
-  null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
+  `hglrt::null_or<S>`: S's own form, an endpoint for each field, with a null mark
+  beside it (TYPE-9, TIME-9, #1605). A partial delta makes the fields it names
+  valid and no other, after a null too, and is recorded as it was published. It
+  replays, records, reads, tests against null and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
-  `tuple<requestor_id, request_id>` field as `TS<Optional<Asked>>`
+  `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
   from a delta and routes its reply by that key.
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
@@ -753,25 +768,15 @@ hgraph: partial
   positions such as `tuple<tuple<>, i64>?` (#2994) — whose positions (at any
   depth) are scalars other than `timezone`, `zoned_time` and `any`, enums,
   optional scalars or enums other than those three, bundled structs a nullable
-  struct may hold, or tuples of these as one endpoint,
-  `TS<Optional<std::tuple<...>>>`, that replays, records, tests against null in
+  struct may hold, or tuples of these in the same form, `null_or`, that replays, records, tests against null in
   a graph, compares two whole by each position's selected `==` with the test
   candidates in view (OPS-2), and refines in a graph and a hook, and replays a
   recording kept in a `let`. Because `delta<tuple<>>` is `tuple<>` (TYPE-16),
   `tuple<>?` publishes whole and accepts `delta<tuple<>?>` as a publication and
-  a trace cell. A nonempty nullable tuple is published whole or null: a delta a
-  declaration or a user's generic instance publishes, or writes as a trace cell,
-  to a nonempty nullable tuple or to a value that holds one at any depth (a
-  tuple position, a list element, a dictionary value, a struct field), is
-  reported; core's `replay` yields a test's cells, each whole or null, and the
-  library publishes a delta that gives every position as the whole value, one
-  that gives none as no tick, and fails on one that gives some (TYPE-16,
-  #1777).
-- A delta that removes a field of a nullable struct, or of a struct inside one, is reported where it
-  is written out with a constant name (UNIT-13): the nullable is held whole, and keeps no field's
-  validity, so an optional field with no value could not be told from a null one. The library fails
-  without a code on one that only the run gives, where the nullable has a value. From a null it
-  takes nothing (TYPE-16h, TYPE-16i).
+  a trace cell. A delta of a nonempty one publishes the positions it gives
+  (TYPE-16, #1605).
+- A delta that removes a field or a position withdraws it alone, and the last one
+  takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
 - Left: a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
@@ -782,9 +787,7 @@ hgraph: partial
   `T?` is expected. A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
-  position, a delta published to a nonempty nullable tuple or to a value that
-  holds one, or written as a trace cell, even one that leaves the nonempty
-  nullable tuple unchanged, and its `timezone`, `zoned_time` and `any`
+  position, and its `timezone`, `zoned_time` and `any`
   positions, optional or not, are declined. Lifting T to `T?` is for a scalar
   and an enum. See TYPE-3 for generic applications that would nest nullability.
 
@@ -825,13 +828,11 @@ hgraph: partial
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
-- An invalid or null nullable struct needs a complete delta to publish a
-  present value. A partial delta that sets a field fails, and a delta that
-  sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).
+- A partial delta published to an invalid or null nullable struct makes the fields
+  it names valid, and one that sets no field leaves the endpoint unchanged
+  (TYPE-16, TIME-7, TIME-9, #1605).
 - The runtime reads a keyed nullable struct or tuple whole and packs its
-  payload through hgraph's value adapter. A partial struct delta uses the
-  entry's held fields, including those written earlier in the same evaluation
-  (TYPE-14, TYPE-16, TIME-7, #3229). The emitter still declines these
+  payload through hgraph's value adapter (TYPE-14, TIME-7, #3229). The emitter still declines these
   dictionary entries.
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
@@ -884,6 +885,9 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A node publishes a written change of a set or a dictionary of scalars, passes on
+  the change of an input, and a trace gives and expects one (`collections`, #4599).
+  Left: reads of its properties, and a change of a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.

@@ -115,6 +115,16 @@ test a_stored_change {
     assert names.value.added == {"a",}
 }
 
+# TYPE-16b: a delta as the type argument travels whole.
+struct Kept<T> { value: T }
+fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
+    when all_valid(kept) { return kept.value.added }
+}
+
+test a_delta_argument {
+    assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
+}
+
 # TYPE-16b, TYPE-16d: pass a delta whole and construct an empty one in a generic function.
 fn membership_change(members: set<str>) -> delta<set<str>> {
     when modified(members) { return delta_value(members) }
@@ -229,11 +239,22 @@ fn count_prices(r: RecentPrices) -> i64 => count_one(r.prices)
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
+fn optional_ask(q: Quote?) -> i64 {
+    when valid(q.ask) { return q.ask }
+}
+fn optional_spread(q: Quote?) -> i64 {
+    when all_valid(q) && q != null {
+        let known: Quote = q
+        return known.ask - known.bid
+    }
+}
 
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
-    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2)]) == [_, 1]
+    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [_, 1, _]
+    assert eval optional_ask(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 3, _]
+    assert eval optional_spread(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 2, _]
 }
 
 fn first_side(sides: atomic<tuple<i64, i64>>) -> i64 => sides[0]
@@ -241,6 +262,22 @@ fn last_side(sides: atomic<tuple<i64, i64>>?) -> i64 => sides[-1]
 fn first_size(sizes: atomic<list<i64>>) -> i64 => sizes[0]
 
 fn named_lots(lots: atomic<dict<str, Order>>, name: str) -> i64 => lots[name].lots
+
+abstract struct Venue { code: str }
+struct Exchange : Venue {}
+struct Routed {
+    lots: i64
+    via: atomic<Venue?> = null
+}
+fn kept_lots(lots: atomic<dict<str, Routed>>, name: str) -> i64 {
+    let order = lots[name]
+    return order.lots
+}
+
+test a_kept_entry_of_an_atomic {
+    let lots = {"a": Routed(lots: 1, via: Exchange(code: "X")), "b": Routed(lots: 2)}
+    assert eval kept_lots(lots: [lots, _], name: ["a", "b"]) == [1, 2]
+}
 
 test an_entry_of_an_atomic {
     let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}

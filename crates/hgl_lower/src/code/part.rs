@@ -1,11 +1,13 @@
-//! Parts of a struct, a tuple or a fixed list in a node's hooks: a read or a
-//! question of a part of an input (TIME-1, TIME-9), and a value put together
-//! from its parts (TYPE-5, EXPR-8, EXPR-9).
+//! Parts of a struct, a tuple, a fixed list or a dictionary in a node's hooks: a
+//! read or a question of a part of an input (TIME-1, TIME-9) or of an entry of
+//! `out` (TIME-7), and a value put together from its parts (TYPE-5, EXPR-8,
+//! EXPR-9).
 //!
 //! Both stay typed leaves ([`super::ValueKind::Typed`]), as an
 //! [element](super::Element) does. What they evaluate stands beside them in
 //! [`Value::part`] and [`Value::make`], for a target that reads no typed
-//! expression. A write of a part of `out` has no plan yet.
+//! expression. Of the writes of a part of `out`, that of a dictionary's entry has
+//! a plan (`collection`).
 
 use super::{Value, Values};
 use crate::endpoints::{self, Root, key_before_parent, read_path};
@@ -13,10 +15,10 @@ use crate::types::{fields_of, fixed_list_size};
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
 
-/// A part of an input that is read or asked.
+/// A part of an input, or an entry of `out`, that is read or asked.
 #[derive(Debug, Clone)]
 pub struct Part {
-    /// The input.
+    /// The input, or `out`.
     pub root: LocalId,
     /// The way to the part, the outermost step first.
     pub path: Vec<Step>,
@@ -31,6 +33,8 @@ pub enum Step {
     Member(usize),
     /// An element of a list. An index below zero counts from the end (EXPR-7).
     Position(Box<Value>),
+    /// The entry of a dictionary that has this key (END-8).
+    Key(Box<Value>),
 }
 
 /// The parts of a value that is put together.
@@ -43,8 +47,9 @@ pub struct Make {
 
 impl Values<'_> {
     /// The part of an input that `whole` reads or asks. `None` for any other
-    /// expression, for an entry of a dictionary, and where an index is
-    /// evaluated before what it indexes (IDX-2).
+    /// expression, and where an index or a key is evaluated before what it
+    /// indexes (IDX-2). An entry of the dictionary that `out` is is such a part
+    /// too, and it alone is asked when it was last published (END-6).
     pub(super) fn part(&self, whole: &Expr) -> Option<Part> {
         let (child, asks) = match &whole.kind {
             ExprKind::Field { .. } | ExprKind::Index { .. } => (whole, None),
@@ -58,7 +63,8 @@ impl Values<'_> {
                 operation:
                     operation @ (EndpointOperation::Valid
                     | EndpointOperation::AllValid
-                    | EndpointOperation::Modified),
+                    | EndpointOperation::Modified
+                    | EndpointOperation::LastModified),
                 child,
             } => (&**child, Some(*operation)),
             _ => return None,
@@ -67,7 +73,8 @@ impl Values<'_> {
         let Root::Local(root) = path.root else {
             return None;
         };
-        if !self.reads.input(root) || path.steps.is_empty() {
+        let read = self.reads.input(root) || self.keyed_out(root);
+        if !read || path.steps.is_empty() {
             return None;
         }
         let steps = path.steps.into_iter().map(|step| {
@@ -77,17 +84,22 @@ impl Values<'_> {
                 endpoints::Read::Position(index) if !key_before_parent(step.base, index) => {
                     Step::Position(Box::new(self.apart(index)))
                 }
+                endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
+                    Step::Key(Box::new(self.apart(key)))
+                }
                 // TIME-9: a null on the way fails the read, which no plan says.
                 endpoints::Read::Position(_)
                 | endpoints::Read::Key(_)
                 | endpoints::Read::Payload(_) => return None,
             })
         });
-        Some(Part {
-            root,
-            path: steps.collect::<Option<_>>()?,
-            asks,
-        })
+        let path: Vec<_> = steps.collect::<Option<_>>()?;
+        if asks == Some(EndpointOperation::LastModified)
+            && !matches!(path.as_slice(), [Step::Key(_)])
+        {
+            return None;
+        }
+        Some(Part { root, path, asks })
     }
 
     /// What `whole` is made of, where it is a struct, a tuple or a fixed list
@@ -128,7 +140,7 @@ impl Values<'_> {
 
     /// The value of `expr` in a plan. The pending choices are for the first call
     /// that the target itself lowers, and no call inside a plan is that.
-    fn apart(&self, expr: &Expr) -> Value {
+    pub(super) fn apart(&self, expr: &Expr) -> Value {
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
         let value = self.value(expr);

@@ -235,8 +235,8 @@ hgraph: partial
 - Writes an entry of an atomic dictionary, or a part of one, as a node that reads it as
   the dictionary or the key ticks (`hglrt::atomic_entry`, #4514). A key that is not there
   fails with `value.missing_key` (ERR-6). Left: an entry kept as a connection, as by a
-  `let`, where its struct has no temporal form: one with no parent and a field of type
-  `atomic<S?>` (#4542); an entry with a plain abstract struct in it (TIME-9a); a key
+  `let`, where its struct has no temporal form: one with an optional atomic field,
+  `atomic<S>?`, among them (#2871); an entry with a plain abstract struct in it (TIME-9a); a key
   with one inside it, as in a tuple, where a key that is one is read whole
   (`hglrt::whole_port`, TIME-9a.2); and a part whose `?` only says that it may be left
   out, `atomic<Quote>?` (TYPE-14). Tests: `demo.atomic_entries`, `emit/elements.rs`.
@@ -655,5 +655,5 @@ hgraph: partial
 
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
-- A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice forwards invalid children while the tuple holds null (#3771). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
-- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351), and wiring a nullable tuple slice without a runtime projection (#3935).
+- A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice selects the tuple's own positions with no node, which are invalid while it holds null (#3771, #3935). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
+- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351).

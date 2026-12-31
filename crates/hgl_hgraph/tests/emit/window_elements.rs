@@ -50,15 +50,25 @@ fn size(value: {input}) -> i64 => held(kept(value))
     }
 }
 
-/// TYPE-9: a struct's bundle has the samples of such a window in hgraph's
-/// own form of them, which the window's endpoint has not, so the struct is
-/// refused as a temporal value. A window of a scalar beside it is written.
+/// TYPE-9 (#4092): a struct's bundle holds the samples of such a field as the
+/// window's endpoint does, each whole. Inside a list or a tuple of the field
+/// they still have hgraph's own form, which the endpoint has not, so that
+/// struct is refused as a temporal value.
 #[test]
-fn a_struct_with_such_a_window_is_refused() {
+fn a_struct_holds_such_a_window_as_a_field_alone() {
     for (field, refused) in [
-        ("rolling_window<f64?, 3>", true),
-        ("rolling_window<list<f64>, 3>", true),
+        ("rolling_window<f64?, 3>", false),
+        ("rolling_window<list<f64>, 3>", false),
+        ("rolling_window<set<i64>, 3>", false),
+        ("rolling_window<tuple<f64, i64>, 3>", false),
+        ("rolling_window<list<tuple<i64, i64>>, 3, 1>", false),
+        ("rolling_window<dict<str, list<tuple<i64, i64>>>, 3>", false),
+        (
+            "rolling_window<tuple<list<tuple<i64, i64>>, i64>, 3>",
+            false,
+        ),
         ("list<rolling_window<f64?, 3>>", true),
+        ("tuple<i64, rolling_window<f64?, 3>>", true),
         ("rolling_window<f64, 3>", false),
     ] {
         let emitted = emit(&[(
@@ -80,6 +90,20 @@ fn tag(book: Book) -> i64 {{
         });
         assert_eq!(reported, refused, "{field}: {:?}", emitted.reported);
     }
+    let emitted = emit(&[(
+        "m.hgl",
+        "module m
+struct Book { prices: rolling_window<f64?, 3> }
+fn seen(book: Book) -> i64 {
+    when modified(book) { return 1 }
+}
+",
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    emitted.writes(&[
+        "::hgraph::Field<\"prices\", ::hglrt::window_value<::std::optional<::hgraph::Float>>>",
+        "::hgraph::Field<\"prices\", ::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>>",
+    ]);
 }
 
 /// TYPE-11: a window of a `timezone` or a `zoned_time` is written, and one of
