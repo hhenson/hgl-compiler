@@ -8,7 +8,8 @@
 # What tests.toml unpacks, each made once and used by several of its steps:
 #   test-programs       Cargo's test programs, hgl, hgl_build_tool and the tracked sources
 #   test-full-programs  the same with the feature `nightly`
-#   hgraph-sdk          the hgraph SDK of HGRAPH_TAG and `with-sdk`, which runs a command with it
+#   hgraph-sdk          the hgraph SDK of HGRAPH_TAG and `with-sdk`, which runs a command with it,
+#                       and on Linux the lld of the Rust toolchain
 #   *runtime-*          libhglrt with its tests, for ctest
 #   kept-runtime        libhglrt as hgl keeps it, which `hgl-tests packed` unpacks itself
 #   analyser-layers-base  the base's layers.toml, which check-analyser-layers compares with
@@ -213,6 +214,9 @@ needs = ["tool:cargo", "tool:git", "tool:tar"]
 # --- The SDK and the runtime library ---
 # The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,
 # which starts a program without a shell.
+# On Linux the pack has the Rust toolchain's lld, as the test hosts have none (#4676).
+# `ld.lld` starts `../rust-lld`, which looks for its libLLVM in `../lib`. It is run here,
+# since a pack whose linker does not start would fail every link.
 [[step]]
 name = "hgraph-sdk"
 run = '''
@@ -229,7 +233,18 @@ chmod -R u+w "$pack/sdk"
 cp scripts/pack/with-sdk "$pack/with-sdk"
 cp scripts/pack/pack-runtime "$HGL_AI_BUILD_DIR/pack-runtime"
 chmod +x "$pack/with-sdk" "$HGL_AI_BUILD_DIR/pack-runtime"
-tar -cf "$pack.tar" -C "$pack" sdk with-sdk
+set -- sdk with-sdk
+if [ "$(uname -s)" = Linux ]; then
+  rust=$(rustc --print sysroot)
+  tools="$rust/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+  mkdir -p "$pack/lld/bin/gcc-ld" "$pack/lld/lib"
+  cp "$tools/gcc-ld/ld.lld" "$pack/lld/bin/gcc-ld/"
+  cp "$tools/rust-lld" "$pack/lld/bin/"
+  cp "$rust"/lib/libLLVM.so.* "$pack/lld/lib/"
+  "$pack/lld/bin/gcc-ld/ld.lld" --version
+  set -- "$@" lld
+fi
+tar -cf "$pack.tar" -C "$pack" "$@"
 '''
 platforms = ["linux", "macos"]
 artifacts = ["$HGL_AI_BUILD_DIR/hgraph-sdk.tar"]
@@ -239,7 +254,7 @@ memory_per_job_mib = 256
 memcap_gb = 2
 time = "10m"
 parser = "lines"
-needs = ["sdk:hgraph-sdks", "tool:tar"]
+needs = ["sdk:hgraph-sdks", "tool:cargo", "tool:tar"]
 
 # The library that the plain SDK steps on Linux would each compile (#4138). `hgl` of the
 # test programs makes it and its key, so `env` is that of those steps. It has no `on` and no

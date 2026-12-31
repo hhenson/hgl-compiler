@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use super::compiler::Family;
 use super::description::Description;
-use crate::hgraph::build::{Interrupt, native_command, quoted, write_if_changed};
+#[cfg(target_os = "macos")]
+use crate::hgraph::build::write_if_changed;
+use crate::hgraph::build::{Interrupt, native_command, quoted};
 
 /// The flags that confine every CMake configure of a toolchain to the SDK
 /// and the dependency prefix it names (`CMAKE_PREFIX_PATH`): no package is

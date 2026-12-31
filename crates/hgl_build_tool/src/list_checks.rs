@@ -120,6 +120,7 @@ const STATIC: &[Check] = &[
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::split_steps_cover_the_packed_gate",
+            "packed::the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
             "records::tests::rust_pending_cases_are_in_the_baseline_record",
             "release::reuse::tests::jobs_that_build_the_tool_check_out_the_submodules",
