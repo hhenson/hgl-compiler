@@ -9,9 +9,9 @@ use super::candidates::{
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
-use super::inference::{fixed, mentions};
+use super::inference::{fixed, generic_value_place, mentions};
 use super::modes::Modes;
-use super::operands::argument_place;
+use super::operands::{argument_place, generic_default};
 use super::operators::has_generic_configuration_default;
 use super::requests::{Unfit, from_place};
 use super::requirements::{Required, StatedUse, passes_value_on, requirement_inputs};
@@ -117,38 +117,12 @@ pub(crate) fn select_in_instance(
     let mut retagged = HashSet::new();
     let mut changed_results = Vec::new();
     hir::walk_statements_mut(&mut body.statements, &mut |expression| {
-        // A source read of the provisional result can be obsolete.
-        // Replace it with the selected call in the actual place's form.
-        let source_read = match &expression.kind {
-            ExprKind::OrNull { result, .. } | ExprKind::Raised { result, .. } => {
-                Some(result.as_ref())
-            }
-            ExprKind::NullRead { value, .. } => Some(value.as_ref()),
-            _ => None,
-        };
-        let source = source_read.unwrap_or(expression);
-        let ExprKind::Call {
-            callee: Callee::Unread | Callee::DeferredValue,
-            arguments,
-            ..
-        } = &source.kind
-        else {
+        let Some((call, values)) = pending_call(expression, calls) else {
             return;
         };
-        // The last put at the place: the reading of it that stands.
-        let Some(call) = calls.iter().rfind(|call| call.at == source.at) else {
-            return;
-        };
-        if source_read.is_some() && (source.at != expression.at || call.result_read.is_none()) {
-            return;
-        }
-        let values: Vec<Expr> = arguments
-            .iter()
-            .map(|argument| argument.value.clone())
-            .collect();
         let selected =
             typer.select_at_instance(call, selection_env.instance(), packs, Some(values));
-        let (chosen, given) = match selected {
+        let (mut chosen, given) = match selected {
             AtInstance::Selected(chosen, given, _) => (chosen, given),
             AtInstance::Rejected(report) => {
                 typer.results.diagnostics.emit(report);
@@ -156,6 +130,13 @@ pub(crate) fn select_in_instance(
             }
             AtInstance::Untold => return,
         };
+        // GEN-7, GEN-17: keep the public reflection as for immediate
+        // selection. The placement walk below fills its forwarded inputs.
+        if !call.operator_type_packs.is_empty() {
+            chosen
+                .public_type_packs
+                .clone_from(&call.operator_type_packs);
+        }
         let operator_generics = call
             .operator_generics
             .iter()
@@ -201,6 +182,40 @@ pub(crate) fn select_in_instance(
     retype_locals(body, &retagged);
     pass_on(&diagnostics, unwalked);
     changed_results
+}
+
+/// GEN-7: find the pending selection and its current inputs, including
+/// a call wrapped in a provisional read of its result.
+fn pending_call<'a>(
+    expression: &Expr,
+    calls: &'a [Selecting],
+) -> Option<(&'a Selecting, Vec<Expr>)> {
+    // A source read of the provisional result can be obsolete.
+    // Replace it with the selected call in the actual place's form.
+    let source_read = match &expression.kind {
+        ExprKind::OrNull { result, .. } | ExprKind::Raised { result, .. } => Some(result.as_ref()),
+        ExprKind::NullRead { value, .. } => Some(value.as_ref()),
+        _ => None,
+    };
+    let source = source_read.unwrap_or(expression);
+    let ExprKind::Call {
+        callee: Callee::Unread | Callee::DeferredValue,
+        arguments,
+        ..
+    } = &source.kind
+    else {
+        return None;
+    };
+    // The last put at the place: the reading of it that stands.
+    let call = calls.iter().rfind(|call| call.at == source.at)?;
+    if source_read.is_some() && (source.at != expression.at || call.result_read.is_none()) {
+        return None;
+    }
+    let values = arguments
+        .iter()
+        .map(|argument| argument.value.clone())
+        .collect();
+    Some((call, values))
 }
 
 /// Emits each of `reports` in `to` as well, where there is one.
@@ -312,6 +327,7 @@ impl<'a> Typer<'a> {
     ) -> (ExprKind, Type) {
         let defaulted = chosen.defaulted().to_vec();
         let operator_defaulted = chosen.operator_defaulted();
+        let asked = chosen.operator_arguments().to_vec();
         let Chosen {
             test,
             module,
@@ -378,9 +394,9 @@ impl<'a> Typer<'a> {
             value: role == Some(Role::Value),
         };
         let fitted = self.fitted_inputs(&candidate, given, selecting.as_deref_mut());
-        if let Some(public) = public {
-            self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
-        }
+        self.infer_inherited_defaults(public, &mut operator_generics, &fitted.types);
+        let taken = [(&*generics, &*defaulted), (&asked, &operator_defaulted)];
+        self.warn_default_brackets(operator, (module, declaration), taken);
         let site = self.results.reports().map(|_| at);
         let requirements = self.answers_under(test.as_deref(), |typer| {
             typer.answers_at(module, declaration, &generics, &[], site)
@@ -447,6 +463,60 @@ impl<'a> Typer<'a> {
             );
         }
         (kind, ty)
+    }
+
+    /// EXPR-9: warns where the call selected takes a default that writes a set
+    /// or a dictionary in brackets for a parameter whose type names another,
+    /// such as `const x: T`: the call says what that is. `own` is what each
+    /// generic parameter of the candidate stands for, and which are left to a
+    /// default, the candidate's or its operator's (GEN-6g). `public` is the
+    /// same of the operator, for those that the candidate does not have.
+    #[inline(never)]
+    fn warn_default_brackets(
+        &mut self,
+        operator: OperatorRef,
+        (module, index): (usize, usize),
+        [own, public]: [(&[Argument], &[usize]); 2],
+    ) {
+        if own.1.is_empty() && public.1.is_empty() {
+            return;
+        }
+        let program = self.env.program;
+        let Some(theirs) = program_callable(program, operator) else {
+            return;
+        };
+        let Some(Detail::Callable(ours)) = program.modules[module].details.get(index) else {
+            return;
+        };
+        let candidate = &program.modules[module].declarations[index];
+        let declared = &program.modules[operator.module].declarations[operator.declaration];
+        let implementation = ((candidate, ours), (declared, theirs));
+        let inherited = (own.1.iter()).filter_map(|&slot| {
+            let generic = ours.generics.get(slot)?;
+            let default = self.candidate_default(implementation, generic)?;
+            Some((generic, default, &ours.generics))
+        });
+        let only_public = (public.1.iter()).filter_map(|&slot| {
+            let generic = theirs.generics.get(slot)?;
+            if ours.generics.iter().any(|own| own.name == generic.name) {
+                return None;
+            }
+            let default = generic_default(program, declared, generic)
+                .filter(|default| crate::laws::predicate(default.body(), default.used).is_none())?;
+            Some((generic, default, &theirs.generics))
+        });
+        let inherited: Vec<_> = inherited.collect();
+        let only_public: Vec<_> = only_public.collect();
+        for (taken, given) in [(inherited, own.0), (only_public, public.0)] {
+            let found: Vec<_> = given.iter().cloned().map(Some).collect();
+            for (generic, default, generics) in taken {
+                if let GenericKind::Value(declared) = &generic.kind {
+                    let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+                    let expected = generic_value_place(declared, &own, &found);
+                    self.warn_constant_brackets(default.view(), Some(&expected));
+                }
+            }
+        }
     }
 
     /// GEN-5: reports that the candidate selected is temporal where value
@@ -725,10 +795,11 @@ impl<'a> Typer<'a> {
     /// Fitting a literal to f64? gives f64; it does not make it nullable.
     fn infer_inherited_defaults(
         &self,
-        public: &Signature,
+        public: Option<&Signature>,
         operator_generics: &mut [Argument],
         fitted: &[Option<Type>],
     ) {
+        let Some(public) = public else { return };
         let mut found: Vec<_> = operator_generics
             .iter()
             .map(|argument| match argument {
@@ -956,7 +1027,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
-        result_sets: &[Vec<Type>],
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -1023,7 +1094,7 @@ impl<'a> Typer<'a> {
                     operator,
                     given,
                     (wanted, requested, operator_generics),
-                    result_sets,
+                    (result_sets, operator_type_packs),
                     (form, at, name),
                     (untold, None),
                 );
@@ -1043,6 +1114,7 @@ impl<'a> Typer<'a> {
                 name,
                 operator,
                 operator_generics: operator_generics.to_vec(),
+                operator_type_packs: operator_type_packs.to_vec(),
                 said: wanted.said.map(<[_]>::to_vec),
                 form,
                 arguments: given.to_vec(),
@@ -1062,7 +1134,7 @@ impl<'a> Typer<'a> {
             operator,
             given,
             (wanted, requested, operator_generics),
-            result_sets,
+            (result_sets, operator_type_packs),
             (form, at, name),
             (untold, provisional),
         )
@@ -1095,7 +1167,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         (wanted, requested, operator_generics): (&Wanted, Option<&Type>, &[Argument]),
-        result_sets: &[Vec<Type>],
+        (result_sets, operator_type_packs): (&[Vec<Type>], &[hir::TypePackArgument]),
         (form, at, name): (Form, Location, Location),
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
@@ -1168,6 +1240,7 @@ impl<'a> Typer<'a> {
             name,
             operator,
             operator_generics: operator_generics.to_vec(),
+            operator_type_packs: operator_type_packs.to_vec(),
             said: wanted.said.map(<[_]>::to_vec),
             form,
             arguments: given.to_vec(),

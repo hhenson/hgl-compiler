@@ -119,6 +119,7 @@ results_writers = 1
 "hgl_program" = 4
 "lib" = 1
 # 5 Constants
+"brackets" = 5
 "constant" = 5
 "constant/computed" = 5
 "constant/configuration" = 5
@@ -128,6 +129,7 @@ results_writers = 1
 "constant_terms" = 5
 "known_constants" = 5
 "substitution" = 5
+"written_use" = 5
 # 6 Declarations
 "forms" = 6
 "phases" = 6

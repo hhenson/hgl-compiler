@@ -1249,22 +1249,35 @@ fn an_option_and_a_label_select_by_the_names_of_the_operator() {
     }
 }
 
+/// GEN-6g, LEX-12: move the literal between the two implementations.
+/// Only the selected one should make H unavailable to pick.
+fn check_option_selection(public: &str, first: &str, second: &str, first_runs: bool, extra: &str) {
+    let hour = format!("{AT}.hour");
+    let source = |one: &str, two: &str| {
+        format!(
+            "operator op{public}(x: i64) -> i64\n\
+             impl const fn op{{{first}}}(x: i64) -> i64 => {one}\n\
+             impl const fn op{{{second}}}(x: i64) -> i64 => {two}\n\
+             const H: i64 = op{{mode: 1}}(1)\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             const fn use_it() -> i64 => pick<H>()\n{extra}"
+        )
+    };
+    let read_first = source(&hour, "1");
+    let read_second = source("1", &hour);
+    let (reads, skips) = match first_runs {
+        true => (read_first, read_second),
+        false => (read_second, read_first),
+    };
+    says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+    let checked = checked(&skips);
+    assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
+}
+
 /// GEN-6f.3, GEN-6g, FN-18: a candidate with an option that the call does not
 /// give, and that has no default, takes no part in the selection.
 #[test]
 fn a_candidate_that_misses_an_option_is_not_selected() {
-    let source = |public: &str, first: (&str, &str), second: (&str, &str)| {
-        format!(
-            "operator op{public}(x: i64) -> i64\n\
-             impl const fn op{{{}}}(x: i64) -> i64 => {}\n\
-             impl const fn op{{{}}}(x: i64) -> i64 => {}\n\
-             const H: i64 = op{{mode: 1}}(1)\n\
-             const fn pick<const n: i64>() -> i64 => n\n\
-             const fn use_it() -> i64 => pick<H>()\n",
-            first.0, first.1, second.0, second.1
-        )
-    };
-    let hour = format!("{AT}.hour");
     for (public, first, second, first_runs) in [
         // Only the second can run.
         ("<T>{mode: T}", "mode: i64, extra: bool", "mode: f64", false),
@@ -1291,26 +1304,33 @@ fn a_candidate_that_misses_an_option_is_not_selected() {
             true,
         ),
     ] {
-        let read_first = source(public, (first, &hour), (second, "1"));
-        let read_second = source(public, (first, "1"), (second, &hour));
-        let (reads, skips) = match first_runs {
-            true => (read_first, read_second),
-            false => (read_second, read_first),
-        };
-        says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
-        let checked = checked(&skips);
-        assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
-    } // GEN-6g.3: `list<i64>` does not admit the default. That both are lists
-    // does not say it does, so the second candidate is still read.
-    let lists = source(
-        "<T, E>{mode: T, extra: E = XS}",
-        ("mode: i64, extra: list<i64>", "1"),
-        ("mode: f64, extra: list<str>", &hour),
-    );
-    says_to_write_the_offset(
-        &format!("{lists}const XS: list<str> = [\"a\"]\n"),
-        "m.hgl:7:34 type/generic.argument_constant GEN-8",
-    );
+        check_option_selection(public, first, second, first_runs, "");
+    }
+}
+
+/// GEN-6f, GEN-6g.3, LEX-12: only the second candidate admits XS.
+/// Move the literal between them so both a missed read and an extra read fail.
+#[test]
+fn an_inherited_option_checks_the_type_of_the_whole_constant() {
+    for (other, actual, value) in [
+        ("list<i64>", "list<str>", "[\"a\"]"),
+        ("set<i64>", "set<str>", "{\"a\"}"),
+        ("dict<str, i64>", "dict<str, str>", "{\"k\": \"a\"}"),
+        ("tuple<i64, i64>", "tuple<i64, str>", "(1, \"a\")"),
+        ("Box<i64>", "Box<str>", "Box<str>(v: \"a\")"),
+    ] {
+        let mut extra = format!("const XS: {actual} = {value}\n");
+        if actual == "Box<str>" {
+            extra.push_str("struct Box<T> { v: T }\n");
+        }
+        check_option_selection(
+            "<T, E>{mode: T, extra: E = XS}",
+            &format!("mode: i64, extra: {other}"),
+            &format!("mode: f64, extra: {actual}"),
+            false,
+            &extra,
+        );
+    }
 }
 
 /// EXPR-6, GEN-2d.8: the side that a default skips may be a call.
@@ -1478,18 +1498,90 @@ const C: str = U * -1
 /// follows only the selected arm of the body.
 #[test]
 fn uncomputed_arguments_keep_the_selected_body_dependency() {
-    let source = r#"const fn label(z: zoned_datetime) -> str => "y"
-const fn text(s: str, keep: bool) -> str => if keep { s } else { label(@2026-09-03T09:30[Europe/London]) }
+    let lookup = "label(@2026-09-03T09:30[Europe/London])";
+    for (body, line) in [
+        ("=> if keep { s } else { LOOKUP }", 6),
+        (
+            "{ let copy = s\n return if keep { copy } else { LOOKUP } }",
+            7,
+        ),
+    ] {
+        let body = body.replace("LOOKUP", lookup);
+        let source = format!(
+            r#"const fn label(z: zoned_datetime) -> str => "y"
+const fn text(s: str, keep: bool) -> str {body}
 const S: str = text("x" * 2, true)
 const T: str = text("x" * 2, false)
 const A: str = S * -1
 const B: str = T * -1
-"#;
-    let read = checked(source);
-    assert_eq!(
-        read.summary(),
-        ["m.hgl:6:16 type/constant.failure UNIT-13"],
-        "{}",
-        read.report
+"#
+        );
+        let read = checked(&source);
+        assert_eq!(
+            read.summary(),
+            [format!("m.hgl:{line}:16 type/constant.failure UNIT-13")],
+            "{}",
+            read.report
+        );
+    }
+}
+
+/// EXPR-6, GEN-2d, LEX-12: a skipped call needs a type, even where the
+/// constant reader cannot follow the function or compute a property.
+#[test]
+fn skipped_calls_in_arguments_and_defaults_keep_their_boolean_type() {
+    for (declared, call) in [
+        (
+            "const fn plain(at: i64) -> bool => true\n",
+            format!("plain({AT}.hour)"),
+        ),
+        (
+            "const fn wide<T>(at: T) -> bool => true\n",
+            format!("wide({AT})"),
+        ),
+        (
+            "operator asked<T>(at: T) -> bool\nimpl const fn asked<T>(at: T) -> bool => true\n",
+            format!("asked({AT})"),
+        ),
+    ] {
+        let line = declared.lines().count() + 2;
+        for side in [&call, &format!("!{call}")] {
+            for expression in [format!("true || {side}"), format!("false && {side}")] {
+                for source in [
+                    defaulted(declared, &expression),
+                    given(declared, &expression),
+                ] {
+                    let result = checked(&source);
+                    assert_eq!(result.summary(), NONE, "{source}{}", result.report);
+                }
+            }
+            let read = format!("false || {side}");
+            says_to_write_the_offset(
+                &defaulted(declared, &read),
+                &format!("m.hgl:{line}:29 type/generic.argument_constant GEN-8"),
+            );
+            says_to_write_the_offset(
+                &given(declared, &read),
+                &format!("m.hgl:{}:32 type/generic.argument_constant GEN-8", line + 1),
+            );
+        }
+    }
+}
+
+/// GEN-2d, EXPR-6: substituting g decides whether x reads the literal.
+#[test]
+fn a_struct_default_may_skip_a_call_after_substitution() {
+    let source = |guard: bool| {
+        format!(
+            "const fn late(at: zoned_datetime) -> bool => true\n\
+         struct H<const g: bool = {guard}, const x: bool = g || late({AT})> {{ v: i64 }}\n\
+         const fn read(h: H) -> i64 => h.v\n"
+        )
+    };
+    let skipped = checked(&source(true));
+    assert_eq!(skipped.summary(), NONE, "{}", skipped.report);
+    says_to_write_the_offset(
+        &source(false),
+        "m.hgl:4:18 type/generic.argument_constant GEN-8",
     );
 }

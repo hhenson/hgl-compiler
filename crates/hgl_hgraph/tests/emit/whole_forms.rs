@@ -1,6 +1,84 @@
 //! Temporal forms that are one endpoint, and where another form holds them.
 
-use super::emit;
+use super::{emit, module};
+
+/// TIME-7, END-5: both writes target the same staged output.
+#[test]
+fn repeated_whole_writes_share_an_evaluation() {
+    for ty in ["i64", "i64?", "atomic<Meter>", "Side", "result<i64, error>"] {
+        let unit = module(&format!(
+            "module m
+struct Meter {{ total: i64 }}
+enum Side {{ buy, sell }}
+export fn twice(x: {ty}) -> {ty} {{
+    inject out
+    when {{
+        out = x
+        return x
+    }}
+}}
+"
+        ));
+        assert_eq!(
+            unit.matches("::hglrt::WholeEvaluation<").count(),
+            1,
+            "{unit}"
+        );
+        let (before, rest) = unit
+            .split_once("whole_evaluation_.run([&](auto& out_) {")
+            .unwrap_or_else(|| panic!("{unit}"));
+        let (body, after) = rest
+            .split_once("\n        }")
+            .unwrap_or_else(|| panic!("{unit}"));
+        assert_eq!(body.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
+        assert!(
+            !before.contains("publish(out_") && !after.contains("publish(out_"),
+            "{unit}"
+        );
+    }
+}
+
+/// TIME-1, TIME-7: a whole read and a null test both use the staged view.
+#[test]
+fn nullable_output_reads_use_the_evaluation() {
+    let unit = module(
+        "module m
+export fn held(x: i64?) -> i64? {
+    inject out
+    when {
+        out = x
+        let saved: i64? = out
+        if out == null { invalidate(out) } else { return saved }
+    }
+}
+",
+    );
+    assert!(unit.contains("whole_evaluation_.run("), "{unit}");
+    assert_eq!(
+        unit.matches("::hglrt::checked_whole(out_)").count(),
+        2,
+        "{unit}"
+    );
+    assert!(unit.contains("checked_whole(out_).has_value()"), "{unit}");
+}
+
+/// TIME-7: a return ends its path. Both branches still publish directly.
+#[test]
+fn alternative_scalar_writes_stay_direct() {
+    let unit = module(
+        "module m
+export fn once(x: i64) -> i64 {
+    inject out
+    when {
+        if x > 0 { return x }
+        out = 0
+    }
+}
+",
+    );
+    assert!(!unit.contains("WholeEvaluation"), "{unit}");
+    assert_eq!(unit.matches("::hglrt::publish(out_, ").count(), 2, "{unit}");
+}
 
 /// TIME-7, END-4, END-11: the forwarded delta must reach the same mark
 /// as a whole publication, including when only a field was invalidated.

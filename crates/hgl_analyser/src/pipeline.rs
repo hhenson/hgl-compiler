@@ -32,7 +32,8 @@ enum View {
     /// The tests' view, all diagnostics.
     Tests,
     /// The tests' view, for its errors only: the search for ties, which
-    /// can only warn (GEN-6h), is left out.
+    /// can only warn (GEN-6h), is left out. The runner still reports the
+    /// warnings of brackets (EXPR-9).
     TestErrors,
 }
 
