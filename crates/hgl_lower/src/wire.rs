@@ -25,7 +25,7 @@ pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
-pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub use mapping::{Binding, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -36,15 +36,16 @@ pub use inputs::{Reading, reader_inner, reader_operand};
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::body::Lowering;
+use crate::body::{GraphBody, Lowering};
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
 use crate::statement::{self, Ordinary};
+use hgl_analyser::hir::Local;
 use hgl_analyser::hir::{
     Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
 };
 use hgl_analyser::monomorphise::Chosen;
-use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Type};
+use hgl_analyser::{Injectable, LocalKind, NamedKind, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
 /// One step gives this connection and one later operand takes it.
@@ -288,6 +289,20 @@ pub struct Call {
 }
 
 impl Call {
+    /// FN-17: what this wires where its callee is an anonymous graph, or why that has
+    /// no lowered form. `None` for any other callee.
+    pub fn anonymous(&self) -> Option<Result<AnonymousGraph<'_>, &selection::Unwritten>> {
+        let (Callee::Anonymous(function), Some(lowering)) = (&self.callee, &self.graph) else {
+            return None;
+        };
+        Some(lowering.as_ref().as_ref().map(|graph| AnonymousGraph {
+            at: function.at,
+            signature: anonymous_signature(function),
+            locals: &graph.body(&function.body).locals,
+            graph,
+        }))
+    }
+
     /// EXPR-2: written arguments first, then defaults in parameter order.
     /// Each index addresses the corresponding slot of the runtime call.
     pub fn evaluation_order(&self) -> Vec<(usize, &Input)> {
@@ -296,6 +311,19 @@ impl Call {
         order.sort_by_key(|(_, input)| input.written.unwrap_or(usize::MAX));
         order
     }
+}
+
+/// The function that a call of an anonymous graph wires (FN-14, FN-17).
+#[derive(Debug)]
+pub struct AnonymousGraph<'a> {
+    /// Where the function is written.
+    pub at: Location,
+    /// Its parameters, and after them what it captures.
+    pub signature: Signature,
+    /// The locals that the graph names.
+    pub locals: &'a [Local],
+    /// The graph.
+    pub graph: &'a GraphBody,
 }
 
 /// An ask of a mesh, as the graph that it stands in has it. One graph can be
