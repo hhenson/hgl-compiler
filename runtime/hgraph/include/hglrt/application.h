@@ -10,8 +10,8 @@
 // and the entry, which wires the entry's call and core's `record` of its
 // result under `"run.output"`. `run` gives the run's graph that store before
 // the entry is wired (CRUN-7: "Before its graph is built the store holds what
-// the run's application put there"), runs it with the test host's run
-// (testing.h), in simulation or in real time, and gives what it recorded as
+// the run's application put there"), runs it with the shared executor
+// (run.h), in simulation or in real time, and gives what it recorded as
 // the host writes it.
 //
 //     ::hglrt::application::Output application_()
@@ -27,7 +27,7 @@
 #pragma once
 
 #include <hglrt/application_host.h>
-#include <hglrt/testing.h>
+#include <hglrt/run.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
