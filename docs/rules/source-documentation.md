@@ -43,7 +43,7 @@ docs: partial
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
-- An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples (SDOC-7, #4484)
+- An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples. A link reference definition holds for the whole section, its table rows included (SDOC-7, #4484)
 - Fenced Markdown preserves literal text in headings and entries
 - Left: key spelling of Requires, Properties and a struct’s Args
 
@@ -59,7 +59,7 @@ docs: done
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator
 - Module contents link to declaration articles; signatures link visible names in their source scope
 - Signature binding sites and their scoped uses stay plain. Initializers, loop domains and references after loops and pack comprehensions can link to outer declarations (UNIT-10, UNIT-12, #3483).
-- A formal that shadows an import alias in a comment leaves the alias available in its own type and the result type. A parameter hides an outer constant in a default, `requires` and `expect`, and not in a parameter's type or the result type (#4484). Both pages of an external candidate use the same resolved signature sites (#3483).
+- A formal that shadows an import alias in a comment leaves the alias available in its own type and the result type. A parameter hides an outer name in `requires` and `expect`, and not in a parameter's type or the result type. No parameter is in scope in a default, which rejects if it names one (UNIT-7), except the function parameter whose declared law a predicate reads, `associative(f)` (GEN-18); that name stays plain (#4484). Both pages of an external candidate use the same resolved signature sites (#3483).
 - Missing argument tables precede authored sections while introductory prose and explicit table sections keep their order
 - A declaration's `expect` lines stay in its HTML signature, where `expect` links to nothing, and the JSON model lists them as `expects` (`schemaVersion: 3`, FN-20)
 

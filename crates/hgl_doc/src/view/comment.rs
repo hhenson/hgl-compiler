@@ -62,6 +62,9 @@ pub(crate) struct Markdown {
     pub text: String,
     /// HGL fences by byte offset within the fragment.
     pub fences: Vec<Fence>,
+    /// The link reference definitions of the whole section, where the text
+    /// is one fragment of it. They resolve what the text leaves undefined.
+    pub references: String,
 }
 
 impl Serialize for Markdown {
@@ -82,7 +85,11 @@ impl Markdown {
                 runnable: example.runnable,
             })
             .collect();
-        Self { text, fences }
+        Self {
+            text,
+            fences,
+            references: String::new(),
+        }
     }
 
     fn collect_examples(&self, in_examples: bool, examples: &mut Vec<Example>) {
@@ -132,7 +139,7 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
             prose_sections(&text, &mut sections, &mut examples, None);
             continue;
         };
-        let entries: Vec<_> = section
+        let mut entries: Vec<_> = section
             .entries()
             // SDOC-3 does not give a spelling for struct field keys.
             .filter(|_| !is_struct || heading != "Args:")
@@ -141,7 +148,22 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
                 text: Markdown::read(entry.text(), false),
             })
             .collect();
-        let prose = (!entries.is_empty()).then(|| Markdown::read(section.prose(), false));
+        let mut prose = (!entries.is_empty()).then(|| Markdown::read(section.prose(), false));
+        // SDOC-7: a definition holds for its whole section, whichever of the
+        // fragments rendered on their own it is written in.
+        let references: String = entries
+            .iter()
+            .map(|entry| &entry.text)
+            .chain(&prose)
+            .map(|fragment| definitions(&fragment.text))
+            .collect();
+        for fragment in entries
+            .iter_mut()
+            .map(|entry| &mut entry.text)
+            .chain(&mut prose)
+        {
+            fragment.references.clone_from(&references);
+        }
         // SDOC-7: an entry can open a fence immediately after its key.
         // The parser orders those fences with the section's own by source site.
         let text = if entries.is_empty() {
@@ -159,7 +181,7 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
             // text is kept for the JSON section.
             Markdown {
                 text,
-                fences: Vec::new(),
+                ..Markdown::default()
             }
         };
         sections.push(Section {
@@ -176,6 +198,22 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
         sections,
         examples,
     }
+}
+
+/// The CommonMark link reference definitions of a fragment as written, one
+/// after another. The first of two with one label holds, so order matters.
+fn definitions(text: &str) -> String {
+    let parser = Parser::new_ext(text, Options::ENABLE_TABLES);
+    let mut spans: Vec<_> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(_, definition)| definition.span.clone())
+        .collect();
+    spans.sort_unstable_by_key(|span| span.start);
+    spans
+        .into_iter()
+        .flat_map(|span| [&text[span], "\n"])
+        .collect()
 }
 
 /// Splits the prose left by SDOC-3 into a first-paragraph summary, plain

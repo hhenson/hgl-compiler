@@ -15,7 +15,7 @@ use hgl_source::Span;
 use crate::links::{self, Site};
 use crate::{LinkContext, probe};
 
-pub(crate) use comment::{CommentDocumentation, Fence, Markdown, Section};
+pub(crate) use comment::{CommentDocumentation, Markdown, Section};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
 
 /// Whether a view builds the SDOC-4 signature with its reference sites,

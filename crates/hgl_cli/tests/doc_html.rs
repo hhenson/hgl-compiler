@@ -1593,6 +1593,22 @@ export const price: i64 = 1
     assert!(page.contains("href=\"mod-guide.types.html#decl-sell\"><code>types::Side.sell</code>"));
 }
 
+/// Checks how many names of a declaration's signature link to `target`.
+fn assert_signature_links(page: &str, name: &str, target: &str, count: usize) {
+    let signature = page
+        .split_once(&format!("id=\"decl-{name}\""))
+        .unwrap()
+        .1
+        .split_once("</pre>")
+        .unwrap()
+        .0;
+    assert_eq!(
+        signature.matches(&format!("href=\"{target}\"")).count(),
+        count,
+        "{signature}"
+    );
+}
+
 /// SDOC-4, UNIT-10, UNIT-12: only the uses within each binding's scope
 /// stay plain. SDOC-8 still sees the formal in the comment.
 #[test]
@@ -1656,18 +1672,7 @@ export const control: i64 = {
         (&types, "after_loop", "#decl-value", 1),
         (&types, "after_pack", "#decl-value", 1),
     ] {
-        let signature = page
-            .split_once(&format!("id=\"decl-{name}\""))
-            .unwrap()
-            .1
-            .split_once("</pre>")
-            .unwrap()
-            .0;
-        assert_eq!(
-            signature.matches(&format!("href=\"{target}\"")).count(),
-            count,
-            "{signature}"
-        );
+        assert_signature_links(page, name, target, count);
     }
     assert!(consumer.contains("<code>dep::Price</code>"));
     assert!(consumer.contains("copy_price(dep: <a "));
@@ -1704,30 +1709,17 @@ export const fn law<const known: bool = associative(f)>(f: const fn(i64, i64) ->
     .unwrap();
     let site = write_site(root.path(), &source, &[]);
     let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
-    let signature = |name: &str| {
-        page.split_once(&format!("id=\"decl-{name}\""))
-            .unwrap()
-            .1
-            .split_once("</pre>")
-            .unwrap()
-            .0
-    };
-    for (name, count) in [
-        ("copy_row", 2),
-        ("configured", 2),
-        ("twice", 2),
-        ("generic", 0),
+    for (name, target, count) in [
+        ("copy_row", "#decl-width", 2),
+        ("configured", "#decl-width", 2),
+        ("twice", "#decl-width", 2),
+        ("generic", "#decl-width", 0),
+        ("law", "#decl-f", 0),
     ] {
-        let signature = signature(name);
-        assert_eq!(
-            signature.matches("href=\"#decl-width\"").count(),
-            count,
-            "{signature}"
-        );
+        assert_signature_links(&page, name, target, count);
     }
-    assert!(signature("copy_row").contains("copy_row(width: i64"));
-    assert!(signature("copy_row").contains("expect width &gt; 0"));
-    assert!(!signature("law").contains("href=\"#decl-f\""));
+    assert!(page.contains("copy_row(width: i64"));
+    assert!(page.contains("expect width &gt; 0"));
 }
 
 /// SDOC-3, SDOC-7: an entry that no table row shows keeps its text, its
@@ -1739,18 +1731,20 @@ fn an_entry_without_a_table_row_keeps_its_example() {
     let source = root.path().join("source");
     fs::create_dir(&source).unwrap();
     let args = r#"Args:
-    path: The `feed_path`.
+    path: The `feed_path`, see [guide][ref].
 
         ~~~hgl no-run
         let x: i64 = 1
         ~~~
+
+    [Ref]: https://example.com/guide
 "#;
     fs::write(
         source.join("sample.hgl"),
         format!(
             "module sample\n\nexport const feed_path: str = \"a\"\n\n\
              /** Streams ticks.\n\n{args}    Prose after.\n*/\nexport feed tick() -> i64\n\n\
-             /** Streams one.\n\n{args}    key: The key.\n*/\nexport subscribe one(key: i64) -> i64\n"
+             /** Streams one.\n\n{args}    key: The key, see [guide][ref].\n*/\nexport subscribe one(key: i64) -> i64\n"
         ),
     )
     .unwrap();
@@ -1794,12 +1788,18 @@ fn an_entry_without_a_table_row_keeps_its_example() {
             "{text}"
         );
         assert!(!text.contains("~~~"), "{text}");
+        assert!(!text.contains("[guide]"), "{text}");
     }
     let tick = article("tick");
     assert!(tick.find("</dl>").unwrap() < tick.find("Prose after.").unwrap());
     // A key with a row stays in the table alone.
     assert!(!article("one").contains("<dt><code>key</code>"));
-    assert_eq!(article("one").matches("The key.").count(), 1);
+    assert_eq!(article("one").matches("The key, ").count(), 1);
+    // The definition is in the prose, and holds for the list and the table.
+    let link = "<a href=\"https://example.com/guide\">guide</a>";
+    for (name, count) in [("tick", 1), ("one", 2)] {
+        assert_eq!(article(name).matches(link).count(), count);
+    }
 }
 
 /// SDOC-3, SDOC-7: a continuation, list item or quote stays Markdown prose.

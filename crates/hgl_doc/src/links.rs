@@ -25,8 +25,10 @@ pub(crate) fn resolve(
 pub(crate) enum Site {
     /// The documentation comment: a parameter hides a name and an alias.
     Comment,
-    /// A default, `requires` or `expect` of the signature, whose names can
-    /// be parameters (UNIT-7, GEN-18, FN-20).
+    /// A `requires` or `expect` of the signature, whose names can be
+    /// parameters (FN-20), or a default. A default that names a parameter
+    /// rejects (UNIT-7), except where a predicate reads the declared law of a
+    /// function parameter (GEN-18).
     Clause,
     /// The rest of the signature, its types among it. Only a generic
     /// parameter is in scope there.

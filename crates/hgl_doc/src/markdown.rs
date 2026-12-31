@@ -7,9 +7,9 @@ use std::ops::Range;
 use hgl_diagnostics::Diagnostics;
 use hgl_lexer::TokenKind;
 use hgl_source::SourceMap;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{BrokenLink, CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 
-use crate::view::{Fence, Markdown};
+use crate::view::Markdown;
 
 /// The page text and which optional renderers its Markdown actually uses.
 pub(crate) struct Markup {
@@ -70,7 +70,7 @@ pub(crate) fn render(
     parent_level: usize,
     link: impl Fn(&str) -> Vec<String>,
 ) {
-    render_fragment(output, &markdown.text, &markdown.fences, parent_level, link);
+    render_fragment(output, markdown, parent_level, link);
 }
 
 /// Renders a generated heading through the same inline rules as its section.
@@ -80,17 +80,34 @@ pub(crate) fn render_heading(
     parent_level: usize,
     link: impl Fn(&str) -> Vec<String>,
 ) {
-    render_fragment(output, &format!("# {title} #"), &[], parent_level, link);
+    let heading = Markdown {
+        text: format!("# {title} #"),
+        ..Markdown::default()
+    };
+    render_fragment(output, &heading, parent_level, link);
 }
 
 fn render_fragment(
     output: &mut Markup,
-    text: &str,
-    fences: &[Fence],
+    markdown: &Markdown,
     parent_level: usize,
     link: impl Fn(&str) -> Vec<String>,
 ) {
-    let mut source = Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter();
+    let Markdown {
+        text,
+        fences,
+        references,
+    } = markdown;
+    // The parser asks for each reference the text does not define itself.
+    let definitions = Parser::new_ext(references, Options::ENABLE_TABLES);
+    let defined = |broken: BrokenLink<'_>| {
+        let definition = definitions.reference_definitions().get(&broken.reference)?;
+        let title = definition.title.clone().unwrap_or("".into());
+        Some((definition.dest.clone().into_static(), title.into_static()))
+    };
+    let mut source =
+        Parser::new_with_broken_link_callback(text, Options::ENABLE_TABLES, Some(defined))
+            .into_offset_iter();
     let mut events = Vec::new();
     let mut labels = Vec::new();
     let mut label_destinations = Vec::new();
