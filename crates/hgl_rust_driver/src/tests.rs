@@ -259,11 +259,8 @@ fn said(outcome: &CaseOutcome) -> &str {
 #[test]
 fn a_device_name_is_safe_in_a_results_file() {
     let directory = scratch();
-    let file = directory.path().join("con.hgl");
-    fs::write(&file, "module con\ntest smoke { }\n").unwrap();
-    let (sources, prepared) = Checked::prepare(&arguments(&file, &directory.path().join("w")));
-    let output = transpiled(&prepared.program.unwrap(), &mut Diagnostics::new());
-    let case = test_case(&prepared.report.cases[0], &output, &sources);
+    let checked = Checked::from_source(directory.path(), "module con\ntest smoke { }\n");
+    let case = test_case(&checked.report.cases[0], &checked.output, &checked.sources);
     let Action::Run(test) = case.action else {
         panic!("expected a runnable test");
     };
