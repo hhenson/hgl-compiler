@@ -865,8 +865,9 @@ impl Wiring {
         capture: Option<bool>,
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
-        let result = self.result.as_ref().map(|result| result.node);
-        let ends = self.sinks.iter().copied().chain(result);
+        let result = self.result.as_ref();
+        let results = result.map_or(&[][..], |result| &result.nodes);
+        let ends = self.sinks.iter().chain(results).copied();
         let used = plan::used(&self.graph, ends);
         let any = |nodes: &[u32]| nodes.iter().any(|node| used[*node as usize]);
         let uses = Uses {
@@ -877,11 +878,12 @@ impl Wiring {
         let mut reads = vec![Reads::default(); used.len()];
         // A branch can return a port directly. Its host reads that value
         // even when no node of the child does (CTRL-13).
-        if let Some(result) = result {
-            reads[result as usize].any = true;
-            reads[result as usize].active = true;
-            // A capture can return a whole dictionary port (MAP-10).
-            reads[result as usize].keys = capture.is_some();
+        for &node in results {
+            let reads = &mut reads[node as usize];
+            reads.any = true;
+            reads.active = true;
+            // A capture or a branch can return a whole dictionary port (MAP-10).
+            reads.keys = capture.is_some() || result.is_some_and(|result| result.keys);
         }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {

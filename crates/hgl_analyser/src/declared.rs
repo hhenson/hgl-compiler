@@ -1788,6 +1788,15 @@ pub(crate) fn is_optional(ty: &Type) -> Option<bool> {
     }
 }
 
+/// The type read for a recursive field's collection default, inside any
+/// atomic and nullable wrappers.
+fn recursive_default_payload(mut ty: &Type) -> &Type {
+    while let Type::Atomic(inner) | Type::Nullable(inner) = ty {
+        ty = inner;
+    }
+    ty
+}
+
 impl Structs<'_> {
     // ---- Reading the program ----
 
@@ -1819,10 +1828,7 @@ impl Structs<'_> {
         else {
             return false;
         };
-        let mut payload = &field.ty;
-        while let Type::Atomic(inner) | Type::Nullable(inner) = payload {
-            payload = inner;
-        }
+        let payload = recursive_default_payload(&field.ty);
         let value = walk::ungrouped(body, initializer);
         if let Term::Apply {
             head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
@@ -2991,11 +2997,17 @@ impl Structs<'_> {
                 if let Some(at) = field.default_from
                     && !reports.iter().any(|(reported, _)| *reported == at)
                 {
+                    // EXPR-9: each collection kind has its own empty literal.
+                    let empty = match recursive_default_payload(&field.ty) {
+                        Type::Set(_) => "{,}",
+                        Type::Dict { .. } => "{:}",
+                        _ => "[]",
+                    };
                     reports.push((
                         at,
                         format!(
                             "`{}` is a recursive field, and its default is `null` or the \
-                             empty collection `[]`",
+                             empty collection `{empty}`",
                             field.name
                         ),
                     ));
@@ -3693,8 +3705,32 @@ pub(crate) fn forward_match(
     *expected == Type::Scalar(Scalar::Any) || forward_part(ty, expected, own, allow_unresolved)
 }
 
-// TYPE-3: the element types of an existing list or tuple are fixed.
-fn forward_part(ty: &Type, expected: &Type, own: &[Location], allow_unresolved: bool) -> bool {
+/// TYPE-10: a growing list cannot promise a known extent. An extent
+/// still to be inferred by the callee can take the supplied size.
+pub(crate) fn forward_extent(
+    size: Option<&Constant>,
+    other_size: Option<&Constant>,
+    own: &[Location],
+    allow_unresolved: bool,
+) -> bool {
+    match (size, other_size) {
+        (_, None) => true,
+        (Some(size), Some(other)) => size.value.same(&other.value).unwrap_or(allow_unresolved),
+        (None, Some(other)) => match &other.value {
+            ConstantValue::Int(_) => false,
+            ConstantValue::Parameter { at, .. } => !own.contains(at),
+            _ => true,
+        },
+    }
+}
+
+/// TYPE-3: the element types of an existing list or tuple are fixed.
+pub(crate) fn forward_part(
+    ty: &Type,
+    expected: &Type,
+    own: &[Location],
+    allow_unresolved: bool,
+) -> bool {
     if allow_unresolved && (crate::constant::unknown(ty) || crate::constant::unknown(expected)) {
         return true;
     }
@@ -3708,18 +3744,8 @@ fn forward_part(ty: &Type, expected: &Type, own: &[Location], allow_unresolved: 
                 size: other_size,
             },
         ) => {
-            let sizes = match (size, other_size) {
-                (_, None) => true,
-                (Some(size), Some(other)) => {
-                    size.value.same(&other.value).unwrap_or(allow_unresolved)
-                }
-                (None, Some(other)) => match &other.value {
-                    ConstantValue::Int(_) => false,
-                    ConstantValue::Parameter { at, .. } => !own.contains(at),
-                    _ => true,
-                },
-            };
-            sizes && part(element, other)
+            forward_extent(size.as_ref(), other_size.as_ref(), own, allow_unresolved)
+                && part(element, other)
         }
         (Type::Tuple(left), Type::Tuple(right)) => {
             left.len() == right.len() && left.iter().zip(right).all(|(a, b)| part(a, b))

@@ -27,7 +27,6 @@
 //! search ([`Line::Unsupported`]): it may be the first false one, and the code
 //! of a later one would then be the wrong one.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,7 +40,6 @@ use crate::hir::{
     Answer, Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
     needs_pack_inputs,
 };
-use crate::instance::InstanceReads;
 use crate::instance_set::{
     Instance, InstanceInputs, InstanceKey, InstanceState, bounded_instance_key,
     called_or_referenced, walk_body_calls, walk_nested_calls, whole_generics,
@@ -330,6 +328,18 @@ pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<E
 struct Calls<'a>(&'a Program);
 
 impl ValueCalls for Calls<'_> {
+    fn stable_key(&self, ty: &Type) -> Option<bool> {
+        use crate::key_types::UnstableFloats;
+
+        self.0.holds_unstable_float(ty).ok().map(|holds| !holds)
+    }
+
+    fn key_fields(&self, ty: &Type) -> Option<Vec<Type>> {
+        use crate::layout_queries::LayoutChecks;
+
+        self.0.field_types(ty)
+    }
+
     fn instance(&self, call: &Expr) -> Option<Arc<Instance>> {
         let callee = called_or_referenced(call)?;
         let varies = !callee.generics().is_empty() || callee.test_candidates().is_some();
@@ -337,30 +347,6 @@ impl ValueCalls for Calls<'_> {
             .then(|| instance_of(self.0, call))
             .flatten()
             .map(|(_, instance)| instance)
-    }
-
-    fn callback_arguments<'a>(
-        &self,
-        target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]> {
-        // FN-18: reuse instance placement. Borrow the original arguments
-        // when no configuration can shift their slots.
-        if let Some((module, declaration)) = target.declaration()
-            && let Some(Detail::Callable(signature)) =
-                self.0.modules[module].details.get(declaration)
-            && signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.configuration)
-        {
-            let mut placed = arguments.to_vec();
-            self.0
-                .place_callback_slots(&mut target.clone(), &mut placed);
-            Cow::Owned(placed)
-        } else {
-            Cow::Borrowed(arguments)
-        }
     }
 
     fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr> {
@@ -1113,7 +1099,8 @@ impl<'a> Scan<'a> {
                     {
                         // FN-17, UNIT-8: only omitted arguments use defaults.
                         // Forwarded callbacks still refer to the caller's slots.
-                        let placed = Calls(program).callback_arguments(target, arguments);
+                        let placed =
+                            crate::known_constants::callback_arguments(program, target, arguments);
                         self.call(value, target, &placed, slots, fixed);
                     }
                 }

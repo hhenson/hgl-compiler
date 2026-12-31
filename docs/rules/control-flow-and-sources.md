@@ -117,7 +117,7 @@ hgl-rust: partial
 - Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
   selector value, or its loss, stops it, and the next starts fresh. The host depends on each
   connection that a branch takes, read or not.
-- Left: a branch that takes a connection other than a scalar.
+- Left: a branch that takes a growing list, a window or a reference.
 
 ## CTRL-3
 
@@ -138,7 +138,7 @@ hgl-rust: partial
 
 - An `if` over a connection with no `else` has one branch, and no value while the condition is
   false. One with no result keeps only its sinks.
-- Left: results other than scalars (CTRL-13).
+- Left: the results that CTRL-13 names.
 
 ## CTRL-4
 
@@ -260,7 +260,7 @@ analyser: partial
   reachability to each instance (GEN-7 I3). A switch with no named cases retains
   its default even for an empty enum (#4814).
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
-- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
+- A configured symbol with a readable single return can supply a label directly, through a builtin operator, a module constant (UNIT-13) or a fixed struct field default (TYPE-5). Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
@@ -273,8 +273,11 @@ lowering: partial
 
 - A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
-  A covered default contributes no exit or assignment. An ordinary switch folded
-  to a single default keeps that body (#4814).
+  A covered default contributes no exit or assignment, including to an
+  enclosing temporal selection. Its writes still wire within the default
+  and leave the incoming designation available after the selection
+  (CTRL-14, FN-16, #4988). An ordinary switch folded to a single default
+  keeps that body (#4814).
 - An ordinary switch with no matching case and no default raises
   `switch.unmatched` in wiring, in a temporal arm that is never selected too
   (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
@@ -299,10 +302,10 @@ hgraph: partial
 hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
-- A graph `switch` over a connection selects by a `bool`, an integer or a text, and a label may be computed.
+- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed.
   Wiring indexes the labels in construction order and keeps the default separately (#4825).
   An unmatched value without a default fails at the `switch`.
-- Left: an enum selector over a connection, and a graph `switch` over an ordinary value.
+- Left: a graph `switch` over an ordinary value.
 
 ## CTRL-7
 
@@ -381,6 +384,7 @@ hgraph: partial
   also of an `else if` chain, of an inner `if` and at the end of a block (#2290).
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
+- A test can compare the recording selected by an `if`, including in a block (TST-4, #4763). Tests: `demo.trace_choices`.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
   statements before the statement that reads it (#1585).
 - In a graph, a block that gives a connection is its statements, written before
@@ -412,6 +416,7 @@ analyser: done
 
 analyser: partial
 
+- For FN-20, the constant reader visits each distinct set member or dictionary entry once, binding both dictionary names from the original value (CTRL-17, EXPR-9). Projected keys remain unsupported. Tested in `expected_calls.rs`.
 - In a value function: `for` over a list, a set or a dictionary; `while` with its condition (`while.condition`), in an anonymous function inside a source too (FN-14, #1595); a `switch`'s selector, and each label a constant of its type (CTRL-6)
 - Value code and hooks traverse a known nominal struct in parent-first
   declaration order. A one-name pattern binds the field name. A two-name
@@ -506,10 +511,14 @@ hgraph: partial
   `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
-- Left: a position of a growing list that follows a source of its own and is published again with no change in the
-  cycle of such a sample keeps an update with an empty delta (CTRL-13.1): its index is not known there. A position
-  that had no value and gets an empty set or dictionary from a writer that is not the library's has no update: only
-  the library's writers note the vacancy (`writing_position`; #4991).
+- Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
+  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
+  loss is expected for a first empty dictionary, which these cases do not exercise. A position
+  following its own source keeps an empty update when that source republishes an unchanged set. The reader
+  needs the position's index in the list even when the position forwards, and whether that index held a
+  value at the start of the cycle. hgraph's previous size only tells which indices existed. The library's
+  `writing_position` records vacancies only for writes it handles. A per-position first-value marker like
+  dictionary `slot_added` would let direct writes supply the missing history.
 - Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
   a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
   in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
@@ -526,9 +535,13 @@ hgl-rust: partial
 - On a key change the hand-wired resolver samples valid fields and removes
   previously held fields missing from the new entry, recursively. See
   `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
-- Whole struct and list references and branch samples of composites remain open.
+- A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
+  change of branch each part and key of the new result ticks, and one that it lacks is removed
+  (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
+- Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a struct, a collection, a window or a reference.
+- Left: a result that is a nullable, a dictionary of structs, a growing list, an `atomic`, a
+  window or a reference.
 
 ## CTRL-14
 
@@ -613,7 +626,8 @@ analyser: partial
 
 - A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
 - When a graph loop's sequence type awaits an instance, a guard on the first name waits too. The instance checks the selected branch for each struct field and both branches for a runtime list element (GEN-7, `graph_settlement`).
-- A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- A computed pack reads only the branch selected in each concrete pack-key pass. The condition can call a value function, evaluate a block or index a literal with the pass key in scope (FN-19a, #4776). An inner type query can select a call that reads a `const` parameter (TYPE-18, FN-1). A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- In a selected type branch, list sizes, collection keys and deltas are checked only in arms and loop bodies reached in that pass. The reaching pass supplies the key in a member type such as `Us[k]` and in size expressions. An empty pack contributes no passes (GEN-7j, GEN-17, #5012). Tests: `declared`, `is_tests`.
 - A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - The current pack key can supply a generic value argument (GEN-8, GEN-17).
@@ -623,6 +637,7 @@ analyser: partial
   spread entry also reads the current pass's types (TYPE-18, GEN-17, FN-19, #3493).
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
 - The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
+- A guard can combine a constant range index and a struct field name in a nested comprehension. A list element remains an ordinary value. Past the pass limit, the runtime fallback covers an index in a guarded arm only if it depends on the guarded range, directly or through inner range bounds. Independent indexes remain checked. A rejected arm reports `range.passes` only when the guard could select a branch in a pass. A temporal input prevents that selection. This also holds when a local names the struct or list (EXPR-17, EXPR-7).
 - In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, or of a struct, whose `requires` is held in each pass (GEN-7c), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
 - Left: when a `for` statement needs separate readings for more than 4096 passes, counting nested ranges together, the name is read as an ordinary `i64`. A list index using it is checked as a runtime read (#4491). If the ordinary reading rejects, the analyser also reports `range.passes`, a local code. A loop form past the limit can still check a list index across the whole range. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. The name is no size of a written list, `list<f64, i>`, nor a generic argument of an operator (#3961).
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
@@ -706,7 +721,7 @@ hgraph: done
 analyser: done
 
 - A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler` or `alarm` (`source.statement`)
-- One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook are `source.statement`
+- One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook or declaration initializer are `source.statement`
 - Its declarations and hooks stand in its body itself and each hook once, as a node's do (TIME-5)
 - Its body is read: its declarations and hooks as a node's, and its other statements as value code, with each `yield`'s value held to the result's type
 - An anonymous function has its own body (FN-14). Its `yield` is rejected with `yield.outside_source`, including where the enclosing function is a source. Only the source's own `yield` counts towards its source classification (FN-2).
@@ -728,13 +743,13 @@ hgl-rust: partial
 analyser: done
 
 - A `yield` time is a `duration` or `datetime` (`yield.time_type` for other types). A nullable or fallible time is read as its payload (ERR-12, ERR-15). Any failure is raised in the source (ERR-5).
-- Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Positive conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The typed body retains the time's generic type for each instance.
+- Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Equality works in either order. Conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The full requirement removes only candidates it disproves, as in `T in {duration, i64} && T != i64`. The analyser checks finite choices of related parameters together, including alternatives written as equalities joined by `||` (GEN-3b.5). An empty set proves nothing. The typed body retains the time's generic type for each instance.
 
 hgraph: done
 
 - Evaluates each yield's time and payload once in order, then resolves relative or
   absolute time and validates it. Each generic instance uses the relative or
-  absolute form selected by its actual time type.
+  absolute form selected by its actual time type. The `demo.yield_order` fixture checks both calls across suspension (FN-15).
 
 hgl-rust: partial
 

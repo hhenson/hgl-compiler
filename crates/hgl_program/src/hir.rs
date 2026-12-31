@@ -1091,6 +1091,8 @@ pub enum ExprKind {
         pack: LocalId,
         /// The entry's original name or position.
         key: PackKey,
+        /// Whether this entry supplies an ordinary callback input (FN-1, MAP-7).
+        ordinary: bool,
     },
     /// An indexed pack read awaiting the concrete entries and key of an
     /// instance. The source expression is read again there (FN-19).
@@ -2225,6 +2227,7 @@ impl AnonymousFunction {
             let entry = ExprKind::PackEntry {
                 pack: capture,
                 key: key.clone(),
+                ordinary: false,
             };
             let kind = match ty {
                 Type::Endpoint(payload) => ExprKind::ChildEndpointOf(Box::new(Expr {
@@ -2724,7 +2727,7 @@ impl PackKey {
     }
 }
 
-/// The type and key of one input of an instantiated pack parameter (FN-19).
+/// One input of an instantiated pack parameter (FN-19).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackInput {
     /// The parameter slot before expansion.
@@ -2733,20 +2736,26 @@ pub struct PackInput {
     pub key: PackKey,
     /// The type of the entry after ordinary argument fitting.
     pub ty: Type,
+    /// Whether this entry supplies an ordinary callback input (FN-1, MAP-7).
+    pub ordinary: bool,
+    /// A normalized MAP-7 const input and its canonical key, when known.
+    pub constant: Option<Box<(String, Expr)>>,
     /// FN-17: the function given whole as the entry, known at the call.
     /// `None` for a runtime value. `Arc` shares one copy of its body.
     pub function: Option<std::sync::Arc<Callee>>,
 }
 
 impl PackInput {
-    /// What a read of this entry of `pack` is: the function given whole,
-    /// which is known at the call (FN-17), or the entry's runtime value.
+    /// Read the entry of `pack` as a known function (FN-17), a known
+    /// constant (MAP-7, FN-1), or an input of the specialized body.
     pub fn read(&self, pack: LocalId) -> ExprKind {
-        match &self.function {
-            Some(function) => ExprKind::StaticCallable(function.clone()),
-            None => ExprKind::PackEntry {
+        match (&self.function, &self.constant) {
+            (Some(function), _) => ExprKind::StaticCallable(function.clone()),
+            (_, Some(constant)) => constant.1.kind.clone(),
+            _ => ExprKind::PackEntry {
                 pack,
                 key: self.key.clone(),
+                ordinary: self.ordinary,
             },
         }
     }

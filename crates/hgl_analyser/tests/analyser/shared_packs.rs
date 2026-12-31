@@ -3186,3 +3186,22 @@ fn a_tuple_equality_can_name_the_callers_type_parameter() {
         &[("type/type.mismatch", "g")],
     );
 }
+
+#[test]
+fn a_rebuilt_positional_tuple_keeps_its_stated_type() {
+    // EXPR-7, GEN-7a.1, GEN-17a: xs[0] is the first type in either
+    // representation, including when a callback names the caller's pack.
+    let source = "module m
+const fn fit_inputs<...Ts>(f: const fn(...{Ts}) -> i64, rest: tuple<...Ts>) -> i64 => 1
+const fn relay<T, ...Us{1}>(xs: tuple<...Us>, f: const fn(T) -> i64) -> i64
+    requires tuple<...Us> == tuple<T> => fit_inputs(f, (xs[0],))
+";
+    accepts(source);
+    accepts(&source.replace("(xs[0],)", "xs"));
+    accepts(&source.replace("xs: tuple", "g: const fn(...{Us}) -> i64, xs: tuple"));
+    // GEN-7a.1: width alone does not establish T.
+    rejects(
+        &source.replace("requires tuple<...Us> == tuple<T> ", ""),
+        "type/type.mismatch",
+    );
+}

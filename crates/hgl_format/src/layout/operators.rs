@@ -31,6 +31,10 @@ impl Link {
 /// True for `==`, `<` and the like. One compares two operands, and a chain
 /// has none.
 fn compares(operator: SyntaxKind) -> bool {
+    // EXPR-21: the only identifier between binary operands is `in`.
+    if operator == Ident {
+        return true;
+    }
     let tier = binary_tier(operator);
     [EqEq, Lt].into_iter().any(|one| binary_tier(one) == tier)
 }
@@ -125,6 +129,16 @@ impl Layout {
             ])
         };
         let below = |first: Document, second: Document| {
+            // LEX-5, EXPR-21: a line-leading `in` could start a statement.
+            // Keep it and its configuration with the left operand.
+            if link.kind() == Ident {
+                return Document::all([
+                    first,
+                    Document::space(),
+                    operator.clone(),
+                    Document::all([Document::line_break(false), second]).indented(),
+                ]);
+            }
             let line = [
                 Document::line_break(false),
                 operator.clone(),

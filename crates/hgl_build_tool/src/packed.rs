@@ -6,6 +6,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use hgl_driver::case_outcome::Status;
@@ -178,8 +179,6 @@ fn run_job(
     let core = root.join("spec/hgl_core");
     let work = tempfile::tempdir()?;
     let cases = work.path().join("cases.json");
-    let cpu = work.path().join("cpu");
-    let timed = |program: &Path| timing::command(program, &cpu);
     let mut command = match job {
         Job::Harness(mode) => {
             let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
@@ -190,7 +189,7 @@ fn run_job(
             } else {
                 jobs.min(8)
             };
-            let mut command = timed(&root.join("scripts/check-hgraph-sdk.sh"));
+            let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
             command
                 .current_dir(root)
                 .arg(jobs.to_string())
@@ -200,7 +199,7 @@ fn run_job(
             command
         }
         Job::Core(module) => {
-            let mut command = timed(&root.join("target/debug/hgl_build_tool"));
+            let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
             command
                 .current_dir(work.path())
                 .arg("check-core")
@@ -212,7 +211,7 @@ fn run_job(
             command
         }
         Job::Docs => {
-            let mut command = timed(&hgl);
+            let mut command = Command::new(&hgl);
             command
                 .current_dir(work.path())
                 .arg("test")
@@ -223,6 +222,7 @@ fn run_job(
         }
     };
     command
+        .env_remove("BASH_ENV")
         .env_remove("HGL_PACKED_CXX")
         .env_remove("HGL_PACKED_OBJECTS")
         .env_remove("HGL_PACKED_OBJECT_SURVEY");
@@ -246,13 +246,17 @@ fn run_job(
     } else {
         children::spawn(&mut command)?
     };
+    // The packed SDK runs jobs in sequence. Only this wait adds to the
+    // process's cumulative usage of reaped children between the two reads.
+    let before = timing::child_cpu();
     let status = children::wait(child);
+    let after = timing::child_cpu();
     let wall = clock.elapsed();
     // Keep each Cargo group together and replay partial output on cancellation.
     log.rewind()?;
     let mut out = io::stdout().lock();
     report.replay(io::BufReader::new(log), &mut out)?;
-    timing::job(&job.id(), wall, &cpu, &mut out)?;
+    timing::job(&job.id(), wall, before.zip(after), &mut out)?;
     let status = status?;
     let mut passed = status.success();
     if matches!(job, Job::Docs) {

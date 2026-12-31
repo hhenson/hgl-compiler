@@ -97,10 +97,45 @@ fn a_switch_without_a_result_names_its_type() {
     );
     assert_eq!(said, [""; 0]);
     let parts = [
-        "wiring.switch::<_, ()>(const {",
+        "wiring.switch::<_, ::hgl_engine::Wire<()>>(const {",
         ", route, |cases| {\n    });\n",
     ];
     holds(&text, &parts);
+}
+
+/// CTRL-6, CTRL-14: default-only writes wire inside a covered switch without
+/// making the surrounding if a multi-output selection (#4988).
+#[test]
+fn an_if_wires_the_writes_of_a_nested_covered_default() {
+    let (text, said) = written(
+        "fn pick(a: bool, b: bool, x: i64) -> i64 {
+    var y = x
+    var z = x
+    if a {
+        switch b {
+            case true: {}
+            case false: {}
+            default: {
+                y = doubled(x)
+                z = doubled(x)
+            }
+        }
+    }
+    return y + z
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "wiring.if_then(",
+            "wiring.switch::<_, ()>(",
+            "cases.default(|wiring| {",
+            "y = crate::doubled(wiring, x);",
+            "z = crate::doubled(wiring, x);",
+        ],
+    );
 }
 
 /// TIME-2, FN-3, CTRL-14: a branch says where it reads a `var` of the graph around
@@ -162,11 +197,171 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     );
 }
 
+/// CTRL-7, CTRL-13, TYPE-5: a struct comes in with all its fields, leaves its branch as
+/// their wires, and is a struct again after the selection. A `var` says where it is read.
+#[test]
+fn a_struct_is_taken_and_given_whole() {
+    let (text, said) = written(
+        "struct Quote {
+    bid: i64
+    ask: i64
+}
+fn chosen(on: bool, a: Quote, b: Quote) -> Quote => if on { a } else { b }
+fn moved(on: bool, a: Quote) -> i64 {
+    var last = a
+    if on { last.bid = last.ask }
+    return last.bid
+}
+fn paired(on: bool, a: tuple<i64, i64>) -> tuple<i64, i64> => if on { a }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "let a = wiring.outer_whole(&a);",
+        "{ let whole = a.clone().or_silent(|| ::hgl_engine::StructWire::new(",
+        "let temp0 = { let whole = wiring.if_else(const {",
+        "let mut last = wiring.held_whole(&last);",
+        "wiring.reads_whole(&last);",
+        "wiring.if_then(const {",
+    ];
+    holds(&text, &parts);
+}
+
+/// CTRL-6, CTRL-14: a bare `return` in a default that no value reaches gives a list that
+/// never ticks. Its closure's result is dropped, so the list says its own length.
+#[test]
+fn a_dropped_list_says_its_length() {
+    let (text, said) = written(
+        "fn pick(b: bool, a: list<i64, 2>, c: list<i64, 2>) -> list<i64, 2> {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = c
+        default: { return }
+    }
+    return q
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let silent = "::std::array::from_fn::<_, 2, _>(|_| wiring.replay::<i64>(vec![]))";
+    holds(&text, &["let _ = (|| {", silent]);
+    assert!(!text.contains("from_fn(|_|"), "{text}");
+}
+
+/// TYPE-5, CTRL-7, CTRL-14, RUN-4: a branch has a tuple or a list as the graph around it
+/// does, a parameter by reference and a local in a box. So does what takes its result.
+#[test]
+fn a_tuple_keeps_its_storage_in_a_branch() {
+    let (text, said) = written(
+        "fn turned(on: bool, a: tuple<i64, i64>) -> i64 {
+    var last = a
+    if on { last = (last[1], last[0]) }
+    return last[0]
+}
+fn first(on: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    let made = if on { a } else { b }
+    return made[0]
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "let mut last = ::hgl_engine::composite::stored(|| wiring.held_whole(&*last));",
+        "wiring.reads_whole(&*last);",
+        "last = ::hgl_engine::composite::stored(|| wiring.if_else(",
+        "let a = &*::hgl_engine::composite::stored(|| wiring.outer_whole(&*a));",
+        "let temp0 = &*::hgl_engine::composite::stored(|| wiring.if_else(",
+        "let made = ::hgl_engine::composite::stored(|| *temp0);",
+    ];
+    holds(&text, &parts);
+}
+
+/// TIME-2, EXPR-34: a `var` that is asked for its type alone is read, before either arm.
+#[test]
+fn a_question_of_a_var_is_a_read_of_it() {
+    let (text, said) = written(
+        "abstract struct Base { id: i64 }
+struct Named: Base { size: i64 }
+fn kind(on: bool, b: Base) -> i64 {
+    var last = b
+    if on {
+        if last is Named { return 1 } else { return 2 }
+    }
+    return 3
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let read = "        wiring.reads_whole(&last);\n        if last.holds(wiring, ";
+    holds(&text, &[read]);
+    assert_eq!(text.matches("reads_whole(").count(), 1, "{text}");
+}
+
+/// EXPR-6, FN-3: what the right side of `&&` or `||` asks is read only where that is
+/// evaluated, and what the left side asks always.
+#[test]
+fn a_skipped_question_reads_nothing() {
+    let (text, said) = written(
+        "abstract struct Base { id: i64 }
+struct Named: Base { size: i64 }
+fn kind(on: bool, b: Base, c: Base, const check: bool, const other: bool) -> i64 {
+    var last = b
+    var next = c
+    if on {
+        if check && (last is Named) { return 1 }
+        if last is Named || (other && !(next is Named)) { return 2 }
+        return 4
+    }
+    return 3
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "        if check && { wiring.reads_whole(&last); last.holds(wiring, ",
+        "wiring.reads_whole(&last);\n",
+        " || (other && { wiring.reads_whole(&next); !next.holds(wiring, ",
+    ];
+    holds(&text, &parts);
+    assert!(!text.contains("wiring.reads_whole(&next);\n"), "{text}");
+}
+
+/// CTRL-6, TYPE-7: a label of an enum is its member, by its place and its name.
+#[test]
+fn an_enum_selects() {
+    let (text, said) = written(
+        "enum Side { buy = 4, sell }
+fn edge(side: Side, bid: i64, ask: i64) -> i64 {
+    switch side { case .sell: { return bid }
+        default: { return ask } }
+}
+fn ordered(order: CmpResult, x: i64) -> i64 {
+    var last = x
+    switch order { case .greater: last = doubled(x) }
+    return last
+}
+test t { eval edge([Side.buy], [1], [2]) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "side: Wire<::hgl_engine::types::Member>",
+        "cases.case(::hgl_engine::types::Member::new(1, \"sell\"), |wiring| {",
+        "cases.case(::hgl_value_rules::compare::CmpResult::Greater, |wiring| {",
+        "wiring.replay::<::hgl_engine::types::Member>(vec![(0, ::hgl_engine::types::Member::new(0, \"buy\"))])",
+    ];
+    holds(&text, &parts);
+}
+
 /// Each form that is not written is named where it stands.
 #[test]
 fn the_other_selections_are_named() {
     let (_, said) = written(
-        "fn held(book: dict<str, i64>) -> i64 { when valid(book) { return len(book) } }
+        "enum Side { buy, sell }
+struct Quote { bid: i64 }
+fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }
+fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }
 fn swapped(on: bool, x: i64, y: i64) -> i64 {
     var a = x
     var b = y
@@ -174,16 +369,30 @@ fn swapped(on: bool, x: i64, y: i64) -> i64 {
         b = x }
     return a - b
 }
-fn taken(on: bool, book: dict<str, i64>) -> i64 => if on { held(book) }
-fn given(on: bool, book: dict<str, i64>) -> dict<str, i64> => if on { book }
+fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }
+fn given(on: bool, x: i64) -> rolling_window<i64, 3> => if on { recent(x) }
+fn book(on: bool, book: dict<str, Quote>) -> dict<str, Quote> => if on { book }
+fn whole(on: bool, quote: atomic<Quote>) -> atomic<Quote> => if on { quote }
+fn node(side: Side) -> i64 { when { return 1 } }
+fn edge(side: Side, x: i64) -> i64 {
+    switch side { case .buy: { return doubled(x) } default: { return x } }
+}
+test cells {
+    let side = Side.sell
+    eval edge([side], [1])
+}
 ",
     );
     assert_eq!(
         said,
         [
-            "7: an `if` that gives more than one connection",
-            "11: an `if` with a branch that takes a connection of `dict<str, i64>`",
-            "12: an `if` that gives a connection of `dict<str, i64>`",
+            "10: an `if` that gives more than one connection",
+            "14: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
+            "15: an `if` that gives a connection of `rolling_window<i64, 3>`",
+            "16: an `if` that gives a connection of `dict<str, Quote>`",
+            "17: an `if` that gives a connection of `atomic<Quote>`",
+            "18: the type `Side` of the input `side`",
+            "24: a cell of a trace that is no literal",
         ]
     );
 }
@@ -204,8 +413,36 @@ fn a_covered_return_stays_inside_the_default() {
 ",
     );
     assert_eq!(said, [""; 0]);
-    holds(
-        &text,
-        &["wiring.switch::<_, ()>(", "cases.default(", "let _ = (|| {"],
+    let parts = [
+        "wiring.switch::<_, ::hgl_engine::Wire<()>>(",
+        "cases.default(",
+        "let _ = (|| {",
+    ];
+    holds(&text, &parts);
+}
+
+/// CTRL-6, CTRL-14, FN-3: such a default returns what the graph gives, whatever the
+/// selection gives. A struct is taken apart for the selection alone.
+#[test]
+fn a_covered_return_is_of_the_graphs_type() {
+    let (text, said) = written(
+        "struct Quote { bid: i64 }
+fn pick(b: bool, a: Quote, c: Quote, x: i64) -> i64 {
+    var q = a
+    switch b {
+        case true: q = a
+        case false: q = c
+        default: return x
+    }
+    return q.bid
+}
+",
     );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "let _ = (|| {\n                x\n            })();",
+        "{ let whole = q.clone().or_silent(|| ",
+    ];
+    holds(&text, &parts);
+    assert!(!text.contains("= x.or_silent("), "{text}");
 }

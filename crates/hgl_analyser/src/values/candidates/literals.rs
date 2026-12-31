@@ -539,6 +539,27 @@ fn option_locations(signature: &Signature) -> impl Iterator<Item = Location> + '
         .map(|generic| generic.at)
 }
 
+/// GEN-5j: a constant in a parent type (T is Sized<K>) belongs to
+/// the type test. A separate guard on K still counts, even under !.
+fn guards_option(program: &Program, condition: &SourceUse, options: &[Location]) -> bool {
+    if options.is_empty() {
+        return false;
+    }
+    let term = condition.condition_term();
+    match term.predicate() {
+        Some(Predicate::Is) => false,
+        Some(Predicate::Not) => term
+            .operand(Operand::Sole)
+            .is_some_and(|side| guards_option(program, &side, options)),
+        Some(Predicate::And | Predicate::Or) => {
+            term.predicate_pair().is_some_and(|(left, right)| {
+                guards_option(program, &left, options) || guards_option(program, &right, options)
+            })
+        }
+        _ => term.generic_reads(program).any(|at| options.contains(&at)),
+    }
+}
+
 impl Admissions<'_> {
     /// What R1 and R3 leave of `self`, admitted with every integer literal
     /// an `i64`, and `widened`, admitted with one taken as an `f64`, and
@@ -628,11 +649,8 @@ impl<'a> Typer<'a> {
         condition: &SourceUse,
         has_packs: bool,
     ) -> bool {
-        let option_guard = option_locations(signature).any(|option| {
-            condition
-                .generic_reads(self.env.program)
-                .any(|at| at == option)
-        });
+        let options: Vec<_> = option_locations(signature).collect();
+        let option_guard = guards_option(self.env.program, condition, &options);
         let pack_operand = |node: SourceUse| match node.term() {
             Term::Iterate {
                 collect: CollectionMode::All | CollectionMode::Any,
@@ -917,7 +935,7 @@ impl<'a> Typer<'a> {
         let program = self.env.program;
         let part = part.condition_term();
         if part.operations().all(|node| node.quantifier().is_none())
-            && !part.generic_reads(program).any(|at| options.contains(&at))
+            && !guards_option(program, &part, options)
         {
             return match self.condition_part_holds(callee, generics, (laws, &[]), &part) {
                 Some(true) => Holds,

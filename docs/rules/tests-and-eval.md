@@ -79,7 +79,8 @@ hgraph: partial
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position. Two recordings compare their published
   deltas even when they hold different types (TYPE-16, TST-16).
-- Left: a side that an `if` gives, in a block or not, is `target.unsupported` (CTRL-10, #4763).
+- Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
+- Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
 runner: planned
 
@@ -87,7 +88,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). Other results, comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Comparisons between runs and tolerances remain unsupported.
 
 ## TST-5
 
@@ -103,6 +104,7 @@ analyser: partial
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace
 - Each positional or named pack capture takes its own trace (FN-8). A heterogeneous pack infers the types it replays from those traces or takes its written types.
 - Each cell expected to be `any` is boxed independently (TYPE-8). A bound trace of `T` can replay at an input of `T?` (TYPE-14), one of an `atomic<T>` that is kept, as of a list, at neither. An `atomic<i64>` is `i64` (TYPE-9).
+- A constructor with written type arguments and a local in a block cell hold ordinary values even when their types contain `atomic` (TYPE-9, #4139).
 - Cells and timed keys must be available before replay starts. A connection in either reports `connection.as_constant`.
 - A parameter whose type is a reflected pack member takes a trace of that member's publication type, determined once the callback supplies the pack (GEN-17).
 - A cell is written as a `return` is: a T whole or a `delta<T>`, each by its type, for a list, a set, a dictionary, a struct and a tuple; a tuple that is a T is the whole tuple, a null position a published null, and one that is no T, `(null, 3)` of a `tuple<i64, i64>`, its delta, a tuple of its positions; a window's cell is the V that arrived, its delta (TYPE-16), a generic target's window once its arguments are known
@@ -130,6 +132,8 @@ hgraph: partial
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
   supported packed inputs.
+- An eval can replay a recording selected by an `if` and bound to a local
+  (CTRL-10, CEVAL-2, #4763). Tests: `demo.delta_results`.
 - Missing native replay or recording support is reported under CEVAL-1. The
   test with the unsupported input is omitted (TST-14).
 - A dictionary, a list, a fixed list or a tuple that holds a window names its
@@ -151,6 +155,12 @@ hgraph: partial
   matches silence. Payload cells that require conversion to the result
   delta remain unsupported (TST-6, TYPE-16, #4442).
 
+hgl-rust: partial
+
+- A nullable scalar cell publishes or expects a value or null. A fixed list, tuple or concrete struct of supported scalars compares a literal whole with the held value and a literal delta with the exact change (#4692).
+- A null property in a struct delta omits that update. An expectation with an explicitly empty nested delta is declined because leaf updates cannot distinguish it from an omitted child.
+- Left: removal literals, growing lists, nullable parts and nullable composites.
+
 ## TST-6
 
 hgraph: done
@@ -164,7 +174,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares dense scalar publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
+- Compares dense publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
 
 ## TST-7
 
@@ -201,6 +211,10 @@ lowering: done
 runner: planned
 
 - Eval builds core replay, the target and core record; fresh state for each invocation
+
+hgl-rust: partial
+
+- Records each eval separately. The result wires of a fixed composite feed one recorder (#4692). See TST-5 for the remaining forms.
 
 ## TST-9
 
@@ -274,7 +288,7 @@ diagnostics: done
 parser: done
 
 - An error at the end of the file points at the end of the file
-- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395).
+- The unexpected token immediately after an unfinished item and its skipped tail are kept inside the item (#2395). This includes private declarations in named tests, so a bad candidate result type reports only the syntax error (TST-1, ERR-9, #4196).
 
 runner: done
 
@@ -286,7 +300,7 @@ runner: done
 
 - Invalid metadata and surviving-source errors stop the run, and nothing is then executed, and are errors of `check` and `build` (#1940); selectors; counts of rejection cases and of tests passed, failed and not run
 - The given source roots determine which modules' named tests and documentation examples are checked and run.
-- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395).
+- Declaration-owned rejection cases run with every test-kind or name selector, within the selected paths (#2395). Both target drivers apply the selection before judging owners (#4898).
 
 hgraph: partial
 
@@ -344,6 +358,7 @@ runner: planned
 
 hgl-rust: partial
 
+- Records a nullable scalar publication even when null. Records a fixed composite’s changes together, with the held value when all leaves are valid (#4692).
 - A count or duration window replays and records scalar arrivals. A departure
   alone gives no trace cell. Passing a trace to a value function remains open (#4524).
 

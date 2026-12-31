@@ -1,7 +1,7 @@
 //! Matches a type against a pattern that names generic parameters, and binds them (GEN-2, GEN-10).
 
 use super::Typer;
-use super::fit::{not_null, whole};
+use super::fit::{named_place, not_null, whole};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
 use crate::substitution::collect_key_bindings;
@@ -299,6 +299,10 @@ pub(super) fn result_match<'r, 'p>(
     };
     let place = if written || matches!(result, Type::Nullable(_)) {
         requested
+    } else if matches!(result, Type::Named { .. }) {
+        // GEN-2b, TYPE-16: a result declared as the delta itself still
+        // matches the whole delta, as does a bare result parameter.
+        named_place(requested)
     } else {
         not_null(Some(requested)).unwrap_or(requested)
     };

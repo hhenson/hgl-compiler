@@ -117,18 +117,21 @@ impl super::Graph {
     /// for its designation needs no value edges. Restrict this to the
     /// root graph's ordinary endpoints, whose node numbers identify
     /// distinct places. Ports can alias, and entries can expire.
-    pub(crate) fn trim_forwarders(&mut self, used: &[bool], result: Option<u32>) {
+    pub(crate) fn trim_forwarders(&mut self, used: &[bool], results: &[u32]) {
         if self.refs.follows.is_empty() {
             return;
         }
         let mut forward = vec![false; self.nodes.len()];
         for &node in self.refs.follows.values() {
             forward[node as usize] = used[node as usize]
-                && Some(node) != result
                 && self.refs.leads[&node]
                     .iter()
                     .flatten()
                     .all(|c| c.keyed.is_none());
+        }
+        // The graph reads every part of its result directly (TIME-10).
+        for &node in results {
+            forward[node as usize] = false;
         }
         for node in crate::plan::numbers(used) {
             for edge in self.inputs(node) {

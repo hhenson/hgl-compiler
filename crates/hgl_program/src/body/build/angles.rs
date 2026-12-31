@@ -76,8 +76,14 @@ impl<'a> Angles<'a> {
         angles
     }
 
+    /// GEN-14c: the guard may stand in the argument list of the call
+    /// whose closer depends on it.
+    pub(super) fn guards_call(&self, node: &SyntaxNode) -> bool {
+        node.kind() == SyntaxKind::UndecidedConstructor || self.trials.decides_closer(node)
+    }
+
     fn add(&mut self, node: &SyntaxNode) {
-        if node.kind() != SyntaxKind::UndecidedConstructor || self.pending.contains(&node.span()) {
+        if !self.guards_call(node) || self.pending.contains(&node.span()) {
             return;
         }
         if let Some((entry, split)) = self.split(node) {
@@ -357,7 +363,7 @@ impl Lower<'_> {
                 continue;
             };
             let shared = shared.next().unwrap();
-            if node.kind() == SyntaxKind::UndecidedConstructor {
+            if self.angles.guards_call(&node) {
                 runs.push(node.clone());
             }
             let at = if let Some(id) = shared {

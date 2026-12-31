@@ -527,20 +527,32 @@ impl Program {
                 // parameter decides whether its captured call is temporal.
                 || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
-            recheck.then(|| {
-                let mut sources = sources
-                    .or_else(|| {
-                        self.graph_sources
-                            .get(&declared.declarations[declaration].typing_owner())
-                            .cloned()
-                    })
-                    .unwrap_or_default();
+            if !graph {
+                return None;
+            }
+            let sources = sources.or_else(|| {
+                self.graph_sources
+                    .get(&declared.declarations[declaration].typing_owner())
+                    .cloned()
+            });
+            // EXPR-18: a deferred first assignment needs its own check
+            // even when no other destination waits for this instance.
+            let compound = sources
+                .as_ref()
+                .and_then(|sources| sources.records.as_ref())
+                .is_some_and(|records| {
+                    records
+                        .keys()
+                        .any(|(_, role, _)| *role == crate::program_tables::Read::UnassignedPlace)
+                });
+            (recheck || compound).then(|| {
+                let mut sources = sources.unwrap_or_default();
                 // GEN-7: what a kept entry relies on names the parameters too.
                 if let Some(entries) = &mut sources.entries {
                     let entries = std::sync::Arc::make_mut(entries);
                     arguments.project_facts(entries.values_mut().flatten());
                 }
-                crate::values::GraphDestinations::pending(body, sources)
+                crate::values::GraphDestinations::pending(body, sources, compound)
             })
         };
         let mut destinations = pending(&body, reread_sources);
@@ -872,8 +884,11 @@ impl Program {
                 };
                 let callback = matches!(callee, Callee::Parameter { .. });
                 self.place_target(callee, instance, functions);
-                if callback {
-                    self.place_callback_slots(callee, arguments);
+                if callback
+                    && let Some(signature) =
+                        crate::known_constants::configured_callback(self, callee)
+                {
+                    crate::known_constants::place_callback_slots(signature, callee, arguments);
                 }
                 // GEN-7: "In the instance the call is of the type its
                 // selected candidate gives". A required call was typed by
@@ -915,41 +930,6 @@ impl Program {
             }
             _ => {}
         }
-    }
-
-    /// FN-18: template slots omit a callback's defaulted configuration,
-    /// which still occupies declaration slots once its target is known.
-    pub(crate) fn place_callback_slots(
-        &self,
-        callee: &mut Callee,
-        arguments: &mut Vec<crate::hir::Argument>,
-    ) {
-        let Some((module, declaration)) = callee.declaration() else {
-            return;
-        };
-        let Detail::Callable(signature) = &self.modules[module].details[declaration] else {
-            return;
-        };
-        if !signature
-            .parameters
-            .iter()
-            .any(|parameter| parameter.configuration)
-        {
-            return;
-        }
-        let ordinary = signature
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| !parameter.configuration);
-        for argument in arguments.iter_mut() {
-            argument.parameter = argument
-                .parameter
-                .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
-        }
-        // SVC-3a items 2 and 3: each call of a service given
-        // with options is a call that writes them.
-        arguments.extend(callee.take_service_options(signature));
     }
 
     /// EXPR-7: normalize a negative constant tuple index once specialization

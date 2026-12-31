@@ -15,15 +15,19 @@ use crate::plan::Plan;
 use crate::publications::Publications;
 use crate::sched::InstanceId;
 use crate::stored::registered;
-use crate::views::{NEVER, News};
+use crate::views::{Evaluation, NEVER, News, Time};
 use crate::whole::{self, Whole, find, up};
-use crate::wiring::Selector;
+use crate::wiring::{Selector, Wire, Wiring};
+
+mod result;
+use result::Told;
+pub use result::{BranchResult, BranchWires};
 
 /// One fully linked child, in construction order.
-pub(crate) struct Branch<V> {
+pub(crate) struct Branch<V: BranchResult> {
     pub(crate) plan: Plan,
     pub(crate) ports: Box<[(Source, Tell)]>,
-    pub(crate) result: Link<V>,
+    pub(crate) result: V::Links,
     pub(crate) nested: Box<[Nested]>,
 }
 
@@ -52,7 +56,7 @@ pub(crate) fn nested_switch<K: Stored, V: Stored>(at: Off<Node<V, State<K>>>) ->
 }
 
 /// The record of a switch. All instances share the plans and their links.
-pub(crate) struct Host<K, V> {
+pub(crate) struct Host<K, V: BranchResult> {
     pub(crate) desc: &'static NodeDesc,
     pub(crate) at: Off<Node<V, State<K>>>,
     pub(crate) selector: Link<K>,
@@ -60,6 +64,8 @@ pub(crate) struct Host<K, V> {
     pub(crate) labels: std::collections::HashMap<K, usize>,
     pub(crate) default: Option<usize>,
     pub(crate) omitted_else: bool,
+    /// How many readers, the first ones, hear also of keys without a value (MAP-10).
+    pub(crate) splitters: usize,
     /// Size of the largest alternative, shared by all instances.
     pub(crate) frame_bytes: u64,
 }
@@ -144,7 +150,7 @@ impl<K> State<K> {
     }
 }
 
-impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
+impl<K: Selector, V: BranchResult> Host<K, V> {
     /// ERR-4. Preserve the inner node and prepend this selection.
     fn inside(&self, mut failure: Box<Failure>, key: &K) -> Box<Failure> {
         failure.path.steps.insert(
@@ -178,7 +184,7 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
         {
             saved.swap(region.write());
         }
-        // Scalar results were copied. No reader needs the old frame (CTRL-13).
+        // The result was copied. No reader needs the old frame (CTRL-13).
         region.clear();
         while own.storage.hints.len() != 0 {
             own.storage.hints.drop_first();
@@ -207,7 +213,7 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
         };
         let branch = &self.branches[index];
         let plan = &branch.plan;
-        // CTRL-2, CTRL-13. Stops and the scalar copy release every reader
+        // CTRL-2, CTRL-13. Stops and the copy of the result release every reader
         // before this start. One region fits every arm, with no saved image.
         let region = own
             .storage
@@ -247,7 +253,7 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
         &self,
         host: Lower<'_>,
         own: &mut State<K>,
-        out: &mut Out<'_, V>,
+        (out, told): (&mut Out<'_, V>, &mut Told),
         cx: &Cx<'_>,
     ) -> Result<Walked, Box<Failure>> {
         let now = cx.now();
@@ -256,7 +262,7 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
             self.select(host, own, cx)?;
         }
         let Some((key, index)) = &own.active else {
-            out.invalidate();
+            V::vacate(self.at.link(), out, told);
             own.wakes.pending = NEVER;
             return Ok(Walked::Done);
         };
@@ -287,16 +293,8 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
             host,
             cx,
             ports.iter().map(|(source, tell)| (*source, tell)),
-            Some(*result),
-            |input, news, first| {
-                // CTRL-13. Entry and a simultaneous publication are one tick.
-                if first || news == News::Value {
-                    match input.value() {
-                        Some(value) => out.write(value.clone()),
-                        None => out.invalidate(),
-                    }
-                }
-            },
+            // CTRL-13.
+            |gave| V::retain(result, gave, self.at.link(), out, told),
         );
         if !own.walking {
             own.wakes.pending = hints
@@ -307,7 +305,7 @@ impl<K: Selector, V: Stored + Clone + Default> Host<K, V> {
     }
 }
 
-impl<K: Selector, V: Stored + Clone + Default> Called for Host<K, V> {
+impl<K: Selector, V: BranchResult> Called for Host<K, V> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Init(start) => start.make(
@@ -320,11 +318,16 @@ impl<K: Selector, V: Stored + Clone + Default> Called for Host<K, V> {
             Job::Start(..) => {}
             Job::Run(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
-                let mut out = Out::new(out, cx.now());
-                out.mesh_result(&host, self.at.link());
-                let walked = self.walk(host, own, &mut out, cx);
-                if out.changed() {
-                    cx.record(self.at.link(), News::Value);
+                let mut told = Told::new(cx.report().is_some());
+                let walked = {
+                    let mut out = Evaluation::new(out, cx.now());
+                    out.mesh_result(&host, self.at.link());
+                    self.walk(host, own, (&mut out, &mut told), cx)
+                };
+                if V::PARTS {
+                    cx.record_parts(&told.parts);
+                } else if told.news != News::None {
+                    cx.record(self.at.link(), told.news);
                 }
                 match walked {
                     Ok(Walked::Waits) => return Flow::Waits,
@@ -332,8 +335,12 @@ impl<K: Selector, V: Stored + Clone + Default> Called for Host<K, V> {
                     Ok(Walked::Done) => {}
                 }
                 own.wakes.after(cx.now() + 1, cx);
-                if out.changed() {
-                    return Flow::Ran(readers);
+                match told.news {
+                    News::Value => return Flow::Ran(readers),
+                    News::Keys if self.splitters > 0 => {
+                        return Flow::Ran(&readers[..self.splitters]);
+                    }
+                    News::Keys | News::None => {}
                 }
             }
             Job::Stop(frame, cx) => {
@@ -469,6 +476,19 @@ mod tests {
         for seed in 0..seeds {
             let _waits = trial::wait_one_in(Some(2), seed);
             branches::random(seed, steps);
+        }
+    }
+
+    /// CTRL-13, TIME-3. Nor of a result with parts or entries, whose readers hear of what
+    /// changed and of nothing else.
+    #[test]
+    fn paused_branches_with_parts() {
+        use crate::common::branch_parts;
+        let (seeds, steps) = if cfg!(miri) { (1, 25) } else { (40, 200) };
+        for seed in 0..seeds {
+            let _waits = trial::wait_one_in(Some(2), seed);
+            branch_parts::random_parts(seed, steps);
+            branch_parts::random_dicts(seed, steps);
         }
     }
 

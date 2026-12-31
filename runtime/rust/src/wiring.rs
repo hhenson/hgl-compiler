@@ -20,6 +20,7 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::slice;
 
+use crate::branch::{BranchResult, BranchWires};
 use crate::collections::{Collection, EntriesRecord, Held};
 use crate::composite::{Described, EntryParts, InPlace};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
@@ -32,6 +33,7 @@ use crate::table::endpoint::{Dict, Key};
 
 mod branch;
 mod capture;
+mod connection;
 mod lifted;
 mod map;
 mod mesh;
@@ -39,8 +41,9 @@ mod parts;
 mod reduce;
 mod refs;
 
-pub use branch::{BranchScalar, Cases, Selector};
+pub use branch::{Cases, Selector};
 pub use capture::Captured;
+pub use connection::{Bring, Connection};
 use map::Outer;
 pub use map::Splits;
 pub use mesh::{Asks, Implementations};
@@ -355,6 +358,18 @@ impl Kinds {
         found.expect("a wire has the type of its node's output")
     }
 
+    /// Finds where the result of the graph lies. All its nodes were placed.
+    pub(crate) fn result(&self, graph: &Graph, result: &RunResult) -> AnyLink {
+        let edges = result.nodes.iter().map(|&node| Edge::new(node, 0));
+        let edges: Vec<_> = edges.collect();
+        (result.link)(&mut Sources {
+            kinds: self,
+            graph,
+            node: 0,
+            edges: edges.iter(),
+        })
+    }
+
     /// Makes the record of a node. All that it reads was placed.
     pub(crate) fn record(&self, graph: &Graph, node: u32, readers: Heard<'_>, to: &mut Records) {
         let Wired { kind, of_kind, .. } = graph.nodes[node as usize];
@@ -394,7 +409,7 @@ pub(crate) struct Heard<'a> {
 pub struct Sources<'w> {
     kinds: &'w Kinds,
     graph: &'w Graph,
-    /// The node itself.
+    /// The node itself. Nothing asks for it where these are of a graph's result.
     node: u32,
     edges: slice::Iter<'w, Edge>,
 }
@@ -493,6 +508,11 @@ impl<H: PendingHost> Kind for Hosts<H> {
     fn link(&self, node: u32, into: &mut dyn Any) {
         self.0[node as usize].placed().link(into);
     }
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if let Some(at) = self.0[node as usize].placed().at {
+            H::Output::parts(at.link(), Some(nth), show);
+        }
+    }
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         self.0[node as usize].record(from, readers, to);
     }
@@ -583,11 +603,14 @@ impl<P: Piece> Kind for KindOf<P> {
 pub(crate) type AnyLink = Box<dyn Any + Send + Sync>;
 
 /// The output that is the result of the run: its node, and what finds its
-/// place.
+/// place. That of a branch can have parts, each of a node of its own (CTRL-13).
 pub(crate) struct RunResult {
-    pub(crate) node: u32,
+    pub(crate) nodes: Vec<u32>,
     pub(crate) ty: TypeId,
-    pub(crate) link: fn(&Kinds, &Wired) -> AnyLink,
+    /// Gives a `Link<T>`, or the links of the parts.
+    link: fn(&mut Sources<'_>) -> AnyLink,
+    /// The host of the graph passes on keys that come or go without a value (MAP-10).
+    pub(crate) keys: bool,
 }
 
 /// A graph being wired.
@@ -893,9 +916,23 @@ impl Wiring {
         let node = wire.node.of(self.layout.id());
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
-            node,
+            nodes: vec![node],
             ty: TypeId::of::<T>(),
-            link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
+            link: |from| Box::new(from.next::<T>()),
+            keys: false,
+        });
+    }
+
+    /// The same for a branch, whose result is that of one node or has parts.
+    fn branch_result<W: BranchWires>(&mut self, wires: W) {
+        assert!(self.result.is_none(), "a branch has one result");
+        let mut nodes = Vec::new();
+        wires.nodes(&mut |node| nodes.push(node.of(self.layout.id())));
+        self.result = Some(RunResult {
+            nodes,
+            ty: TypeId::of::<W::Out>(),
+            link: |from| Box::new(W::Out::link(from)),
+            keys: W::Out::KEYS,
         });
     }
 
@@ -934,7 +971,7 @@ impl Wiring {
             result.ty == TypeId::of::<T>(),
             "the result has another type"
         );
-        Some(self.wire(result.node))
+        Some(self.wire(result.nodes[0]))
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing

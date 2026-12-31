@@ -1058,7 +1058,12 @@ impl<'a> Typer<'a> {
         };
         let mut mark = self.mark();
         let mut given = read_in_order(self, &unread);
-        if self.results.diagnostics.len() != mark.results.diagnostics {
+        // EXPR-2, EXPR-3: the skipped field may assign a later argument's
+        // local. Its declared type stands. The ordered read checks assignment.
+        if self.results.diagnostics.as_slice()[mark.results.diagnostics..]
+            .iter()
+            .any(|report| report.code.as_str() != codes::BINDING_UNASSIGNED)
+        {
             self.take_back(mark, false);
             return None;
         }
@@ -1220,8 +1225,22 @@ impl<'a> Typer<'a> {
             if !argument.by_place {
                 continue;
             }
-            let pattern =
+            let mut pattern =
                 self.collection_context(substitute_within(&parameter.ty, &public_bindings));
+            // GEN-2, GEN-8, TYPE-10: writing T in list<T, N> fixes the
+            // entries. Only a size still owned by the operator is inferred.
+            if fixed
+                && let Type::List {
+                    size: Some(size), ..
+                } = &mut pattern
+                && let ConstantValue::Parameter { at, .. } =
+                    super::unification::binding_pattern(&size.value)
+                && !places.contains(at)
+                && public.generics.iter().any(|generic| generic.at == *at)
+                && let Some(count) = written_list_count(argument.source())
+            {
+                *size = count;
+            }
             if !known_collection(&pattern, public, fixed) {
                 continue;
             }
@@ -2060,7 +2079,10 @@ impl<'a> Typer<'a> {
                         defaulted.push(index);
                         Some(Argument::Constant(default))
                     })
-                    .unwrap_or(Argument::Type(Type::Unknown))
+                    // GEN-2, GEN-8, FN-17: an open value in a callback
+                    // template must not bind itself and settle a default
+                    // before a candidate supplies the callback's size.
+                    .unwrap_or_else(|| super::inference::unknown_argument(&generic.kind).clone())
             })
             .collect();
         let generic_places: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
@@ -2785,7 +2807,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-8 and EXPR-5: a written generic argument fixes the public
     /// parameter types it determines. Fit those arguments before trying
-    /// candidates, without changing the readings used to choose one.
+    /// candidates. A bare null takes its written nullable type here.
     /// GEN-2b: an input mismatch rules out every candidate.
     fn written_operator_inputs_fit(
         &mut self,
@@ -2841,6 +2863,19 @@ impl<'a> Typer<'a> {
                 ty
             };
             if !whole(&ty) || open(&ty) {
+                continue;
+            }
+            // GEN-1c, GEN-5, TYPE-14: the written type gives null its
+            // place before a candidate can supply a different one.
+            if argument.by_place
+                && matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
+                && matches!(ty, Type::Nullable(_))
+            {
+                argument.value.ty = ty.clone();
+                argument.explicit = Some(ty);
+                argument.by_place = false;
+                // TYPE-10: null has no entries that can supply an extent.
+                argument.retried = false;
                 continue;
             }
             // GEN-8: the explicit pattern alone does not prove that the
@@ -3820,6 +3855,15 @@ fn written_bindings<'a>(
         .zip(said)
         .filter_map(|(generic, supplied)| Some((generic.at, supplied.as_ref()?)))
         .collect()
+}
+
+/// TYPE-10: only a bracket literal supplies its length by its spelling.
+fn written_list_count(source: &SourceUse) -> Option<Constant> {
+    let node = source.view().ungrouped();
+    if node.aggregate() != Some(crate::body::terms::Aggregate::Sequence) {
+        return None;
+    }
+    super::fit::entry_count(node.entries().count())
 }
 
 /// GEN-7e, GEN-8: a written type can still name the enclosing declaration.
