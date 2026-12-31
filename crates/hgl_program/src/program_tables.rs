@@ -651,6 +651,9 @@ impl Read {
 /// These HIR roles lack a separate identity after cloning.
 pub(crate) type ReadKey = (OwnerId, Read, Location);
 
+/// What is known at each entry kept for its graph instance (GEN-7).
+pub type KeptEntries = HashMap<(OwnerId, Location), Vec<hir::ArgumentFact>>;
+
 /// The sources retained by one body reading. HIR clones keep their typed
 /// location and role. Only the typer keeps the corresponding use. A trial
 /// can fill this table without rollback because the site depends solely
@@ -661,6 +664,10 @@ pub struct ReadSources {
     // shares the lexical records until it reads another operand.
     /// The site of each retained read.
     pub records: Option<Arc<HashMap<ReadKey, Site>>>,
+    /// The entries of dictionaries that the instance reads again in the
+    /// place their column settles (EXPR-9), each with what is known there
+    /// (ERR-3, ERR-12, TIME-4). Two readings of one keep what both know.
+    pub entries: Option<Arc<KeptEntries>>,
 }
 
 impl ReadSources {

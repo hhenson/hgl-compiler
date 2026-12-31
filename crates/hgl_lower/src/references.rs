@@ -2530,6 +2530,7 @@ impl<'a> RefUseAnalysis<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } => {
                 self.collect_hir_stmts(statements, locals, result_type, track_return, demand);
                 self.condition(tail, locals, result_type, track_return, demand)
@@ -2617,7 +2618,9 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.observe(node);
                 }
             }
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.collect_hir_stmts(statements, locals, result_type, track_return, demand);
                 if let Some(value) = value {
                     self.collect_hir_expr(
@@ -3365,6 +3368,7 @@ impl<'a> UnchangedReturnAnalysis<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(tail),
+                ..
             } if statements.is_empty() => self.expr_param(tail, aliases),
             ExprKind::Call {
                 callee,

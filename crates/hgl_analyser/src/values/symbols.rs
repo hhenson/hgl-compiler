@@ -2739,6 +2739,11 @@ impl<'a> Typer<'a> {
         if selected.is_empty() && self.rejected_tags(symbol.form, &mut given) {
             return (self.unselected(given, symbol.form), Type::Unknown);
         }
+        let diagnostic = if selected.is_empty() {
+            self.with_missing_settings(diagnostic, operator, &candidates, (&given, &wanted))
+        } else {
+            diagnostic
+        };
         if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
             // GEN-7b: a generic argument or field type decides selection.
             self.report_branch_admission(diagnostic);
