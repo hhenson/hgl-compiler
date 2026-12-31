@@ -569,6 +569,14 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
 
 } // namespace detail
 
+void check_burst(std::string_view name, i64 max_burst) {
+    if (name.empty() || detail::served_in_hgl(name)) {
+        services::detail::check_max_burst(max_burst);
+    } else {
+        detail::site_of(name).instance->judge(max_burst);
+    }
+}
+
 void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
     if (detail::served_in_hgl(name)) {
         if (max_burst.has_value()) {
@@ -588,6 +596,12 @@ CallSites::CallSites(std::initializer_list<CallSite> sites)
     : sites_(std::make_shared<services::detail::CallSites>()) {
     const auto set = services::detail::composing();
     for (const CallSite& site : sites) {
+        // SVC-13, SVC-17: keep the first member available without
+        // taking a site belonging to another adaptor's actual call.
+        if (site.member_only) {
+            sites_->all.push_back({.name = std::string{site.name}, .form = site.form});
+            continue;
+        }
         if (!detail::served_in_hgl(site.name)) {
             detail::site_of(site.name).instance->judge(site.max_burst);
         } else if (site.max_burst.has_value()) {
