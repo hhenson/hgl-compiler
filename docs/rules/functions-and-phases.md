@@ -30,6 +30,8 @@ hgraph: partial
 hgl-rust: partial
 
 - Writes scalar value functions and their concrete instances from lowered code, including checks, calls and local control flow. Typed leaves still block emission.
+- A parameter, a result and a local hold a struct, a tuple, a list, a set, a dictionary or a nullable, each of any of these (#4683).
+- Left: a `var` parameter, a result, an abstract struct, and a lifted call that takes or gives any of these.
 
 ## FN-2
 
@@ -75,10 +77,12 @@ hgraph: partial
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
-  connection (ERR-15, #2156). Two uses of a held result as its nullable outside a node
-  share one reader. The hgraph test `shared_results` counts starts, checks and stops.
-- Left: a node given `quote(x)` as a nullable, and the same node given a saved `quote(x)`
-  as one, are two nodes. `quote` is one (#4585).
+  connection (ERR-15, #2156). A saved result read as its nullable is that connection too
+  (`hglrt::result_nullable`), so a node given `quote(x)` as a nullable and the same node
+  given a saved `quote(x)` are one (#4585). Two uses of a result from elsewhere as its
+  nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Left: a branch or another child that is given a result, and its nullable as another
+  input, reads the result with a node of its own.
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
   (TIME-7), whether written as a literal or made by a loop.

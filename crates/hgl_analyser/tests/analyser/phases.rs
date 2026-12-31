@@ -149,6 +149,25 @@ fn local(x: i64, rest: ...i64{1:*}) -> i64 {
     )]);
 }
 
+/// EXPR-13, FN-6: a configured `!` is a call, which a live option makes a
+/// connection though its operand is a literal, beside a pack as alone.
+#[test]
+fn a_configured_literal_beside_a_pack_is_what_its_option_is() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+impl const fn not_{strict: bool}(value: bool) -> bool => value
+const fn k(const x: bool) -> bool => x
+const fn pick(x: bool, tail: ...i64) -> bool => x
+fn alone(flag: bool) -> bool => k(!{strict: flag} true) #! phase/connection.as_constant EXPR-14; phase/connection.as_constant FN-3
+fn live(flag: bool, rest: ...i64) -> bool => k(pick(!{strict: flag} true, ...rest)) #! phase/connection.as_constant FN-3
+fn grouped(flag: bool, rest: ...i64) -> bool => k(pick((!{strict: flag} true), ...rest)) #! phase/connection.as_constant FN-3
+fn fixed(rest: ...i64) -> bool => k(pick(!{strict: false} true, ...rest))
+fn bare(rest: ...i64) -> bool => k(pick(!true, ...rest))
+"#,
+    )]);
+}
+
 /// EXPR-34.8, EXPR-34.9: what a graph asks of the shape of a connection is an
 /// ordinary value, and a call given it beside a pack that may be empty is
 /// left to the instance.

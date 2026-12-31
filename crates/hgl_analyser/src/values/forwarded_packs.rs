@@ -306,14 +306,17 @@ impl<'a> Typer<'a> {
     /// module's constant are none, and a local is what it was declared as.
     fn known_connects(&self, value: &SourceUse) -> Option<bool> {
         let node = value.ungrouped();
+        // EXPR-13: a configured symbol is a call, and an option can connect it.
         let signed = |node: &SourceUse| {
-            matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::Unary(_)),
-                    ..
-                }
-            ) && (node.operand(Operand::Sole)).is_some_and(|part| part.ungrouped().literal())
+            !node.configured()
+                && matches!(
+                    node.term(),
+                    Term::Apply {
+                        head: Head::Identity(CoreName::Unary(_)),
+                        ..
+                    }
+                )
+                && (node.operand(Operand::Sole)).is_some_and(|part| part.ungrouped().literal())
         };
         if node.literal() || signed(&node) {
             return Some(false);
