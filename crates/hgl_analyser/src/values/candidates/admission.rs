@@ -103,8 +103,23 @@ impl<'a> Typer<'a> {
         {
             return Ok(false);
         }
-        let result_fits =
-            self.candidate_result_admits(wanted, signature.result.as_ref(), requirement_probe);
+        let value_candidate = candidate.kind.role() == Some(Role::Value);
+        // FN-3, FN-6, GEN-5c: only an unlifted value call can supply
+        // the constant payload of a requested atomic connection.
+        let result_fits = self.candidate_result_admits(
+            wanted,
+            signature.result.as_ref(),
+            requirement_probe,
+        ) || value_candidate
+            && !requirement_probe
+            && self.in_composition()
+            && wanted.callback.is_none()
+            && wanted.lifted.is_none()
+            && !wanted.explicit_result
+            && matches!((wanted.place.map(Type::omission_removed), signature.result.as_ref()), (Some(Type::Atomic(payload)), Some(result)) if self.result_meets(payload, result, requirement_probe))
+            && given
+                .iter()
+                .all(|arg| self.category(&arg.value) == ValueCategory::Value);
         // The operator's own requirement of its result.
         let among = match (&wanted.among, &signature.result) {
             (Some(among), Some(result)) => among.contains(result),
@@ -114,7 +129,6 @@ impl<'a> Typer<'a> {
         if !result_fits || !among {
             return Ok(false);
         }
-        let value_candidate = candidate.kind.role() == Some(Role::Value);
         // Match each supplied argument, including every entry a pack captures.
         for (given, &place) in given.iter().zip(bound) {
             if place == Place::OperatorGeneric {
@@ -590,7 +604,9 @@ impl<'a> Typer<'a> {
             || !value_candidate
                 && self
                     .wired_atomic(ty, &given.value)
-                    .is_some_and(|payload| self.admits(&payload, given.ty()))
+                    .is_some_and(|payload| self.admits(&payload, given.ty())
+                        || converting && place.parameter().is_some()
+                            && self.taken(&payload, given.ty()) == Some(Taken::Read))
             // TYPE-12: "`signal` is a complete temporal input
             // constraint with no readable payload", so in a graph
             // a temporal candidate's `signal` place, an option

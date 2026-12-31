@@ -801,6 +801,11 @@ fn undecided_pack_keeps_the_fixed_types_beside_it() {
         "f((1,), beside, (1,))",
         "f((1,), fn(u) => ([], 1.5), (1,))",
         "f((1,), fn(u) { return ([], 1.5) }, (1,))",
+        // CTRL-10, FN-17c: the list needs its place in both branches.
+        "f((1,), fn(u) => if u[0] == 1 { ([], 1.5) } else { ([], 2.5) }, (1,))",
+        "f((1,), fn(u) { if u[0] == 1 { return if chosen == 1 { ([], 1.5) } else { ([], 2.5) } }\nreturn ([], 3.5) }, (1,))",
+        // CTRL-6: switch cases contain separate returns.
+        "f((1,), fn(u) { switch u[0] { case 1: return ([], 1.5)\ndefault: return ([], 2.5) } }, (1,))",
         "g((1,), taken, (1,))",
     ] {
         let early = early_pack_call(declaration, "1", call);
@@ -2820,4 +2825,34 @@ fn a_late_tuple_pack_reports_the_excess_key() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-5d, GEN-10, FN-17d. The held tuple fixes the width of the result.
+#[test]
+fn a_lifted_callback_infers_its_pack_from_the_held_input() {
+    let checked = module(
+        r#"native const fn after<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, ...Us>
+fn split_with<...Ps, ...Qs>(a: atomic<tuple<...Qs>>, cb: fn(atomic<tuple<...Qs>>) -> tuple<list<i64>, ...Ps>) -> tuple<list<i64>, ...Ps> => cb(a)
+fn lifted(a: atomic<tuple<i64>>) -> tuple<list<i64>, i64> => split_with(a, after)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-10, FN-17c, CTRL-10. A name and a literal can have the same
+/// tuple type. Their different spellings leave the outer width intact.
+#[test]
+fn callback_arms_share_the_outer_width_beside_a_nested_tuple() {
+    let declaration = "const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> bool => true";
+    for (left, right) in [("row", "(0,)"), ("(0,)", "row")] {
+        let call = format!(
+            "review((3,), fn(row) => if row[0] > 0 {{ ([], {left}) }} else {{ ([], {right}) }})"
+        );
+        let checked = early_pack_call(declaration, "1", &call);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(
+            pack_types(body(&checked, "run_it")),
+            [["i64"], ["tuple<i64>"]]
+        );
+    }
 }

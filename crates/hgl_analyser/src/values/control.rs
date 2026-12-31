@@ -740,7 +740,19 @@ impl<'a> Typer<'a> {
             }
         }
         let condition = checked_condition.unwrap_or_else(|| self.condition(&condition));
-        self.runtime_conditional(node, condition, branches, place)
+        let reported = self.results.diagnostics.len();
+        let result = self.runtime_conditional(node, condition, branches, place);
+        // CTRL-16: a mixed guard is recognized in the field pass. Tie
+        // the limit report to its arms, not the rest of the range body.
+        if self.results.diagnostics.len() > reported
+            && let Some(at) = self.limited_field_range(&guard)
+            && !self.results.diagnostics.as_slice().iter().any(|report| {
+                report.primary == at && report.code.as_str() == codes::local::RANGE_PASSES
+            })
+        {
+            self.tell_pass_limit(&RangePasses::TooMany, reported, at);
+        }
+        result
     }
 
     /// The `if` whose condition selects no arm here: both are read.
@@ -3116,7 +3128,7 @@ fn configured_label(
 #[ext(CaseLabels)]
 impl hir::Case {
     /// CTRL-6, GEN-13: matching, coverage and duplicate checks use one
-    /// value. Only a placed label needs its module constants followed again.
+    /// value. Configured calls can be inside a named constant even at declaration.
     pub(crate) fn resolved_label(&self, program: &Program, declared: bool) -> Option<Label> {
         if let Some(value) = &self.value {
             return Some(value.clone());

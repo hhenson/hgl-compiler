@@ -574,6 +574,35 @@ test copied {
     }
 }
 
+/// CTRL-10, TST-4: shared bindings contribute each recording once.
+#[test]
+fn shared_trace_choices_count_each_origin_once() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pass(x: i64) -> i64 => x
+test choices {
+    let first = true
+    let left = eval pass([1])
+    let right = eval pass([2])
+    let pair = if first { left } else { right }
+    let shared = if first { pair } else { left }
+    let chosen = if first { shared } else { pair }
+}
+",
+    )]);
+    let (module, test) = test_of(&program, "choices");
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let Some(Stmt::Declare { local, .. }) = body.statements.last() else {
+        panic!("expected the final trace choice");
+    };
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let plan = lowered.runs.test(module, test).unwrap();
+    let origins = plan.local_origins(*local, &body.locals);
+    assert_eq!(origins.len(), 2);
+    assert_ne!(origins[0].at, origins[1].at);
+}
+
 /// CTRL-10, TST-3, TST-8, TST-17: a discarded block tail becomes a
 /// statement when its enclosing branch or block is emitted. An expression
 /// used to initialise a binding is not a discarded tail.

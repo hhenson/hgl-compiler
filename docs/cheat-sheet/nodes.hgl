@@ -456,6 +456,14 @@ test an_entry_given_another_connection {
     assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
 }
 
+# SOURCE-1, SOURCE-2, GEN-7. The cache is initialized before the block.
+fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
+    cache n: i64 = 7
+    { yield t: n }
+}
+
+test a_relative_delay { assert eval later(t: 1us) == [_, 7] }
+
 # TIME-3, EXPR-6. On the first tick the output has no value yet.
 fn ordered(n: i64) -> i64 {
     inject out

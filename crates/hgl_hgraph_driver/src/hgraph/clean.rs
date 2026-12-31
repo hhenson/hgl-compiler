@@ -178,14 +178,17 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
 
 /// A foreign manifest always wins over a stamp. Without a manifest,
 /// require a recognized stamp before treating a directory as ours.
-pub(super) fn owns_workspace(root: &Path, stamped: impl FnOnce() -> bool) -> io::Result<bool> {
+pub(super) fn owns_workspace(
+    root: &Path,
+    stamped: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
     let manifest = root.join(MANIFEST);
-    Ok(match fs::symlink_metadata(&manifest) {
-        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
-        Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
+    match fs::symlink_metadata(&manifest) {
+        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => Ok(true),
+        Ok(_) => Err(io::Error::other("build.ninja is not an HGL build manifest")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => stamped(),
-        Err(e) => return Err(e),
-    })
+        Err(e) => Err(e),
+    }
 }
 
 fn removals(
@@ -227,7 +230,7 @@ fn removals(
             _ => {}
         }
     }
-    let owned = owns_workspace(root, || previous.is_some())?;
+    let owned = owns_workspace(root, || Ok(previous.is_some()))?;
     // A failed first build may leave its directory empty. A foreign workspace
     // with colliding files must never be adopted by a clean.
     if !owned {
