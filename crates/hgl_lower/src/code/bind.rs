@@ -41,8 +41,9 @@ pub trait Reads {
     }
 
     /// Whether a typed read of a part and a typed construction get a plan beside
-    /// them ([`super::Part`], [`super::Make`]). Only a node's own hooks do: a
-    /// target that lowers one value in place writes these from the typed tree.
+    /// them ([`super::Part`], [`super::Member`], [`super::Make`]). The bodies that
+    /// lowering itself lowers do: a target that lowers one value in place writes
+    /// these from the typed tree.
     fn plans_parts(&self) -> bool {
         false
     }

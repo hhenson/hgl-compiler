@@ -1,0 +1,11 @@
+module m
+struct Money { cents: i64 }
+struct Total { cents: i64 }
+impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)
+struct Held<T> { value: T }
+impl const fn eq_<T>(lhs: Held<T>, rhs: Held<T>) -> bool
+    requires add_(T, T)
+=> {
+    let s = lhs.value + rhs.value == lhs.value
+    true
+}

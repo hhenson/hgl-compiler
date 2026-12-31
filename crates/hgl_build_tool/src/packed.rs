@@ -357,7 +357,7 @@ fn split_steps_cover_the_packed_gate() {
             assert_eq!(platforms.len(), 1, "{name} platforms");
             assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
             let triggers = step["on"].as_array().unwrap();
-            for trigger in ["main", "train", "workflow-dispatch"] {
+            for trigger in ["main", "workflow-dispatch"] {
                 assert!(
                     triggers.iter().any(|on| on.as_str() == Some(trigger)),
                     "{name} does not run on {trigger}"
@@ -407,6 +407,27 @@ fn integration_waits_for_the_core_half_alone() {
                 "{prefix}sdk-integration has a larger {grant} than the Core half"
             );
         }
+    }
+}
+
+/// #4676: the tester runs one step of a cargo group at a time, so the
+/// workspace tests and the pins' check share theirs with no other step.
+#[test]
+fn the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own() {
+    let steps = TesterSteps::read();
+    for (group, members) in [
+        ("workspace-tests", &["test", "test-full"][..]),
+        ("pins", &["check-lists-pins"]),
+    ] {
+        let mut found: Vec<_> = steps
+            .0
+            .iter()
+            .filter(|step| step.get("cargo_group").and_then(toml::Value::as_str) == Some(group))
+            .filter_map(|step| step["name"].as_str())
+            .collect();
+        // Sorted, so the order in the file is free and a duplicate still fails.
+        found.sort_unstable();
+        assert_eq!(found, members, "{group}");
     }
 }
 

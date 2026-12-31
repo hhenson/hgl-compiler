@@ -4,9 +4,12 @@
 //! opens type arguments, `-` subtracts or negates, `{` opens a block or a
 //! set. The node that holds the token tells them apart.
 
+use std::ops::Range;
+
 use hgl_lexer::TokenKind;
 use hgl_parser::SyntaxKind::{self, *};
 use hgl_parser::{HasSpan, SyntaxNode, SyntaxToken};
+use hgl_source::line_break_length;
 
 /// A token, a comment or a line continuation, with what stands before it.
 pub(crate) struct Written {
@@ -27,6 +30,11 @@ impl Written {
         !self.kind().is_trivia()
     }
 
+    /// True for the first thing on its line.
+    pub(crate) fn starts_line(&self) -> bool {
+        !self.breaks.is_empty()
+    }
+
     pub(crate) fn is_comment(&self) -> bool {
         matches!(self.kind(), LineComment | BlockComment | DocComment)
     }
@@ -41,20 +49,9 @@ impl Written {
             })
     }
 
-    /// The text to print. A comment keeps its own, with any spaces at its
-    /// end. A continuation loses those between its `\` and its line break
-    /// (LEX-26).
+    /// The text as written. A comment keeps any spaces at its end.
     pub(crate) fn text(&self) -> String {
-        let text = self.token.text();
-        match self.kind() {
-            LineContinuation => {
-                let form = text
-                    .trim_start_matches('\\')
-                    .trim_start_matches([' ', '\t']);
-                format!("\\{form}")
-            }
-            _ => text.to_string(),
-        }
+        self.token.text().to_string()
     }
 }
 
@@ -86,6 +83,88 @@ pub(crate) fn written(root: &SyntaxNode) -> (Vec<Written>, Vec<String>) {
     (all, breaks)
 }
 
+/// `all` without the line continuations. They are whitespace, and their line
+/// breaks are none (LEX-26). Those before one go to what follows it.
+pub(crate) fn without_continuations(all: Vec<Written>) -> Vec<Written> {
+    let mut left: Vec<Written> = Vec::new();
+    let mut breaks = Vec::new();
+    let mut continued = false;
+    for mut one in all {
+        breaks.append(&mut one.breaks);
+        if one.kind() == LineContinuation {
+            // An annotation above it names a line with nothing on it.
+            if breaks.len() == 1 && left.last().is_some_and(Written::is_annotation) {
+                breaks.push(breaks[0].clone());
+            }
+            continued = true;
+            continue;
+        }
+        one.breaks = std::mem::take(&mut breaks);
+        one.gap |= std::mem::take(&mut continued);
+        left.push(one);
+    }
+    left
+}
+
+/// The columns of the whitespace at the start of `line`. A tab counts as
+/// four.
+pub(crate) fn indentation(line: &str) -> usize {
+    line.chars()
+        .map_while(|one| match one {
+            ' ' => Some(1),
+            '\t' => Some(4),
+            _ => None,
+        })
+        .sum()
+}
+
+/// The form of the first line break of `text`, also one inside a comment, a
+/// text block or a continuation, or LF. SDOC-5: a break that is added takes
+/// it.
+pub(crate) fn first_break(text: &str) -> String {
+    (0..text.len())
+        .find_map(|at| {
+            let length = line_break_length(&text.as_bytes()[at..])?;
+            Some(text[at..at + length].to_string())
+        })
+        .unwrap_or_else(|| "\n".to_string())
+}
+
+/// What stands on the line that the annotation `all[index]` names (TST-12):
+/// the next line that is no annotation, or the line of the declaration whose
+/// documentation comment begins there. Empty for a blank line and at the end
+/// of the file.
+pub(crate) fn named_line(all: &[Written], index: usize) -> Range<usize> {
+    let mut from = index + 1;
+    while from < all.len() && all[from].breaks.len() == 1 && all[from].is_annotation() {
+        from += 1;
+    }
+    if all.get(from).is_none_or(|one| one.breaks.len() != 1) {
+        return from..from;
+    }
+    let ends = |at: usize| {
+        let several = all[at].token.text().contains(['\n', '\r']);
+        several || all.get(at + 1).is_none_or(|next| !next.breaks.is_empty())
+    };
+    // Only comments may stand before the documentation comment on its line.
+    // It has a declaration: one that documents nothing is a syntax error
+    // (SDOC-1), and no such file is laid out.
+    let mut at = from;
+    while all[at].is_comment() && all[at].kind() != DocComment && !ends(at) {
+        at += 1;
+    }
+    if all[at].kind() == DocComment
+        && let Some(after) = all[at..].iter().position(Written::is_significant)
+    {
+        from = at + after;
+    }
+    let mut to = from;
+    while !ends(to) {
+        to += 1;
+    }
+    from..to + 1
+}
+
 /// Where a token starts, from the start of the file.
 pub(crate) fn start(token: &SyntaxToken) -> u32 {
     token.span().start
@@ -97,15 +176,6 @@ pub(crate) fn first(node: &SyntaxNode) -> Option<u32> {
         .filter_map(|element| element.into_token())
         .find(|token| !token.kind().is_trivia())
         .map(|token| start(&token))
-}
-
-/// True where `token` starts a clause that SDOC-5 keeps attached to its
-/// declaration, with no blank line above.
-pub(crate) fn starts_clause(token: &SyntaxToken) -> bool {
-    matches!(
-        holder(token),
-        RequiresClause | ExpectClause | OperatorProperties
-    ) && leads(token)
 }
 
 /// The kind of the node that holds `token`.
@@ -141,7 +211,7 @@ pub(crate) fn is_closer(token: &SyntaxToken) -> bool {
 
 /// True for a brace with a space inside it: `{ a }` of a block or a
 /// declaration, and not `{a}` of a set, an import or a configuration.
-fn is_padded(token: &SyntaxToken) -> bool {
+pub(crate) fn is_padded(token: &SyntaxToken) -> bool {
     matches!(token.kind(), LBrace | RBrace)
         && !matches!(
             holder(token),
@@ -245,15 +315,12 @@ pub(crate) fn spaced(left: &SyntaxToken, right: &SyntaxToken, gap: bool) -> bool
         }
 }
 
-/// The spaces between `left` and `right` where one of them is a block
-/// comment or a line continuation. The printer sets those before a line
-/// comment.
-pub(crate) fn spaces_beside_comment(left: &Written, right: &Written) -> usize {
-    if right.is_significant() {
-        let touches = matches!(right.kind(), Comma | Semicolon)
-            || is_closer(&right.token) && !is_padded(&right.token);
-        return usize::from(!touches);
+/// Whether a space stands between `left` and `right` where one of them is a
+/// comment within a line.
+pub(crate) fn spaced_beside_comment(left: &SyntaxToken, right: &SyntaxToken) -> bool {
+    if right.kind().is_trivia() {
+        return !is_opener(left) || is_padded(left);
     }
-    let touches = right.is_comment() && is_opener(&left.token) && !is_padded(&left.token);
-    usize::from(!touches)
+    let touches = matches!(right.kind(), Comma | Semicolon) || is_closer(right);
+    !touches || is_padded(right)
 }

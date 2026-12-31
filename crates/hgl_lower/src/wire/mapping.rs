@@ -81,6 +81,58 @@ pub struct KeyedMap {
     pub gives: Option<Output>,
 }
 
+/// Which keys of the split arguments have a member (MAP-5), in the order that core
+/// declares them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// Those that every one has.
+    Inner,
+    /// Those that any has.
+    Outer,
+    /// Those of the first.
+    Left,
+}
+
+impl KeyedMap {
+    /// MAP-5: the join, where the source says it. `None` where `keys` are given, and
+    /// where only wiring knows the option's value.
+    pub fn known_join(&self) -> Option<Join> {
+        if self.keys.is_some() {
+            return None;
+        }
+        let Some(join) = &self.join else {
+            return Some(Join::Inner);
+        };
+        let Ok(Operand::Value { value }) = &join.binding.from else {
+            return None;
+        };
+        // The analyser gave the option its type, core's `Join`.
+        let ExprKind::EnumMember { member, .. } = &value.value.kind else {
+            return None;
+        };
+        [Join::Inner, Join::Outer, Join::Left].get(*member).copied()
+    }
+
+    /// EXPR-2, MAP-9: the positions of the inputs in the order in which the graph
+    /// around evaluates them: the written arguments, then what the callback
+    /// captures. The key is no input of that graph.
+    pub fn evaluation_order(&self) -> Vec<usize> {
+        let written = |input: &MapInput| match &input.source {
+            MapSource::Split(from) | MapSource::Whole(from) | MapSource::Configured(from) => {
+                Some(from.position)
+            }
+            MapSource::Captured(_) => Some(usize::MAX),
+            MapSource::Key => None,
+        };
+        let inputs = self.inputs.iter().enumerate();
+        let mut order: Vec<_> = inputs
+            .filter_map(|(slot, input)| Some((written(input)?, slot)))
+            .collect();
+        order.sort_unstable();
+        order.into_iter().map(|(_, slot)| slot).collect()
+    }
+}
+
 /// A growing-list ordered fold over a child graph (RED-5).
 #[derive(Clone, Debug)]
 pub struct Reduction {
@@ -431,7 +483,9 @@ impl Builder<'_, '_> {
             // is last, and is no input.
             let first = given.len();
             for (position, argument) in arguments.iter().enumerate().skip(first) {
-                if names_path(site.program, callee, argument) {
+                if names_path(site.program, callee, argument)
+                    || matches!(argument.value.kind, ExprKind::StaticCallable(_))
+                {
                     continue;
                 }
                 let value = &argument.value;

@@ -156,6 +156,7 @@ impl Builder<'_, '_> {
             captures: Vec::new(),
             pack_captures: Vec::new(),
             specialization: AnonymousSpecialization::default(),
+            given: false,
         };
         let call = Expr {
             kind: ExprKind::Call {

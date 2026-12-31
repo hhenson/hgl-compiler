@@ -35,6 +35,15 @@ const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, arg
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+# FN-7, FN-17: a local holds no anonymous function, with `let` or with `var`.
+const fn held_in_a_local(lots: i64) -> i64 {
+    # expect-error(type, "function.value")
+    let f = fn(n: i64) => n + 1
+    # expect-error(type, "function.value")
+    var g = fn(n: i64) => n + 1
+    return lots
+}
+
 # FN-8b, FN-17e: check an anonymous function in the callback's argument pack.
 const fn apply_to_lots(lots: i64, adjust: const fn(i64) -> i64) -> i64 => adjust(lots)
 const fn adjust_lots(lots: i64) -> i64 =>
@@ -143,6 +152,15 @@ const fn pass_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As fo
 
 test a_stated_alternative { assert pass_values(add_<i64>, 2, 3) == 5 }
 
+# GEN-8b, GEN-18b: `true` is for `law`, as a named pack takes no written argument.
+const fn by_law<...As, const law: bool = associative(f)>(
+    f: const fn(i64, i64) -> i64, args: ...{As},
+) -> bool => law
+const fn stated_law<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> bool =>
+    by_law<true>(f, ...args)
+
+test a_written_argument_passes_over_a_named_pack { assert stated_law(add_<i64>, a: 1) }
+
 const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
 
@@ -200,4 +218,52 @@ const fn passes(check: const fn(tuple<i64, str>) -> bool, cells: tuple<i64, str>
 test operator_with_its_pack_written {
     assert passes(filled<i64, str>, (3, "east"))
     assert !passes(filled<i64, str>, (0, "east"))
+}
+
+# GEN-7c, GEN-13b. Prove both requirements at the forwarding call.
+const fn labelled<T, Name>(x: T) -> T requires T == i64 && type(Name) == str => x
+const fn labelled_count<U, Label>(x: U) -> U
+    requires U in {i64} && type(Label) == str => labelled<U, Label>(x)
+
+const fn optional_count<const M: i64?>() -> bool requires type(M) == i64? => true
+const fn given_count<const N: i64>() -> bool => optional_count<N>()
+
+test forwarded_counts {
+    assert labelled_count<i64, "orders">(3) == 3
+    assert given_count<3>()
+}
+
+# GEN-29a. A tuple equality fixes the argument types and count.
+const fn row_width<...Ts{2}>(entries: ...Ts) -> i64 => 2
+const fn fixed_row<...Us>(row: tuple<...Us>) -> i64
+    requires tuple<...Us> == tuple<i64, str> => row_width<...Us>(1, "east")
+
+# GEN-7c, GEN-10a. At least one entry remains after the exception.
+const fn has_text<...Ts>(cells: ...Ts) -> bool requires any T in types(Ts) { T == str } => true
+const fn text_after_id<...Us{2}>(cells: ...Us) -> bool
+    requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => has_text(...cells)
+
+# GEN-7c.5. A pass supplies the key. The declaration supplies the type bound.
+const fn price_weight<const K: str, T>(price: T) -> f64
+    requires K in {"bid", "ask"} && T in {i64, f64} => 0.5
+
+const fn total_weight<T, ...Ps>(price: T, entries: ...{Ps}) -> f64 requires T in {i64, f64} {
+    var sum = 0.0
+    for k in arg_keys(Ps) { sum = sum + price_weight<k>(price) }
+    return sum
+}
+
+test forwarded_rows {
+    assert fixed_row((4, "west")) == 2
+    assert text_after_id(1, "east")
+    assert total_weight(3, bid: 1, ask: 2) == 1.0
+}
+
+# GEN-7c, FN-19b. Both reflected inputs are known at the call to checked_sum.
+const fn checked_sum<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn add_counts(a: i64, b: i64) -> i64 => a + b
+const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return checked_sum(add_counts, ...args)
 }
