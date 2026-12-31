@@ -1422,7 +1422,7 @@ fn dependent_result_equalities_apply_transitively() {
             ("list<list<C>>", "[]", true),
             ("list<i64>", "[]", false),
         ] {
-            check_keep_result(guard, result, value, valid);
+            check_keep_result("T", guard, result, value, valid);
         }
     }
 }
@@ -1435,17 +1435,30 @@ fn repeated_shapes_constrain_nested_result_parameters() {
         "A == list<C> && A == list<B>",
     ] {
         for (result, valid) in [("list<B>", true), ("list<C>", true), ("list<i64>", false)] {
-            check_keep_result(guard, result, "[]", valid);
+            check_keep_result("T", guard, result, "[]", valid);
         }
     }
 }
 
-fn check_keep_result(guard: &str, result: &str, value: &str, valid: bool) {
+fn check_keep_result(expected: &str, guard: &str, result: &str, value: &str, valid: bool) {
     check_candidate_result(
         &format!(
-            "operator keep<T, U, V>(x: T, y: U, z: V) -> T\n\
+            "operator keep<T, U, V>(x: T, y: U, z: V) -> {expected}\n\
              impl const fn keep<A, B, C>(x: A, y: B, z: C) -> {result} requires {guard} => {value}\n"
         ),
         valid,
     );
+}
+
+/// GEN-6d.1. Equality preserves the nullable wrapper when it binds C.
+#[test]
+fn nested_shape_equality_does_not_adapt_a_nullable_parameter() {
+    for guard in [
+        "A == list<B?> && A == list<C>",
+        "A == list<C> && A == list<B?>",
+    ] {
+        for (result, valid) in [("list<i64>", false), ("list<B?>", true)] {
+            check_keep_result("list<V>", guard, result, "[]", valid);
+        }
+    }
 }

@@ -4020,6 +4020,17 @@ fn a_disjunction_can_override_a_default_with_a_required_option() {
     );
 }
 
+/// GEN-6h.2. Both defaults already satisfy the last disjunction.
+/// A failed override must leave room for the last required assignment.
+#[test]
+fn an_optional_hint_cannot_displace_the_last_required_assignment() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const z: bool = false, const w: bool = false",
+        " requires a && b && c && d && e && f && g && (h || !a) && (!z || w)",
+        "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+    );
+}
+
 /// GEN-6f.3, GEN-6h.2. Each omitted option would exclude one candidate.
 #[test]
 fn different_defaults_can_require_both_options_to_be_explicit() {

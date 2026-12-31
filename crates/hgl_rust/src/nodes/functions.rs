@@ -120,9 +120,10 @@ pub(crate) fn function(
         for check in &function.checks {
             let holds = writer.value(&check.holds, 1);
             let at = place(lowered, id.0, check.at);
+            let message = format!("expect {}", check.written);
             let _ = writeln!(
                 text,
-                "    if !({holds}) {{ return Err(::hgl_engine::Fault::new({:?}, {at})); }}",
+                "    if !({holds}) {{ return Err(::hgl_engine::Fault::new({:?}, {at}).with_message(&{message:?})); }}",
                 check.code
             );
         }

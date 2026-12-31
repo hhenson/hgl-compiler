@@ -1269,9 +1269,33 @@ fn linked_identical_zeros_leave_room_for_a_distinct_offer() {
 
 /// GEN-13c: the negated type test admits only positive zero.
 fn check_filtered_zero(extra: &str, offers: &str) {
+    check_zero_guard(extra, &format!("{offers} && !(Z<k> == Z<-0.0>)"));
+}
+
+/// GEN-3c.3, GEN-15a.1. Binding the leaves in every order before j
+/// would exhaust the search while k still has its first sign.
+#[test]
+fn computed_zero_offers_share_a_pending_input() {
+    let mut extra = String::from(", const j: f64");
+    let mut leaves = String::new();
+    for name in 'a'..='i' {
+        extra.push_str(&format!(", const {name}: f64"));
+        leaves.push_str(&format!(" && {name} == 0.0 && {name} == j + 0.0"));
+    }
+    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+        check_zero_guard(
+            &extra,
+            &format!(
+                "{offers}{leaves} && j == 0.0 && j == -0.0 && !(Z<j> == Z<-0.0>) && !(Z<k> == Z<j>)"
+            ),
+        );
+    }
+}
+
+fn check_zero_guard(extra: &str, guard: &str) {
     let checked = module(&format!(
         "struct Z<const k: f64> {{ v: i64 }}\n\
-             const fn pick<const k: f64{extra}>() -> i64\n    requires {offers} && !(Z<k> == Z<-0.0>) => 7\n\
+             const fn pick<const k: f64{extra}>() -> i64\n    requires {guard} => 7\n\
              const fn use_it() -> i64 => pick()\n\
              test picked {{ assert use_it() == 7 }}\n"
     ));

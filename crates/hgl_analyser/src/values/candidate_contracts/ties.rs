@@ -1512,7 +1512,12 @@ fn record_tied_call<'t>(
         // exhausts the budget, including overrides of defaulted options.
         if (!optional.is_empty() || !product_fits(&required))
             && let Some(probes) = guarded_options(
-                typer, operator, candidate, signature, candidates, &required, &optional,
+                typer,
+                operator,
+                (module, index, signature),
+                candidates,
+                &required,
+                &optional,
             )
         {
             for inputs in probes {
@@ -1627,14 +1632,16 @@ fn product_fits(product: &[OptionDomain<'_>]) -> bool {
 fn guarded_options(
     typer: &Typer<'_>,
     operator: OperatorRef,
-    candidate: &Declaration,
-    signature: &Signature,
+    (module, index, signature): Candidate<'_>,
     candidates: &[Candidate<'_>],
     required: &[OptionDomain<'_>],
     optional: &[OptionDomain<'_>],
 ) -> Option<impl Iterator<Item = Vec<Given>> + use<>> {
-    let condition = candidate.written_condition(typer.env.program)?;
+    let program = typer.env.program;
+    let candidate = &program.modules[module].declarations[index];
+    let condition = candidate.written_condition(program)?;
     let arguments = trial_arguments(&signature.generics, &vec![None; signature.generics.len()]);
+    let mut proposal = arguments.clone();
     let context = DomainContext::new(typer, operator, signature, &arguments)?;
     let domains = extract_domains(&condition, true, &context)?;
     let large = !product_fits(required);
@@ -1682,6 +1689,9 @@ fn guarded_options(
             inputs.push(input(value));
             Some(value)
         };
+        if let Some(value) = chosen {
+            proposal[slot] = Argument::Constant(value.clone());
+        }
         // GEN-6e.4: b || c leaves both domains open. Their union retains
         // the value from each branch, which can complete another conjunct.
         // GEN-6h.2: the required product never varies omitted options.
@@ -1693,10 +1703,29 @@ fn guarded_options(
                     && Some(value) != chosen
                     && values.contains(value)
                 {
-                    alternatives.push(input(value));
+                    alternatives.push((slot, hint.clone(), input(value)));
                 }
             }
         }
+    }
+    // GEN-6h.2: an optional hint can cost the last required assignment.
+    // Skip it if the guard that suggested it still fails. Unknown guards
+    // need the normal matcher, as do all decisions about an actual tie.
+    if !large {
+        let owner = (module, index);
+        alternatives.retain(|(slot, hint, _)| {
+            let previous = std::mem::replace(&mut proposal[*slot], hint.clone());
+            let held = super::in_scope(
+                program,
+                owner,
+                signature,
+                (&proposal, &[]),
+                &typer.constants,
+                |scope| super::declared_condition(scope, owner, (&proposal, &[]), &condition),
+            );
+            proposal[*slot] = previous;
+            held != Some(false)
+        });
     }
     // Keep the original proposal and vary one disjunct at a time. Build
     // each call only when the shared trial budget allows another probe.
@@ -1709,7 +1738,7 @@ fn guarded_options(
     // Try omission before overrides can displace it from the product.
     // The empty call was already judged, and the cache covers repeats.
     let base = (!inputs.is_empty()).then(|| inputs.clone());
-    let variants = alternatives.into_iter().map(move |alternative| {
+    let variants = alternatives.into_iter().map(move |(_, _, alternative)| {
         let mut trial = inputs.clone();
         if let Some(slot) = trial.iter_mut().find(|arg| arg.key == alternative.key) {
             *slot = alternative;

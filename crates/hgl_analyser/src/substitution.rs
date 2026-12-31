@@ -1047,13 +1047,15 @@ impl Program {
     /// parameters and type descriptors can occur inside aggregate elements.
     pub(crate) fn specialize_constant(
         &self,
+        select: Option<crate::constant::CoreEquality>,
+        constants: &crate::constant::Constants,
         value: &ConstantValue,
         map: &[(Location, &Argument)],
     ) -> ConstantValue {
         let placed = self.project_constant(value, map, &|descriptor| {
             self.specialize_query(descriptor, map)
         });
-        crate::constant::fold_instance_operation(placed, self)
+        crate::constant::fold_instance_operation(placed, self, constants, select)
     }
 
     /// GEN-5k, TYPE-18: put the arguments in both the value and its
@@ -1546,6 +1548,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
             | ConstantValue::Field(part, _, _)
             | ConstantValue::PackKeyMembership { key: part, .. }
             | ConstantValue::Constructed { from: part, .. } => 2 + length(part),
+            ConstantValue::Choice(parts) => 2 + parts.iter().map(length).sum::<usize>(),
             ConstantValue::Binary(_, first, second)
             | ConstantValue::Entry(first, second, _)
             | ConstantValue::RangeLength(first, second) => 2 + length(first) + length(second),
@@ -1748,6 +1751,31 @@ fn simplest_binary(
     }))
 }
 
+/// GEN-3, CTRL-10: an equality can decide the guard. Only the
+/// chosen arm then contributes to the constant.
+fn simplest_choice(
+    parts: &[ConstantValue; 3],
+    rules: &[(ConstantValue, ConstantValue)],
+    room: &mut usize,
+) -> Result<Option<ConstantValue>, TooHeavy> {
+    let [guard, yes, no] = parts;
+    let (guard, changed) = simplest_operand(guard, rules, room)?;
+    Ok(if let ConstantValue::Bool(taken) = *guard {
+        let arm = if taken { yes } else { no };
+        Some(simplest_operand(arm, rules, room)?.0.into_owned())
+    } else {
+        let (yes, y) = simplest_operand(yes, rules, room)?;
+        let (no, n) = simplest_operand(no, rules, room)?;
+        (changed || y || n).then(|| {
+            ConstantValue::Choice(Box::new([
+                guard.into_owned(),
+                yes.into_owned(),
+                no.into_owned(),
+            ]))
+        })
+    })
+}
+
 /// `value` with each of its parts the [`simplest`], and worked out where it
 /// can be. An operation whose evaluation fails stays as it is written. `None`
 /// where no rule applies to a part. The parts are charged to `room`.
@@ -1775,6 +1803,7 @@ fn with_simplest_parts(
             })
         }
         ConstantValue::Binary(..) => simplest_binary(value, rules, room)?,
+        ConstantValue::Choice(parts) => simplest_choice(parts, rules, room)?,
         ConstantValue::Entry(of, key, projection) => {
             let Some([of, key]) = simplest_pair(of, key, rules, room)? else {
                 return Ok(None);
@@ -2407,11 +2436,30 @@ pub(crate) fn infer_type_occurrences(
     );
 }
 
+/// GEN-6d.1: collect nested bindings implied by equal types. Use the
+/// same tuple and generic traversal as inference, without call conversions.
+pub(crate) fn equal_type_occurrences(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    visit: &mut dyn FnMut(Location, &Type),
+) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Equality(visit),
+    );
+}
+
 /// Callback inference observes partial shapes and pack captures.
 /// Widening observes complete types in the same structural walk.
 enum InferenceNotes<'a> {
     Partial(&'a mut dyn FnMut(Location, &Type)),
     Complete(&'a mut dyn FnMut(Location, &Type)),
+    Equality(&'a mut dyn FnMut(Location, &Type)),
 }
 
 fn infer_noting(
@@ -2431,7 +2479,7 @@ fn infer_noting(
             }) {
                 // An open size leaves a type partial, as an open type does.
                 if !incomplete(actual) {
-                    if let InferenceNotes::Complete(note) = notes {
+                    if let InferenceNotes::Complete(note) | InferenceNotes::Equality(note) = notes {
                         note(*at, actual);
                     }
                     find(*at, Argument::Type(actual.clone()), generics, found);
@@ -2439,6 +2487,19 @@ fn infer_noting(
                     note(*at, actual);
                 }
             }
+        }
+        // GEN-6d.1: C == B? binds C to the entire type in the reverse
+        // walk. Peeling B? against C here would also equate B with C.
+        _ if matches!(notes, InferenceNotes::Equality(_))
+            && std::mem::discriminant(pattern) != std::mem::discriminant(actual) => {}
+        // Compare like wrappers directly, before the call-specific
+        // normalization of deltas, atomic keys and trace cells below.
+        (Type::Delta(a), Type::Delta(b))
+        | (Type::Atomic(a), Type::Atomic(b))
+        | (Type::Trace { cell: a, .. }, Type::Trace { cell: b, .. })
+            if matches!(notes, InferenceNotes::Equality(_)) =>
+        {
+            infer_noting(a, b, generics, found, notes)
         }
         (Type::Function(pattern), Type::Function(actual)) => {
             for (pattern, actual) in pattern
@@ -2780,7 +2841,9 @@ fn infer_each(
     // GEN-31: the expansion's local bindings stay local, but each
     // occurrence of another type parameter can still supply a parent.
     match notes {
-        InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
+        InferenceNotes::Complete(_) | InferenceNotes::Equality(_) => {
+            infer_noting(&pattern, actual, &each, &mut local, notes)
+        }
         InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
     }
     let element = match local[pack].take() {

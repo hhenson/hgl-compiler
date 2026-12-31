@@ -204,17 +204,19 @@ fn defaulted(mark: Mark, k: i64) -> i64 => mark[::k]
 /// the fields of a struct may say (#2064).
 #[test]
 fn a_null_waits_for_the_callers_instance() {
-    for (shape, argument, left_out) in [
-        ("atomic<T>?", "i64", false),
-        ("atomic<T>?", "list<i64>?", true),
-        ("list<T>?", "Saved", false),
-        ("list<T>?", "Live", true),
+    for (shape, argument, default, left_out) in [
+        ("atomic<T>?", "i64", "", false),
+        ("atomic<T>?", "list<i64>?", "", true),
+        ("list<T>?", "Saved", "", false),
+        ("list<T>?", "Live", "", true),
+        // UNIT-8: an omitted input takes its explicit default.
+        ("list<T>?", "Live", " = []", false),
     ] {
         let source = format!(
             r#"module m
 struct Live {{ w: rolling_window<i64, 2> }}
 struct Saved {{ w: delta<list<rolling_window<i64, 2>>> }}
-fn seen<T>(p: i64, a: {shape}) -> bool {{ when valid([]) {{ return valid(a) }} }}
+fn seen<T>(p: i64, a: {shape}{default}) -> bool {{ when valid([]) {{ return valid(a) }} }}
 fn pass<U>(p: i64) -> bool => seen<U>(p, null)
 fn root(p: i64) -> bool => pass<{argument}>(p)
 "#
@@ -238,7 +240,7 @@ fn root(p: i64) -> bool => pass<{argument}>(p)
                 _ => None,
             })
             .collect();
-        assert_eq!(nulls, [left_out], "{shape} of {argument}");
+        assert_eq!(nulls, [left_out], "{shape} of {argument}{default}");
     }
 }
 

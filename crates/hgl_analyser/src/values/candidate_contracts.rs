@@ -771,7 +771,7 @@ fn reconcile_result_shapes(
         remaining = remaining.checked_sub(cost)?;
         for (pattern, actual) in [(left, &right), (&right, left)] {
             let mut found = vec![None; generics.len()];
-            crate::substitution::infer_type_occurrences(
+            crate::substitution::equal_type_occurrences(
                 pattern,
                 actual,
                 generics,
