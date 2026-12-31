@@ -37,6 +37,7 @@ mod binding;
 mod declared_inputs;
 pub(super) use declared_inputs::{InputScope, input_mismatch};
 mod defaults;
+pub(crate) use defaults::instance_default;
 pub(super) use defaults::{
     Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
     settled_operator_error,

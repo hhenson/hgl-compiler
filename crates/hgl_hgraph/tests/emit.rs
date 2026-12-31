@@ -821,12 +821,20 @@ fn assert_goldens(name: &str, output: &Output) {
         let golden = fs::read_to_string(directory.join(&file.path))
             .unwrap()
             .replace("\r\n", "\n");
-        assert_eq!(
-            snapshot(&file.text),
-            golden,
-            "{} differs from its golden (HGL_UPDATE_GOLDENS=1 writes it again)",
-            file.path
-        );
+        let actual = snapshot(&file.text);
+        // Include the newline and check the end of both files. Keep the first
+        // difference visible even in a short build report.
+        let mut written = actual.split_inclusive('\n');
+        let kept = golden.split_inclusive('\n').map(Some).chain([None]);
+        for (index, expected) in kept.enumerate() {
+            assert_eq!(
+                written.next(),
+                expected,
+                "{}:{} differs from its golden (HGL_UPDATE_GOLDENS=1 writes it again)",
+                file.path,
+                index + 1
+            );
+        }
     }
 }
 
