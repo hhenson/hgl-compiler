@@ -516,31 +516,65 @@ pub(crate) fn project_pack_member(
     }
 }
 
+/// Where a position of a pack is in the sequence that the pack holds.
+pub(crate) enum PackPlace {
+    /// In the entry at `at`, as the type at `within` of those that it stands for.
+    Entry { at: usize, within: u64 },
+    /// The sequence has no such position.
+    Missing,
+    /// An entry of no exact width stands before it.
+    Open,
+}
+
+/// GEN-10c, GEN-17: the place of `index` in `sequence`, counted from the end
+/// where it is negative. `width` is how many types an entry stands for, where
+/// that is exact.
+pub(crate) fn pack_place(
+    index: i64,
+    sequence: &[Type],
+    width: &dyn Fn(&Type) -> Option<u64>,
+) -> PackPlace {
+    let back = index < 0;
+    let mut left = index.unsigned_abs() - u64::from(back);
+    for passed in 0..sequence.len() {
+        let at = if back {
+            sequence.len() - 1 - passed
+        } else {
+            passed
+        };
+        let Some(width) = width(&sequence[at]) else {
+            return PackPlace::Open;
+        };
+        if left < width {
+            let within = if back { width - 1 - left } else { left };
+            return PackPlace::Entry { at, within };
+        }
+        left -= width;
+    }
+    PackPlace::Missing
+}
+
+/// An expansion stands for any number of types, and any other entry for one.
+fn plain_width(entry: &Type) -> Option<u64> {
+    (!matches!(entry, Type::Expansion { .. })).then_some(1)
+}
+
 /// GEN-17: a key can settle from the fixed end it counts from.
 pub(crate) fn fixed_pack_position(key: &ConstantValue, sequence: &[Type]) -> Option<usize> {
     let ConstantValue::Int(index) = *key else {
         return None;
     };
-    let position = crate::hir::resolve_index(index, sequence.len())?;
-    let crossed = if index < 0 {
-        &sequence[position..]
-    } else {
-        &sequence[..=position]
-    };
-    (!crossed
-        .iter()
-        .any(|ty| matches!(ty, Type::Expansion { .. })))
-    .then_some(position)
+    match pack_place(index, sequence, &plain_width) {
+        PackPlace::Entry { at, .. } => Some(at),
+        PackPlace::Missing | PackPlace::Open => None,
+    }
 }
 
 /// GEN-17a: an integer key is missing once the sequence has a fixed
 /// length and the key lies outside it.
 pub(crate) fn missing_pack_position(key: &ConstantValue, sequence: &[Type]) -> bool {
     matches!(key, ConstantValue::Int(index)
-        if crate::hir::resolve_index(*index, sequence.len()).is_none())
-        && !sequence
-            .iter()
-            .any(|ty| matches!(ty, Type::Expansion { .. }))
+        if matches!(pack_place(*index, sequence, &plain_width), PackPlace::Missing))
 }
 
 /// GEN-30: an expansion's `pattern` with its pack's parameter, declared

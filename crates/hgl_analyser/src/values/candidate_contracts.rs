@@ -646,26 +646,39 @@ fn bound_parameters<'a>(
 
 /// GEN-3c, GEN-7a.1: the signature of an operator's candidate with the entries
 /// that its own `requires` states for its type packs in place of them, as
-/// `tuple<...Qs> == tuple<str>` does. `None` where it states none.
+/// `tuple<...Qs> == tuple<str>` does. A member that counts from the end of a
+/// pack of one width counts from its start (GEN-10c, GEN-17a). `None` where
+/// there is neither.
 fn stated_signature(
     choice: Option<dispatch::Choice>,
     program: &Program,
     module: &BareReaders,
     (candidate, signature): (&Declaration, &Signature),
 ) -> Option<Signature> {
-    if choice.is_some() || candidate.written_condition(program).is_none() {
-        return None;
+    let mut stated: Vec<(Location, Vec<Type>)> = Vec::new();
+    if choice.is_none() && candidate.written_condition(program).is_some() {
+        let mut diagnostics = Diagnostics::default();
+        let typer = module.signature_reader(candidate, signature, &mut diagnostics);
+        let packs = signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+        stated.extend(
+            packs.filter_map(|generic| Some((generic.at, typer.stated_entries(generic.at)?))),
+        );
     }
-    let packs = signature
-        .generics
-        .iter()
-        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-    let mut diagnostics = Diagnostics::default();
-    let typer = module.signature_reader(candidate, signature, &mut diagnostics);
-    let stated: Vec<(Location, Vec<Type>)> = packs
-        .filter_map(|generic| Some((generic.at, typer.stated_entries(generic.at)?)))
-        .collect();
-    if stated.is_empty() {
+    let from_end = |ty: &Type| {
+        ty.any_part(
+            &|part| {
+                matches!(part, Type::PackMember { key, .. }
+                    if matches!(key.value, ConstantValue::Int(position) if position < 0))
+            },
+            &|_| false,
+        )
+    };
+    let mut types = signature.parameters.iter().map(|input| &input.ty);
+    if stated.is_empty() && !types.any(from_end) && !signature.result.as_ref().is_some_and(from_end)
+    {
         return None;
     }
     let entries = |at: Location| {
@@ -704,6 +717,7 @@ fn stated_signature(
             function.parameters.extend(inputs);
             function.named_pack = None;
         }
+        super::pack_lengths::normalize_pack_members(program, &mut ty);
         ty
     };
     let mut signature = signature.clone();
@@ -732,6 +746,7 @@ fn compared_constraints(
 ) -> Result<Constraints, Box<Diagnostic>> {
     let (Input { parameter, given }, expected) = loop {
         let constraints = read(parameters);
+        parameters.limited.clone_from(&constraints.open);
         // A pack of the candidate is a sequence of its own, and so is a size of
         // the operator that no input decides, as a list without one leaves it.
         let own_packs = signature.generics.iter().filter(|generic| {

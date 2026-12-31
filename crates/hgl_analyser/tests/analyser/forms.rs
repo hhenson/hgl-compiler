@@ -594,6 +594,16 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator p<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[0]) -> i64\nimpl const fn p(x: tuple<str, i64, bool>, y: i64) -> i64 => 1\n",
             "3:43",
         ),
+        // GEN-10c: a pack of one width does not hide the entry after it, and
+        // its own member is no other type.
+        (
+            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[1]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:51",
+        ),
+        (
+            "operator p<...Ps{2}>(x: tuple<...Ps>, y: Ps[0]) -> i64\nimpl const fn p<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 => 1\n",
+            "3:51",
+        ),
         // GEN-3c: the candidate's condition says what its callback takes.
         (
             "operator p<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\nimpl const fn p<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<str> => 1\n",
@@ -668,6 +678,11 @@ fn a_candidate_binds_the_operators_generic_parameters() {
         // GEN-17b: a member of a pack that the only split of a tuple gives.
         "operator beside<...As{1:*}, ...Bs>(x: tuple<...As, i64, ...Bs>, y: As[0]) -> i64\n",
         "impl const fn beside(x: tuple<str, i64, bool>, y: str) -> i64 => 1\n",
+        // GEN-10c, GEN-17a: the same members, from the start and from the end.
+        "operator ends<...Ps{2}>(x: tuple<...Ps>, y: Ps[-2], z: Ps[1], w: Ps[0]) -> i64\n",
+        "impl const fn ends<...Qs{1}>(x: tuple<...Qs, i64>, y: Qs[0], z: i64, w: Qs[-1]) -> i64 => z\n",
+        "operator told<...Ps{2}>(x: tuple<...Ps>, y: Ps[0]) -> i64\n",
+        "impl const fn told<...Qs{1}>(x: tuple<...Qs, i64>, y: str) -> i64 requires Qs[0] == str => 1\n",
         // GEN-3c: a condition that gives the callback the operator's inputs.
         "operator agreed<...Ps>(f: const fn(...{Ps}) -> bool, g: const fn(...{Ps}) -> bool) -> i64\n",
         "impl const fn agreed<...Qs>(f: const fn(i64) -> bool, g: const fn(...{Qs}) -> bool) -> i64 requires tuple<...Qs> == tuple<i64> => 1\n",

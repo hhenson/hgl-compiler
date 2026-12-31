@@ -13,7 +13,7 @@ use crate::body::walk;
 use crate::declared::{expand_pattern, mentions};
 use crate::pack_types::{pack_name, type_pack_bounds};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
-use crate::types::{Constant, ConstantValue, Detail, Pack, Type};
+use crate::types::{Constant, ConstantValue, Detail, Pack, Signature, Type};
 
 /// The fewest and the most types the pack declared at `at` has in the body of
 /// its declaration: its written bounds, and at least one where the `requires`
@@ -177,6 +177,18 @@ fn implies_a_member(program: &Program, node: &SourceUse, pack: Location, positiv
 /// GEN-17: whether the pack declared at `at` is one of named inputs, as in
 /// `args: ...{Us}` and `f: const fn(...{Us})`, so that its keys can be names.
 pub(super) fn keyed_by_name(program: &Program, at: Location) -> bool {
+    (program.modules.iter())
+        .flat_map(|module| &module.details)
+        .filter_map(|detail| match detail {
+            Detail::Callable(signature) => Some(signature),
+            _ => None,
+        })
+        .filter(|signature| signature.generics.iter().any(|generic| generic.at == at))
+        .any(|signature| names_inputs_of(signature, at))
+}
+
+/// [`keyed_by_name`], as `signature` writes the pack.
+pub(super) fn names_inputs_of(signature: &Signature, at: Location) -> bool {
     let reflects = |ty: &Type| {
         ty.any_part(
             &|part| {
@@ -186,19 +198,10 @@ pub(super) fn keyed_by_name(program: &Program, at: Location) -> bool {
             &|_| false,
         )
     };
-    (program.modules.iter())
-        .flat_map(|module| &module.details)
-        .filter_map(|detail| match detail {
-            Detail::Callable(signature) => Some(signature),
-            _ => None,
-        })
-        .filter(|signature| signature.generics.iter().any(|generic| generic.at == at))
-        .any(|signature| {
-            signature.parameters.iter().any(|parameter| {
-                parameter.pack == Some(Pack::Named) && mentions(&parameter.ty, &[at])
-                    || reflects(&parameter.ty)
-            }) || signature.result.as_ref().is_some_and(reflects)
-        })
+    signature.parameters.iter().any(|parameter| {
+        parameter.pack == Some(Pack::Named) && mentions(&parameter.ty, &[at])
+            || reflects(&parameter.ty)
+    }) || signature.result.as_ref().is_some_and(reflects)
 }
 
 /// The exact number of elements in `elements` where every pack marker in it

@@ -4,11 +4,12 @@
 
 use super::*;
 use crate::declared::{names_one_of, result_types_differ, same_type, substitute_with_packs};
-use crate::substitution::infer_type_occurrences;
+use crate::substitution::{PackPlace, infer_type_occurrences, pack_place};
 use crate::types::Parameter;
 use crate::values::dependent_packs::{
     covers_widths, reflect, reflected_argument, reflected_bounds,
 };
+use crate::values::pack_lengths::{indexed_member, names_inputs_of};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::unification::same_argument;
 
@@ -28,7 +29,7 @@ fn result_in_candidate(
             .packs
             .get(&at)
             .and_then(|pack| reflected_member(public, candidate, pack, key));
-        parameters.member(public, at, key, symbolic)
+        parameters.member((public, candidate), at, key, symbolic)
     };
     let sequence = |at| {
         if let Some(pack) = parameters.tuple_pack.as_ref().filter(|pack| pack.at == at) {
@@ -583,6 +584,9 @@ pub(in crate::values) struct ParameterTypes<'a> {
     pub(in crate::values) captured: Vec<hir::TypePackArgument>,
     /// See [`reflected_packs`]. Empty for a dispatch and a mesh.
     reflected: Vec<hir::TypePackArgument>,
+    /// The candidate's own packs that its `requires` says something more of, so
+    /// that a member of one can be another type too.
+    pub(in crate::values) limited: Vec<Location>,
     tuple_pack: Option<HomogeneousPack<'a>>,
 }
 
@@ -684,6 +688,13 @@ pub(in crate::values) fn pack_widths(signature: &Signature, at: Location) -> (u6
     reflected_widths(signature, at, declared.unwrap_or((0, None)))
 }
 
+/// GEN-10c: how many types `signature`'s pack at `at` holds, where that is one
+/// number.
+fn exact_width(signature: &Signature, at: Location) -> Option<u64> {
+    let (low, high) = pack_widths(signature, at);
+    (high == Some(low)).then_some(low)
+}
+
 /// Whether an entry of a pack that callbacks reflect has no name yet.
 fn has_free_name(pack: &hir::TypePackArgument) -> bool {
     pack.keys
@@ -707,6 +718,7 @@ impl<'a> ParameterTypes<'a> {
             packs,
             captured,
             reflected: Vec::new(),
+            limited: Vec::new(),
             tuple_pack,
         }
     }
@@ -762,7 +774,7 @@ impl ParameterTypes<'_> {
             &decided,
             (&self.packs, &self.captured),
             (
-                &|at, key, symbolic| self.member(public, at, key, symbolic),
+                &|at, key, symbolic| self.member((public, candidate), at, key, symbolic),
                 captured_weight(&self.reflected),
             ),
             &input.parameter.ty,
@@ -784,14 +796,16 @@ impl ParameterTypes<'_> {
     /// is for a key that the pack has not (GEN-17b.5).
     fn member(
         &self,
-        public: &Signature,
+        (public, candidate): (&Signature, &Signature),
         at: Location,
         key: &Constant,
         symbolic: Option<Type>,
     ) -> Option<Type> {
         let open = || Some(symbolic.unwrap_or(Type::Unknown));
         let Some(pack) = self.reflected_pack(public, at) else {
-            return self.tuple_member(public, at, key).unwrap_or_else(open);
+            return self
+                .tuple_member((public, candidate), at, key)
+                .unwrap_or_else(open);
         };
         // GEN-17a: a named input has its name for a key and no position, and
         // no entry of a reflected pack is counted from the end.
@@ -812,43 +826,52 @@ impl ParameterTypes<'_> {
         if missing { None } else { open() }
     }
 
-    /// GEN-6b.1, GEN-17b: the entry at the position `key` of the operator's pack
+    /// GEN-6b.1, GEN-17b: the type at the position `key` of the operator's pack
     /// `at` that a tuple gives, or `Some(None)` where it has none. `None` where
-    /// that is open: a pack of the candidate stands before the entry, or the
-    /// pack takes named arguments too, whose keys are names.
+    /// that is open: a pack of the candidate with no exact width stands before
+    /// it, or the pack takes named arguments too, whose keys are names.
     fn tuple_member(
         &self,
-        public: &Signature,
+        (public, candidate): (&Signature, &Signature),
         at: Location,
         key: &Constant,
     ) -> Option<Option<Type>> {
         let ConstantValue::Int(position) = key.value else {
             return None;
         };
-        let named = |input: &Parameter| {
-            input.pack == Some(crate::types::Pack::Named) && names_one_of(&input.ty, &[at])
-        };
         let captured = |pack: &&hir::TypePackArgument| public.generics[pack.parameter].at == at;
         let pack = self.captured.iter().find(captured)?;
-        if public.parameters.iter().any(named) {
+        if names_inputs_of(public, at) {
             return None;
         }
-        let index = hir::resolve_index(position, pack.types.len());
-        let sources = &pack.tuple_sources;
-        if sources.is_empty() {
-            return Some(index.map(|index| pack.types[index].clone()));
-        }
-        let index = index?;
-        let passed = if position < 0 {
-            &pack.types[index..]
-        } else {
-            &pack.types[..=index]
+        let types = pack.expanded_types();
+        let width = |entry: &Type| match entry {
+            Type::Expansion { pack, .. } => exact_width(candidate, *pack),
+            _ => Some(1),
         };
-        let open = passed.iter().any(|ty| {
-            matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
-                if sources.contains(at))
-        });
-        (!open).then(|| Some(pack.types[index].clone()))
+        match pack_place(position, &types, &width) {
+            PackPlace::Open => None,
+            PackPlace::Missing => Some(None),
+            PackPlace::Entry { at, within } => match &types[at] {
+                // The member of a pack of the candidate: open where its
+                // `requires` says more of the pack, or its keys can be names.
+                Type::Expansion { pack, pattern } => {
+                    let own = candidate.generics.iter().find(|own| own.at == *pack)?;
+                    if self.limited.contains(pack) || names_inputs_of(candidate, *pack) {
+                        return None;
+                    }
+                    let within = i64::try_from(within).ok()?;
+                    let source = (*pack, own.name.clone());
+                    Some(Some(indexed_member(
+                        source,
+                        within,
+                        false,
+                        Some(pattern.as_ref()),
+                    )))
+                }
+                entry => Some(Some(entry.clone())),
+            },
+        }
     }
 
     /// What the callbacks make of the operator's pack `at`.

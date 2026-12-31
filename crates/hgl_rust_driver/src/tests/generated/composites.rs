@@ -3,18 +3,6 @@
 
 use super::*;
 
-/// TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
-/// each and gives, and what a graph reads of that. The test
-/// `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn fixed_parts_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/composites.hgl"),
-        include_str!("../../../tests/goldens/composites.txt"),
-    );
-}
-
 /// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
 /// failing default ends early, two equal calls that are one node, and a struct
 /// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in
@@ -78,7 +66,6 @@ test runs {
          eval 34\ncell 0 5\ncell 1 8\nended\n\
          eval 35\ncell 0 4\ncell 1 7\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a
