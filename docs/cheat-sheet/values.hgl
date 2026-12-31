@@ -28,6 +28,66 @@ test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
 }
 
+# GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => "x"
+const fn pass<T>(v: T) -> T => v
+const fn boxed_default<T, const x: Boxed<T> = Boxed(value: make())>() -> T => x.value
+const fn passed_default<T, const x: T = pass<T>(make())>() -> T => x
+
+test defaults_chosen_by_their_result {
+    assert boxed_default<i64>() == 1 && boxed_default<str>() == "x"
+    assert passed_default<i64>() == 1 && passed_default<str>() == "x"
+}
+
+# GEN-2d: a fixed constructor, an ordinary call and arithmetic.
+const fn three() -> i64 => 3
+const fn fixed<T, const x: Boxed<i64> = Boxed(value: 1)>(y: T) -> i64 => x.value
+const fn called<const x: i64 = three()>() -> i64 => x
+const fn summed<const x: i64 = 1 + 2>() -> i64 => x
+
+test a_constructor { assert fixed(1) == 1 }
+test a_call { assert called() == 3 && called<three()>() == 3 }
+test arithmetic { assert summed() == 3 }
+
+# GEN-6g, GEN-2d: the operator supplies the implementation's default.
+operator pick<const x: i64 = three()>(v: i64) -> i64
+impl const fn pick<const x: i64>(v: i64) -> i64 => x
+
+# GEN-2d.3: a list can take its element from either side of its slot.
+const fn earlier<const x: i64 = three(), const xs: list<i64> = [x]>() -> i64 => xs[0]
+const fn later<const xs: list<i64> = [x], const x: i64 = three()>() -> i64 => xs[0]
+const fn outer<const y: i64 = called()>() -> i64 => y
+
+test calls_in_generic_defaults {
+    assert pick(0) == 3
+    assert earlier() == 3 && later() == 3
+    assert outer() == 3
+}
+
+# GEN-2d, TYPE-7, TYPE-8, EXPR-9: keep enum fields, boxes and dictionary entries.
+const fn default_tag<const tag: any = three()>() -> any => tag
+const fn default_side<const x: Boxed<Side> = Boxed(value: .buy)>() -> Side => x.value
+const fn default_book() -> dict<str, i64> => {"bid": 3}
+const fn default_bid<const book: dict<str, i64> = default_book()>() -> i64 => book["bid"]
+
+test composite_generic_defaults {
+    assert default_tag() == 3 && default_tag<3>() == 3
+    assert default_side() == Side.buy
+    assert default_bid() == 3
+}
+
+# GEN-2d, GEN-5k, TYPE-8, TYPE-14: a present box can hold a null.
+const fn maybe_number() -> i64? => null
+const fn whole_number() -> any => maybe_number()
+const fn tag_present<const x: any? = whole_number()>() -> bool => x != null
+
+test a_boxed_null_in_a_default {
+    assert tag_present()
+    assert !tag_present<null>()
+}
+
 struct WeekRow { marks: list<i64, 5> }
 
 # GEN-10b: the field that fits binds the size before its default.
