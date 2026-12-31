@@ -211,6 +211,8 @@ void discard_handled_failure(std::uint64_t before) noexcept;
 
 /// Counts `failure`, which is raised as hgraph's own exception and not as a
 /// `Failure`, which counts itself. Call it as the last thing before the throw.
+/// Call it again where native code throws one again that it had kept, as nothing
+/// tells how long that one lives (ERR-8).
 void count_failure(const hgraph::CanonicalError& failure);
 
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).

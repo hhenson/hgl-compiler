@@ -906,7 +906,8 @@ struct HoldFailures {
 /// Throws the held failure at the input's index. -1 raises an equal one of its
 /// own, and -2 one of hgraph's. 10 and more first handles another of hgraph's,
 /// and then throws the one at the index less 10. -3 holds one with the context
-/// that hgraph is about to give, and then raises an equal one with none.
+/// that hgraph is about to give, and then raises an equal one with none. -4
+/// holds an equal one of hgraph's, and then throws the first one held.
 struct ThrowHeld {
     static constexpr auto name = "test::throw_held";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::NodeView node, hgraph::DateTime now,
@@ -928,13 +929,20 @@ struct ThrowHeld {
         if (given == -2) {
             fail_counted("the same text");
         }
+        if (given == -4) {
+            try {
+                fail_counted("the same text");
+            } catch (const hgraph::ExecutionFailure&) {
+                HoldFailures::held.push_back(std::current_exception());
+            }
+        }
         if (given >= 10) {
             try {
                 fail_counted("inner");
             } catch (const hgraph::ExecutionFailure&) {
             }
         }
-        std::rethrow_exception(HoldFailures::held.at(static_cast<std::size_t>(given % 10)));
+        std::rethrow_exception(HoldFailures::held.at(given < 0 ? 0uz : static_cast<std::size_t>(given % 10)));
     }
 };
 
@@ -1022,6 +1030,15 @@ TEST_CASE("a capture gives no failure the place of another that is held (ERR-17)
         while_held({fail_first}, [] { run_captured<CapturedHeld>({-2}); });
         REQUIRE(errors.size() == 1);
         check_unknown_place(errors[0]);
+    }
+    SUBCASE("nor where hgraph's is held too, which stays counted") {
+        // Both captures took the first. The other was never thrown again.
+        const auto interrupting = hglrt::failures_interrupting_evaluation();
+        while_held({fail_first}, [] { run_captured<CapturedHeld>({0, -4}); });
+        CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
+        REQUIRE(errors.size() == 2);
+        CHECK(errors[0].place.where.line() == 41);
+        check_unknown_place(errors[1]);
     }
 }
 

@@ -165,9 +165,11 @@ struct CaptureRun final : hgraph::LifecycleObserver {
             return of_sdk ? counted : std::nullopt;
         }
         unclear = unclear || of_sdk || (ended && held && !same_place(ended->failure.place, held->failure.place));
-        // Contain the raise of this evaluation, also where a held one that was
-        // contained before can account for the failure.
-        auto given = ended ? *ended : of_sdk ? *counted : *held;
+        // Which one to contain is a question of its own, also where the place
+        // is unknown. One that ended cannot fail anything again. A counted one
+        // can still be held, so a held one goes first: where that was contained
+        // before, the counted one stays counted, which errs safely (ERR-8).
+        auto given = ended ? *ended : *held;
         if (unclear) {
             given.failure.place = {.where = unknown_site()};
         }
