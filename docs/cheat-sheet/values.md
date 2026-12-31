@@ -5,6 +5,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | Get | Rule |
 | --- | --- | --- |
 | `const fn limits_by_rule() -> LimitsByRule => {if: 1, max: 2}` | Construct the expected struct by its field names. A field name may be a reserved word | [TYPE-5][types], [LEX-9][lex] |
+| `x: i64 = 1`<br>`is`<br>`: i64 = 2` | A second field named `is` defaults to 2. One line break may precede its colon | [LEX-5][lex], [LEX-9][lex] |
 | `struct Order { lots: i64 }` | A type of your own; `Quote` has two fields, `bid` and `ask`, a line each | [TYPE-4][types] |
 | `eq_(order, {lots: 3})` | The same comparison as `order == ({lots: 3})`. The first argument gives the literal its `Order` type. | [EXPR-19][expr], [TYPE-5][types] |
 | `abstract struct Shape { area: f64 }`, `struct Round : Shape { radius: f64 }` | A parent, which has no values of its own, and a struct that inherits its fields | [TYPE-3][types] |

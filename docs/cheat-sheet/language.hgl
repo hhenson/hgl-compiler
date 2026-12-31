@@ -5,6 +5,10 @@ use sheet.nodes as nodes
 use sheet.values as values
 
 # An operator, its laws, a candidate for each type, and one made in advance.
+/** Combine two values.
+Properties:
+    associative: Integer sums can be regrouped.
+*/
 operator combined<T>(a: T, b: T) -> T properties<i64> { associative, commutative, identity = 0 }
 impl const fn combined(a: i64, b: i64) -> i64 => a + b
 impl const fn combined(a: str, b: str) -> str => a + b
@@ -97,6 +101,16 @@ test no_text {
     assert eval latest_text(id: ["a"]) == [_, ok("a")]
 }
 
+# LEX-10, GEN-14a
+const one: i64 = 1
+const fn strip_null(x: i64) -> i64 => x
+struct Tag<const N: i64> { v: i64 }
+const fn tag_value(x: Tag<strip_null(one)>) -> i64 => x.v
+
+/** Return the input.
+Requires:
+    T == i64: Only integers.
+*/
 const fn same<T>(value: T) -> T requires T == i64 => value
 instantiate same<i64>
 instantiate same<_>
