@@ -13,8 +13,8 @@
 #include <span>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <typeindex>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -89,11 +89,57 @@ std::size_t producer_id();
 
 struct BoundarySlots;
 
+// MAP-7. Only a call with a direct split gets these passive inputs.
+// They never enter the HGL call key, validity checks or wake policy.
+struct MapEntry {
+    PortRef book;
+    PortRef key;
+    PortRef previous;
+};
+
+template <std::size_t I, hgraph::fixed_string Book, hgraph::fixed_string Previous>
+struct StopReader {
+    static constexpr auto index = I;
+    using Collection = hgraph::In<Book, hgraph::TsVar<Book>, hgraph::InputActivity::Passive,
+                                  hgraph::InputValidity::Unchecked>;
+    using Binding = hgraph::In<Previous, hgraph::TsVar<Previous>, hgraph::InputActivity::Passive,
+                               hgraph::InputValidity::Unchecked>;
+};
+
+using StopKey = hgraph::In<"hgl.stop.key", hgraph::TS<hgraph::ScalarVar<"K">>,
+                           hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked>;
+
+template <class Node, class Eval, class Stop, class Readers>
+struct MapReader;
+
+template <class Node, class... Eval, class... Stop, class... Readers>
+struct MapReader<Node, void (*)(Eval...), void (*)(Stop...), std::tuple<Readers...>> : Node {
+    static auto original() {
+        if constexpr (requires { typename Node::signature_args; }) {
+            return std::type_identity<typename Node::signature_args>{};
+        } else {
+            return std::type_identity<std::tuple<Eval...>>{};
+        }
+    }
+
+    using signature_args = decltype(std::tuple_cat(
+        std::declval<typename decltype(original())::type>(),
+        std::declval<std::tuple<StopKey, typename Readers::Collection..., typename Readers::Binding...,
+                                hgraph::Scalar<"hgl.stop.instance", hgraph::Int>>>()));
+
+    static void stop(Stop... inputs, StopKey key, typename Readers::Collection... books,
+                     typename Readers::Binding... previous) {
+        Node::map_stop(std::move(inputs)..., std::move(key), std::move(books)..., std::move(previous)...);
+    }
+};
+
 struct Connections {
     std::vector<Endpoint> inputs;
     std::unordered_map<const hgraph::WiringInstance*, std::size_t> producers;
     std::shared_ptr<BoundarySlots> slots{};
     std::unordered_map<const hgraph::WiringInstance*, Endpoint> origins{};
+
+    std::unordered_map<std::size_t, MapEntry> entries{};
 
     std::size_t boundary_slot(const PortRef& port);
 
@@ -232,6 +278,68 @@ class Calls {
         }
     }
 
+    // MAP-7. Resolve after forwarding by the actual endpoint.
+    static void map_entry(const detail::PortRef& split, const detail::PortRef& book,
+                          const detail::PortRef& key, bool reference) {
+        auto& connections = *current_->connections_;
+        connections.entries.emplace(connections.resolve(split).producer,
+                                    detail::MapEntry{book, key, reference ? split : key});
+    }
+
+    template <class Node, class... Readers, class... Args>
+    static detail::PortRef map_reader(hgraph::Wiring& wiring, std::tuple<Readers...>, const Args&... args) {
+        auto& connections = *current_->connections_;
+        const detail::PortRef* key = nullptr;
+        const auto find = [&](const auto& arg) -> const detail::MapEntry* {
+            const auto source = connections.resolve(arg.erased());
+            auto it = connections.entries.find(source.producer);
+            if (it == connections.entries.end() || !source.path.empty()) return nullptr;
+            key = &it->second.key;
+            return &it->second;
+        };
+        const auto arguments = std::tie(args...);
+        std::array<const detail::MapEntry*, sizeof...(Args)> entries{};
+        ((entries[Readers::index] = find(std::get<Readers::index>(arguments))), ...);
+        if (!key) return detail::add<Node>(wiring, args...);
+        // The scalar key stands in for an unused book or designation.
+        const auto port = [&](const detail::MapEntry* entry, detail::PortRef detail::MapEntry::*field) {
+            return hgraph::Port<void>{wiring, entry ? entry->*field : *key};
+        };
+        using Mapped = detail::MapReader<Node, decltype(&Node::eval), decltype(&Node::stop), std::tuple<Readers...>>;
+        return wire_reader<Mapped>(wiring, args..., hgraph::Port<void>{wiring, *key},
+                                   port(entries[Readers::index], &detail::MapEntry::book)...,
+                                   port(entries[Readers::index], &detail::MapEntry::previous)...);
+    }
+
+    // MAP-7: use argument-dependent lookup at instantiation. Only the
+    // reader's unit includes graph_wiring.h, whose wire overload resolves
+    // the generic private inputs. The public header has only generated.h.
+    template <class Mapped, class... Args>
+    static detail::PortRef wire_reader(hgraph::Wiring& wiring, const Args&... args) {
+        // FN-3. Two fixed positions can wire identical ports in separate
+        // Calls tables on one Wiring. A fresh scalar per miss keeps SDK
+        // interning from sharing their state after schema resolution.
+        const auto instance = static_cast<hgraph::Int>(detail::producer_id());
+        if constexpr (requires { wire<Mapped>(wiring, args..., instance).erased(); }) {
+            return wire<Mapped>(wiring, args..., instance).erased();
+        } else {
+            wire<Mapped>(wiring, args..., instance);
+            return {};
+        }
+    }
+
+    // MAP-7. Choose the stop hook only on a cache miss. Private inputs
+    // do not participate in the call identity (FN-3, FN-9).
+    template <class Node, class... Args>
+    static detail::PortRef add_node(hgraph::Wiring& wiring, const Args&... args) {
+        if constexpr (requires { typename Node::stop_readers; }) {
+            if (current_ && !current_->connections_->entries.empty()) {
+                return map_reader<Node>(wiring, typename Node::stop_readers{}, args...);
+            }
+        }
+        return detail::add<Node>(wiring, args...);
+    }
+
     // The connection that `make` wires for `Node` and `args`, once in this
     // graph. `args` are all that tells two of them apart. `Result` is the port
     // type of a node that is known by its specialization.
@@ -292,7 +400,7 @@ template <class Node, class... Args>
 auto shared_node(hgraph::Wiring& wiring, const Args&... args) {
     using Result = decltype(hgraph::wire<Node>(wiring, args...));
     [[maybe_unused]] auto port = Calls::lookup<Node, Result>(
-        [&] { return detail::add<Node>(wiring, args...); }, args...);
+        [&] { return Calls::add_node<Node>(wiring, args...); }, args...);
     if constexpr (requires { typename Result::schema; }) return Result{wiring, std::move(port)};
 }
 

@@ -229,7 +229,11 @@ impl Emitter<'_> {
             .map(|made| format!(", {}", made.unwrap_or_else(|| AS_IT_IS.into())))
             .collect();
         let name = services.name(program, served.instance);
-        let path = composed.path.as_deref().unwrap_or_default();
+        // SVC-3, CSVC-30: an empty path still names a distinct instance.
+        let path = composed
+            .path
+            .as_deref()
+            .map_or_else(|| "::std::nullopt".to_string(), names::string);
         // A failure names the channel as HGL writes it, its path beside it.
         let channel =
             program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
@@ -247,7 +251,7 @@ impl Emitter<'_> {
             options.join(", "),
             names::string(adaptor),
             names::string(&channel),
-            names::string(path),
+            path,
             settings.into_values().collect::<String>(),
         ));
         Some(opened)
