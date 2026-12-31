@@ -35,6 +35,7 @@ fn pending_call(at: Location) -> Selecting {
             declaration: 0,
         },
         operator_generics: Vec::new(),
+        operator_type_packs: Vec::new(),
         said: None,
         form: crate::hir::Form::Named,
         arguments: Vec::new(),

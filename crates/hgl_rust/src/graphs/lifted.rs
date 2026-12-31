@@ -42,11 +42,6 @@ impl Writer<'_> {
             return String::new();
         };
         let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
-        self.piece
-            .reach
-            .uses
-            .insert((id.0, id.1, function.of.instance.clone()));
-        let path = self.names.path(self.module, id, instance);
         let key = format!(
             "{}:{}:{}",
             id.0,
@@ -54,6 +49,17 @@ impl Writer<'_> {
             ports.shape
         );
         let args = ports.arguments.join(", ");
+        if natives::boolean_equality(self.lowered.program, id.0, id.1, call.callee.generics()) {
+            let body =
+                nodes::boolean_equality(self.lowered, self.names, self.module, function, &args);
+            let result_text = self.piece.expression(body);
+            return self.adapt(ports, name, &key, at, result, &result_text);
+        }
+        self.piece
+            .reach
+            .uses
+            .insert((id.0, id.1, function.of.instance.clone()));
+        let path = self.names.path(self.module, id, instance);
         self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
     }
 

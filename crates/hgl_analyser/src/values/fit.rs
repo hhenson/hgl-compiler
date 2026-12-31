@@ -27,7 +27,8 @@ use super::slots::Takes;
 use super::{Fact, Typer, Written};
 use crate::body::{TokenSite, walk};
 use crate::declared::{
-    agree, agree_with_input_pattern, mentions, names_one_of, same_type, substitute_within,
+    agree, agree_with_input_pattern, mentions, names_one_of, nested_delta_refuses, same_type,
+    substitute_within,
 };
 use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
@@ -827,6 +828,81 @@ impl<'a> Typer<'a> {
                     .all(|((place, entry), ty)| self.admits_tuple(place, entry, ty))
             }
             _ => false,
+        }
+    }
+
+    /// TYPE-16a, TYPE-16d.6: whether a part of `value`, of the type `actual`,
+    /// fits its open `delta<delta<T>>` in `expected` for no T
+    /// ([`nested_delta_refuses`]). A tuple written out there takes the type
+    /// of the `updated` of a tuple's delta, so it fits for some T. The parts
+    /// of a literal, a block, an `if` and a construction that writes no type
+    /// arguments take their places from `expected` too (EXPR-9, CTRL-10). A
+    /// held value has the type it has.
+    pub(super) fn open_delta_refuses(&self, expected: &Type, value: &Expr, actual: &Type) -> bool {
+        let refuses =
+            |expected: &Type, part: &Expr| self.open_delta_refuses(expected, part, &part.ty);
+        let place: &Type = match expected {
+            Type::Nullable(inner) => inner,
+            other => other,
+        };
+        match (place, &value.kind) {
+            (
+                _,
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+            ) => refuses(place, tail),
+            (
+                _,
+                ExprKind::If {
+                    then,
+                    otherwise: Some(otherwise),
+                    ..
+                },
+            ) => refuses(place, then) || refuses(place, otherwise),
+            (Type::Delta(_), ExprKind::Tuple(_)) => false,
+            (Type::Tuple(places), ExprKind::Tuple(entries)) if places.len() == entries.len() => {
+                (places.iter().zip(entries)).any(|(place, entry)| refuses(place, entry))
+            }
+            (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+                entries.iter().any(|entry| refuses(element, entry))
+            }
+            (Type::List { element, .. }, ExprKind::ListComprehension { entry, .. }) => {
+                refuses(element, entry)
+            }
+            (Type::Dict { key, value }, ExprKind::Pairs(pairs)) => {
+                (pairs.iter()).any(|(left, right)| refuses(key, left) || refuses(value, right))
+            }
+            (
+                Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    widths,
+                    ..
+                },
+                ExprKind::Construct {
+                    module: made_module,
+                    declaration: made,
+                    arguments: fields,
+                    infer_types: true,
+                    ..
+                },
+            ) if (module, declaration) == (made_module, made) => {
+                let program = self.env.program;
+                let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+                    return false;
+                };
+                fields.iter().any(|field| {
+                    field
+                        .parameter
+                        .and_then(|index| {
+                            program.specialized_member(read, arguments, widths.as_deref(), index)
+                        })
+                        .is_some_and(|place| refuses(&place, &field.value))
+                })
+            }
+            _ => nested_delta_refuses(expected, actual),
         }
     }
 

@@ -895,30 +895,48 @@ test relayed_entry {{ assert first("<{{:.1f}}>", 2.5, "x") == "<2.5>\n" }}
     super::fixtures::run(&root, false);
 }
 
-/// FMT-9 admits the graph call; FMT-6's graph-start trigger is left to
-/// the HGL graph candidate (#434), so emission must decline explicitly.
-#[cfg(feature = "nightly")]
+// FMT-6, FMT-9, UNIT-13, GEN-5: a helper-supplied clock needs a cycle,
+// and its tick selects the graph formatter for the marked place.
+const OPENING: &str = r#"module opening
+const fn pat(s: str) -> str => s
+const P: str = pat("{engine_time}")
+fn opened() -> str => format(P)
+const LABEL: str = pat("{engine_time:%H:%M} {} {engine_time:%S}")
+fn labelled() -> str {
+    let stamp = format(LABEL, 7)
+    return format("at {*}", stamp)
+}
+fn escaped() -> str => format("{{engine_time}}")
+test opening_time {
+    assert eval{start: @2026-01-05T09:30:08Z} opened() == ["2026-01-05T09:30:08Z"]
+    assert eval{start: @2026-01-05T10:20:03Z} labelled() == ["at *10:20 7 03"]
+    assert eval escaped() == ["{engine_time}"]
+}
+"#;
+
 #[test]
-fn engine_time_without_a_temporal_input_declines_without_a_cycle_context() {
-    let root = scratch("engine-time-without-cycle");
-    for (name, call) in [
-        ("no_values", r#"format("{engine_time}")"#),
-        ("scalar_value", r#"format("{engine_time} {}", 7)"#),
-    ] {
-        let source = format!(
-            "module {name}\nfn describe() -> str => {call}\ntest clock {{ assert eval describe() == [\"\"] }}\n"
-        );
-        let file = write(&root, &format!("{name}.hgl"), &source);
-        let checked = hgl_in(&["check", &file], &[], &[]);
-        assert!(checked.status.success(), "{}", text(&checked.stderr));
-        let target = root.join(name);
-        let emitted = emit_format_program(&file, &target);
-        let stderr = text(&emitted.stderr);
-        assert_eq!(emitted.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("build/target.unsupported"), "{stderr}");
-        assert!(stderr.contains("{engine_time}"), "{stderr}");
-        assert!(stderr.contains("cycle context"), "{stderr}");
-        assert!(!target.exists());
+fn graph_clock_schedules_only_calls_that_need_a_cycle() {
+    let root = scratch("opening-clock");
+    let file = write(&root, "opening.hgl", OPENING);
+    let target = root.join("cpp");
+    let emitted = emit_format_program(&file, &target);
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let module = fs::read_to_string(target.join("modules/mod-opening.cpp")).unwrap();
+    // FMT-2, FMT-9: the escaped place is literal, the repeated clock is read once.
+    assert_eq!(
+        module.matches("schedule_on_start = true").count(),
+        2,
+        "{module}"
+    );
+    assert_eq!(module.matches(".evaluation_time()").count(), 2, "{module}");
+}
+
+/// FMT-6, FMT-9: each graph uses its own start instant.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn graph_clock_at_start_runs_on_the_sdk() {
+    if sdk_named() {
+        let _ = printed_cases("opening-clock-sdk", "opening", OPENING, 1);
     }
 }
 

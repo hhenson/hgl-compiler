@@ -689,6 +689,8 @@ fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
         "[xs[k] > 0][0]",
         "({ let q = c > 0\n        true })",
         "({ var q = true\n        q = c > 0\n        true })",
+        "({ var q = [true, false]\n        q[c] = false\n        true })",
+        "({ var q = [[true], [false]]\n        q[c][0] = false\n        true })",
         "({ for i in 0..<c { }\n        true })",
         "({ switch c { default: true } })",
         "(fn() -> bool => c > 0)()",

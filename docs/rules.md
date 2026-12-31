@@ -71,8 +71,8 @@ runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
 nothing of its own: another engine implements what the `hgraph` entry says,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals; one marked defensive is met by no program the analyser is known
-to accept. A `partial` entry says what is left, or points to the other stage's
+refusals. What a check has already rejected is no such form: lowering reports
+it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
@@ -82,7 +82,8 @@ CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
 composition loops and continuation copies (CTRL-5, CTRL-14), graph wiring
 and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
-The catalogues record the rule and tracking issue where they apply.
+The catalogues record the rule and tracking issue where they apply, and
+`every_reason_names_its_issue_or_says_why_not` has lowering's say why one has none.
 `catalogues_match_their_refusal_sites` checks the catalogues against the
 source. `refusal_reasons_track_open_issues` takes current open issue numbers
 in `HGL_OPEN_COMPILER_ISSUES` (space-separated).
@@ -203,7 +204,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | Arguments evaluated in the order written | EXPR-2, EXPR-13 |
 | `ok`, `err`, `is_ok`, `is_err`, `.value`, `.error`, `error(...)`, `?` in a value function, including tag proofs where paths meet | ERR-2, ERR-3, ERR-4, ERR-5 |
 | A failure with its code, reported at the statement of the test that ran | ERR-1, EXPR-3 |
-| `assert`; `assert raises` | TST-4, TST-10, TST-11 |
+| `assert`; `assert raises` with the full decoded code | TST-4, TST-10, TST-11, ERR-16 |
 | A call of core's native candidates and functions, the library's | NATIVE-7, OPS-4 |
 | A struct, a generic one and an abstract one, with `==` of each field; its construction by named fields, defaults and nulls, in the order written; its fields read and assigned; structs in lists, tuples, optionals, sets and dictionaries; a candidate of an operator over one | TYPE-3, TYPE-4, TYPE-5, OPS-2, GEN-4 |
 | A set and a dictionary, in no order, equal whatever the order; their literals; a strict read that fails with `value.missing_key`, an assignment that adds a key, core's `get`; `for` over each | TYPE-14, EXPR-3, EXPR-9, ERR-6, CTRL-12, OPS-2 |
@@ -238,7 +239,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | An application: its statements setting the run's store before its run statement, in the order written; its run statement, `eval` in simulation and `run` in real time, with the entry's arguments held in the order written and the bounds of its `run_config`; its entry unit and executable | UNIT-14, RUN-1, RUN-3, RUN-6, EXPR-2 |
 | `if` and `switch` over a connection in a graph: each branch a child graph of hgraph's `switch_`, taking what it reads whole; the ordinary values and store calls of every branch evaluated once, in wiring; its value, the `var` it assigns, or a `return` and what follows; no `else`, no `default` | CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13, CTRL-14, CTRL-15, FN-9, ERR-5 |
 | A `var` of a connection; an `if` over an ordinary value that gives a connection | CTRL-1, CTRL-13, CTRL-14 |
-| Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15 |
+| The analyser expands graph statements over struct and atomic struct fields into blocks with one held receiver. Graph lowering describes unrolled `for` passes over positions of a fixed connection wired once, ordinary ranges and ordinary collections. Temporal returns in fixed positions and constant ranges select the rest of the passes and the graph tail as their continuation. A loop over changing members rejects in the analyser | CTRL-5, CTRL-7, CTRL-15, CTRL-17 |
 | Core `map` wires its function once, before the run, with its store calls and other ordinary work, and starts each live dictionary or growing-list child from that wiring on entry. Removal stops the child. Results include local field and growing-list element projections and nullable widening. Fixed positions compose at wiring | FN-9, CTRL-7, MAP-7, MAP-10, CRUN-7, ERR-5, TYPE-14 |
 | A temporal struct, tuple and atomic struct: a field and a position a child of its own, read, given to an endpoint operation and written in a `when` (`out.bid = value`), and its connection in a graph; a whole read, `all_valid` one level deep with an optional child aside, a publication whole and by a delta, `delta_value`, trace cells | TYPE-9, TYPE-15, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-5 |
 | An abstract struct held whole in HGraph's polymorphic bundle, including a dictionary entry or a field of an atomic struct, and an atomic connection widened to its parent | TYPE-3, TYPE-9 |
@@ -258,7 +259,7 @@ unsupported case blocks only the pieces that depend on it.
 
 | Rule | Remaining work |
 | --- | --- |
-| CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Unroll graph statements over fields and fixed structure (the analyser expands struct list comprehensions), and move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#373](https://github.com/hhenson/hgl-compiler/issues/373), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
+| CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283), once Core declares one. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | FN-18 | Configuration with a pack declared for a function and compatibility with function types. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |

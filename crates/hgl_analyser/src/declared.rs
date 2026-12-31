@@ -3976,7 +3976,8 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
 /// delta or the composite's delta: never a composite whole. A tuple whose
 /// every element is nullable can be what the `updated` of a tuple's delta
 /// holds, which that delta admits (TYPE-16c, TYPE-16d), so it is not refused.
-/// [`with_open_deltas`] keeps no trace of this limit.
+/// [`with_open_deltas`] keeps no trace of this limit. `actual` is the type of
+/// a held value: `Typer::open_delta_refuses` reads one written out.
 pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     let under_null = |ty: &Type| match ty {
         Type::Nullable(inner) => (**inner).clone(),

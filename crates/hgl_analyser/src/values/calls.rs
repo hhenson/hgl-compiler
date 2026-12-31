@@ -46,8 +46,7 @@ use super::unification::{
 };
 use super::{Read, Typer};
 use crate::declared::{
-    bind_result, names_parameter, nested_delta_refuses, substitute_with_packs, substitute_within,
-    with_open_deltas,
+    bind_result, names_parameter, substitute_with_packs, substitute_within, with_open_deltas,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Program, Role};
@@ -1463,7 +1462,8 @@ impl<'a> Typer<'a> {
             };
             let pattern = &read.patterns[slot];
             let actual = self.inferred_from(call.listed, &argument.value, Takes::Parameters);
-            if nested_delta_refuses(&substitute_within(pattern, &map), &actual) {
+            let open = substitute_within(pattern, &map);
+            if self.open_delta_refuses(&open, &argument.value, &actual) {
                 self.report_argument_mismatch(argument.value.at, &actual, pattern);
                 return true;
             }

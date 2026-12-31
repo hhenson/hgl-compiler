@@ -222,13 +222,17 @@ impl<'a> Typer<'a> {
                     }
                 }
             }
-            // The place of a store is written, not read (EXPR-3).
             Term::Apply {
                 head: Head::Primitive(Primitive::Store),
                 ..
-            } => expression
-                .operand(Operand::Value)
-                .is_some_and(|value| self.reads_runtime_binding(&value, keys)),
+            } => {
+                expression
+                    .operand(Operand::Value)
+                    .is_some_and(|value| self.reads_runtime_binding(&value, keys))
+                    || expression
+                        .operand(Operand::Place)
+                        .is_some_and(|place| self.place_reads_runtime_binding(&place, keys))
+            }
             Term::Region { .. }
             | Term::Bind { .. }
             | Term::Iterate { .. }
@@ -252,6 +256,33 @@ impl<'a> Typer<'a> {
             // A cold type query reads no value (TYPE-18). A runtime key of
             // `key in arg_keys(Ps)` is reported by `pack_key_membership`.
             _ => false,
+        }
+    }
+
+    /// EXPR-3: whether what selects the `place` of a store reads a runtime
+    /// binding, as the `c` of `q[c] = 1` does. The name at its root is
+    /// written, not read.
+    fn place_reads_runtime_binding(
+        &self,
+        place: &SourceUse,
+        keys: &[(Location, &Argument)],
+    ) -> bool {
+        let place = place.ungrouped();
+        match place.term() {
+            Term::Ref(_) => false,
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+                ..
+            } => {
+                let base = place.operand(Operand::Base);
+                base.as_ref()
+                    .is_some_and(|base| self.place_reads_runtime_binding(base, keys))
+                    || place
+                        .parts()
+                        .filter(|part| base.as_ref().is_none_or(|base| base.used != part.used))
+                        .any(|part| self.reads_runtime_binding(&part, keys))
+            }
+            _ => self.reads_runtime_binding(&place, keys),
         }
     }
 

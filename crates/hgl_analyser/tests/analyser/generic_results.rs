@@ -773,6 +773,7 @@ fn open_delta_findings(call: &str) -> Vec<(String, String)> {
          const fn whole<T>(change: list<delta<atomic<T>>>) -> i64 => 1\n\
          const fn twice<T>(change: delta<delta<T>>) -> i64 => 1\n\
          const fn twices<T>(change: list<delta<delta<T>>>) -> i64 => 1\n\
+         const fn twice_boxed<T>(change: Box<delta<delta<T>>>) -> i64 => 1\n\
          const fn own<T>(change: delta<list<T>>) -> i64 => 1\n\
          const fn both<T>(change: list<delta<T>>, whole: T) -> i64 => 1\n\
          const fn pair<U>(pair: tuple<i64, delta<U>>) -> i64 => 1\n\
@@ -803,6 +804,10 @@ fn a_plain_value_leaves_a_nested_delta_parameter_unresolved() {
         ("twice", "n"),
         // TYPE-16d: the `updated` of a `delta<tuple<i64, i64>>`.
         ("twice", "u"),
+        ("twice", "(1, 2)"),
+        ("twice", "if n > 0 { (1, 2) } else { (3, 4) }"),
+        ("twices", "[(1, 2), (3, 4)]"),
+        ("twice_boxed", "Box(v: (1, 2))"),
         ("twices", "xs"),
         ("each", "xs"),
         ("keyed", "d"),
@@ -831,6 +836,9 @@ fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
         "inner<i64>(n)",
         "twice<i64>(n)",
         "twice<tuple<i64, i64>>(u)",
+        "twice<tuple<i64, i64>>((1, 2))",
+        "twices<tuple<i64, i64>>([(1, 2), (3, 4)])",
+        "twice_boxed<tuple<i64, i64>>(Box(v: (1, 2)))",
         "each<i64>(xs)",
         "keyed<str, i64>(d)",
         "boxed<i64>(b)",
@@ -854,6 +862,11 @@ fn a_value_that_fits_no_nested_delta_is_a_mismatch() {
         ("whole", "ms"),
         ("twice", "xs"),
         ("twice", "p"),
+        ("twice", "[1, 2]"),
+        ("twices", "[p]"),
+        ("twices", "[(1, 2), p]"),
+        ("twice_boxed", "Box(v: p)"),
+        ("twice_boxed", "Box<tuple<i64, i64>>(v: (1, 2))"),
         ("twices", "xss"),
         ("pair", "(\"a\", 2)"),
         ("pair", "(1, 2, 3)"),

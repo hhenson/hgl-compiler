@@ -33,7 +33,8 @@ namespace hglrt::testing {
 /// `assert raises` takes for the failure it expects (TST-11).
 class AssertionFailed : public std::runtime_error {
   public:
-    using std::runtime_error::runtime_error;
+    /// Keep embedded zero bytes visible through the null-terminated what().
+    explicit AssertionFailed(std::string message);
 };
 
 /// TST-4: the host distinguishes a trace mismatch from other failures.
