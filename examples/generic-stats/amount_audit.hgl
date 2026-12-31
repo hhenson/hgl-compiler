@@ -25,6 +25,19 @@ const fn audit_header_width() -> i64 => 1
 /** Read the trailing values of an audit row, without the changed field names. */
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 
+/** Whether one cell of an audit row holds a value. */
+operator cell_filled<T>(cell: T) -> bool
+impl const fn cell_filled(cell: str) -> bool => cell != ""
+impl const fn cell_filled(cell: i64) -> bool => cell != 0
+
+/** Whether the first cell after the changed field names holds a value. */
+export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
+    requires each T in types(Ts) { cell_filled(T) -> bool }
+{
+    let cells = audit_cells(row)
+    return cell_filled(cells[0])
+}
+
 /** Forward the currency and amount cells of a nullable audit row (TIME-9, GEN-21h). */
 export fn amount_cells(row: tuple<str, str, i64>?) -> tuple<str, i64> => row[1:]
 
@@ -82,6 +95,7 @@ test an_audit_row_is_held_in_a_struct {
     assert getitem_<tuple<str, str, i64>, i64, i64>(row.cells, 2) == 250
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
+    assert first_cell_filled(row.cells)
     assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 

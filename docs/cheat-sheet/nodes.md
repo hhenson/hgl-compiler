@@ -8,12 +8,15 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `when modified(price) && valid(lots) { return price * lots }` | A node: a tick of `price` alone wakes it | `@compute_node`, `active=`, `valid=` | [TIME-3][time] |
 | `when { return price * lots + 1 }` | A scalar node calculates on each tick. On hgraph and hgl-rust, integer overflow and integer division by zero report the operator’s line | `@compute_node` | [FN-7][fn], [ERR-17][err] |
 | `when modified(price) && valid(price, open) { if open { return price } }` | The open flag must be valid and true for a price tick to publish. The flag itself is passive. Works on hgraph and hgl-rust | `@compute_node`, `active=`, `valid=` | [TIME-3][time], [TIME-4][time] |
+| `when 12 // n > 0 && valid(out) { return 1 }` | All inputs must be valid by default. The division runs before the output check, even on the first tick. | ordered condition | [TIME-3][time], [EXPR-6][expr] |
 | `when valid([])` | Runs whatever is valid; with no `valid` there, each input must be | `valid=()` | [TIME-4][time] |
 | `let now = price`, `if valid(now) { return now }`<br>`let seen = tick`, `return modified(seen)`<br>`let same = quoted`, `if first { return same }` | Another name of the input `price`, read where it is used. `let held = book` then needs the guard of `held["a"]`, as `book["a"]` does. A null or tag test counts for the name it tests. A `signal` or a `ref` parameter takes another name so too. `var now = price` and `let now: i64 = price` read the value there | `valid` on the input | [ERR-14][err], [TIME-4][time] |
 | `let c = items[0].bid`, `if valid(c) { return c }` | Hold a pack entry's child and read it under its guard | `valid` on the child | [TIME-4][time], [ERR-14][err] |
 | `let best = prices[0]`, `return leading([best], null)` | Give a held child to an operator in a generic node, as `prices[0]` itself is given | `all_valid` on the list | [ERR-14][err], [GEN-7][gen] |
 | `let copy = items`, `if modified(copy[0]) { return delta_value(copy[0]) }` | Read the first packed input’s change under its own guard, through an alias | `modified` and `delta_value` on the entry | [FN-19][fn], [TIME-4][time], [END-3][end] |
 | `last_modified(items[0])` | Read a packed input's last publication time. It is `null` before the input first publishes | Timestamp of the entry | [FN-19][fn], [TIME-9][time], [END-6][end] |
+| `when valid(getattr_(items["q"], "bid")) && valid([]) { return items["q"].bid }` | A pack entry's field, guarded by its name as a constant | `valid` on the child | [GEN-19][gen], [TIME-9][time] |
+| `fn lot_at<...As>(at: i64, items: ...As) -> i64`, `when valid(at) { return items[0][at] }` | A pack entry's child at an index known when the program runs | none | [TIME-1][time] |
 | `fn constrained_bid<T>(q: T) -> i64 requires T == Quote`, `when valid(q.bid) && valid([]) { return q.bid }` | Query and read a field of a constrained generic input under its own guard | `valid` on the child | [GEN-7][gen], [TIME-1][time], [TIME-9][time] |
 | `fn named_bid<T, const f: str>(q: T) -> i64 requires T in {Quote}`, `when valid(getattr_(q, f)) && valid([]) { return getattr_(q, f) }` | Guard the child named by a generic constant and read it once valid. On a concrete receiver, `valid(getattr_(w, f).bid)` also proves the parent valid | `valid` on the child | [GEN-8][gen], [GEN-19][gen], [TIME-9][time] |
 | `when valid(book["a"].bid) { return book["a"].bid }` | Read one field of a dictionary’s entry under its own guard. On hgraph, the entry’s other fields and the other entries may have no value yet | `valid` on the child | [TIME-1][time], [TIME-9][time], [TYPE-9][types] |
@@ -50,6 +53,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
+[expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [list]: https://github.com/hhenson/hgl_core/blob/main/spec/list-operations.md

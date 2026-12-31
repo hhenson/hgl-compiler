@@ -90,4 +90,16 @@ fn present(value: i64) -> str {
 }
 test a_filter_of_a_nullable_result { assert eval present(value: [1, 0, -1]) == ["2", _, "negative"] }
 
-# eval-run: compiler, 4 tests: Hgraph's `TS` of a nullable result, and a result as a part of a list or a dictionary (#2600, #2320)
+# FILT-6, GEN-2b. Without an expected type, keep the result including errors.
+fn filter_quote(x: i64) -> result<i64, error> {
+    when { return twice(x) }
+}
+fn inferred_failure(x: i64) -> bool {
+    let v = not_null(filter_quote(x))
+    return is_err(v)
+}
+test inferred_result_keeps_failures {
+    assert eval inferred_failure([5, -1, 7]) == [false, true, false]
+}
+
+# eval-run: compiler, 5 tests: Hgraph's `TS` of a nullable result, and a result as a part of a list or a dictionary (#2600, #2320)

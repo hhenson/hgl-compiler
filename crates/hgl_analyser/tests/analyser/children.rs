@@ -2845,3 +2845,97 @@ fn ancestor(q: Quote) -> i64 => concrete_ancestor<"bid">(q)
 "#,
     )]);
 }
+
+/// GEN-19b, GEN-7a, TIME-9: `getattr_(items["q"], "bid")` is the child that
+/// `items["q"].bid` is, of a pack entry whose type the instance gives. Either
+/// spelling guards the other, and a sibling stays unguarded (#3029).
+#[test]
+fn a_member_call_on_a_pack_entry_is_guarded_as_its_dot_form() {
+    let source = |guard: &str, read: &str, given: &str| {
+        format!(
+            "struct Quote {{ bid: i64\n ask: i64 }}\n\
+             fn f<...As>(items: ...{{As}}) -> i64 {{\n\
+             when {guard} {{ return {read} }}\n}}\n\
+             fn wired(x: {given}) -> i64 => f(q: x)\n"
+        )
+    };
+    let (call, dot) = ("getattr_(items[\"q\"], \"bid\")", "items[\"q\"].bid");
+    for guard in ["valid", "modified"] {
+        for (guarded, read) in [(call, call), (call, dot), (dot, call), (dot, dot)] {
+            let guard = format!("{guard}({guarded}) && valid({guarded})");
+            let checked = common::module(&source(&guard, read, "Quote"));
+            assert_eq!(checked.summary(), NONE, "{guard}: {}", checked.report);
+        }
+    }
+    let sibling = common::module(&source(
+        &format!("valid({call})"),
+        "getattr_(items[\"q\"], \"ask\")",
+        "Quote",
+    ));
+    assert_eq!(
+        sibling.summary(),
+        ["m.hgl:5:50 phase/payload.unguarded TIME-1"],
+        "{}",
+        sibling.report
+    );
+    // The instance judges the entry it selects, as it does for the dot.
+    for guarded in [call, dot] {
+        let checked = common::module(&source(&format!("valid({guarded})"), "1", "i64"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:7:28 name/member.unknown EXPR-7"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// TIME-1, GEN-7: "A read at an index not known when the program is compiled
+/// is checked when it runs", so one of a pack entry waits for the instance,
+/// which knows what the entry is (#2971).
+#[test]
+fn a_pack_entrys_child_at_a_live_index_waits_for_its_instance() {
+    let generic = concat!(
+        "fn r<...As>(at: i64, items: ...As) -> i64 {\n",
+        "    when valid(at) { return items[0][at] }\n",
+        "}\n",
+    );
+    let accepted = module(&format!(
+        "{generic}fn listed(at: i64, x: list<i64>) -> i64 => r(at, x)\n\
+         fn fixed(at: i64, x: list<i64, 2>) -> i64 => r(at, x)\n"
+    ));
+    assert_eq!(accepted.summary(), NONE, "{}", accepted.report);
+    for (given, reports) in [
+        ("atomic<list<i64>>", &["phase/payload.unguarded TIME-4"][..]),
+        ("tuple<i64, i64>", &["type/tuple.index EXPR-7"]),
+    ] {
+        let checked = module(&format!(
+            "{generic}fn wired(at: i64, x: {given}) -> i64 => r(at, x)\n"
+        ));
+        let found = checked.summary();
+        assert_eq!(found.len(), reports.len(), "{}", checked.report);
+        for (found, report) in found.iter().zip(reports) {
+            assert!(found.ends_with(report), "{}", checked.report);
+        }
+    }
+    // A constant index names its child, which nothing here admits.
+    let constant = module(concat!(
+        "fn r<...As>(at: i64, items: ...As) -> i64 {\n",
+        "    when valid(at) { return items[0][1] }\n",
+        "}\n",
+        "fn begun<...As>(at: i64, items: ...As) -> i64 {\n",
+        "    start { let x = items[0][at] }\n",
+        "    when valid(at) { return at }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        constant.summary(),
+        [
+            "m.hgl:3:29 phase/payload.unguarded TIME-4",
+            "m.hgl:6:21 phase/input.lifecycle TIME-5",
+            "m.hgl:6:30 phase/input.lifecycle TIME-5",
+        ],
+        "{}",
+        constant.report
+    );
+}

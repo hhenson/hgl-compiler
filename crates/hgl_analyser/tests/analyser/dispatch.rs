@@ -184,7 +184,8 @@ impl fn cost{scale: f64}(x: atomic<Future>) -> str => "wrong" #! operator/impl.r
     assert_eq!(calls, ["f64?"]);
 }
 
-/// GEN-39b.7, GEN-18: a renamed callback may rely on the same law alone.
+/// GEN-39b.7, GEN-18, GEN-36: a renamed callback may rely on the same
+/// law under the same condition, including either spelling of inequality.
 #[test]
 fn a_candidate_cannot_add_a_function_law() {
     marked(&[(
@@ -200,6 +201,10 @@ impl fn either(y: atomic<Option>, g: const fn(i64, i64) -> i64) -> i64 requires 
 dispatch mixed<T>(x: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T) requires associative(f) || T == i64
 impl fn mixed<U>(y: atomic<Share>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || U == i64 {}
 impl fn mixed<U>(y: atomic<Option>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || U == str {} #! operator/impl.parameter GEN-39b
+dispatch different<T>(x: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T) requires associative(f) || T != i64
+impl fn different<U>(y: atomic<Share>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || !(U == i64) {}
+impl fn different<U>(y: atomic<Future>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || !(i64 == U) {}
+impl fn different<U>(y: atomic<Option>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || !(U == str) {} #! operator/impl.parameter GEN-39b
 impl fn fold(y: atomic<Option>, g: const fn(i64, i64) -> i64) -> i64 requires commutative(g) => 2 #! operator/impl.parameter GEN-39b
 "#
         ),
