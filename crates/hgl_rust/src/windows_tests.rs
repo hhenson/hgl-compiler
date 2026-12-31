@@ -94,16 +94,18 @@ test gives { eval pair([1]) }
     );
 }
 
-/// END-3, END-9, ERR-3, ERR-14. The absent change stays a result across a call.
+/// END-3, END-9, ERR-3, ERR-14, MAP-2. A member can sample the outer window.
+/// The absent change stays a result across a call.
 #[test]
 fn checked_changes_reach_the_value_function() {
     let source = include_str!("../../../runtime/rust/tests/baseline/windows.hgl");
-    let (text, said) = module(source.split_once("fn counts(").unwrap().0);
+    let (text, said) = module(source);
     assert!(said.is_empty(), "{said:?}");
     for part in [
         "w.delta_value(",
         "w.removed_value(",
         ".is_ok()",
+        "wiring.outer(",
         "::std::result::Result<i64, ::hgl_engine::Fault>",
     ] {
         assert!(text.contains(part), "{part}\n{text}");

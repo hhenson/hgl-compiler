@@ -67,7 +67,7 @@ impl<'a> Typer<'a> {
             )
         };
         let payload = |local: LocalId| match &self.flow.locals()[local].ty {
-            Type::Endpoint(payload) if self.flow.bound_children().contains_key(&local) => payload,
+            Type::Endpoint(payload) if self.flow.holds_child(local) => payload,
             ty => ty,
         };
         // ERR-12, TYPE-9, TYPE-14: in `atomic<V?>?` only the inner

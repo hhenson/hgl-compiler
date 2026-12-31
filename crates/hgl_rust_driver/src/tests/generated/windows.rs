@@ -57,28 +57,22 @@ test plain { eval nothing([1]) }
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
-/// END-3, END-9, ERR-14. Compare the two independent windows with the
-/// baseline. The three graphs that need map stay separate from these readers.
+/// END-3, END-9, ERR-14, MAP-2. Compare independent windows, windows owned by
+/// each member and a window sampled by a member joining on an exit.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn changes_match_the_baseline() {
     let source = include_str!("../../../../../runtime/rust/tests/baseline/windows.hgl");
     let baseline = include_str!("../../../../../runtime/rust/tests/baseline/hgraph.txt");
-    let start = baseline.find("test bench.windows::displace").unwrap();
-    let end = baseline.find("test bench.windows::member_counts").unwrap();
-    let directory = scratch();
-    let (status, made) = ran(directory.path(), &[("windows.hgl", source)]);
-    // The three unsupported graphs must also affect the command exit code.
-    assert_eq!(
-        format!("{status:?}"),
-        format!("{:?}", ExitCode::from(EXIT_FAILED))
-    );
-    let mut expected = format!("target hgl-rust\n{}", &baseline[start..end]);
-    for case in ["member_counts", "member_times", "join_on_exit"] {
-        expected.push_str(&format!("test bench.windows::{case}\nnot run\n"));
+    let mut expected = String::from("target hgraph");
+    for case in baseline.split("\ntest ") {
+        if case.starts_with("bench.windows::") {
+            expected.push_str("\ntest ");
+            expected.push_str(case.trim_end());
+        }
     }
-    assert_eq!(made, expected);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+    expected.push('\n');
+    one_record_on_both_targets(source, &expected);
 }
 
 /// TST-16, FN-11, FN-12, TIME-7, TYPE-11. The trace omits exits, the

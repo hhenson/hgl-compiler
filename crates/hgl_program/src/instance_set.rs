@@ -368,7 +368,7 @@ pub fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(
 /// complete canonical arguments. Until the analyser compares types
 /// structurally (hgl-compiler#1041) a whole type is its canonical text
 /// ([`canonical`]). A type that is not whole, one that names a generic
-/// parameter, a function type or an unknown type, is its written-out
+/// parameter or an unknown type, is its written-out
 /// structure with each constant held by its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKey {
@@ -376,6 +376,9 @@ pub enum TypeKey {
     Whole(String),
     /// The structure of a type that is not whole.
     Open(String),
+    /// FN-17: a pack's entry that is a function given whole: the canonical
+    /// text of its type, and which function it is.
+    Function(String, Box<FunctionKey>),
 }
 
 impl TypeKey {
@@ -393,11 +396,34 @@ impl TypeKey {
         TypeKey::of(program, ty.trace_payload().as_ref().unwrap_or(ty))
     }
 
+    /// The key of an entry that a call gives a pack parameter (FN-8). A type
+    /// alone does not say which function an entry of function type is.
+    fn of_entry(program: &Program, entry: &PackInput) -> TypeKey {
+        match (TypeKey::of(program, &entry.ty), &entry.function) {
+            (TypeKey::Whole(text), Some(function)) => {
+                TypeKey::Function(text, Box::new(FunctionKey::of(program, function)))
+            }
+            (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
+                TypeKey::Open(text)
+            }
+            (key, _) => key,
+        }
+    }
+
     /// The canonical text of a whole type.
     pub fn whole(&self) -> Option<&str> {
         match self {
-            TypeKey::Whole(text) => Some(text),
+            TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
+        }
+    }
+
+    /// Whether a target can write what it stands for.
+    fn is_whole(&self) -> bool {
+        match self {
+            TypeKey::Whole(_) => true,
+            TypeKey::Open(_) => false,
+            TypeKey::Function(_, function) => function.is_whole(),
         }
     }
 }
@@ -1332,7 +1358,7 @@ impl Request<'_> {
                     (
                         entry.parameter,
                         entry.key.clone(),
-                        TypeKey::of(program, &entry.ty),
+                        TypeKey::of_entry(program, entry),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1366,11 +1392,9 @@ impl Request<'_> {
                         .any(|(given, key)| *given == slot && key.is_whole())
                 })
         });
-        let entries_whole = pack_entries.as_ref().is_none_or(|entries| {
-            entries
-                .iter()
-                .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
-        });
+        let entries_whole = pack_entries
+            .as_ref()
+            .is_none_or(|entries| entries.iter().all(|(_, _, entry)| entry.is_whole()));
         let whole = arity
             && generics.iter().all(GenericArg::is_whole)
             && functions_given

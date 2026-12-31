@@ -11,7 +11,7 @@ use hgl_lower::code::{Call, Element, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::Writer;
-use super::values::Repr;
+use super::repr::Repr;
 use crate::collections::Keyed;
 use crate::composites;
 use crate::program::place;
@@ -95,7 +95,7 @@ impl Writer<'_> {
                 "temp3.nth(temp5)",
             )
         } else {
-            let Some(repr @ Repr::Elements(_)) = Repr::of(&of.list.ty) else {
+            let Some(repr @ Repr::Elements(_)) = self.repr(&of.list.ty) else {
                 return self.missing(
                     value.at,
                     format_args!("an element of the type `{}`", of.list.ty),
@@ -135,7 +135,7 @@ impl Writer<'_> {
         } else if let Some(held) = self.keyed_view(value) {
             format!("{held}.size()")
         } else if matches!(
-            Repr::of(&value.ty),
+            self.repr(&value.ty),
             Some(Repr::Elements(_) | Repr::Entries(..))
         ) || self.entries(&value.ty).is_some()
         {

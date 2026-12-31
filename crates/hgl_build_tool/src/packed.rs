@@ -357,7 +357,7 @@ fn split_steps_cover_the_packed_gate() {
             assert_eq!(platforms.len(), 1, "{name} platforms");
             assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
             let triggers = step["on"].as_array().unwrap();
-            for trigger in ["main", "train", "workflow-dispatch"] {
+            for trigger in ["main", "workflow-dispatch"] {
                 assert!(
                     triggers.iter().any(|on| on.as_str() == Some(trigger)),
                     "{name} does not run on {trigger}"

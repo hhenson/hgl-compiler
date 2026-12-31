@@ -33,6 +33,7 @@ const WRITTEN: &[&str] = &[
     "FILE",
     "Failures",
     "Fault",
+    "HELD",
     "In",
     "NodeDesc",
     "None",
@@ -87,11 +88,13 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let numbered = [TEMPORARY, "default_arg_"].iter().any(|prefix| {
-        name.strip_prefix(*prefix).is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    });
+    let numbered = [TEMPORARY, MEMBER, ANONYMOUS, "default_arg_"]
+        .iter()
+        .any(|prefix| {
+            name.strip_prefix(*prefix).is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        });
     numbered || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
 }
 
@@ -101,6 +104,23 @@ const TEMPORARY: &str = "temp";
 /// The name of the connection that step `number` of a statement makes.
 pub(crate) fn temporary(number: u32) -> String {
     format!("{TEMPORARY}{number}")
+}
+
+/// What the name of an input of a `map` begins with.
+const MEMBER: &str = "member";
+
+/// The name of input `number` of the `map`s of a function: what the graph around gives,
+/// and in the member what that has of it.
+pub(crate) fn member(number: usize) -> String {
+    format!("{MEMBER}{number}")
+}
+
+/// What the name of the Rust function of an anonymous one begins with.
+const ANONYMOUS: &str = "anonymous";
+
+/// The name of the Rust function of the anonymous function `number` in another.
+pub(crate) fn anonymous(number: usize) -> String {
+    format!("{ANONYMOUS}{number}")
 }
 
 /// The name of the connection of the trace that is argument `number` of an `eval`.
@@ -144,8 +164,8 @@ pub(crate) fn type_name(name: &str) -> String {
 pub(crate) struct ProgramNames {
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
-    /// The function of each function, by its module and its place
-    /// there. Empty for any other declaration.
+    /// The function of each function and of each constant, by its module and its
+    /// place there. Empty for any other declaration.
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
@@ -169,6 +189,7 @@ impl ProgramNames {
                             declared.kind,
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
+                                | DeclarationKind::Constant
                         ) {
                             true => names.give(&declared.name),
                             false => String::new(),

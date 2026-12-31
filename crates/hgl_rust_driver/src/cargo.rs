@@ -60,7 +60,7 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
 pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
 
 /// `cargo build` of the workspace in `directory`.
-fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
+pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
     let mut command = Command::new("cargo");
     command
         .current_dir(directory)
@@ -330,7 +330,7 @@ mod tests {
     #[test]
     #[ignore = "needs Cargo, which builds a crate"]
     fn cargo_builds_for_the_host_with_unwinding_despite_ambient_settings() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = crate::tests::scratch();
         let directory = scratch.path().join("workspace");
         fs::create_dir_all(directory.join("src")).unwrap();
         fs::write(
@@ -387,7 +387,7 @@ panic = "abort"
     #[ignore = "needs Cargo, which builds two crates"]
     fn a_shared_build_directory_is_not_used() {
         for by_variable in [true, false] {
-            let scratch = tempfile::tempdir().unwrap();
+            let scratch = crate::tests::scratch();
             let shared = scratch.path().join("shared");
             if !by_variable {
                 // Cargo reads the configuration of each directory above the

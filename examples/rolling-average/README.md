@@ -20,6 +20,8 @@ reader may also want to know which reading left.
 - A window whose type and sizes a call writes, by a generic candidate of
   `convert` ([GEN-8][generics], [TYPE-11][types]).
 - A window of values that can be null ([TYPE-11][types]).
+- A generic struct with a window that holds whole batches of paired
+  readings ([TYPE-9][types], [TYPE-11][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
@@ -163,6 +165,31 @@ fn quoted(price: f64?) -> i64 => count_quoted(last_three_quoted(price))
 
 test a_missing_price_takes_its_place_in_the_window {
     assert eval quoted(price: [1.0, null, 2.0, null]) == [1, 1, 2, 1]
+}
+```
+
+Some sensors send batches of paired readings, indoors and outdoors. A
+struct's window takes its element from a type argument, and holds each
+batch whole ([TYPE-9][types], [TYPE-11][types]):
+
+```hgl
+struct Recent<T> { kept: rolling_window<T, 3, 1> }
+
+/** The last three batches of paired readings, indoors and outdoors. */
+fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64, f64>>> {
+    inject out
+    when { out.kept = batch }
+}
+```
+
+A batch counts once, however many pairs it has. `mean_gap` averages the
+pairs of the batches held, and the fourth batch pushes out the first:
+
+```hgl
+test a_batch_of_pairs_is_one_value_of_the_window {
+    assert eval indoor_gap(batch: [
+        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+    ]) == [10.0, 12.0, 10.0, 6.0]
 }
 ```
 
@@ -323,6 +350,8 @@ $ hgl test . --target hgraph
 passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
 ...
 passed   executable  examples.rolling_average::a_missing_price_takes_its_place_in_the_window
+...
+passed   executable  examples.rolling_average::a_batch_of_pairs_is_one_value_of_the_window
 ...
 ```
 

@@ -79,7 +79,8 @@ where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it. For `hgl-rust`
 it checks the two crates and the Rust sources and tests in `runtime/rust`.
 The control-flow chapter records the separate selection outputs for CTRL-4,
 CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
-composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
+composition loops and continuation copies (CTRL-5, CTRL-14), graph wiring
+and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
 The catalogues record the rule and tracking issue where they apply.
 `catalogues_match_their_refusal_sites` checks the catalogues against the
@@ -125,7 +126,8 @@ END-3 to END-6, END-9, ERR-14, CRUN-3). A new member samples an outer
 window without an arrival or departure (CTRL-2). Generated nodes read
 their own windows and test scalar arrivals and departures. Lifted list
 readers wait for the minimum and scalar traces record arrivals only
-(FN-11, FN-12, TST-16, #4524). Capture and mapped windows remain open.
+(FN-11, FN-12, TST-16, #4524). Dictionary map members can maintain
+their own windows or sample a shared window (MAP-2, END-9).
 Section 14 covers the hand-wired real-time loop and socket inputs (CRUN-5, CSVC-1).
 
 ## Grammar
