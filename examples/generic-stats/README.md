@@ -20,6 +20,8 @@ function compares two values of any struct field by field.
 
 ## Features
 
+- `reading_changes` compares two growing batches up to the length of the
+  shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `magnitude` dispatches on a whole `Reading`. A `Count` has its own
   candidate. A `Temperature` takes the candidate for its parent
   `Measurement`. A `Scaled` reading multiplies its factor by the magnitude of

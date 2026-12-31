@@ -33,6 +33,11 @@
 
 namespace hglrt {
 
+/// MAP-6: restrict split ports to the positions the join admits before
+/// wiring the SDK's positional map. Whole inputs keep their original ports.
+void join_map_positions(hgraph::Wiring& wiring, std::span<hgraph::WiringPortRef> inputs,
+                        std::span<const std::size_t> split, MapKeyJoin join);
+
 namespace detail {
 
 /// The structural port of `S` whose children are `children`, in order.

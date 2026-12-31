@@ -1,4 +1,4 @@
-//! Writes `map` over split dictionaries and sets, or one split growing list (MAP-1, MAP-2).
+//! Writes `map` over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 //! A split set is first made the dictionary of its members, `::hglrt::map_members`.
 //! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
 //! A map of a function with no result is a statement: hgraph's `map_sink_`.
@@ -290,7 +290,8 @@ impl Emitter<'_> {
             None => holds.sink_graph(&name),
         };
 
-        // MAP-5: the split ports are already in the callback's parameter order.
+        // MAP-5, MAP-6: the split ports are already in the callback's parameter order.
+        let mut position_join = None;
         let keys = if let Some(keys) = &map.keys {
             parents.push((keys, "auto".into(), map.inputs.len()));
             format!(
@@ -317,7 +318,12 @@ impl Emitter<'_> {
             } else {
                 "::hglrt::MapKeyJoin::Inner".to_string()
             };
-            format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
+            if map.positional {
+                position_join = Some(join);
+                "::std::nullopt".to_string()
+            } else {
+                format!("::hglrt::joined_map_keys({WIRING}, {name}inputs_, {name}split_, {join})")
+            }
         };
         // EXPR-2: keys and join are held at their written positions too.
         parents.sort_by_key(|(arg, _, _)| arg.position);
@@ -362,8 +368,13 @@ impl Emitter<'_> {
             .chain(scalars)
             .collect::<Vec<_>>()
             .join(", ");
+        let qualifier = if position_join.is_some() {
+            ""
+        } else {
+            "const "
+        };
         scope.before.push(format!(
-            "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
+            "{qualifier}::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\
              constexpr ::std::array<::std::size_t, {}> {name}split_{{{}}};",
             input_ports.len(),
             input_ports.join(", "),
@@ -374,6 +385,11 @@ impl Emitter<'_> {
                 .collect::<Vec<_>>()
                 .join(", "),
         ));
+        if let Some(join) = position_join {
+            scope.before.push(format!(
+                "::hglrt::join_map_positions({WIRING}, {name}inputs_, {name}split_, {join});"
+            ));
+        }
         let arguments = format!(
             "{WIRING}, {name}inputs_, {name}split_, ::hglrt::compile_child<{child}>({compiled}), \
              ::hgraph::MapKeyArg::{key_policy}, {keys}"

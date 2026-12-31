@@ -22,6 +22,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
 | `map{join: .outer}(sum, bids, asks)` | Keys in any; `.left` in the first | `.inner`: in all | [MAP-5][map] |
+| `map{join: .left}(sum, ask: asks, bid: bids)` | For growing lists, use the length of the first split parameter (`bid`). `.outer` uses the longest list. A missing position gives an invalid input | `.inner` uses the shortest list | [MAP-6][map], [MAP-8][map] |
 | `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)` | These keys, and no `join` | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |

@@ -116,6 +116,68 @@ void publish_positions(const hgraph::TSOutputView& target, const hgraph::TSInput
     }
 }
 
+// MAP-6: hgraph creates children up to the longest split list. For
+// inner and left joins, limit the inputs before those children are made.
+using Extent = hgraph::TS<hgraph::Int>;
+using SplitList = hgraph::TSL<hgraph::TsVar<"C">>;
+
+struct MapLength {
+    static constexpr auto name = "hgl.map_length";
+
+    static void eval(hgraph::In<"items", SplitList, hgraph::InputValidity::Unchecked> items,
+                     hgraph::Out<Extent> out) {
+        const auto size = static_cast<hgraph::Int>(items.base().data_view().indexed_child_count());
+        if (!out.valid() || out.value().checked_as<hgraph::Int>() != size) {
+            out.set(size);
+        }
+    }
+};
+
+struct Shorter {
+    static constexpr auto name = "hgl.shorter";
+
+    static void eval(hgraph::In<"left", Extent, hgraph::InputValidity::Unchecked> left,
+                     hgraph::In<"right", Extent, hgraph::InputValidity::Unchecked> right,
+                     hgraph::Out<Extent> out) {
+        const auto size = left.valid() && right.valid() ? std::min(left.value(), right.value()) : hgraph::Int{0};
+        if (!out.valid() || out.value().checked_as<hgraph::Int>() != size) {
+            out.set(size);
+        }
+    }
+};
+
+struct MapPrefix {
+    static constexpr auto name = "hgl.map_prefix";
+
+    static void eval(hgraph::In<"items", SplitList, hgraph::InputValidity::Unchecked> items,
+                     hgraph::In<"limit", Extent, hgraph::InputValidity::Unchecked> limit,
+                     hgraph::Out<SplitList> out) {
+        const auto& source = items.base();
+        const auto& target = out.base();
+        const auto held = target.data_view().indexed_child_count();
+        const auto count = source.data_view().indexed_child_count();
+        const auto size = limit.valid() ? std::min(count, static_cast<std::size_t>(limit.value())) : 0;
+        if (size != held || (size == 0 && !target.valid())) {
+            remember_list_value(target);
+            withdraw_tail(target, size);
+            target.as_list().resize(size);
+        }
+        for (std::size_t at = 0; at < size; ++at) {
+            const auto part = source.indexed_child_at(at);
+            const auto child = target.indexed_child_at(at);
+            // MAP-7: a peer grew. The newly admitted position can have
+            // a value from an earlier cycle, with no delta this cycle.
+            if ((at >= held || source.delta_is_sampled_rebind()) && part.valid()) {
+                keyed_detail::sample_map_entry(child, part);
+            } else if (has_news(part)) {
+                keyed_detail::forward_map_entry(child, part);
+            } else {
+                follow_keys(child, part);
+            }
+        }
+    }
+};
+
 /// The node of a map's result over positions ([`published_map_positions`]).
 struct CopiedPositions {
     using Element = hgraph::TsVar<"C">;
@@ -343,3 +405,30 @@ void write_position(const hgraph::TSOutputView& target, const hgraph::TSInputVie
 }
 
 } // namespace hglrt::detail
+
+namespace hglrt {
+
+void join_map_positions(hgraph::Wiring& wiring, std::span<hgraph::WiringPortRef> inputs,
+                        std::span<const std::size_t> split, MapKeyJoin join) {
+    if (join == MapKeyJoin::Outer) {
+        return;
+    }
+    const auto length = [&](std::size_t index) {
+        return hgraph::wire<detail::MapLength>(wiring, hgraph::Port<void>{wiring, inputs[index]});
+    };
+    auto limit = length(split.front()).erased();
+    if (join == MapKeyJoin::Inner) {
+        for (auto index : split.subspan(1)) {
+            limit = hgraph::wire<detail::Shorter>(wiring, hgraph::Port<void>{wiring, limit}, length(index)).erased();
+        }
+    } else {
+        // MAP-6: the first split in parameter order already has the left length.
+        split = split.subspan(1);
+    }
+    for (auto index : split) {
+        inputs[index] = hgraph::wire<detail::MapPrefix>(wiring, hgraph::Port<void>{wiring, inputs[index]},
+                                                      hgraph::Port<void>{wiring, limit}).erased();
+    }
+}
+
+} // namespace hglrt

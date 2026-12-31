@@ -185,6 +185,14 @@ test mean_of_fixed_size_lists {
     assert bin_edges(trio, counts)[2] == 6.0
 }
 
+/** MAP-6. Compare only the readings that both batches have. */
+fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
+    map(sub_, current, previous)
+
+test compares_matching_readings {
+    assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
+}
+
 /** Sum a nonempty batch of fill quantities. */
 fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
     requires N != 0 => reduce(add_, fills)
