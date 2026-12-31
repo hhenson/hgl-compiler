@@ -222,7 +222,8 @@ pub struct Place {
     pub root: Option<LocalId>,
     /// Empty for a whole publication.
     /// A write of a part is still a typed statement. That of an entry of a
-    /// dictionary, one [`Step::Key`], has a [plan](Statement::plan).
+    /// dictionary, a [`Step::Key`] and then the way to a part of it, has a
+    /// [plan](Statement::plan).
     pub path: Vec<Step>,
 }
 

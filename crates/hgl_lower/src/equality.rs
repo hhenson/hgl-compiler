@@ -21,8 +21,8 @@ use crate::types::fields_of;
 /// How two values of a type are compared.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Equality {
-    /// They have no parts, and no program declares their `==`: a scalar, or a member of
-    /// an enum.
+    /// They have no parts that are looked at, and no program declares their `==`: a
+    /// scalar, a member of an enum, or a change (TYPE-16), whose `==` is the target's.
     Plain,
     /// The fields of a struct or the positions of a tuple, in their order. Each is equal.
     Parts(Vec<Equality>),

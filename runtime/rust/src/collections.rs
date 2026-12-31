@@ -9,7 +9,8 @@
 //! ```
 //!
 //! A list stands for the members or the entries in each. None of them promises an
-//! order, so two are compared without one, and a text is sorted.
+//! order, so two are compared without one, and a text is sorted. A dictionary whose
+//! entries are structs, tuples or lists has forms of its own (`entries`).
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -22,6 +23,9 @@ use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
 use crate::types::Value;
 use crate::views::{In, Out, Time};
+
+mod entries;
+pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 
 /// `delta<set<K>>` (TYPE-16c).
 #[derive(Clone, Debug)]
@@ -46,7 +50,16 @@ impl<K> Default for SetDelta<K> {
     }
 }
 
-/// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c).
+/// OPS-2. Two changes are equal where the same members came and the same left. Neither
+/// has an order.
+impl<K: Eq + Hash> PartialEq for SetDelta<K> {
+    fn eq(&self, other: &Self) -> bool {
+        same_members(&self.added, &other.added) && same_members(&self.removed, &other.removed)
+    }
+}
+
+/// `delta<dict<K, V>>`, for a V that publishes whole (TYPE-16c). Of one whose entries
+/// have parts, V is the change of an entry.
 #[derive(Clone, Debug)]
 pub struct DictDelta<K, V> {
     /// The entries that were published, each with its value.
@@ -58,6 +71,13 @@ pub struct DictDelta<K, V> {
 registered! {
     [K: 'static + Send + Sync, V: 'static + Send + Sync] DictDelta<K, V> {
         Self { updated, removed }
+    }
+}
+
+/// OPS-2. As two changes of a set are, with an equal value for each key.
+impl<K: Eq + Hash, V: PartialEq> PartialEq for DictDelta<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        same_entries(&self.updated, &other.updated) && same_members(&self.removed, &other.removed)
     }
 }
 
@@ -176,10 +196,7 @@ impl<K: Key> SetRecord<K> {
                 let held = self.held.as_ref();
                 held.is_some_and(|held| same_members(held, members))
             }
-            SetEdit::Delta(delta) => {
-                same_members(&self.change.added, &delta.added)
-                    && same_members(&self.change.removed, &delta.removed)
-            }
+            SetEdit::Delta(delta) => self.change == *delta,
         }
     }
 
@@ -190,18 +207,27 @@ impl<K: Key> SetRecord<K> {
     }
 }
 
+/// TST-5, for a dictionary whose change has a `C` for an entry that holds a `V`.
+impl<K: Eq + Hash, V: PartialEq, C: PartialEq> Record<DictDelta<K, C>, (K, V)> {
+    /// Whether the dictionary holds these entries, as far as it was asked for them.
+    fn holds(&self, entries: &[(K, V)]) -> bool {
+        let held = self.held.as_ref();
+        held.is_some_and(|held| same_entries(held, entries))
+    }
+
+    /// Whether it published this change.
+    fn changed_by(&self, delta: &DictDelta<K, C>) -> bool {
+        same_entries(&self.change.updated, &delta.updated)
+            && same_members(&self.change.removed, &delta.removed)
+    }
+}
+
 impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
     /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
     pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
         match cell {
-            DictEdit::Whole(entries) => {
-                let held = self.held.as_ref();
-                held.is_some_and(|held| same_entries(held, entries))
-            }
-            DictEdit::Delta(delta) => {
-                same_entries(&self.change.updated, &delta.updated)
-                    && same_members(&self.change.removed, &delta.removed)
-            }
+            DictEdit::Whole(entries) => self.holds(entries),
+            DictEdit::Delta(delta) => self.changed_by(delta),
         }
     }
 
@@ -232,6 +258,11 @@ impl<K: Value, V: Value> DictDelta<K, V> {
 }
 
 impl<K: Value> SetEdit<K> {
+    /// Whether it is held to what the set holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
@@ -242,6 +273,11 @@ impl<K: Value> SetEdit<K> {
 }
 
 impl<K: Value, V: Value> DictEdit<K, V> {
+    /// Whether it is held to what the dictionary holds, and not to its change.
+    pub fn is_whole(&self) -> bool {
+        matches!(self, Self::Whole(_))
+    }
+
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
@@ -312,34 +348,42 @@ fn holding(change: String, held: Option<String>) -> String {
 }
 
 /// The properties of a delta that are there: one that is empty is left out (FMT-5).
-fn changed(properties: [(&str, Option<String>); 2]) -> String {
+pub(crate) fn changed(properties: [(&str, Option<String>); 2]) -> String {
     let text = |(name, text): (&str, Option<String>)| Some(format!("{name}: {}", text?));
     let texts: Vec<_> = properties.into_iter().filter_map(text).collect();
     texts.join(", ")
 }
 
 /// Texts in the order of their bytes, as a set and a dictionary promise none.
-fn listed(mut texts: Vec<String>) -> String {
+fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort_unstable();
-    texts.join(", ")
+    texts
 }
 
-/// A set as a program writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
+/// A set of these texts as a program writes it: `{1, 2}`, `{1,}` or `{,}` (EXPR-9).
+pub(crate) fn set_literal(members: &[String]) -> String {
+    let comma = if members.len() < 2 { "," } else { "" };
+    format!("{{{}{comma}}}", members.join(", "))
+}
+
+/// A dictionary of these texts, each `key: value`: `{1: 2}` or `{:}` (EXPR-9).
+pub(crate) fn dict_literal(entries: &[String]) -> String {
+    if entries.is_empty() {
+        return "{:}".to_owned();
+    }
+    format!("{{{}}}", entries.join(", "))
+}
+
 fn members_text<K: Value>(members: &[K]) -> String {
     let text = |member: &K| {
         let mut out = String::new();
         member.write_text(&mut out, true);
         out
     };
-    let comma = if members.len() < 2 { "," } else { "" };
-    format!("{{{}{comma}}}", listed(members.iter().map(text).collect()))
+    set_literal(&sorted(members.iter().map(text).collect()))
 }
 
-/// A dictionary as a program writes it: `{1: 2}` or `{:}` (EXPR-9).
 fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
-    if entries.is_empty() {
-        return "{:}".to_owned();
-    }
     let text = |(key, value): &(K, V)| {
         let mut out = String::new();
         key.write_text(&mut out, true);
@@ -347,7 +391,7 @@ fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
         value.write_text(&mut out, true);
         out
     };
-    format!("{{{}}}", listed(entries.iter().map(text).collect()))
+    dict_literal(&sorted(entries.iter().map(text).collect()))
 }
 
 /// A set or a dictionary: what its trace gives and what is recorded of it.
@@ -623,6 +667,9 @@ mod tests {
             by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
             Some(vec![(&'a', &'d'), (&'b', &'c')])
         );
+        let whole = change(&[(1, 10), (2, 20)], &[3, 4]);
+        assert_eq!(whole, change(&[(2, 20), (1, 10)], &[4, 3]));
+        assert_ne!(whole, change(&[(1, 10), (2, 20)], &[3]));
         assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
         assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
     }

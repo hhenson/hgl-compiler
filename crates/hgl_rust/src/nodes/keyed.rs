@@ -4,7 +4,8 @@
 //! An input is read in place, through the engine's view: a loop, a size, a key and
 //! an entry copy nothing else. A whole one in a local is a list of its own. The
 //! engine finds the net change of an evaluation, and refuses a write after an
-//! `invalidate` (END-4, END-5).
+//! `invalidate` (END-4, END-5). What a dictionary needs whose entries have parts is in
+//! `entries`.
 
 use std::fmt::Write as _;
 
@@ -39,7 +40,9 @@ impl Writer<'_> {
         let ValueKind::Read(local) = value.kind else {
             return None;
         };
-        self.keyed(local)?;
+        if self.keyed(local).is_none() {
+            self.entries_of(local)?;
+        }
         Some(self.held_whole(local, value.at))
     }
 
@@ -69,7 +72,8 @@ impl Writer<'_> {
     pub(super) fn looped(&self, value: &Value) -> Option<String> {
         match value.kind {
             ValueKind::Read(local) if self.bindings[local].role == Role::Input => {
-                self.each_of(local, value.at)
+                let wholes = self.whole_entries(local, value.at);
+                wholes.or_else(|| self.each_of(local, value.at))
             }
             _ => None,
         }
@@ -85,9 +89,12 @@ impl Writer<'_> {
         if (held.parameter, key.parameter) != (0, 1) || key.value.changes {
             return self.missing(call.site, "this call of `has`");
         }
+        const LISTED: &str = "temp3.iter().any(|temp5| temp5.0 == temp4)";
+        let entries = self.entries(&held.value.ty);
         let (ty, listed) = match self.repr(&held.value.ty) {
+            _ if let Some(entries) = &entries => (Box::new(Repr::Scalar(entries.key)), LISTED),
             Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
-            Some(Repr::Entries(ty, _)) => (ty, "temp3.iter().any(|temp5| temp5.0 == temp4)"),
+            Some(Repr::Entries(ty, _)) => (ty, LISTED),
             _ => {
                 let what = format!("the argument type `{}` of `has`", held.value.ty);
                 return self.missing(call.site, what);
@@ -145,6 +152,9 @@ impl Writer<'_> {
     /// EXPR-9, TYPE-16, END-3, END-11. A set, a dictionary or a change that is
     /// written out, the change that an input published, and an `invalidate`.
     pub(super) fn collection(&mut self, of: &Collection, value: &Value, depth: usize) -> String {
+        if let Some(written) = self.entries_written(of, value, depth) {
+            return written;
+        }
         match of {
             Collection::Set(members) => {
                 let Some(Repr::Elements(ty)) = self.repr(&value.ty) else {
@@ -208,7 +218,11 @@ impl Writer<'_> {
             }
             Collection::Invalidate(None) => "temp0.invalidate()".to_owned(),
             Collection::Invalidate(Some(key)) => {
-                let Some(Keyed::Dict(ty, _)) = self.publishes_keyed() else {
+                let keyed = match self.publishes_keyed() {
+                    Some(Keyed::Dict(ty, _)) => Some(ty),
+                    _ => self.publishes_entries().map(|entries| entries.key),
+                };
+                let Some(ty) = keyed else {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
                 let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
@@ -220,6 +234,35 @@ impl Writer<'_> {
     fn unheld(&mut self, value: &Value) -> String {
         let what = format!("a value of the type `{}`", value.ty);
         self.missing(value.at, what)
+    }
+
+    /// TIME-7. An input passed on is published as the change it received, and where it
+    /// received none nothing is written. `same` says whether an input has the type of
+    /// the result. The two methods give its change and publish that. `None` where
+    /// `value` is another one, which is to be written to the whole.
+    pub(super) fn passed_on(
+        &mut self,
+        (to, value): (&To, &Value),
+        same: impl Fn(&Self, LocalId) -> bool,
+        [received, publish]: [&str; 2],
+        at: Location,
+        depth: usize,
+    ) -> Option<String> {
+        if !to.path.is_empty() {
+            return Some(self.missing(at, "a write of this part of the result"));
+        }
+        let ValueKind::Read(local) = value.kind else {
+            return None;
+        };
+        if self.bindings[local].role != Role::Input || !same(self, local) {
+            return None;
+        }
+        let (tab, view) = (indent(depth), self.view(local));
+        let place = place(self.lowered, self.module, at);
+        Some(format!(
+            "{tab}if let Some(temp2) = {view}.{received}() {{\n{tab}    \
+             temp0.{publish}(temp2, {place})?;\n{tab}}}\n"
+        ))
     }
 
     /// TIME-7. The statements that publish `value` to the part `to` of the result,
@@ -243,20 +286,9 @@ impl Writer<'_> {
                  temp0.put(temp2, temp3, {place})?;\n{tab}}}\n"
             );
         }
-        if !to.path.is_empty() {
-            return self.missing(at, "a write of this part of the result");
-        }
-        // An input passed on is published as the change it received, and where it
-        // received none nothing is written.
-        if let ValueKind::Read(local) = value.kind
-            && self.bindings[local].role == Role::Input
-            && self.keyed(local) == Some(keyed)
-        {
-            let view = self.view(local);
-            return format!(
-                "{tab}if let Some(temp2) = {view}.delta() {{\n{tab}    \
-                 temp0.apply(temp2, {place})?;\n{tab}}}\n"
-            );
+        let same = |writer: &Self, local| writer.keyed(local) == Some(keyed);
+        if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply"], at, depth) {
+            return passed;
         }
         let held = |ty| Box::new(Repr::Scalar(ty));
         let (repr, method) = match (&value.ty, keyed) {

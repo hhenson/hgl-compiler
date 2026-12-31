@@ -91,7 +91,7 @@ const fn or_zero(x: i64?) -> i64 {
     return 0
 }
 const fn same(a: i64?, b: i64?) -> bool => a == b
-const fn holds(a: i64?, b: i64) -> bool => a == b
+const fn holds(b: i64, a: i64?) -> bool => a == b
 const fn pair(x: i64?, y: i64?) -> list<i64?> => [x, y]
 const fn second_absent(xs: list<i64?>) -> bool => xs[1] == null
 
@@ -100,8 +100,8 @@ test nullable_values {
     assert or_zero(half(7)) == 0
     assert same(null, null)
     assert !same(1, null)
-    assert holds(half(6), 3)
-    assert !holds(half(7), 3)
+    assert holds(3, half(6))
+    assert !holds(3, half(7))
     assert second_absent(pair(1, null))
     assert pair(1, 2) == pair(1, 2)
     assert pair(1, null) != pair(1, 2)

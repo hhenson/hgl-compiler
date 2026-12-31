@@ -13,6 +13,7 @@ use hgl_lower::code::{
 };
 use hgl_lower::nodes::Role;
 
+use crate::composites::Shape;
 use crate::natives::{self, Native};
 use crate::program::place;
 
@@ -20,9 +21,39 @@ use super::repr::{MEMBER, Repr};
 use super::{Writer, indent, scalar_type};
 
 impl Writer<'_> {
-    /// The form of an ordinary value of `ty`, where it has one.
+    /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
+    /// a dictionary of some have the engine's form instead where that is another: they hold
+    /// a fixed list, which is a `Vec` in other value code.
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
-        Repr::of(self.lowered.program, ty)
+        let repr = Repr::of(self.lowered.program, ty)?;
+        if self.node.is_none()
+            || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
+        {
+            return Some(repr);
+        }
+        let engines = match self.shape(ty) {
+            Some(shape) => Some(shape.value()),
+            None => self.entries(ty).map(|entries| entries.value()),
+        };
+        engines
+            .is_none_or(|engines| engines == repr.text())
+            .then_some(repr)
+    }
+
+    /// What is expected of the value of a local of the type `ty`, and the Rust type of
+    /// that. The engine's form of a composite, or of a dictionary of some, stands in a node
+    /// alone, where lowering plans what is read of it. A dictionary has no other form to
+    /// expect.
+    fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
+        if let Some(repr) = self.repr(ty) {
+            let text = repr.text();
+            return Some((Some(repr), text));
+        }
+        self.node?;
+        if let Some(shape) = self.shape(ty) {
+            return Some((Some(Repr::Composite), shape.value()));
+        }
+        Some((None, self.entries(ty)?.value()))
     }
 
     /// CTRL-5. Preserve statement order, including Publish followed by Leave.
@@ -35,10 +66,9 @@ impl Writer<'_> {
                 StatementKind::Let { local, value, .. } => {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
-                    if let Some(repr) = self.repr(ty) {
-                        let from = self.fitted(value, Some(&repr), depth);
+                    if let Some((repr, ty)) = self.local_form(ty) {
+                        let from = self.fitted(value, repr.as_ref(), depth);
                         let name = &self.locals[*local];
-                        let ty = repr.text();
                         let _ = writeln!(text, "{tab}let {name}: {ty} = {from};");
                     } else if value.has_call_text() {
                         self.decline(value.at, "a formatter with `Call.text`");
@@ -62,6 +92,13 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                 } if let Some(keyed) = self.publishes_keyed() => {
                     let written = self.publish_keyed(keyed, (to, value), statement.at, depth);
+                    text.push_str(&written);
+                }
+                StatementKind::Publish {
+                    to,
+                    change: Change::Whole(value),
+                } if let Some(entries) = self.publishes_entries() => {
+                    let written = self.publish_entries(&entries, (to, value), statement.at, depth);
                     text.push_str(&written);
                 }
                 StatementKind::Publish {
@@ -96,28 +133,24 @@ impl Writer<'_> {
                 }
                 StatementKind::Var { local, value } => {
                     let ty = &self.bindings[*local].ty;
-                    let Some(repr) = self.repr(ty) else {
+                    let Some((repr, ty)) = self.local_form(ty) else {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
                     let init = match value {
-                        Some(v) => format!(" = {}", self.fitted(v, Some(&repr), depth)),
-                        None if matches!(repr, Repr::Optional(_)) => " = None".to_owned(),
+                        Some(v) => format!(" = {}", self.fitted(v, repr.as_ref(), depth)),
+                        None if matches!(repr, Some(Repr::Optional(_))) => " = None".to_owned(),
                         None => String::new(),
                     };
-                    let _ = writeln!(
-                        text,
-                        "{tab}let mut {}: {}{init};",
-                        self.locals[*local],
-                        repr.text()
-                    );
+                    let _ = writeln!(text, "{tab}let mut {}: {ty}{init};", self.locals[*local]);
                 }
                 StatementKind::Set { local, value }
                 | StatementKind::Do {
                     value,
                     effect: Effect::Store(local),
                 } => {
-                    let repr = self.repr(&self.bindings[*local].ty);
+                    let form = self.local_form(&self.bindings[*local].ty);
+                    let repr = form.and_then(|(repr, _)| repr);
                     let from = self.fitted(value, repr.as_ref(), depth);
                     let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
                 }
@@ -199,7 +232,20 @@ impl Writer<'_> {
                         Some(entries) => entries,
                         None => self.value(value, depth),
                     };
+                    // A list of scalars has another form in an entry than in a local.
+                    let mut first = String::new();
+                    let entries = self.entries(&value.ty);
                     let pattern = match (self.repr(&value.ty), binds.as_slice()) {
+                        (None, [(key, _), (held, _)]) if let Some(entries) = &entries => {
+                            let held_name = &self.locals[*held];
+                            if matches!(entries.shape, Shape::List(..))
+                                && self.repr(&self.bindings[*held].ty).is_some()
+                            {
+                                first =
+                                    format!("{tab}    let {held_name} = {held_name}.0.to_vec();\n");
+                            }
+                            format!("({}, {held_name})", self.locals[*key])
+                        }
                         (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
                         (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
                             format!("({}, {})", self.locals[*key], self.locals[*value])
@@ -210,7 +256,10 @@ impl Writer<'_> {
                         }
                     };
                     let pass = self.block(body, depth + 1);
-                    let _ = writeln!(text, "{tab}for {pattern} in ({sequence}) {{\n{pass}{tab}}}");
+                    let _ = writeln!(
+                        text,
+                        "{tab}for {pattern} in ({sequence}) {{\n{first}{pass}{tab}}}"
+                    );
                 }
                 StatementKind::For { .. } => {
                     self.decline(statement.at, "a range without one binding")
@@ -269,7 +318,7 @@ impl Writer<'_> {
         let intrinsic = intrinsic.as_ref();
         let composite = matches!(expected, Some(Repr::Composite));
         if composite && !self.composes(value) {
-            let what = format!("this value of the type `{}` as a result", value.ty);
+            let what = format!("this value of the type `{}`", value.ty);
             return self.missing(at, what);
         }
         let repr = if composite {
@@ -387,7 +436,12 @@ impl Writer<'_> {
             K::Call(call) => self.call(call, value, depth),
             K::Typed(_) if let Some(plan) = &value.format => self.format(plan, at, depth),
             K::Typed(_) if let Some(of) = &value.element => self.element(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.part => self.part(of, value, depth),
+            K::Typed(_)
+                if let Some(of) = &value.part
+                    && (value.member.is_none() || self.through_engine(of)) =>
+            {
+                self.part(of, value, composite, depth)
+            }
             K::Typed(_) if let Some(of) = &value.collection => self.collection(of, value, depth),
             K::Typed(_) if let Some(of) = &value.member => self.member(of, value, depth),
             K::Typed(_) if let Some(of) = &value.compare => self.compare(of, value, depth),
@@ -566,6 +620,14 @@ impl Writer<'_> {
                 "a core specialization that calls back into the program",
             );
         }
+        // A `Vec` that the function gives, where this node has the engine's row.
+        if let Some(ty) = &function.result
+            && self.repr(ty).is_none()
+            && Repr::of(self.lowered.program, ty).is_some()
+        {
+            let what = format!("a value of the type `{ty}` that a function gives to a node");
+            return self.missing(call.site, what);
+        }
         if function.parameters != call.order.len() {
             return self.missing(call.site, "an incomplete value call");
         }
@@ -727,6 +789,9 @@ impl Writer<'_> {
                 if let Some(read) = self.read_keyed(local, at) {
                     return read;
                 }
+                if let Some(read) = self.whole_entries(local, at) {
+                    return read;
+                }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {
                     return read;
@@ -741,10 +806,10 @@ impl Writer<'_> {
             }
             Role::Setting | Role::Plain => {
                 let name = &self.locals[local];
-                // `None` where the local has no form, which its binding reports.
                 match self.repr(&self.bindings[local].ty) {
-                    Some(repr) if !repr.copied() => format!("{name}.clone()"),
-                    _ => name.clone(),
+                    Some(repr) if repr.copied() => name.clone(),
+                    // `None` where a node has the engine's form of it.
+                    _ => format!("{name}.clone()"),
                 }
             }
             _ => self.missing(at, "a read of a cell or capability"),

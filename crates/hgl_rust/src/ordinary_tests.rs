@@ -25,7 +25,7 @@ const fn quote(p: f64) -> Quote => Quote(ask: p + 1.0, bid: p)
 const fn best(q: Quote) -> f64 => q.ask
 const fn same(a: Quote, b: Quote) -> bool => a == b
 const fn alike(a: set<i64>, b: set<i64>) -> bool => a == b
-const fn either(a: i64?, b: i64) -> bool => a == b
+const fn either(b: i64, a: i64?) -> bool => a == b
 const fn listed(x: i64) -> list<i64?> => [x, null]
 const fn found(book: dict<str, Quote>, id: str) -> f64 => book[id].bid
 ",

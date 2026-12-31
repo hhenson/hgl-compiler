@@ -40,6 +40,21 @@ const fn house(x: f64) -> f64 => x * t::HOUSE.factor
 const fn groups(a: str, b: str) -> dict<str, set<str>> => {\"g\": {a, b}}
 const fn rows(x: i64) -> list<tuple<i64, list<i64>>> => [(x, [x, x + 1]), (0, [])]
 const fn last_of(xs: list<tuple<i64, list<i64>>>) -> i64 => xs[0][1][-1]
+const fn alike(a: delta<dict<i64, i64>>, b: delta<dict<i64, i64>>) -> bool => a == b
+fn repeats(book: dict<i64, i64>) -> bool {
+    when { return alike(delta_value(book), delta<dict<i64, i64>>(updated: {2: 2, 1: 1})) }
+}
+struct Rungs {
+    size: i64
+    steps: list<i64, 2>
+}
+fn climbed(x: i64) -> i64 {
+    when {
+        let rungs = Rungs(size: x, steps: [x, x + 1])
+        let first = t::Rate(name: \"a\", factor: 2.0)
+        return rungs.steps[1] + rungs.size + len(first.name)
+    }
+}
 fn shifted(x: i64) -> i64 => offset(x)
 test values {
     assert offset(1) == 3
@@ -53,6 +68,8 @@ test values {
     assert last_of(rows(2)) == 3
 }
 test wired { assert eval shifted([1, 2]) == [3, 4] }
+test changes { assert eval repeats([{1: 1, 2: 2}, {1: 1, 2: 3}]) == [true, false] }
+test rows_of_a_node { assert eval climbed([1]) == [4] }
 ";
     let directory = scratch();
     let made = record(directory.path(), &[("types.hgl", types), ("m.hgl", source)]);
@@ -60,7 +77,9 @@ test wired { assert eval shifted([1, 2]) == [3, 4] }
         made,
         "target hgl-rust\n\
          test m::values\npassed\n\
-         test m::wired\neval 24\ncell 0 3\ncell 1 4\nended\npassed\n"
+         test m::wired\neval 39\ncell 0 3\ncell 1 4\nended\npassed\n\
+         test m::changes\neval 40\ncell 0 true\ncell 1 false\nended\npassed\n\
+         test m::rows_of_a_node\neval 41\ncell 0 4\nended\npassed\n"
     );
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }

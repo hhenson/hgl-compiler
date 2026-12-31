@@ -1,26 +1,28 @@
 //! Parts of a struct, a tuple, a list or a dictionary: in a node's hooks a read or
 //! a question of a part of an input (TIME-1, TIME-9) or of an entry of `out`
-//! (TIME-7), and in any value code a part of an ordinary value (EXPR-7), a value put
-//! together from its parts (TYPE-5, EXPR-8, EXPR-9) and an `==` of nullable values
-//! (TYPE-14, OPS-2).
+//! (TIME-7), and in any value code a part of an ordinary value (EXPR-7), a value or
+//! the change of a struct or a tuple put together from its parts (TYPE-5, TYPE-16,
+//! EXPR-8, EXPR-9) and an `==` of nullable values (TYPE-14, OPS-2).
 //!
 //! Each stays a typed leaf ([`super::ValueKind::Typed`]), as an
 //! [element](super::Element) does. What it evaluates stands beside it in
 //! [`Value::part`], [`Value::member`], [`Value::make`] and [`Value::compare`], for a
-//! target that reads no typed expression. Of the writes of a part of `out`, that of a dictionary's entry has
-//! a plan (`collection`).
+//! target that reads no typed expression. A part of a local can have both of the first
+//! two. Of the writes of a part of `out`, that of a dictionary's entry and that of a part
+//! of one have a plan (`collection`).
 
 use super::{Value, Values};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
-use crate::types::fields_of;
+use crate::types::{fields_of, fixed_list_size};
 use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
-use hgl_analyser::{TestCandidateScope, Type};
+use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 
-/// A part of an input, or an entry of `out`, that is read or asked.
+/// A part of an input, of an entry of `out` or of the value of a local, that is read
+/// or asked.
 #[derive(Debug, Clone)]
 pub struct Part {
-    /// The input, or `out`.
+    /// The input, `out`, or a local that holds an ordinary value, which is only read.
     pub root: LocalId,
     /// The way to the part, the outermost step first.
     pub path: Vec<Step>,
@@ -102,23 +104,13 @@ impl Values<'_> {
         let Root::Local(root) = path.root else {
             return None;
         };
-        let read = self.reads.input(root) || self.keyed_out(root);
+        let read = self.reads.input(root)
+            || self.keyed_out(root)
+            || (asks.is_none() && self.holds_parts(root));
         if !read || path.steps.is_empty() {
             return None;
         }
-        let steps = path.steps.into_iter().map(|step| {
-            Some(match step.read()? {
-                endpoints::Read::Field(member) => Step::Member(member),
-                endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
-                endpoints::Read::Position(index) if !key_before_parent(step.base, index) => {
-                    Step::Position(Box::new(self.apart(index)))
-                }
-                endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
-                    Step::Key(Box::new(self.apart(key)))
-                }
-                endpoints::Read::Position(_) | endpoints::Read::Key(_) => return None,
-            })
-        });
+        let steps = path.steps.into_iter().map(|step| self.step(step));
         let path: Vec<_> = steps.collect::<Option<_>>()?;
         if asks == Some(EndpointOperation::LastModified)
             && !matches!(path.as_slice(), [Step::Key(_)])
@@ -151,14 +143,10 @@ impl Values<'_> {
             selector,
             at: whole.at,
         };
-        let step = match selected.read()? {
-            endpoints::Read::Field(member) => Step::Member(member),
-            endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
-            endpoints::Read::Key(key) if !key_before_parent(base, key) => {
-                Step::Key(Box::new(self.apart(key)))
-            }
-            endpoints::Read::Key(_) | endpoints::Read::Position(_) => return None,
-        };
+        let step = self.step(selected)?;
+        if matches!(step, Step::Position(_)) {
+            return None;
+        }
         Some(Member {
             of: self.apart(base),
             step,
@@ -185,9 +173,42 @@ impl Values<'_> {
         })
     }
 
-    /// What `whole` is made of, where it is a struct, a tuple or a list with every
-    /// part written. `None` where a field takes its default, whose
-    /// value has a scope of its own (TYPE-5).
+    /// One step of the way to a part. `None` where an index or a key is evaluated
+    /// before what it indexes (IDX-2).
+    pub(super) fn step(&self, step: endpoints::Step<'_>) -> Option<Step> {
+        Some(match step.read()? {
+            endpoints::Read::Field(member) => Step::Member(member),
+            endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
+            endpoints::Read::Position(index) if !key_before_parent(step.base, index) => {
+                Step::Position(Box::new(self.apart(index)))
+            }
+            endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
+                Step::Key(Box::new(self.apart(key)))
+            }
+            endpoints::Read::Position(_) | endpoints::Read::Key(_) => return None,
+        })
+    }
+
+    /// Whether `local` is a name of the hook for an ordinary value that has parts.
+    fn holds_parts(&self, local: LocalId) -> bool {
+        let local = &self.locals[local];
+        let named = matches!(
+            local.kind,
+            LocalKind::Let | LocalKind::Var | LocalKind::Iteration
+        );
+        named
+            && match &local.ty {
+                Type::Tuple(_) => true,
+                Type::List { size, .. } => fixed_list_size(size.as_ref()).is_some(),
+                ty => is_struct(ty),
+            }
+    }
+
+    /// What `whole` is made of, where it is a struct, a tuple or a list with
+    /// every part written, or the change of a struct or a tuple with the parts
+    /// that it sets, each null where it has no update (TYPE-16c). `None` where a
+    /// field takes its default, whose value has a scope of its own (TYPE-5), and for a
+    /// change that names what it removes.
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
         let parts = match (&whole.kind, &whole.ty) {
             (ExprKind::Construct { arguments, .. }, ty) => {
@@ -198,6 +219,18 @@ impl Values<'_> {
                     Some((argument.parameter?, self.apart(&argument.value)))
                 };
                 arguments.iter().map(part).collect::<Option<_>>()?
+            }
+            (ExprKind::Delta { arguments }, Type::Delta(of)) if is_struct(of) => {
+                let fields = fields_of(self.program, of)?.len();
+                let part = |argument: &hgl_analyser::hir::Argument| {
+                    // TYPE-16i: `removed` comes after the fields.
+                    let field = argument.parameter.filter(|place| *place < fields)?;
+                    Some((field, self.apart(&argument.value)))
+                };
+                arguments.iter().map(part).collect::<Option<_>>()?
+            }
+            (ExprKind::Delta { arguments }, Type::Delta(of)) if matches!(**of, Type::Tuple(_)) => {
+                self.entries(crate::simple::updated_positions(arguments)?)
             }
             (ExprKind::Tuple(entries), Type::Tuple(positions))
                 if entries.len() == positions.len() =>
@@ -227,4 +260,9 @@ impl Values<'_> {
         pending.updating.set(updating);
         value
     }
+}
+
+/// Whether `ty` is a struct itself, and not a nullable or an `atomic` one.
+fn is_struct(ty: &Type) -> bool {
+    matches!(ty, Type::Named { kind, .. } if *kind == NamedKind::Struct)
 }
