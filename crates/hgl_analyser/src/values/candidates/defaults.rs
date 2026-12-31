@@ -836,10 +836,21 @@ impl Typer<'_> {
         };
         let mut unvalued = false;
         let mut read = |expected: Option<&Type>| {
-            let read = (self.typed_value(default.view(), expected))
-                .inspect_err(|fault| unvalued = *fault == Fault::NotConstant)?;
-            // Where the type is the declaration's, it is reported there.
-            let fails = dependent && expected.is_some() && read.evaluation_failed();
+            // GEN-3c, GEN-8d: an equality may need the selected value
+            // before the request can tell which defaults its output uses.
+            let mut instance = dependent;
+            let read = match self.typed_value(default.view(), expected) {
+                Err(Fault::NotConstant) if default.operations().any(|part| part.conditional()) => {
+                    instance |= default
+                        .generic_reads(program)
+                        .any(|at| given.iter().any(|(slot, _)| *slot == at));
+                    self.computed_default_part(default, expected, given)
+                }
+                read => read,
+            }
+            .inspect_err(|fault| unvalued = *fault == Fault::NotConstant)?;
+            // A fixed type can still have a branch selected by this instance.
+            let fails = instance && expected.is_some() && read.evaluation_failed();
             let value = crate::constant::fit(read, expected, program)?;
             unvalued = !crate::constant::worked_out(&value);
             Ok((value, fails.then_some(NoDefault::Fails)))
@@ -1374,7 +1385,8 @@ impl Typer<'_> {
         for (guard, yes, no) in choices {
             parts.extend(self.evaluated_parts(&guard, given, enters));
             let selected = self
-                .source_constant(&guard, None)
+                .computed_default_part(&guard, None, given)
+                .and_then(|read| crate::constant::fit(read, None, program))
                 .map(|value| program.specialize_constant(&value, given));
             for (test, branch) in [(true, yes), (false, no)] {
                 let Some(branch) = branch else { continue };

@@ -117,6 +117,12 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a != b\n",
         "impl const fn op<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
     );
+    // GEN-3c, GEN-8d, CTRL-10: the selected k supplies n before the
+    // implementation can use its own default size.
+    let conditional_size = concat!(
+        "operator op<const D: i64, const k: i64 = if D == 0 { 2 } else { 4 }, const n: i64>(x: i64) -> list<i64, n> requires n == k\n",
+        "impl const fn op<const D: i64, const n: i64 = 5>(x: i64) -> list<i64, n> => [for i in 0..<n: x]\n",
+    );
     let sized = concat!(
         "operator op<T, const size: i64 = 3>(x: T) -> list<T, size>\n",
         "impl const fn op<T, const size: i64>(x: T) -> list<T, size> => [for i in 0..<size: x]\n",
@@ -210,6 +216,8 @@ fn a_request_works_out_the_defaults_it_takes() {
         ),
         ("inherited_default", inherited, "op<i64>", typed(5)),
         ("inherited_explicit", inherited, "op<i64, 5>", typed(2)),
+        ("conditional_true", conditional_size, "op<0>", one(&[0, 2])),
+        ("conditional_false", conditional_size, "op<1>", one(&[1, 4])),
         ("output_default", output, "op<f64>", typed(3)),
         ("output_explicit", output, "op<f64, 5>", typed(5)),
         ("output_hole", output, "op<f64, _>", vec![]),
@@ -2477,6 +2485,8 @@ fn requested_size_follows_only_the_selected_arm() {
         ("false", "k", "2", false),
         ("D == 0", "2", "k", false),
         ("D == 0", "k", "2", true),
+        ("(if true { true } else { true })", "k", "2", true),
+        ("(if true { true } else { true })", "2", "k", false),
     ] {
         let checked = module(&format!(
             r#"operator sized<const D: i64, const k: i64 = 1 // D, const n: i64 = if {guard} {{ {yes} }} else {{ {no} }}>(v: i64) -> list<i64, n>
