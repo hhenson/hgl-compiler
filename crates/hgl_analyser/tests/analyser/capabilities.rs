@@ -894,6 +894,33 @@ test conflict { eval twice(key: "shared") }
     );
 }
 
+/// TIME-12, CAP-6, GEN-7: a direct anonymous call uses the payload
+/// type of the enclosing instance, with the conflict at the later call.
+#[test]
+fn a_direct_anonymous_store_write_uses_the_instance_type() {
+    let source = r#"module m
+fn saves<T>(const v: T) {
+    (fn(n: T) {
+        inject global_state
+        put(global_state, "k", n)
+    })(v)
+}
+fn both() {
+    saves(1)
+    saves("a")
+}
+"#;
+    let checked = check(&[("m.hgl", source)]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:5 injectable/store.key_type TIME-12"],
+        "{}",
+        checked.report,
+    );
+    let same = check(&[("m.hgl", &source.replace(r#"saves("a")"#, "saves(2)"))]);
+    assert!(same.findings.is_empty(), "{}", same.report);
+}
+
 /// TIME-12, GEN-7: a fixed key in a generic body binds the payload type of
 /// each instance, whichever body the other use is in.
 #[test]

@@ -668,6 +668,7 @@ fn in_value_function(
         let Some(kind) = construct_of(body, construct.term).filter(|kind| {
             kind.is_node()
                 && (native
+                    || construct.in_lambda // FN-9: RUN-6 only checks the enclosing function.
                     || !(*kind == Construct::Inject
                         && injects_run_config_alone(body, construct.site)))
         }) else {

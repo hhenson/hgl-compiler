@@ -115,6 +115,12 @@ test a_partial_entry {
 
 struct Wrap<T> { item: T }
 
+# GEN-19b, TIME-9. Only the name awaits the instance.
+fn wrapped_bid<const f: str>(w: Wrap<Quote>) -> i64 {
+    when valid(getattr_(w, f).bid) && valid([]) { return getattr_(w, f).bid }
+}
+fn wrapped_bid_of(w: Wrap<Quote>) -> i64 => wrapped_bid<"item">(w)
+
 # ERR-14, TIME-9. A valid child makes the containing endpoint valid.
 fn guarded_parent<T>(w: Wrap<T>) -> i64 requires T == Quote {
     when valid([]) {
@@ -146,6 +152,7 @@ fn named_bid_of(q: Quote) -> i64 => named_bid<Quote, "bid">(q)
 fn guarded_parent_of(w: Wrap<Quote>) -> i64 => guarded_parent<Quote>(w)
 
 test guarded_bid {
+    assert eval wrapped_bid_of(w: [Wrap<Quote>(item: Quote(bid: 7))]) == [7]
     assert eval bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval constrained_bid_of(q: [Quote(bid: 7)]) == [7]
     assert eval named_bid_of(q: [Quote(bid: 7)]) == [7]
