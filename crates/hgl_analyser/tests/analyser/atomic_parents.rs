@@ -589,10 +589,10 @@ fn f<T>(a: atomic<T>, b: atomic<T>, c: atomic<T>) -> i64 {{ when {{ return 1 }} 
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// TYPE-3: "a `list<Child>` is no `list<Base>`", so a parameter written
-/// as a `list<T>` is not widened, in either order.
+/// GEN-2b.6, TYPE-3: T becomes Shape in either order. The list stays
+/// invariant, so the mismatch belongs to x even when it comes first.
 #[test]
-fn a_listed_parameter_is_not_widened_in_either_order() {
+fn the_child_list_fails_in_either_order_after_widening() {
     let checked = module(&format!(
         "{SHAPES}\
 fn f<T>(a: atomic<list<T>>, b: atomic<list<T>>) -> i64 {{ when {{ return 1 }} }}
@@ -603,7 +603,7 @@ fn parent(x: atomic<list<Round>>, y: atomic<list<Shape>>) -> i64 => f(y, x)
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:73 type/type.mismatch EXPR-5",
+            "m.hgl:6:70 type/type.mismatch EXPR-5",
             "m.hgl:7:74 type/type.mismatch EXPR-5",
         ],
         "{}",
