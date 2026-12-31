@@ -138,3 +138,18 @@ test the_kind_of_a_trade_says_when_it_settles {
     assert settlement_label(forward) == "metals later"
     assert settlement_label(forward, false) == "metals now"
 }
+
+# TYPE-5, TYPE-9: a price feed may omit sizes or publish an unknown size list.
+struct Depth<T> {
+    bid: T
+    sizes: atomic<list<i64>?>?
+}
+fn reported(depth: Depth<f64>) -> bool { when modified(depth) { return valid(depth.sizes) } }
+fn price_only(bid: f64) -> bool => reported(Depth<f64>(bid: bid))
+fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
+    reported(Depth<f64>(bid: bid, sizes: sizes))
+
+test a_feed_can_report_unknown_sizes {
+    assert eval price_only([1.0]) == [false]
+    assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}

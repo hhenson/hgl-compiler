@@ -2589,6 +2589,8 @@ fn arguments_that_may_fail_are_evaluated_in_order() {
 fn provides_values(name: &str) -> bool {
     provides(name)
         || [
+            // OPS-14: list order compares the length difference with 0.0.
+            "compare__i64_f64",
             "sub__i64_i64",
             "mul__i64_i64",
             "neg__i64",

@@ -1,6 +1,6 @@
 module demo.map_no_result_services
 
-# eval-run: compiler, 8 tests: how the hgraph target names the clients in a map with no result (#3149)
+# eval-run: compiler, 9 tests: hgraph service host wiring for sink and joined maps (#3149, #370)
 
 # A map with no result whose children are clients of services (MAP-10, SVC-3,
 # SVC-13, SVC-51, hgl-compiler#3149), as a socket's `echo` is over its streams:
@@ -116,6 +116,31 @@ fn given_joined(prices: dict<str, i64>, more: dict<str, i64>, wanted: set<str>) 
 test a_client_under_the_keys_given {
     bind ledger
     assert eval given_joined(prices: [{"a": 1, "b": 2}], more: [{"a": 10, "b": 20}], wanted: [{"a",}, {"a", "b"}]) == ["sum 0", "sum 11", "sum 33"]
+}
+
+# SVC-39, TIME-2, MAP-6: the feed and both lists change at 5us. The
+# service ranks the map itself, including when the child only publishes.
+feed adjustment() -> i64
+fn changes() -> i64 {
+    yield 0us: 10
+    yield 5us: 20
+}
+adaptor adjustments serves adjustment { adjustment = changes() }
+fn adjusted(x: i64, y: i64) -> i64 => x + y + adjustment()
+fn adjusted_pairs(xs: list<i64>, ys: list<i64>) -> list<i64> => map(adjusted, xs, ys)
+fn report_pair(x: i64, y: i64) { priced(adjusted(x, y)) }
+fn reported_pairs(xs: list<i64>, ys: list<i64>) -> str {
+    map(report_pair, xs, ys)
+    return seen()
+}
+test joined_children_read_the_current_feed {
+    bind adjustments
+    bind ledger
+    assert eval adjusted_pairs(xs: [0us: [1], 5us: [3]], ys: [0us: [2], 5us: [4]]) ==
+        [0us: [13], 5us: [27]]
+    # CSVC-46: only the ledger feedback takes an extra step.
+    assert eval reported_pairs(xs: [0us: [1], 5us: [3]], ys: [0us: [2], 5us: [4]]) ==
+        [0us: "sum 0", 1us: "sum 13", 6us: "sum 27"]
 }
 
 # A map in a map, and one in a branch.
