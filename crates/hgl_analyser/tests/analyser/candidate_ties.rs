@@ -4020,6 +4020,18 @@ fn a_disjunction_can_override_a_default_with_a_required_option() {
     );
 }
 
+/// GEN-6h.2. Repeating the same branch twelve times must leave
+/// room for the disjunction that requires an explicit override.
+#[test]
+fn repeated_branches_keep_the_final_option_choices() {
+    let repeated = ["(a || a)"; 12].join(" && ");
+    check_boolean_tie(
+        "const a: bool, const b: bool, const z: bool = false, const w: bool = false",
+        &format!(" requires {repeated} && (z || w)"),
+        "a: true, b: false, z: true",
+    );
+}
+
 /// GEN-6h.2. Neither disjunction is satisfied by the defaults.
 /// One override from each is needed in the same call.
 #[test]

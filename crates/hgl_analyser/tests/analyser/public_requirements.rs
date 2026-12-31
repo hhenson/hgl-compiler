@@ -1476,3 +1476,26 @@ fn equal_nullable_shapes_do_not_equate_their_payloads() {
         check_keep_result("T", guard, "list<C?>", "[]", true);
     }
 }
+
+/// TYPE-14, GEN-6d.1. The inner B? == C? also holds under the
+/// enclosing list and nullable wrappers, in either declaration order.
+#[test]
+fn nested_nullable_equalities_normalize_from_the_inside_out() {
+    let inner = "A == list<B?> && A == list<C?>";
+    let outer = "D == list<list<B?>?> && D == list<E?>";
+    for guard in [
+        format!("{inner} && {outer}"),
+        format!("{outer} && {inner}"),
+        "D == list<E?> && D == list<list<B?>?> && A == list<C?> && A == list<B?>".to_string(),
+    ] {
+        for (expected, valid) in [("list<list<V?>?>", true), ("list<list<V>?>", false)] {
+            check_candidate_result(
+                &format!(
+                    "operator keep<T, U, V, W, X>(x: T, y: U, z: V, d: W, e: X) -> {expected}\n\
+                     impl const fn keep<A, B, C, D, E>(x: A, y: B, z: C, d: D, e: E) -> list<E?> requires {guard} => []\n"
+                ),
+                valid,
+            );
+        }
+    }
+}

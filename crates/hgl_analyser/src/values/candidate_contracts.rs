@@ -734,25 +734,63 @@ fn result_constraints(
     (fixed, EqualTypes::of(pairs, &slots).unwrap_or_default())
 }
 
-/// TYPE-14, GEN-6d.1: normalize only complete equivalent wrappers.
-/// Choosing the smallest representative never expands the result.
-fn normalize_result(ty: &mut Type, forms: &[Vec<Type>]) {
-    use crate::substitution::{TypePart, for_each_part, weight};
-    if forms.is_empty() {
+/// TYPE-14, GEN-6d.1: a class member is a lookup key. Normalize its
+/// children too, so list<B?>? and list<C?>? use the same key when
+/// B? == C?. Leave the member itself available for the lookup.
+fn settle_result_forms(forms: &mut Vec<Vec<Type>>) {
+    if forms.len() < 2 {
         return;
     }
-    if matches!(ty, Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_))
-        && let Some(class) = forms.iter().find(|class| class.contains(ty))
-        && let Some(first) = class.iter().min_by_key(|form| weight(form))
-    {
-        *ty = first.clone();
-        return;
+    // One round propagates at least one level of nesting. A merge
+    // can expose another equality. GEN-13d bounds the number of rounds.
+    for _ in 0..crate::instance_set::NESTING {
+        let previous = forms.clone();
+        for form in forms.iter_mut().flatten() {
+            normalize_result_parts(form, &previous);
+        }
+        // Substitution or normalizing a child can join two classes.
+        let mut index = 0;
+        while index < forms.len() {
+            if let Some(peer) = forms[..index]
+                .iter()
+                .position(|class| forms[index].iter().any(|form| class.contains(form)))
+            {
+                let joined = forms.remove(index);
+                forms[peer].extend(joined);
+            } else {
+                index += 1;
+            }
+        }
+        if *forms == previous {
+            break;
+        }
     }
+}
+
+fn normalize_result_parts(ty: &mut Type, forms: &[Vec<Type>]) {
+    use crate::substitution::{TypePart, for_each_part};
     for_each_part(ty, &mut |part| {
         if let TypePart::Type(inner) | TypePart::Key(inner) = part {
             normalize_result(inner, forms);
         }
     });
+}
+
+/// TYPE-14, GEN-6d.1: normalize only complete equivalent wrappers.
+/// Choosing the smallest representative never expands the result.
+fn normalize_result(ty: &mut Type, forms: &[Vec<Type>]) {
+    if forms.is_empty() {
+        return;
+    }
+    normalize_result_parts(ty, forms);
+    if matches!(ty, Type::Nullable(_) | Type::Atomic(_) | Type::Delta(_))
+        && let Some(class) = forms.iter().find(|class| class.contains(ty))
+        && let Some(first) = class
+            .iter()
+            .min_by_key(|form| crate::substitution::weight(form))
+    {
+        *ty = first.clone();
+    }
 }
 
 /// GEN-6d.1: resolve leaves first so A == list<B> and B == list<C>
@@ -849,7 +887,8 @@ fn result_error(
     let differs = |left: &Type, right: &Type| {
         let replacements = compose_result_constraints(equal.result_bindings());
         let map: Vec<_> = replacements.iter().map(|(at, arg)| (*at, arg)).collect();
-        let forms = equal.result_forms(&map);
+        let mut forms = equal.result_forms(&map);
+        settle_result_forms(&mut forms);
         if map.is_empty() && forms.is_empty() {
             return mismatched_result(left, right, fixed);
         }
