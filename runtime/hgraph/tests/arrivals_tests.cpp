@@ -5,6 +5,8 @@
 // what the offers publish one by one.
 #include "arrivals_merging.h"
 
+#include <limits>
+
 using namespace hglrt_arrivals_test;
 
 namespace hglrt_arrivals_test {
@@ -552,6 +554,23 @@ TEST_CASE("CSVC-11: what is held grows with the parts named, and not with the of
     }
     rows.begin_cycle();
     CHECK(rows.take().size() <= 2);
+}
+
+TEST_CASE("CSVC-11, TYPE-16e.3: consecutive drops from an unknown size occupy one step") {
+    hglrt::channels::detail::Merging<RowsD, Rows> pending;
+    for (i64 offer = 0; offer < 86'400; ++offer) {
+        pending.merge({.size_modified = -1});
+    }
+    CHECK(pending.size() == 1);
+    CHECK(pending.take() == std::vector<RowsD>{{.size_modified = -86'400}});
+
+    constexpr i64 least = std::numeric_limits<i64>::min();
+    CHECK(conflated<Rows>({{.size_modified = -2}, {.size_modified = least + 1}, {.size_modified = -1}}) ==
+          std::vector<RowsD>{{.size_modified = least}});
+    // TYPE-16f: a position must be checked at the size of its own step.
+    const RowsD mixed{.updated = {{1, 7}}, .size_modified = -1};
+    const RowsD drop{.size_modified = -2};
+    CHECK(conflated<Rows>({drop, mixed, drop}) == std::vector<RowsD>{drop, mixed, drop});
 }
 
 TEST_CASE("CSVC-11, TYPE-16e: a list that drops a count from a size not known starts a step of its own") {

@@ -72,6 +72,10 @@ fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
 
 #[path = "hgraph/expect_guards.rs"]
 mod expect_guards;
+// `macro_use` lets the modules below call the macro that this one defines.
+#[macro_use]
+#[path = "hgraph/fixture_folders.rs"]
+mod fixture_folders;
 #[path = "hgraph/fixtures.rs"]
 mod fixtures;
 #[path = "hgraph/formatting.rs"]
