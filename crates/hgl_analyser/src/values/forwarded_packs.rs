@@ -978,11 +978,12 @@ impl crate::Program {
                 // references, for child calls that need it during specialization.
                 let constant = ordinary
                     .then(|| {
-                        use crate::known_constants::{INPUT_BUDGET, immediate_value, key_value};
-                        let value = immediate_value(self, &argument.value, &[], &[]).ok()?;
-                        let mut key = String::new();
-                        key_value(&value, &mut key).ok()?;
-                        (key.len() <= INPUT_BUDGET).then_some(Box::new((key, value)))
+                        use crate::known_constants::{INPUT_DEPTH, Reader, input_key};
+                        let value = Reader::new(self)
+                            .read_input(&argument.value, INPUT_DEPTH, &[])
+                            .ok()?;
+                        let key = input_key(&value).ok()?;
+                        Some(Box::new((key, value)))
                     })
                     .flatten();
                 Some(PackInput {

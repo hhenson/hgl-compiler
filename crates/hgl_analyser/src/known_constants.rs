@@ -2878,6 +2878,17 @@ fn is_forwarded_comparison_call(
         )
 }
 
+/// Encode a normalized const input within the specialization key budget.
+pub(crate) fn input_key(value: &Expr) -> Result<String, ConstInputFault> {
+    let mut key = String::new();
+    key_value(value, &mut key)?;
+    // Strings spend their text budget during the read, before key framing.
+    if key.len() > INPUT_BUDGET && !matches!(value.kind, ExprKind::Literal(Value::Str(_))) {
+        return Err(ConstInputFault::ReaderLimit);
+    }
+    Ok(key)
+}
+
 /// Write keys from normalized values. Brackets frame lists, tuples and named
 /// structures without repeatedly escaping a nested part's text. A dictionary
 /// keeps the last value for each encoded key, then sorts and length-frames its

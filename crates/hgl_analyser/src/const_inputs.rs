@@ -32,7 +32,8 @@ use crate::hir::{
 };
 pub use crate::instance_set::ConstInput;
 use crate::known_constants::{
-    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, key_value, known_store_key_in,
+    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, input_key, key_value,
+    known_store_key_in,
 };
 use crate::{
     Argument as GenericArgument, Binding, Detail, Phase, Program, Role, Scalar, Signature, Type,
@@ -391,15 +392,7 @@ impl Program {
                 } else {
                     return Err(Unread);
                 };
-                let mut key = String::new();
-                key_value(&value, &mut key)?;
-                // A string already spent its text budget before key framing.
-                // Keep a separate bound on composite and scalar key metadata.
-                if key.len() > INPUT_BUDGET
-                    && !matches!(value.kind, ExprKind::Literal(Value::Str(_)))
-                {
-                    return Err(ReaderLimit);
-                }
+                let mut key = input_key(&value)?;
                 // TIME-12: an input the call's text fixes keeps its proof
                 // even where no route proof was needed; one at a location
                 // a cycle changes is the run's on this route.

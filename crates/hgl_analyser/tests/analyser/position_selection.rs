@@ -73,13 +73,15 @@ fn whole_constant_inputs_keep_their_category() {
     );
 }
 
-/// MAP-7, FN-1: distinct known patterns make distinct callback instances
+/// MAP-7, FN-1, UNIT-13: distinct patterns make distinct callback instances
 /// even when the types of the arguments passed to map are the same.
 #[test]
 fn whole_constants_supply_child_specialization() {
     let checked = module(concat!(
         "fn render(value: i64, const pattern: str) -> str { when { return format(pattern, value) } }\n",
-        "fn bracketed(values: list<i64, 2>) -> list<str, 2> => map(render, values, \"[{}]\")\n",
+        "const fn pattern() -> str => \"[{}]\"\n",
+        "const PATTERN: str = pattern()\n",
+        "fn bracketed(values: list<i64, 2>) -> list<str, 2> => map(render, values, PATTERN)\n",
         "fn labelled(values: list<i64, 2>) -> list<str, 2> => map(render, values, \"value {}\")\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
