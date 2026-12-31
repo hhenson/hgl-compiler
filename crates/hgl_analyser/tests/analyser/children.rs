@@ -2260,49 +2260,72 @@ fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
 #[test]
 fn a_generic_child_read_whole_is_judged_in_each_instance() {
     let entry = "d: dict<str, T>";
-    for (inputs, guard, read) in [
-        (entry, "all_valid(d)", "return d[\"a\"]"),
-        (entry, "all_valid(d)", "let held = d[\"a\"]\n return held"),
+    // The inputs, the guard, the read, and whether it takes a value (ERR-14).
+    for (inputs, guard, read, value) in [
+        (entry, "all_valid(d)", "var held: T? = d[\"a\"]", true),
         (
             entry,
             "all_valid(d)",
-            "return (fn() -> T? { return d[\"a\"] })()",
+            "let child = d[\"a\"]\n var held: T? = child",
+            true,
         ),
-        (entry, "valid(d[\"a\"])", "return d[\"a\"]"),
-        ("d: list<T>", "all_valid(d)", "return d[0]"),
-        ("d: list<T, 2>", "all_valid(d)", "return d[0]"),
-        ("d: tuple<T, i64>", "all_valid(d)", "return d[0]"),
-        ("d: Holder<T>", "all_valid(d)", "return d.item"),
+        (
+            entry,
+            "all_valid(d)",
+            "var held = (fn() -> T? { return d[\"a\"] })()",
+            true,
+        ),
+        (entry, "valid(d[\"a\"])", "var held: T? = d[\"a\"]", true),
+        ("d: list<T>", "all_valid(d)", "var held: T? = d[0]", true),
+        ("d: list<T, 2>", "all_valid(d)", "var held: T? = d[0]", true),
+        (
+            "d: tuple<T, i64>",
+            "all_valid(d)",
+            "var held: T? = d[0]",
+            true,
+        ),
+        (
+            "d: Holder<T>",
+            "all_valid(d)",
+            "var held: T? = d.item",
+            true,
+        ),
+        // The reproducers of #2923. TIME-7 has such a `return` pass its child
+        // on (#2417): only that the instance and the plain node agree is held.
+        (entry, "all_valid(d)", "let held = d[\"a\"]", false),
+        ("d: list<T>", "all_valid(d)", "let held = d[0]", false),
     ] {
-        let used = |ty: &str| {
+        let body =
+            format!("({inputs}) -> T? {{\n when {guard} {{\n {read}\n return held\n }}\n}}\n");
+        let structs = "struct Quote { bid: f64\n ask: f64 }\nstruct Holder<T> { item: T }\n";
+        for (ty, composite) in [
+            ("Quote", true),
+            ("tuple<i64, i64>", true),
+            ("list<i64, 2>", true),
+            ("i64", false),
+            ("dict<str, i64>", false),
+        ] {
             let given = inputs.replace('T', ty);
-            module(&format!(
-                "struct Quote {{ bid: f64\n ask: f64 }}\n\
-                 struct Holder<T> {{ item: T }}\n\
-                 fn take<T>({inputs}) -> T? {{\n when {guard} {{\n {read}\n }}\n}}\n\
-                 fn used({given}) -> {ty}? => take(d)\n"
-            ))
-        };
-        for ty in ["Quote", "tuple<i64, i64>", "list<i64, 2>"] {
-            let checked = used(ty);
-            let summary = checked.summary();
-            assert!(!summary.is_empty(), "{inputs} {guard} {read} {ty}");
-            for report in summary {
-                assert!(
-                    report.ends_with("phase/payload.unguarded TIME-1"),
-                    "{inputs} {guard} {read} {ty}: {}",
-                    checked.report
-                );
+            let plain = module(&format!("{structs}fn take{}", body.replace('T', ty)));
+            let generic = module(&format!(
+                "{structs}fn take<T>{body}fn used({given}) -> {ty}? => take(d)\n"
+            ));
+            let case = format!(
+                "{inputs} {guard} {read} {ty}:\n{}\n{}",
+                plain.report, generic.report
+            );
+            for checked in [&plain, &generic] {
+                for report in checked.summary() {
+                    assert!(report.ends_with("phase/payload.unguarded TIME-1"), "{case}");
+                }
+                if value || !composite {
+                    assert_eq!(!checked.summary().is_empty(), composite, "{case}");
+                }
             }
-        }
-        // A scalar and a dictionary need no more than the guard.
-        for ty in ["i64", "dict<str, i64>"] {
-            let checked = used(ty);
             assert_eq!(
-                checked.summary(),
-                NONE,
-                "{inputs} {guard} {read} {ty}: {}",
-                checked.report
+                plain.summary().is_empty(),
+                generic.summary().is_empty(),
+                "{case}"
             );
         }
     }

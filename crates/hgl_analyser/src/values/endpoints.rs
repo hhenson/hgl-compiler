@@ -20,9 +20,10 @@ use super::references::RefRead;
 use super::unification::type_pack;
 use super::{BOOL, Fact, Typer, children};
 use crate::hir::{
-    Callee, EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
+    EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
     walk_statement_nodes,
 };
+use crate::instance_set::walk_nested_calls;
 use crate::program::{DeclarationKind, Module, Phase, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, NamedKind, Scalar, Signature, Type,
@@ -1018,29 +1019,14 @@ fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> boo
     // names a child before the child.
     let mut named: Vec<*const Expr> = Vec::new();
     let mut found = false;
-    walk_statement_nodes(statements, &mut |node| {
-        let Node::Expression(value) = node else {
-            return;
-        };
-        if found {
-            return;
+    walk_nested_calls(statements, &mut |value| match &value.kind {
+        ExprKind::ChildEndpoint { child, .. } | ExprKind::ChildEndpointOf(child) => {
+            named.push(&**child);
         }
-        let callee = match &value.kind {
-            ExprKind::ChildEndpoint { child, .. } | ExprKind::ChildEndpointOf(child) => {
-                named.push(&**child);
-                return;
-            }
-            ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_) => {
-                found = wanted(&value.ty) && !named.contains(&std::ptr::from_ref(value));
-                return;
-            }
-            ExprKind::Call { callee, .. } => callee,
-            ExprKind::StaticCallable(callee) => callee.as_ref(),
-            _ => return,
-        };
-        if let Callee::Anonymous(function) = callee {
-            found = reads_child_where(&function.body.statements, wanted);
+        ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_) => {
+            found |= wanted(&value.ty) && !named.contains(&std::ptr::from_ref(value));
         }
+        _ => {}
     });
     found
 }
@@ -1050,7 +1036,7 @@ fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> boo
 impl Type {
     /// TIME-9a.3: these core calls can use the structure of a list or
     /// dictionary without taking an ordinary value from its children.
-    pub fn structure_only(&self, program: &crate::Program, callee: &Callee) -> bool {
+    pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
         callee
             .declaration()
             .is_some_and(|id| super::held::structure_only(self, program, id))
