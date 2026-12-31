@@ -435,3 +435,14 @@ test an_entry_given_another_connection {
     assert eval marked(book: [{"a": 1.0}], symbol: ["a"], price: [9.0]) == [{"a": 9.0}]
     assert eval opened(row: [[1.0, 2.0]], price: [9.0]) == [[9.0, 2.0]]
 }
+
+# TIME-3, EXPR-6. On the first tick the output has no value yet.
+fn ordered(n: i64) -> i64 {
+    inject out
+    when 12 // n > 0 && valid(out) { return 1 }
+    when { return 7 }
+}
+
+test output_guard_order {
+    assert raises("numeric.division_by_zero") { eval ordered([0]) }
+}

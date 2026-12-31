@@ -467,9 +467,13 @@ impl GraphDestinations {
                 return;
             }
             NodeMut::Statement(Stmt::Switch {
-                selector, cases, ..
+                selector,
+                cases,
+                covered,
+                ..
             }) => {
                 self.fit_switch(typer, selector, cases);
+                *covered = covers_every_value(typer.env.program, selector, cases, false);
                 return;
             }
             NodeMut::Expression(Expr {
