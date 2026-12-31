@@ -47,7 +47,7 @@ use std::any::Any;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -346,7 +346,7 @@ impl Running<'_> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let mut mismatch = None;
-        let ended = simulation_bounds(config).and_then(|bounds| {
+        let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
             // TIME-9a.2: a graph whose construction failed has no cycle.
@@ -374,6 +374,14 @@ impl Running<'_> {
                     }
                 }
             })
+        };
+        // Close the eval before the host reports the original panic for the test.
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            simulation_bounds(config).and_then(simulate)
+        }));
+        let ended = ended.unwrap_or_else(|panic| {
+            self.record("broke", "-");
+            resume_unwind(panic)
         });
         match &ended {
             Ok(()) => self.record("ended", ""),

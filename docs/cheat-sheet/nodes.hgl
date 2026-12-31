@@ -33,6 +33,43 @@ test reads_an_input_by_another_name {
     assert eval once_valid(price: [_, 2, _]) == [_, 2, _]
 }
 
+# ERR-14, TYPE-12. A signal has no value to read, and its other name is asked as it is.
+fn seen_with(tick: signal, price: i64) -> bool {
+    when valid(price) {
+        let seen = tick
+        return modified(seen)
+    }
+}
+
+# ERR-14, FN-16. The other name of a `ref` parameter designates what the parameter does.
+fn quoted_first(ref quoted: i64, other: i64, first: bool) -> ref i64 {
+    when modified(first) {
+        let same = quoted
+        if first { return same }
+        return other
+    }
+}
+
+test asks_and_designates_by_another_name {
+    assert eval seen_with(tick: [true, _], price: [1, 2]) == [true, false]
+    assert eval quoted_first(quoted: [1, 2, _], other: [5, _, _], first: [true, _, false]) == [1, 2, 5]
+}
+
+# ERR-14, GEN-7. In a generic node, an operator takes a held child as the child itself.
+operator leading<T>(values: list<T>, other: T?) -> T
+impl const fn leading<T>(values: list<T>, other: T?) -> T requires T in {i64, str} => values[0]
+
+fn best_price<T>(prices: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(prices) {
+        let best = prices[0]
+        return leading([best], null)
+    }
+}
+
+test gives_a_held_child_to_an_operator {
+    assert eval best_price(prices: [[7, 8], _]) == [7, _]
+}
+
 # GEN-7, TIME-1, TIME-9. A constraint lets the hook name a field endpoint.
 fn constrained_bid<T>(q: T) -> i64 requires T == Quote {
     when valid(q.bid) && valid([]) { return q.bid }

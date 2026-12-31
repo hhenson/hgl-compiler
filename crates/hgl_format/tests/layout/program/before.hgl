@@ -1,0 +1,17 @@
+module layout.program
+
+/** The book after an order: worked in place of any order before it, or refused. */
+export const fn ordered(book: Book, order: Order, mid: i64, limits: Limits) -> Book {
+    let outcome = checked(order, mid, book.position, limits)
+    if is_err(outcome) {
+        return Book(position: book.position, cash: book.cash, working: book.working, last: book.last,
+                    status: book.status, refusal: format("#{} {}", order.id, outcome.error.code))
+    }
+    return Book(position: book.position, cash: book.cash, working: order, last: order.id,
+                status: .working, refusal: book.refusal)
+}
+
+/** The line of a book at a quote, with what happened since the book before, after the news `told` earlier in the cycle. */
+const fn row_of(quote: Quote, average: f64, told: str, before: Book, book: Book) -> Row =>
+    Row(quote: quote, average: average, position: book.position, pnl: book.cash + book.position * mid_of(quote),
+        last: book.last, status: book.status, refusal: book.refusal, event: joined(told, news(before, book)))

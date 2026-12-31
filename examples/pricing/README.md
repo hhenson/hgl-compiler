@@ -23,6 +23,8 @@ grows.
 - A node that remembers: `state` kept from one evaluation to the next
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
   [TIME-6][temporal]).
+- One calculation for each entry of a dictionary, with an input they all share
+  ([MAP-2][mapping]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -283,6 +285,25 @@ test an_unknown_reference_is_told_from_a_known_one {
 }
 ```
 
+Each mark of a pair is measured from that opening reference. `map` splits
+the marks and gives the whole pair to each child, whose parameter may also
+be null ([MAP-2][core-mapping], [TYPE-14][types]).
+
+```hgl
+/** How far a mark is from the previous close, or zero while there is none. */
+const fn moved_from(mark: f64, reference: tuple<f64, str>?) -> f64 =>
+    if reference == null { 0.0 } else { mark - reference[0] }
+
+/** How far each of two marks is from the close that a session opens with. */
+export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const venue: str) -> list<f64, 2> =>
+    map(moved_from, marks, opening_reference(previous_close, venue))
+
+test each_mark_is_measured_from_the_opening_reference {
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
+        [[1.0, -2.0], [0.5, 0.0]]
+}
+```
+
 A feed can update that pair as one delta of a struct. The delta's pair
 compares with a pair written out, which is read as the pair's own type
 ([TYPE-16][types], [OPS-2][core-scalar]).
@@ -426,6 +447,27 @@ fn marked_price(mark: atomic<Mark>) -> f64 {
 }
 ```
 
+A desk prices many instruments with one skew. `map` runs `shifted` once for
+each entry of `mids`, with that entry's mid and the skew they all share
+([MAP-2][mapping]). A new mid reprices its own instrument, a new skew reprices
+all of them, and an instrument that leaves `mids` leaves the prices
+([MAP-7][mapping]). This runs on both hgraph and hgl-rust.
+
+```hgl
+/** The fair price of each instrument: its own mid, moved by the skew that all of them share. */
+export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => map(shifted, mids, skew_bps)
+
+# MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
+test one_skew_moves_every_instrument {
+    assert eval fair_prices(
+        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
+                   delta<dict<str, f64>>(removed: {"BP",})],
+        skew_bps: [50.0, _, 100.0, _],
+    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target. Save the case
@@ -479,4 +521,6 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
+[core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
