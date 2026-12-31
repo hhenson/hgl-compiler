@@ -1903,6 +1903,65 @@ fn a_settled_place_reaches_a_field_and_a_dictionary_value() {
     }
 }
 
+/// GEN-2b, EXPR-5, EXPR-9 (#2977): the settled place decides the generic
+/// arguments of the call as the direct reading has it, also where the type
+/// that the call has alone would fit there.
+#[test]
+fn a_settled_place_decides_the_arguments_of_a_call_that_fits_it() {
+    let cases = [
+        ("as_base()", "let b = {1: chosen, 2: id(Child(count: 2))}"),
+        (
+            "as_base()",
+            "let b = {1: (chosen, 1), 2: (id(Child(count: 2)), id(1))}",
+        ),
+        (
+            "as_base()",
+            "let a = Two(first: chosen, second: id(Child(count: 2)))",
+        ),
+        // GEN-1c: a struct at a bare parameter is read alone, to widen it.
+        ("as_base()", "let a = same(chosen, id(Child(count: 2)))"),
+        ("as_base()", "let a = same(id(Child(count: 2)), chosen)"),
+        (
+            "as_base()",
+            "let a = Two(first: id(Child(count: 2)), second: chosen)",
+        ),
+        (
+            "as_base()",
+            "let a = Two(first: (chosen, 1), second: (id(Child(count: 2)), 1))",
+        ),
+        (
+            "as_base()",
+            "let a = Two<Base>(first: chosen, second: id(Child(count: 2)))",
+        ),
+        ("1.5", "let b = {1: chosen, 2: null, 3: id(2.5)}"),
+        ("1.5", "let b = {1: chosen, 2: id(1), 3: id<f64>(2)}"),
+        // GEN-8: what the call writes is kept.
+        (
+            "as_base()",
+            "let b = {1: chosen, 2: id<Child>(Child(count: 2))}",
+        ),
+        (
+            "as_base()",
+            "let one = 1\nlet b = {1: chosen, 2: id<Child>(Child(count: id(one) + 1))}",
+        ),
+    ];
+    let [direct, graph] = both_readings(&cases);
+    assert_eq!(direct.summary(), NONE, "{}", direct.report);
+    assert_eq!(graph.summary(), NONE, "{}", graph.report);
+    let calls = |checked: &super::Checked, read: &Body| {
+        let mut calls = super::called(checked, read);
+        calls.retain(|call| call.starts_with("id("));
+        calls
+    };
+    for (index, (_, statements)) in cases.iter().enumerate() {
+        let early = calls(&direct, body(&direct, &format!("direct_{index}")));
+        let caller = body(&graph, &format!("run_{index}"));
+        let late = calls(&graph, &instance_called_by(&graph, caller));
+        assert!(!early.is_empty(), "{statements}");
+        assert_eq!(late, early, "{statements}");
+    }
+}
+
 /// EXPR-5, EXPR-9, ERR-9 (#2977): one that does not fit the settled place
 /// either is reported once, as the direct reading reports it.
 #[test]

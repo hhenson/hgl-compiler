@@ -2741,11 +2741,10 @@ impl<'a> Typer<'a> {
         self.flow.replace_facts(facts)
     }
 
-    /// EXPR-5, EXPR-9: reads each kept value among the `entries` of a
+    /// GEN-2b, EXPR-5, EXPR-9: reads each kept value among the `entries` of a
     /// dictionary again in `place`, the type that its column has settled as,
-    /// where the type it has alone does not fit there. One that reports is
-    /// not judged again with the graph's destinations (ERR-9). True where one
-    /// now has another type.
+    /// also where the type it has alone fits: the place decides the generic
+    /// arguments of its calls. True where one now has another type.
     fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], place: &Type) -> bool {
         let Some(kept) = self.sources.entries.clone() else {
             return false;
@@ -2762,30 +2761,20 @@ impl<'a> Typer<'a> {
             let Some(node) = self.contextual_source(value.at) else {
                 continue;
             };
-            let what = "a dictionary's value";
-            let mark = self.mark();
-            let before = self.results.diagnostics.len();
-            let mut read = self.fit_parts(value.clone(), place, what);
-            if self.results.diagnostics.len() != before {
-                self.take_back(mark, false);
-                if !self.may_reread() {
-                    return changed;
-                }
-                self.index_instance_locals();
-                let previous = self.known_facts(facts);
-                read = self.read_source(&node, Some(place));
-                read = self.fit_parts(read, place, what);
-                self.flow.replace_facts(previous);
-                let reports = &self.results.diagnostics.as_slice()[before..];
-                if (reports.iter())
-                    .any(|report| report.severity == hgl_diagnostics::Severity::Error)
-                {
-                    read.kind = ExprKind::Unread;
-                    read.ty.clone_from(place);
-                }
+            if !self.may_reread() {
+                return changed;
             }
-            // One that fits with the type it has is left as it was read.
-            if read.ty != value.ty {
+            self.index_instance_locals();
+            let mark = self.mark();
+            let read = self.replay_in_place(facts, place, |typer| {
+                let read = typer.read_source(&node, Some(place));
+                typer.fit_parts(read, place, "a dictionary's value")
+            });
+            // One whose type does not turn on the place, as what `id<i64>(1)`
+            // gives, stays as it is: each pass would read it again.
+            if read.ty == value.ty || !whole(&read.ty) {
+                self.take_back(mark, false);
+            } else {
                 *value = read;
                 changed = true;
             }
@@ -2947,7 +2936,8 @@ impl<'a> Typer<'a> {
 
     /// GEN-2, TYPE-5: a struct so built can have another type than `slot` has
     /// there, which is reported. One that decides nothing, or takes a type from
-    /// its place, is read in that place instead (GEN-2e).
+    /// its place, is read in that place instead (GEN-2e). True where it is not
+    /// to be read again, also as it keeps its own type (GEN-1c).
     fn report_own_constructor(
         &mut self,
         argument: &mut hir::Argument,
@@ -2959,10 +2949,12 @@ impl<'a> Typer<'a> {
         let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
             return false;
         };
+        let keeps = argument.value.ty == *offer
+            && self.keeps_own_struct((pattern, given.0), (&slot.ty, offer));
         // EXPR-8, EXPR-9: an aggregate is read again as the type of its place,
         // and so is every constructor among its entries.
         if super::candidates::typed_by_place(node)
-            || !self.builds_another(pattern, (&slot.ty, offer), given)
+            || !keeps && !self.builds_another(pattern, (&slot.ty, offer), given)
             || has_ordered_block(node)
             || super::inference::contains_contextual_leaf(self.env.program, node)
         {
@@ -2974,15 +2966,17 @@ impl<'a> Typer<'a> {
         };
         let place = format!("the {of} `{}`", slot.name);
         argument.value.ty.clone_from(offer);
-        self.fit_input(argument.value.clone(), &slot.ty, &place);
+        let fitted = self.fit_input(argument.value.clone(), &slot.ty, &place);
+        if keeps {
+            argument.value = fitted;
+            return true;
+        }
         argument.value.kind = ExprKind::Unread;
         argument.value.ty.clone_from(&slot.ty);
         true
     }
 
     /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
-    /// One that reports is not judged again with the graph's destinations
-    /// (ERR-9).
     fn replay_argument(
         &mut self,
         argument: &mut hir::Argument,
@@ -2990,20 +2984,33 @@ impl<'a> Typer<'a> {
         slot: &Slot,
         takes: Takes,
     ) {
+        let parameter = argument.parameter;
+        argument.value = self.replay_in_place(&source.facts, &slot.ty, |typer| {
+            (typer.argument(parameter, node, Some((slot, false)), takes)).value
+        });
+    }
+
+    /// ERR-2, ERR-9, FN-17: what `read` gives with the `facts` known where the
+    /// source was written. One that reports is not judged again with the
+    /// graph's destinations: it is unread, and of the type of its `place`.
+    fn replay_in_place(
+        &mut self,
+        facts: &[hir::ArgumentFact],
+        place: &Type,
+        read: impl FnOnce(&mut Self) -> Expr,
+    ) -> Expr {
         let before = self.results.diagnostics.len();
-        let previous = self.replay_facts(source);
-        argument.value = self
-            .argument(argument.parameter, node, Some((slot, false)), takes)
-            .value;
+        let previous = self.known_facts(facts);
+        let mut value = read(self);
         self.flow.replace_facts(previous);
-        let reports = &self.results.diagnostics.as_slice()[before..];
-        if reports
+        if self.results.diagnostics.as_slice()[before..]
             .iter()
             .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            argument.value.kind = ExprKind::Unread;
-            argument.value.ty.clone_from(&slot.ty);
+            value.kind = ExprKind::Unread;
+            value.ty.clone_from(place);
         }
+        value
     }
 
     /// GEN-2b (item 4), GEN-8, ERR-9: every input has settled and the
