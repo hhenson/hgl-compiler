@@ -302,6 +302,26 @@ impl DefaultExpr {
         pending
     }
 
+    /// TST-1: true where evaluating the default may select a candidate, itself
+    /// or in what it calls. A literal, a member of an enum, a module constant
+    /// and a collection of those select none.
+    pub fn may_select(&self) -> bool {
+        let mut selects = false;
+        self.value.walk(&mut |value| {
+            selects |= !matches!(
+                value.kind,
+                ExprKind::Literal(_)
+                    | ExprKind::EnumMember { .. }
+                    | ExprKind::Constant { .. }
+                    | ExprKind::Widen(_)
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Sequence(_)
+                    | ExprKind::Pairs(_)
+            );
+        });
+        selects
+    }
+
     /// Treat the expression as a body for specialization and analysis of its locals.
     pub fn into_body(self) -> Body {
         Body {
@@ -2135,6 +2155,10 @@ pub struct AnonymousFunction {
     pub pack_captures: Vec<(usize, PackKey)>,
     /// The concrete arguments of the enclosing specialization, if any.
     pub specialization: AnonymousSpecialization,
+    /// FN-17: a caller gave it to the instance whose body names it. Its body
+    /// is specialized for where it is written, and the instance changes none
+    /// of it.
+    pub given: bool,
 }
 
 /// The enclosing call inputs that can determine an anonymous body's code.
@@ -2606,6 +2630,23 @@ pub struct PackInput {
     pub key: PackKey,
     /// The type of the entry after ordinary argument fitting.
     pub ty: Type,
+    /// FN-17: the function given whole as the entry, known at the call.
+    /// `None` for a runtime value. `Arc` shares one copy of its body.
+    pub function: Option<std::sync::Arc<Callee>>,
+}
+
+impl PackInput {
+    /// What a read of this entry of `pack` is: the function given whole,
+    /// which is known at the call (FN-17), or the entry's runtime value.
+    pub fn read(&self, pack: LocalId) -> ExprKind {
+        match &self.function {
+            Some(function) => ExprKind::StaticCallable(function.clone()),
+            None => ExprKind::PackEntry {
+                pack,
+                key: self.key.clone(),
+            },
+        }
+    }
 }
 
 /// The value of a literal.
