@@ -25,6 +25,7 @@ tempfile.workspace = true
 hgl_test_paths.workspace = true
 hgl_parser.workspace = true
 toml.workspace = true
+walkdir.workspace = true
 
 [lints]
 workspace = true

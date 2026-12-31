@@ -72,6 +72,10 @@ fn hgl_with_ninja_wrapper(root: &std::path::Path, script: &str) -> Command {
 
 #[path = "hgraph/expect_guards.rs"]
 mod expect_guards;
+// `macro_use` lets the modules below call the macro that this one defines.
+#[macro_use]
+#[path = "hgraph/fixture_folders.rs"]
+mod fixture_folders;
 #[path = "hgraph/fixtures.rs"]
 mod fixtures;
 #[path = "hgraph/formatting.rs"]
@@ -2168,15 +2172,16 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
     );
 }
 
-/// MAP-1 and MAP-2: report the checked keyed forms the target declines.
+/// MAP-1, MAP-2, FN-17: a keyed map and one by fixed position give each child
+/// a function whole, bound, returned or read for its keys.
 #[cfg(feature = "nightly")]
 #[test]
-fn keyed_map_declines_name_the_unsupported_form() {
-    let root = scratch("keyed-map-declines");
+fn maps_that_give_a_function_whole_are_written() {
+    let root = scratch("maps-with-functions");
     let file = write(
         &root,
-        "demo.keyed_map_declines.hgl",
-        r#"module demo.keyed_map_declines
+        "demo.maps_with_functions.hgl",
+        r#"module demo.maps_with_functions
 
 const fn twice(x: i64) -> i64 => x * 2
 fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
@@ -2192,8 +2197,6 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
 }
 "#,
     );
-    let checked = hgl_in(&["check", &file], &[], &[]);
-    assert!(checked.status.success(), "{}", text(&checked.stderr));
     let out = root.join("emitted");
     let emitted = hgl_in(
         &[
@@ -2207,30 +2210,9 @@ export fn fixed_local(items: list<i64, 3>) -> list<i64, 3> {
         &[],
         &[],
     );
-    let stderr = text(&emitted.stderr);
-    assert_eq!(emitted.status.code(), Some(1), "{stderr}");
-    assert_eq!(
-        stderr
-            .matches("a keyed map passing a function argument to its child")
-            .count(),
-        3,
-        "{stderr}"
-    );
-    // MAP-2, FN-17: the fixed-size call checks (core's `at_position`
-    // passes `twice` on whole, hgl_core#322); the target declines its
-    // instance once.
-    assert_eq!(
-        stderr
-            .matches("does not write a call of an instance that is not written yet")
-            .count(),
-        1,
-        "{stderr}"
-    );
-    assert_eq!(
-        stderr.matches("error[build/target.unsupported]").count(),
-        4,
-        "{stderr}"
-    );
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let cpp = fs::read_to_string(out.join("modules/mod-demo-maps_with_functions.cpp")).unwrap();
+    assert_eq!(cpp.matches("::hgraph::compiled::map_(").count(), 3, "{cpp}");
 }
 
 /// MAP-1, MAP-6: the map over one split growing list is written with no key
@@ -2677,12 +2659,11 @@ fn generic_type_value_argument_trace_failure_uses_canonical_spelling() {
     );
 }
 
-/// TIME-7: an all_valid observer of a dictionary of scalars reads its direct
-/// writes; hgraph 0.9.36 leaves it quiet where they cancel
-/// (hgraph#2005).
+/// TIME-7: an all_valid observer of a dictionary of scalars reads the writes
+/// that the evaluation holds (#4702).
 #[cfg(feature = "nightly")]
 #[test]
-fn keyed_output_observers_of_scalar_dictionaries_write_directly() {
+fn keyed_output_observers_of_scalar_dictionaries_hold_their_writes() {
     let root = scratch("keyed-output-observers");
     let source = write(
         &root,
@@ -2713,7 +2694,7 @@ export fn observes_all_valid(step: i64) -> dict<i64, i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_output_observers.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 0, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 1, "{cpp}");
     assert!(cpp.contains("::hglrt::fn_all_valid(out_)"), "{cpp}");
 }
 
@@ -2800,9 +2781,8 @@ export fn direct_if_else_invalidation(step: i64) -> dict<i64, set<i64>> {
     );
 }
 
-/// TIME-7: a set's evaluation whose writes cancel stages wherever the path
-/// can write more than once, a loop or a sequence of writes (hgraph#2188); a
-/// dictionary of scalars written by two handlers writes directly (hgraph#2005).
+/// TIME-7: an evaluation stages its writes wherever the path can write more
+/// than once: a loop, a sequence of writes, or two handlers.
 #[cfg(feature = "nightly")]
 #[test]
 fn keyed_cancelling_shapes_stage_their_writes() {
@@ -2861,7 +2841,7 @@ export fn sequenced(step: i64) -> set<i64> {
     );
     assert!(result.status.success(), "{}", text(&result.stderr));
     let cpp = fs::read_to_string(out.join("modules/mod-demo-keyed_cancelling_shapes.cpp")).unwrap();
-    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 2, "{cpp}");
+    assert_eq!(cpp.matches("::hglrt::KeyedEvaluation<").count(), 3, "{cpp}");
 }
 
 /// TIME-7: mutually exclusive writes still use the single-write path.

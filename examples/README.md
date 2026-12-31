@@ -14,7 +14,7 @@ check that the code shown is the code in its sources
 
 - [Pricing](pricing/): a fair price from a two-sided quote. A struct,
   value functions lifted into a graph, a node that remembers, a source,
-  tests, and an application run with and without `--arg`.
+  one calculation for each instrument with `map`, tests, and an application run with and without `--arg`.
 
 ## Windows
 
@@ -25,7 +25,8 @@ check that the code shown is the code in its sources
 
 - [Positions](positions/): net positions and exposure by instrument from
   fills and prices. A dictionary written one key at a time, a child graph
-  for each key with `map`, a join by key, and `keys`.
+  for each key with `map`, a join by key, `keys`, and a set that its node
+  reads between two writes.
 
 ## Errors
 

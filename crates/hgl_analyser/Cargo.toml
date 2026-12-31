@@ -1,6 +1,6 @@
 [package]
 name = "hgl_analyser"
-description = "Stage 3: checks what a parsed HGL program means. So far: modules, declarations, imports, names and written types."
+description = "Stage 3: checks what a parsed HGL program means. Modules, declarations, imports, names, written types, typed bodies, and the instances of generic declarations."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
