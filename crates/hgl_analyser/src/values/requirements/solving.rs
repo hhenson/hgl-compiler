@@ -151,6 +151,8 @@ pub(super) struct TrialFacts<'a> {
     pub(super) stated: &'a [crate::body::Site],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
+    /// GEN-10a: trial entries visible only to types(), without placing keys.
+    pub(super) reflected_views: &'a [hir::TypePackArgument],
     /// GEN-7c evidence for a forwarded value parameter's type.
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
@@ -534,6 +536,7 @@ impl<'a> Typer<'a> {
                 field: None,
                 stated: trial.stated,
                 deferred: trial.deferred,
+                reflected_views: trial.reflected_views,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,
                 options: trial.options,

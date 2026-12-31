@@ -1284,6 +1284,10 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
         "any P in types(Ps) { P == i64 && R == i64 }",
         "!(each P in types(Ps) { R != i64 || P != i64 })",
         "R == i64 || any P in types(Ps) { P == i64 && !(P == i64) }",
+        "R == i64 || any P in types(Ps) { P == i64 && P == str }",
+        "R == i64 || any P in types(Ps) { P == i64 && P != i64 }",
+        "R == i64 || ((each P in types(Ps) { P != i64 }) && (any T in types(Ps) { T == i64 }))",
+        "R == i64 || ((any T in types(Ps) { str == T }) && (each P in types(Ps) { P in {i64, bool} }))",
     ] {
         let call = source.replace("CONDITION", condition);
         rejects(&call, "constraint/requires.unmet");
@@ -1294,9 +1298,29 @@ const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R
         "any P in types(Ps) { P != i64 } || !(any P in types(Ps) { P != i64 })",
         "any P in types(Ps) { P == i64 } && any P in types(Ps) { !(P == i64) }",
         "any P in types(Ps) { R == i64 || P == i64 }",
+        "any P in types(Ps) { P == i64 } && any P in types(Ps) { P == str }",
+        "each P in types(Ps) { P != i64 } && any T in types(Ps) { T == str }",
+        "each P in types(Ps) { P != i64 } && each T in types(Ps) { T == i64 }",
     ] {
         accepts(&source.replace("CONDITION", condition));
     }
+}
+
+/// GEN-7c, GEN-10a: one callback pack can give a different answer
+/// for each outer type. Only the first pass needs an i64 witness (#4213).
+#[test]
+fn reflected_predicates_read_the_current_outer_entry() {
+    let source = r#"module m
+const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each T in types(As) { (T != i64 || Q) && (T == i64 || !Q) } => f(...args)
+const fn relay<R, ...Ps, ...Us>(f: const fn(...{Ps}) -> R, xs: ...Us) -> R => need(f, 1, "a")
+"#;
+    accepts(&source.replace("Q", "(any P in types(Ps) { T == i64 && P == i64 })"));
+    accepts(&source.replace("Q", "(any P in types(Ps) { P == T })"));
+    rejects(
+        &source.replace("Q", "(any P in types(Ps) { P == i64 })"),
+        "constraint/requires.unmet",
+    );
 }
 
 /// GEN-7c, GEN-10d, GEN-17a: the sequence in a written tuple has the

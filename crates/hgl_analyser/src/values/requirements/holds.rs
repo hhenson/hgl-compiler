@@ -158,6 +158,8 @@ pub(super) struct Told<'t> {
     pub(super) stated: &'t [crate::body::Site],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'t [PredicateAnswer],
+    /// GEN-10a: trial entries visible only to types(), without placing keys.
+    pub(super) reflected_views: &'t [hir::TypePackArgument],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
     pub(super) value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
@@ -275,8 +277,9 @@ pub(super) fn requires_holds(
         let parameter = parameters.iter().position(|generic| generic.at == *at)?;
         if view.bare_name() == Some("types")
             && let Some(types) = place
-                .named_types
+                .reflected_views
                 .iter()
+                .chain(place.named_types)
                 .find(|pack| pack.parameter == parameter)
         {
             return Some(types);

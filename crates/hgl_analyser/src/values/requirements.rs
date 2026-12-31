@@ -38,6 +38,7 @@ mod options;
 mod pack_instances;
 mod pack_keys;
 mod pack_predicates;
+mod reflected_types;
 mod rejections;
 mod solving;
 mod stated;
@@ -174,6 +175,7 @@ type PredicateAnswer = (crate::body::Site, Option<bool>);
 /// consistent answer for each binding of the caller.
 #[derive(Default)]
 struct Reflection {
+    views: Option<Vec<reflected_types::View>>,
     favourable: Vec<PredicateAnswer>,
     both_ways: Vec<Vec<crate::body::Site>>,
 }
@@ -1172,6 +1174,7 @@ impl<'a> Typer<'a> {
                 field: None,
                 stated: &[],
                 deferred: &[],
+                reflected_views: &[],
                 value_types: &[],
                 used_value_type: None,
                 options: &[],
@@ -1607,7 +1610,9 @@ impl<'a> Typer<'a> {
         (stated, pending): (&[crate::body::Site], &Reflection),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
-        let judge = |typer: &mut Self, deferred: &[PredicateAnswer]| {
+        let judge = |typer: &mut Self,
+                     deferred: &[PredicateAnswer],
+                     reflected_views: &[hir::TypePackArgument]| {
             typer
                 .requires_for_trial(
                     callee,
@@ -1617,6 +1622,7 @@ impl<'a> Typer<'a> {
                         laws,
                         stated,
                         deferred,
+                        reflected_views,
                         value_types,
                         used_value_type,
                         ..TrialFacts::default()
@@ -1624,12 +1630,27 @@ impl<'a> Typer<'a> {
                 )
                 .map(|(_, held, _)| held)
         };
-        let held = judge(self, &[]);
+        let held = judge(self, &[], &[]);
         if held != Some(None) || pending.favourable.is_empty() {
             return held;
         }
+        // GEN-10a: one choice of input types serves every witness and
+        // universal check, including every pass of an enclosing quantifier.
+        if let Some(views) = &pending.views
+            && let Some(trials) = reflected_types::trials(self.env.program, callee, given, views)
+        {
+            for selection in &trials.selections {
+                let mark = self.mark();
+                let result = judge(self, &trials.other, selection);
+                if result == Some(Some(true)) {
+                    return result;
+                }
+                self.take_back(mark, false);
+            }
+            return held;
+        }
         if pending.both_ways.is_empty() {
-            return judge(self, &pending.favourable);
+            return judge(self, &pending.favourable, &[]);
         }
         let found = Self::consistent_answers(
             &pending.both_ways,
@@ -1637,13 +1658,13 @@ impl<'a> Typer<'a> {
             &pending.favourable,
             &mut |answers| {
                 let mark = self.mark();
-                let met = judge(self, answers) == Some(Some(true));
+                let met = judge(self, answers, &[]) == Some(Some(true));
                 self.take_back(mark, false);
                 met
             },
         );
         match found {
-            AnswersFound::Met(answers) => judge(self, &answers),
+            AnswersFound::Met(answers) => judge(self, &answers, &[]),
             AnswersFound::Unmet(_) => held,
         }
     }
@@ -1808,16 +1829,30 @@ impl<'a> Typer<'a> {
 
     /// GEN-3: as for laws, only predicates asked both ways need a choice.
     fn reflection_answers(&self, leaves: Vec<(SourceUse, bool)>) -> Reflection {
-        let mut pending = Reflection::default();
+        let mut pending = Reflection {
+            views: Some(Vec::new()),
+            ..Reflection::default()
+        };
         // GEN-10a: each existential can use a different witness. Within
         // one witness, repeated questions about the entry must agree.
-        let mut work = vec![leaves];
-        while let Some(leaves) = work.pop() {
+        let mut work = vec![(leaves, true)];
+        while let Some((leaves, outer)) = work.pop() {
             let mut predicates = Vec::new();
             let mut groups: Vec<Vec<(crate::body::Site, bool)>> = Vec::new();
             for (node, wanted) in leaves {
-                if let Some(body) = self.witness_predicates(&node) {
-                    work.push(body);
+                let body = self.witness_predicates(&node);
+                if outer && let Some(views) = &mut pending.views {
+                    let view = body.as_ref().and_then(|predicates| {
+                        reflected_types::View::read(self.env.program, &node, predicates)
+                    });
+                    if let Some(view) = view {
+                        views.push(view);
+                    } else {
+                        pending.views = None;
+                    }
+                }
+                if let Some(body) = body {
+                    work.push((body, false));
                 }
                 let site = (node.site(), wanted);
                 pending.favourable.push((node.site(), Some(wanted)));

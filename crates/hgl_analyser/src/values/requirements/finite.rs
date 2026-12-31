@@ -659,8 +659,22 @@ impl Typer<'_> {
         relation: &SourceUse,
         bound: Location,
     ) -> Option<StatedMemberTypes> {
+        if relation.predicate() == Some(Predicate::NotEqual) {
+            return None;
+        }
+        Self::compared_element_types(relation, bound, |node| {
+            self.env.written_of(node.owner, node.used)
+        })
+    }
+
+    /// GEN-3, GEN-10a: types distinguished by an entry test. An inequality
+    /// distinguishes the same type as an equality without stating a bound.
+    pub(super) fn compared_element_types<'t>(
+        relation: &SourceUse,
+        bound: Location,
+        written: impl Fn(&SourceUse) -> Option<&'t Type>,
+    ) -> Option<StatedMemberTypes> {
         let (left, right) = relation.predicate_pair()?;
-        let written = |node: &SourceUse| self.env.written_of(node.owner, node.used);
         let element = |node: &SourceUse| matches!(written(node), Some(Type::Parameter { at, .. }) if *at == bound);
         // A type that names a member, of this pack or another, reads neither.
         let readable = |node: &SourceUse| {
@@ -672,8 +686,12 @@ impl Typer<'_> {
                 .cloned()
         };
         match relation.predicate()? {
-            Predicate::Equal if element(&left) => readable(&right).map(StatedMemberTypes::Equal),
-            Predicate::Equal if element(&right) => readable(&left).map(StatedMemberTypes::Equal),
+            Predicate::Equal | Predicate::NotEqual if element(&left) => {
+                readable(&right).map(StatedMemberTypes::Equal)
+            }
+            Predicate::Equal | Predicate::NotEqual if element(&right) => {
+                readable(&left).map(StatedMemberTypes::Equal)
+            }
             Predicate::Membership if element(&left) && right.constraint_set() => {
                 let types: Vec<_> = right
                     .parts()
