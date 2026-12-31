@@ -34,3 +34,40 @@ fn a_modules_function_calls_each_applications_candidate() {
     assert_eq!(calls(files, "mod-lib.cpp", "p"), 1);
     assert_eq!(calls(files, "mod-lib.cpp", "q"), 1);
 }
+
+/// UNIT-13, UNIT-14, GEN-5: each link takes the library that initializes
+/// base with its own candidate, including when both entries are emitted.
+#[test]
+fn a_module_constant_links_with_its_applications_candidate() {
+    let lib = "module lib\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\nexport const fn h(x: i64) -> i64 => x + base\n";
+    let application = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse lib::{{o, h}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => h(1)\neval g()\n"
+        )
+    };
+    let (p, q) = (application("p", 1), application("q", 7));
+    let emitted = emit_with(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)], &|_| true);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let output = &emitted.output;
+    assert_eq!(output.applications.len(), 2);
+    for app in &output.applications {
+        let library: Vec<_> = app
+            .units
+            .iter()
+            .map(|&i| &output.units[i])
+            .filter(|unit| unit.module == "lib")
+            .collect();
+        assert_eq!(library.len(), 1);
+        let file = output
+            .files
+            .iter()
+            .find(|file| file.path == library[0].source)
+            .unwrap();
+        assert!(
+            file.text
+                .contains(&format!("::hgl::{}_hgl::m_::c_::", app.path)),
+            "{}",
+            file.text
+        );
+    }
+}

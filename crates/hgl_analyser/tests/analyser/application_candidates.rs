@@ -147,20 +147,48 @@ fn option_kinds_are_held_within_one_application() {
     assert_eq!(both, ["p.hgl:4:20 operator/impl.option_kind GEN-6"]);
 }
 
-/// UNIT-13, UNIT-8: a module's constant or default has one value for the
-/// program here, so one that differs between applications is reported.
+/// UNIT-13, UNIT-14, GEN-5: the call through via determines a signature
+/// before either application's run is lowered. Input order is immaterial.
 #[test]
-fn a_modules_value_that_differs_between_applications_is_reported() {
+fn a_modules_list_size_belongs_to_each_application() {
+    use hgl_analyser::{ConstantValue, Detail, Type};
+
     let lib = format!(
-        "{LIB}const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nconst plain: i64 = 3 + 4\nexport const fn h(x: i64 = o(4)) -> i64 => x + base\n"
+        "{LIB}const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nexport const fn first_item(xs: list<i64, base>) -> i64 => xs[0]\n"
     );
-    assert_eq!(
-        found(&lib, &times(1), &times(7)),
-        [
-            "lib.hgl:4:19 local:module/application.value UNIT-14",
-            "lib.hgl:6:28 local:module/application.value UNIT-14",
-        ]
-    );
+    let (p, q) = (application("p", &times(1)), application("q", &times(7)));
+    let checked = check(&[("q.hgl", &q), ("lib.hgl", &lib), ("p.hgl", &p)]);
+    assert_eq!(checked.summary(), NONE);
+    let views = &checked.program.application_views;
+    assert_eq!(views.len(), 2);
+    for (view, expected) in views.iter().zip([3, 21]) {
+        let unit = &view.modules[view.module_index("lib").unwrap()];
+        let Detail::Callable(signature) = &unit.details[unit.scope["first_item"][0]] else {
+            panic!("expected a function");
+        };
+        let Type::List {
+            size: Some(size), ..
+        } = &signature.parameters[0].ty
+        else {
+            panic!("expected a fixed list");
+        };
+        assert!(matches!(size.value, ConstantValue::Int(n) if n == expected));
+    }
+}
+
+/// UNIT-8, UNIT-14, TYPE-5: either default alone requires its own view.
+#[test]
+fn defaults_select_for_each_application() {
+    for item in [
+        "export const fn h(x: i64 = o(4)) -> i64 => x",
+        "export struct S { b: i64 = o(5) }",
+    ] {
+        let lib = format!("{LIB}{item}\n");
+        let (p, q) = (application("p", &times(7)), application("q", &times(1)));
+        let checked = check(&[("lib.hgl", &lib), ("p.hgl", &p), ("q.hgl", &q)]);
+        assert_eq!(checked.summary(), NONE);
+        assert_eq!(checked.program.application_views.len(), 2);
+    }
 }
 
 /// The same operator with a candidate for a module's own type leaves the

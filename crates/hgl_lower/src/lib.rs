@@ -130,6 +130,9 @@ use crate::wire::readers::{Collector, Readers};
 /// field added later breaks no reader.
 #[non_exhaustive]
 pub struct Lowered<'a> {
+    /// UNIT-14: the remaining applications when module values differ.
+    /// The first application uses the ordinary fields of this record.
+    pub other_applications: Vec<Lowered<'a>>,
     /// The analysed program, as the analyser handed it over.
     pub program: &'a Program,
     /// The instances of generic declarations the program asks for (GEN-2).
@@ -186,6 +189,10 @@ pub fn lower<'a>(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
+    let (program, others) = program
+        .application_views
+        .split_first()
+        .unwrap_or((program, &[]));
     let GraphPlans {
         instances,
         services,
@@ -201,6 +208,10 @@ pub fn lower<'a>(
     let constants = code::Functions::constants(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
+        other_applications: others
+            .iter()
+            .map(|view| lower(view, limits, passes, diagnostics))
+            .collect(),
         program,
         instances,
         readers,
@@ -224,7 +235,13 @@ pub fn check_program(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) {
-    graph_plans(program, limits, passes, true, diagnostics);
+    if program.application_views.is_empty() {
+        graph_plans(program, limits, passes, true, diagnostics);
+    } else {
+        for view in &program.application_views {
+            check_program(view, limits, passes, diagnostics);
+        }
+    }
 }
 
 struct GraphPlans {
@@ -273,6 +290,12 @@ fn graph_plans(
 /// Admits each run of `program` whose checks found no error (RUN-2, SVC-11),
 /// and warns of a mesh that an application calls for nothing (MESH-10).
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
+    if !program.application_views.is_empty() {
+        for view in &program.application_views {
+            admit(view, limits, diagnostics);
+        }
+        return;
+    }
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
         let meshes = Meshes::of(program, &made, &mut services);

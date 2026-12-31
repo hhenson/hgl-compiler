@@ -1,6 +1,8 @@
 application sheet.market_replay
 
-use sheet.market::{replay}
+use sheet.market::{replay, lot_size}
 use sheet.market as market
+
+impl const fn lot_size(n: i64) -> i64 => n * 10
 
 eval replay(market::Side.buy)

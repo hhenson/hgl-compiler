@@ -654,6 +654,7 @@ fn named_call<'b>(at: At<'b>, scope: &Scope) -> Option<NamedCall<'b>> {
 
 /// A function or operator whose signature the constant reader can inspect.
 struct Function<'b> {
+    interface: &'b OwnerBody,
     owner: OwnerId,
     body: &'b OwnerBody,
     file: FileId,
@@ -665,9 +666,11 @@ impl<'b> Function<'b> {
         let unit = &scope.program.modules[module];
         let declared = &unit.declarations[index];
         let owner = declared.owner?;
+        let body = body_of(scope.program, owner)?;
         Some(Self {
             owner,
-            body: body_of(scope.program, owner)?,
+            interface: body,
+            body,
             file: unit.files[declared.file].file,
         })
     }
@@ -677,10 +680,39 @@ impl<'b> Function<'b> {
         let call = named_call(at, scope)?;
         let (module, index) = call.id;
         let declared = &scope.program.modules[module].declarations[index];
-        if declared.kind != DeclarationKind::Function(FunctionRole::Value) {
-            return None;
+        let target = match declared.kind {
+            DeclarationKind::Function(FunctionRole::Value) => call.id,
+            // GEN-5, UNIT-13, UNIT-14: before signatures are complete a
+            // size can already need this application's implementation.
+            // Follow only an unambiguous value body. The typing pass still
+            // checks admission and the operator's public contract.
+            DeclarationKind::Operator => {
+                let candidates = scope.constants.left_out.borrow();
+                let choices = super::operator_calls::selectable(
+                    scope.program,
+                    (at.owner, at.used),
+                    call.id,
+                    candidates.candidates(),
+                );
+                let [only] = choices.as_slice() else {
+                    return None;
+                };
+                if !matches!(
+                    scope.program.modules[only.0].declarations[only.1].kind,
+                    DeclarationKind::Implementation(FunctionRole::Value, _)
+                ) {
+                    return None;
+                }
+                *only
+            }
+            _ => return None,
+        };
+        let mut function = Self::of(scope, target)?;
+        if target != call.id {
+            // GEN-4: callers use the operator's labels, even when the
+            // implementation gives its parameters different names.
+            function.interface = Self::of(scope, call.id)?.body;
         }
-        let function = Self::of(scope, call.id)?;
         let body = function.body;
         let conditional =
             |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
@@ -703,7 +735,10 @@ impl<'b> Function<'b> {
     /// EXPR-2: which of `inputs` each parameter is given, by position or by
     /// its name. `None` for one the call leaves to its default.
     fn given(&self, inputs: &[Input]) -> Result<Vec<Option<Use>>, Fault> {
-        let parameters = &self.body.declaration.parameters;
+        let parameters = &self.interface.declaration.parameters;
+        if parameters.len() != self.body.declaration.parameters.len() {
+            return Err(Fault::NotConstant);
+        }
         let mut given: Vec<Option<Use>> = vec![None; parameters.len()];
         let mut positional = 0;
         for input in inputs {

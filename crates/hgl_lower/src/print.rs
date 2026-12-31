@@ -203,6 +203,9 @@ pub fn lowered(lowered: &Lowered) -> String {
     }
     services::services(&mut out, lowered);
     meshes::meshes(&mut out, lowered);
+    for view in &lowered.other_applications {
+        out.push_str(&self::lowered(view));
+    }
     out
 }
 
