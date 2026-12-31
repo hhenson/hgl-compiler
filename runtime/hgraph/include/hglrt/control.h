@@ -541,6 +541,9 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
 // ---- The sample of a selected branch (CTRL-13 to CTRL-15) -----------------
 
 namespace detail {
+/// The forwarding terminal of a round's window, with erased port types.
+hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source);
+
 /// [`selected_result`] without the types of its ports: `result` is the
 /// connection `index` of those that `selection` gives, or a child of it.
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
@@ -550,6 +553,13 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 /// the designation of `result` on.
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
 } // namespace detail
+
+/// GEN-39g, TYPE-11: give a layout its own terminal while keeping the
+/// window's samples and departure schedule at their original endpoint.
+template <class S>
+hgraph::Port<S> round_window(hgraph::Wiring& wiring, const hgraph::Port<S>& source) {
+    return hgraph::Port<S>{wiring, detail::round_window(wiring, source.erased())};
+}
 
 /// CTRL-13: "In that cycle the connection samples a result that holds a value.
 /// It ticks once with the value held and wakes its active readers, whether or

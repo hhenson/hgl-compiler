@@ -85,7 +85,21 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-fn comparison_base() -> Result<Option<String>> {
+pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
+    usable_base(pull_request, resolve_base())
+}
+
+fn usable_base(pull_request: bool, result: Result<Option<String>>) -> Result<Option<String>> {
+    match result {
+        Err(error) if pull_request => {
+            eprintln!("Using full test pack without a comparison base: {error}");
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+fn resolve_base() -> Result<Option<String>> {
     let base = env::var_os("HGL_AI_BASE_SHA");
     let Some(base) = base.filter(|base| !base.is_empty() && base != "none") else {
         return Ok(None);
@@ -262,10 +276,11 @@ fn discover(
     index: usize,
     deadline: Instant,
 ) -> Result<Option<Vec<PlannedCase>>> {
+    let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
     command.current_dir(&krate).arg("--list");
-    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), deadline)?;
+    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), expired)?;
     let Some(ignored) = ignored else {
         return Ok(None);
     };
@@ -290,7 +305,7 @@ fn discover(
                 "--exact",
             ])
             .args(ignored.flat_map(|name| ["--skip", name])),
-        deadline,
+        expired,
     )?;
     let Some(output) = output else {
         return Ok(None);
@@ -308,19 +323,20 @@ fn discover(
     Ok(Some(selected))
 }
 
-/// The output of a listing command, or None where `deadline` stopped it.
+/// The output of a listing command, or None where it did not end before
+/// `expired` said that its time is over.
 pub(super) fn discovery_output(
     command: &mut Command,
-    deadline: Instant,
+    expired: impl Fn() -> bool,
 ) -> Result<Option<Vec<u8>>> {
-    if Instant::now() >= deadline {
+    if expired() {
         return Ok(None);
     }
     let mut log = Report::capture(command)?;
     // The build's own listing is not watched, and `spawn` gives a group only
     // to a watched command. `wait_until` needs one in both.
     let child = children::spawn(command.process_group(0))?;
-    let Some(status) = children::wait_until(child, deadline)? else {
+    let Some(status) = children::wait_until(child, expired)? else {
         return Ok(None);
     };
     log.rewind()?;
@@ -392,8 +408,13 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
 
 /// Pack the changed paths and corresponding cases while Git and the
 /// unrelocated harnesses are available.
-pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> {
-    let Some(base) = comparison_base()? else {
+pub(super) fn pack_cases(
+    tree: &Path,
+    source: &Path,
+    pack: &Pack,
+    base: Option<&str>,
+) -> Result<()> {
+    let Some(base) = base else {
         return Plan::NoBase.write(tree);
     };
     let diff = crate::output(Command::new("git").args([
@@ -403,7 +424,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
         "-z",
         "--no-renames",
         "--diff-filter=AMT",
-        &base,
+        base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
@@ -419,7 +440,7 @@ pub(super) fn pack_cases(tree: &Path, source: &Path, pack: &Pack) -> Result<()> 
                     "--no-color",
                     "--unified=0",
                     "--inter-hunk-context=0",
-                    &base,
+                    base,
                     "HEAD",
                     "--",
                 ])
@@ -554,7 +575,8 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                 .args(["--exact", "--color=never", "--", name]);
         })?;
         Ok(Some(move || {
-            let ended = harness.wait(|child| children::wait_until(child, deadline));
+            let ended =
+                harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline));
             // The runner needs an error of the wait before the record is written.
             let waited = match &ended.state {
                 Ok(Err(error)) => Err(error.to_string().into()),
@@ -586,6 +608,7 @@ mod fixture_second;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_program_gets_at_most_the_remaining_discovery_budget() {
@@ -600,15 +623,19 @@ mod tests {
 
     #[test]
     fn listing_a_stalled_program_does_not_consume_the_next_programs_time() -> Result<()> {
-        let mut stalled = Command::new("sh");
-        stalled.args(["-c", "exec sleep 60"]);
-        let deadline = Instant::now() + Duration::from_millis(50);
-        assert!(discovery_output(&mut stalled, deadline)?.is_none());
+        // The pipe stays open and empty, so `cat` cannot end by itself.
+        let (reader, _writer) = io::pipe()?;
+        let mut stalled = Command::new("cat");
+        stalled.stdin(reader);
+        // Its time is over at the first look after its start.
+        let looks = Cell::new(0);
+        let expired = || looks.replace(looks.get() + 1) > 0;
+        assert!(discovery_output(&mut stalled, expired)?.is_none());
+        assert_eq!(looks.get(), 2);
 
         let mut next = Command::new("sh");
         next.args(["-c", "printf listed"]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        assert_eq!(discovery_output(&mut next, || false)?.unwrap(), b"listed");
         Ok(())
     }
 
@@ -651,8 +678,7 @@ mod tests {
     fn listing_errors_are_failures() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 7"]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let error = discovery_output(&mut command, deadline).unwrap_err();
+        let error = discovery_output(&mut command, || false).unwrap_err();
         assert!(error.to_string().contains("could not list sh"));
     }
 
@@ -672,6 +698,7 @@ mod tests {
 
     fn pack_without_harnesses() -> Pack {
         Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: Vec::new(),
         }
     }
@@ -682,7 +709,11 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        Plan::NoBase.write(&tree)?;
+        let missing = || Err("git merge-base failed".into());
+        assert!(usable_base(false, missing()).is_err());
+        let base = usable_base(true, missing())?;
+        assert!(base.is_none());
+        pack_cases(&tree, root.path(), &pack, base.as_deref())?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
         assert_eq!(super::super::fixtures::run(&tree)?, 0);
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -725,6 +756,7 @@ mod tests {
         let binary = PathBuf::from("target/debug/fixture-harness");
         std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
         let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
             programs: vec![Program {
                 crate_dir: crate_dir.clone(),
                 kind: "bin".into(),
