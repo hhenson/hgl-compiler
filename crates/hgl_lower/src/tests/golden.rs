@@ -146,12 +146,25 @@ fn golden_of_each_fixture() {
         }
         let kept = std::fs::read_to_string(&file).unwrap_or_default();
         if kept != printed {
-            differ.push(file.display().to_string());
+            let expected: Vec<_> = kept.split('\n').collect();
+            let actual: Vec<_> = printed.split('\n').collect();
+            let first = expected
+                .iter()
+                .zip(&actual)
+                .position(|(left, right)| left != right)
+                .unwrap_or(expected.len().min(actual.len()));
+            differ.push(format!(
+                "{golden}.lowered:{}\n  expected: {:?}\n    actual: {:?}",
+                first + 1,
+                expected.get(first),
+                actual.get(first),
+            ));
         }
     }
     assert!(
         differ.is_empty(),
-        "differ from their goldens (HGL_UPDATE_GOLDENS=1 writes them again): {differ:?}"
+        "first difference in each changed golden:\n{}",
+        differ.join("\n")
     );
 }
 
