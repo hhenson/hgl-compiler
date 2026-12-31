@@ -66,19 +66,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
-use hgl_lexer::literal::{
-    MAX_INTEGER_MAGNITUDE, decode_duration, decode_float, decode_integer, decode_string,
-    decode_tenor,
-};
+use hgl_lexer::literal::{decode_duration, decode_float, decode_string, decode_tenor};
 use hgl_source::FileId;
 use hgl_value_rules as rules;
 
 use crate::body::terms::{
-    Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive, Role,
-    TermId, TypeConstructor,
+    Aggregate, Arm, CoreName, Head, Input, Literal, Match, NameKey, Operand, Predicate, Primitive,
+    Role, TermId, TypeConstructor,
 };
 use crate::body::walk::{self, Edge, own};
-use crate::body::{OwnerBody, OwnerId, Term, TokenRole, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
@@ -89,6 +86,7 @@ use crate::types::{
     Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
     Type,
 };
+use crate::written_use::OperandUses;
 
 mod computed;
 mod left_out;
@@ -174,6 +172,9 @@ pub(crate) struct Constants {
     settled: Rc<RefCell<HashMap<(usize, usize), Typed>>>,
     /// Which constants read a `zoned_datetime` with no offset (LEX-12).
     left_out: RefCell<Followed>,
+    /// Where asked for, the brackets read for the place of a set or a
+    /// dictionary, each with its owner and that type ([`bracket_warnings`]).
+    brackets: Option<RefCell<Vec<(OwnerId, Use, Type)>>>,
 }
 
 impl Constants {
@@ -833,6 +834,51 @@ pub(crate) fn typed(
     placed_value(at(scope.program, used)?, expected, scope)
 }
 
+/// EXPR-9: the warning for each set and dictionary that the constant `used`
+/// writes in brackets, read as a value of `expected`, the type its place
+/// expects. What a constant that it names writes is that one's own. They are
+/// read apart, in a cache of their own, so that each is met.
+pub(crate) fn bracket_warnings(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    let store = &scope.program.body_tree;
+    let body = store.owner(used.0);
+    let written = walk::reached(body, [used.1]).into_iter().any(|part| {
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
+                ..
+            }
+        )
+    });
+    if !written {
+        return found;
+    }
+    let constants = Constants {
+        defer_type_queries: scope.constants.defer_type_queries,
+        brackets: Some(RefCell::default()),
+        ..Constants::default()
+    };
+    let apart = Scope {
+        constants: &constants,
+        ..*scope
+    };
+    // What is wrong with the constant is its own reading's to say.
+    let _ = typed(used, expected, &apart);
+    // The reading follows a part of a constant into the owners that write it,
+    // a struct's field default among them: those have their own warnings.
+    let met = constants.brackets.into_iter().flat_map(RefCell::into_inner);
+    for (_, literal, ty) in met.filter(|(owner, ..)| *owner == used.0) {
+        let literal = scope.program.operand_use(used.0, literal);
+        crate::brackets::warn_within(literal, &ty, &mut found);
+    }
+    found
+}
+
 /// Apply ERR-12 at the destination. Inside parentheses, `value` uses
 /// the non-null type as a hint even when the destination is optional.
 fn placed_value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
@@ -1469,48 +1515,7 @@ fn written_inputs<'b>(at: At<'b>) -> Vec<&'b Input> {
 
 /// The input of the application `at` in operand slot `slot`.
 fn operand<'b>(at: At<'b>, slot: Operand) -> Option<&'b Input> {
-    match at.term() {
-        Term::Apply { inputs, .. } => inputs
-            .iter()
-            .find(|input| input.role == Role::Operand(slot)),
-        _ => None,
-    }
-}
-
-/// The symbol of an operation, for configuration and diagnostics (EXPR-10).
-fn operator_token(at: At<'_>) -> Option<&TokenSite> {
-    at.origin()
-        .tokens
-        .iter()
-        .find(|(role, _)| *role == TokenRole::Operator)
-        .map(|(_, token)| token)
-}
-
-/// True when the unary or binary operation `at` is given configuration,
-/// `-{twice: true} x`: an option may change what it computes.
-/// An empty `{}` is configuration too: its written
-/// node stands among the operation's own, before its last operand.
-fn configured(at: At) -> bool {
-    let Term::Apply { inputs, .. } = at.term() else {
-        return false;
-    };
-    if inputs
-        .iter()
-        .any(|input| matches!(input.role, Role::Configuration(_)))
-    {
-        return true;
-    }
-    // The configuration stands after the operator and before the
-    // operand it comes before.
-    let Some(operator) = operator_token(at) else {
-        return false;
-    };
-    let Some(after) = inputs.last() else {
-        return false;
-    };
-    let before = at.body.origin(after.at).span.start;
-    walk::written_within(at.body, at.used, operator.span.end, before)
-        .any(|origin| origin.form == WrittenForm::OperatorConfig)
+    at.term().operand(slot)
 }
 
 /// A literal's value and type (TYPE-1, TYPE-2, LEX-11), read as the
@@ -1518,10 +1523,7 @@ fn configured(at: At) -> bool {
 /// a literal the lexer has reported.
 pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
     match atom {
-        Literal::Integer(text) => decode_integer(text)
-            .ok()
-            .and_then(|value| i64::try_from(value).ok())
-            .map(|value| (Value::Int(value), Scalar::I64)),
+        Literal::Integer(_) => walk::integer(atom).map(|value| (Value::Int(value), Scalar::I64)),
         Literal::Float(text) => decode_float(text)
             .ok()
             .map(|value| (Value::Float(value), Scalar::F64)),
@@ -2786,6 +2788,12 @@ pub(crate) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> 
 
 /// `[a, b]`: a list of constants, or a string set in a place for one.
 fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    if let Some(met) = &scope.constants.brackets
+        && let Some(ty @ (Type::Set(_) | Type::Dict { .. })) = expected
+        && scope.constants.following.borrow().is_empty()
+    {
+        met.borrow_mut().push((at.owner, at.used, ty.clone()));
+    }
     // #4064: a declaration's own brackets, and not those of a constant it
     // names, are held for a dictionary as they read.
     let held = matches!(expected, Some(Type::Dict { .. }))
@@ -3202,13 +3210,13 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         .map(|input| at.to(input.value))
         .filter(|operand| !operand.missing())
         .ok_or(Fault::Reported)?;
-    let configured = configured(at);
+    let configured = walk::configured(at.body, at.used);
     // LEX-7: "Minus is an operator, not part of a numeric literal", and
     // the least `i64` is written as a minus before 2^63, which is itself
     // no `i64`.
     if operator == UnaryOperator::Negate
         && !configured
-        && is_least_magnitude(operand.body, operand.used)
+        && walk::is_least_magnitude(operand.body, operand.used)
     {
         return Ok(match expected.filter(|expected| is_float(expected)) {
             Some(_) => Typed::scalar(ConstantValue::Float(i64::MIN as f64), Scalar::F64),
@@ -3263,19 +3271,6 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     })
 }
 
-/// True when `used`, written in `body`, is the integer literal 2^63.
-/// LEX-7: "Minus is an operator, not part of a numeric literal", and the
-/// least `i64` is written as a minus before 2^63, the one magnitude
-/// that is an integer only there.
-pub(crate) fn is_least_magnitude(body: &OwnerBody, used: Use) -> bool {
-    let used = own(body, used);
-    // A literal the lexer rejected has been reported there.
-    body.origin(used.at).form == WrittenForm::Integer
-        && matches!(
-            body.term(used.term),
-            Term::Atom(Literal::Integer(text)) if decode_integer(text) == Ok(MAX_INTEGER_MAGNITUDE)
-        )
-}
 /// The operand's expected type, for a symbol whose result is of its
 /// operands' type: an `f64` makes the integer literals under it `f64`
 /// (EXPR-5). Nothing else is passed down, since `5m * 2` is a
@@ -3365,7 +3360,6 @@ fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Ty
 fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
     let (left_node, right_node, operator) = operands(at)?;
     let mut left = left;
-    let mut right = value(right_node, operand_hint(operator, expected), scope)?;
     // EXPR-6: "Boolean connectives short-circuit left to right": the
     // right operand of `false &&` and of `true ||` is not evaluated, so
     // a failure of its evaluation is none, and the connective is the
@@ -3376,11 +3370,20 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         (BinaryOperator::And, ConstantValue::Bool(false))
             | (BinaryOperator::Or, ConstantValue::Bool(true))
     );
+    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
+    let mut right = match value(right_node, operand_hint(operator, expected), scope) {
+        // EXPR-6, GEN-2d: the call's type can be known without running it.
+        // Keep the guard for substitution in a dependent default.
+        Err(Fault::NotConstant) if may_skip && computed::boolean_call(right_node, scope) => {
+            Typed::unevaluated(Some(Type::Scalar(Scalar::Bool)))
+        }
+        read => read?,
+    };
     if skipped && right.failed {
         right.value = left.value.clone();
         right.failed = false;
     }
-    if configured(at) {
+    if walk::configured(at.body, at.used) {
         match integer_zero_policy(at, operator, &left, &right, scope) {
             // NUM-12: the explicit default uses the same checked
             // arithmetic below. The other policy gives a tagged result.
@@ -3399,7 +3402,7 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
                 });
             }
             Some("nan" | "ieee") => {
-                let symbol = operator_token(at).ok_or(Fault::Reported)?;
+                let symbol = walk::operator_token(at.body, at.used).ok_or(Fault::Reported)?;
                 let location = Location::new(scope.file, symbol.span);
                 return Err(Fault::IntegerZeroPolicy(location));
             }
@@ -3473,7 +3476,6 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     // LEX-12, EXPR-6: a checked `bool` that reads a literal with no offset has
     // no value, and none is needed where the left operand skips it, now or
     // once that is known.
-    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
     let left_out = may_skip
         && !worked_out(&right.value)
         && right.ty.as_ref() == Some(&boolean)

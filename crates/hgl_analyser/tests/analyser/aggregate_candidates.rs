@@ -409,7 +409,7 @@ fn a_constructor_operand_takes_the_struct_the_first_decided() {
         ("Box<f64>", "(Box(value: 1))"),
         ("Box<f64>", "make(1)"),
         ("Box<i64?>", "Box(value: 1)"),
-        ("Box<set<i64>>", "Box(value: [1, 2])"),
+        ("Box<set<i64>>", "Box(value: {1, 2})"),
         ("Box<Shape>", "Box(value: round)"),
         ("Box<i64>", "Box(value: held)"),
         ("Box<Box<f64>>", "Box(value: Box(value: 1))"),
@@ -1664,4 +1664,59 @@ fn a_constructor_in_an_arm_takes_the_candidates_type() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-5h.2,4 (R3, R7), TYPE-16, ERR-2 (#4614): a literal counts under the
+/// delta that takes what is written, as it does under a `?`: the candidate
+/// that widens both wins over those that widen one, and one that widens none
+/// over all of them.
+#[test]
+fn literals_rank_under_a_nullable_delta() {
+    for (whole, given) in [
+        ("delta<result<tuple<A, B>, str>?>", "ok((1, 2))"),
+        ("delta<result<str, tuple<A, B>>?>", "err((1, 2))"),
+        ("delta<result<Duo<A, B>, str>?>", "ok(Duo(a: 1, b: 2))"),
+        ("delta<tuple<A, B>>", "(1, 2)"),
+        ("delta<tuple<A, B>?>", "(1, 2)"),
+        ("delta<atomic<tuple<A, B>?>>", "(1, 2)"),
+        ("delta<atomic<list<tuple<A, B>>?>>", "[(1, 2)]"),
+        // TYPE-16c: a position is read as its delta, here the tuple itself.
+        ("delta<tuple<atomic<tuple<A, B>>, str>>", "((1, 2), \"x\")"),
+        ("list<delta<result<tuple<A, B>, str>?>>", "[ok((1, 2))]"),
+        // GEN-2b: a function that gives the delta, or the value it takes.
+        ("delta<result<tuple<A, B>, str>?>", "changed(1, 2)"),
+        ("list<delta<result<tuple<A, B>, str>?>>", "[changed(1, 2)]"),
+        ("delta<result<tuple<A, B>, str>?>", "ok(pair(1, 2))"),
+        (
+            "delta<tuple<atomic<tuple<A, B>>, str>>",
+            "(pair(1, 2), \"x\")",
+        ),
+        // ERR-15: the delta that a result holds is read from it.
+        ("list<delta<result<tuple<A, B>, str>?>>", "[raised(1, 2)]"),
+    ] {
+        let of = |a: &str, b: &str| whole.replace('A', a).replace('B', b);
+        let mixed = [of("f64", "i64"), of("i64", "f64"), of("f64", "f64")];
+        let call = |types: &[String]| {
+            let candidates: String = (types.iter())
+                .map(|ty| format!("impl const fn pick(value: {ty}) -> i64 => 1\n"))
+                .collect();
+            let checked = module(&format!(
+                "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
+                 const fn pair<A, B>(a: A, b: B) -> tuple<A, B> => (a, b)\n\
+                 const fn changed<A, B>(a: A, b: B) -> delta<result<tuple<A, B>, str>?> => \
+                 ok((a, b))\n\
+                 const fn raised<A, B>(a: A, b: B) -> \
+                 result<delta<result<tuple<A, B>, str>?>, error> => ok(changed(a, b))\n\
+                 operator pick<T>(value: T) -> i64\n\
+                 {candidates}const fn call() -> i64 => pick({given})\n"
+            ));
+            assert!(checked.findings.is_empty(), "{whole}: {}", checked.report);
+            let mut calls = selected(&checked, "call");
+            calls.retain(|name| name.starts_with("pick("));
+            calls
+        };
+        assert_eq!(call(&mixed), [format!("pick({})", mixed[2])]);
+        let all = [&mixed[..], &[of("i64", "i64")]].concat();
+        assert_eq!(call(&all), [format!("pick({})", all[3])]);
+    }
 }

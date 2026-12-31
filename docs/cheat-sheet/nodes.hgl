@@ -210,6 +210,17 @@ fn inspected(price: i64) -> bool {
     when { return seen }
 }
 
+# TIME-3, TIME-11. An alarm alone has no input modification.
+fn alarm_only() -> tuple<bool, bool> {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when scheduled() { return (modified(), modified([])) }
+}
+
+test alarm_only_questions {
+    assert eval alarm_only() == [_, (false, true)]
+}
+
 fn switched(enabled: bool, price: i64) -> i64 {
     when {
         if modified(enabled) {
@@ -232,9 +243,29 @@ fn dropped(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(gone) { return gone.value }
     }
 }
+# END-3, END-9. Arrivals can be read before the minimum.
+fn arrived(prices: rolling_window<i64, 2>) -> i64 {
+    when modified(prices) {
+        let fresh: result<i64, error> = delta_value(prices)
+        if is_ok(fresh) { return fresh.value }
+    }
+}
 fn left(price: i64) -> i64 => dropped(last_two(price))
 
+# TIME-7. Read the updated window and replace this cycle's arrival.
+fn adjusted(price: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        out = price
+        let held: list<i64> = out
+        return held[0] + price
+    }
+}
+
 test leaves_a_window {
+    # TST-16. A window trace shows arrivals.
+    assert eval adjusted([2, 5, 6]) == [4, 9, 15]
+    assert eval arrived([1, _, 3]) == [1, _, 3]
     assert eval left(price: [1, 2, 3]) == [_, _, 1]
 }
 

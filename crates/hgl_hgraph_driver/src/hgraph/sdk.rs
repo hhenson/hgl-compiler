@@ -20,8 +20,9 @@
 //! What is made for a toolchain is kept under the cache, in a directory
 //! named by a hash of everything it depends on ([`key`]): which build of hgraph's
 //! libraries it links, the SDK's headers and libraries, the dependency
-//! libraries, the compiler's file, build banner and environment, the
-//! selected fast linker's version, the flags, and the runtime sources.
+//! headers, CMake packages and libraries, the compiler's file, build banner
+//! and environment, the selected fast linker's version, the flags, and
+//! the runtime sources.
 //! It is made once, under a lock, by CMake ([`preparation`]):
 //!
 //! 1. the runtime library's project (`runtime/hgraph`, carried by `hgl`)

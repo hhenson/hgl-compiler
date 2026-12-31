@@ -992,3 +992,40 @@ impl<T: Stored, O: Observes<T>> Piece for RecordResult<T, O> {
         Ok(())
     }
 }
+
+// TST-16. A trace records only an arrival, even when the window also loses a value.
+struct Arrival<T>(PhantomData<fn(T) -> T>);
+registered! { [T: Stored] Arrival<T> { Self(of) } }
+
+macro_rules! arrivals {
+    ($method:ident, $window:ident, $size:ty) => {
+        impl<T: Stored + Clone + Default, const MAX: $size, const MIN: $size>
+            Observes<crate::window::$window<T, MAX, MIN>> for Arrival<T>
+        {
+            type Record = T;
+
+            fn observe(
+                &self,
+                input: crate::In<'_, crate::window::$window<T, MAX, MIN>>,
+                _: crate::Time,
+            ) -> Option<T> {
+                input.arrival().cloned()
+            }
+        }
+
+        impl Wiring {
+            /// TST-16. Project a window onto the trace of its arrivals.
+            pub fn $method<T: Stored + Clone + Default, const MAX: $size, const MIN: $size>(
+                &mut self,
+                window: Wire<crate::window::$window<T, MAX, MIN>>,
+            ) -> Wire<T> {
+                self.node::<RecordResult<crate::window::$window<T, MAX, MIN>, Arrival<T>>>(
+                    Arrival(PhantomData),
+                    (window,),
+                )
+            }
+        }
+    };
+}
+arrivals!(count_arrivals, CountWindow, usize);
+arrivals!(time_arrivals, TimeWindow, crate::Time);

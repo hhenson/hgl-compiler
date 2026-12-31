@@ -103,7 +103,9 @@ impl Emitter<'_> {
     /// TYPE-5, TYPE-8, FN-17, FN-20, UNIT-8, TYPE-4: a callback, guard
     /// or applied default can construct a leaf absent from the enclosing
     /// body. Record it on the piece that builds the value or connection.
-    pub(super) fn note_constructed_leaf(&mut self, ty: &Type) {
+    /// TIME-9a.1: a graph can wire an `ordinary` value as a constant, also of
+    /// a struct with no parameters (`struct_constants`).
+    pub(super) fn note_constructed_leaf(&mut self, ty: &Type, ordinary: bool) {
         if let Type::Named {
             module,
             declaration,
@@ -112,9 +114,15 @@ impl Emitter<'_> {
         } = ty
             && let Detail::Struct(read) = &self.program.modules[*module].details[*declaration]
             && !read.parents.is_empty()
-            && !read.generics.is_empty()
+            && (ordinary || !read.generics.is_empty())
             && let Some(key) = ty.identity()
         {
+            if ordinary {
+                self.piece.constants.made(&key, ty);
+            }
+            if read.generics.is_empty() {
+                return;
+            }
             self.piece
                 .constructed_leaves
                 .entry(key)
@@ -228,7 +236,7 @@ pub(crate) struct Boxes<'a> {
     instances: &'a hgl_lower::instances::Instances,
     lookup: hgl_analyser::EqualityLookup<'a>,
     shared: Option<TestCandidateScope>,
-    /// TYPE-3: declarations with descendants.
+    /// TYPE-3: abstract declarations, including those without known descendants.
     pub(super) parents: std::collections::HashSet<Owner>,
     applications: std::cell::OnceCell<Applications>,
 }

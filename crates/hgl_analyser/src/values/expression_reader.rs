@@ -306,17 +306,30 @@ impl<'a> Typer<'a> {
             } => {
                 let reported = self.results.diagnostics.len();
                 // GEN-7d.2: a dependent list type supplies each entry's place.
-                let context = expected
+                let mut contexts = expected
                     .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
-                    .and_then(|ty| self.symbolic_conversion_type(ty))
-                    .filter(|ty| {
-                        whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
-                    });
+                    .map_or_else(Vec::new, |ty| self.symbolic_conversion_types(ty));
+                contexts.retain(|ty| {
+                    whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
+                });
+                // Each equality gives a context that holds. The entries need
+                // one that they fit; the first reports where they fit none.
+                let fitting = if contexts.len() > 1 {
+                    contexts.iter().position(|context| {
+                        let mark = self.mark();
+                        self.sequence(node, Some(context), fit);
+                        self.take_back(mark, false)
+                    })
+                } else {
+                    None
+                };
+                let context = contexts.get(fitting.unwrap_or(0));
                 if context.is_some() {
                     self.results.defer_type_fit();
                 }
-                let expected = context.as_ref().or(expected);
+                let expected = context.or(expected);
                 let literal = self.sequence(node, expected, fit);
+                self.warn_brackets(node, &literal.1);
                 self.written_identity(node, expected, literal, reported)
             }
             Term::Apply {
@@ -479,6 +492,16 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-9: warns where the brackets `node` are read as `ty`, a set or a
+    /// dictionary. Deferred: a reading that is tried and taken back says
+    /// nothing.
+    #[inline(never)]
+    fn warn_brackets(&mut self, node: &SourceUse, ty: &Type) {
+        if let Some(warning) = crate::brackets::warning(node.view(), ty) {
+            self.results.diagnostics.defer_warning(warning);
+        }
     }
 
     /// FN-17: an anonymous function read as a value. Out of line, as

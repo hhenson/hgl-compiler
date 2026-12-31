@@ -163,7 +163,7 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, 
         let published = dict.value().is_some_and(|dict| {
             let current = dict.slots().stamp();
             let fresh = std::mem::replace(&mut self.seen, current) != current;
-            fresh && now.is_some_and(|entry| dict.gave_leaf(entry, nth.0))
+            fresh && now.is_some_and(|entry| dict.touched_leaf(entry, nth.0))
         });
         let leaf = entry.and_then(|(_, parts)| parts?.leaf(nth.0));
         let leaf: Option<&Stamped<T>> = leaf.map(|leaf| {

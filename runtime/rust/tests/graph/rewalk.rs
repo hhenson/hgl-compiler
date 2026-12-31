@@ -430,14 +430,19 @@ fn a_later_walk_checks_each_kind_of_input() {
 use hgl_engine::composite::{InPlace, Leaf, Moved, Row};
 
 node! {
-    /// TIME-7. Change one price per walk.
+    /// TIME-7. Publish whole and partial price updates on successive walks.
     Prices, 8, {step: i64 = 0}, () -> Dict<i64, InPlace<Row<Leaf<i64>, 2>>>,
     |own, out, _cx| {
         use Moved::{Given, Kept};
+        // TIME-3, CTRL-13. A whole write republishes the ask even
+        // when a later edit on this walk withdraws only the bid.
+        if own.step == 5 {
+            out.put(1, InPlace::of(Row([4, 5])), Self::DESC.at)?;
+        }
         let (key, change) = match own.step {
             1 => (2, [Kept, Given(3)]),
             2 => (1, [Given(4), Kept]),
-            3 => (1, [Moved::Lost, Kept]),
+            3 | 5 => (1, [Moved::Lost, Kept]),
             _ => (1, [Kept, Given(2)]),
         };
         own.step += 1;
@@ -464,7 +469,7 @@ fn selected_price_hears_only_its_own_writes() {
     let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
     said();
     run.wake(key.node());
-    for expected in [vec!["2"], vec![], vec![], vec![], vec!["2"]] {
+    for expected in [vec!["2"], vec![], vec![], vec![], vec!["2"], vec!["5"]] {
         run.wake(d.node());
         run.cycle(10).unwrap();
         assert_eq!(said(), expected);

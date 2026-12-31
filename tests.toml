@@ -27,14 +27,15 @@ steps = [
 
 # --- The checks of hand-kept counts and lists ---
 # Each step with a limit above 20 minutes needs this one, so a list that is wrong fails the
-# run before a long program starts (#3954). It takes every platform, trigger and path: a
+# run before a long program starts (#3954). It covers the full pack on every platform and path: a
 # step whose need did not run does not run either. These are the static checks of
 # list_checks.rs, with the two corpus tests that `test` ignores.
-# Since 31 December 2026 a landing group only compiles and checks the lists: steps without
-# "train" run in the nightly and at a release. Put "train" back once the open changes are in.
+# Since 31 December 2026 a landing group only compiles: steps without
+# "train" run in the nightly and at a release. Restore train after the pause.
+# Generate the pull-request consumers with generate-pr-steps (#4900).
 [[step]]
 name = "check-lists"
-on = ["main", "train", "nightly", "release", "workflow-dispatch"]
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl_build_tool check-lists --no-pins --programs target/debug/tests"
 parallel_safe = true
 memory_per_job_mib = 512

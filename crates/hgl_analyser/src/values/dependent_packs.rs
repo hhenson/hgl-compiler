@@ -603,7 +603,11 @@ impl<'a> Typer<'a> {
                     defer &= admits(bounds, count);
                     owned.extend(counted..reported);
                 }
-                packs.push(reflected);
+                // ERR-9: a failed callback supplies no keys. An empty
+                // pack would make a sibling Ps[key] report pack.name.
+                if read {
+                    packs.push(reflected);
+                }
             }
             if defer {
                 deferred.push(position);

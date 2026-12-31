@@ -245,6 +245,37 @@ pub struct ProgramSources {
     pub trees: SourceTrees,
 }
 
+/// Names shared by diagnostics, test selection and native inventories.
+/// Reserve literal names first, including any that look like escaped paths.
+pub fn source_names(paths: &[SourcePath]) -> Vec<String> {
+    if let Some(names) = paths
+        .iter()
+        .map(|source| source.path.to_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+    {
+        return names;
+    }
+    let mut reserved: std::collections::HashSet<_> = paths
+        .iter()
+        .filter_map(|source| source.path.to_str())
+        .map(str::to_owned)
+        .collect();
+    paths
+        .iter()
+        .map(|source| {
+            if let Some(name) = source.path.to_str() {
+                return name.to_owned();
+            }
+            // OS string debug formatting quotes the path and escapes its bytes.
+            let mut escaped = format!("<non-UTF-8 path {:?}>", source.path.as_os_str());
+            while !reserved.insert(escaped.clone()) {
+                escaped.push('>');
+            }
+            escaped
+        })
+        .collect()
+}
+
 impl ProgramSources {
     /// Discovers a program's sources and reads their bytes once.
     pub fn read(roots: &[SourcePath]) -> Result<Self, ExitCode> {
@@ -257,12 +288,8 @@ impl ProgramSources {
         progress::begin(Phase::Reading);
         let files = paths
             .iter()
-            .map(|source| {
-                Ok((
-                    source.path.display().to_string(),
-                    read_source(&source.path)?,
-                ))
-            })
+            .zip(source_names(paths))
+            .map(|(source, name)| Ok((name, read_source(&source.path)?)))
             .collect::<Result<Vec<_>, ExitCode>>()?;
         progress::read(files.len());
         Ok(Self {

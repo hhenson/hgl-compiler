@@ -326,7 +326,9 @@ impl<'c, K: Key, V: Stored> In<'c, Dict<K, V>> {
     /// (TIME-7). For a graph that started in it, all that are valid.
     pub fn updated(self) -> impl Iterator<Item = (K, In<'c, V>)> {
         self.looked_at().filter_map(move |(dict, at, state)| {
-            if state & HELD == 0 {
+            // CTRL-13, TIME-7. A loss on a later walk can stamp an entry
+            // even though the field came and went within this cycle.
+            if state & HELD == 0 || (!self.first_seen() && !super::change(state).entry) {
                 return None;
             }
             let entry = self.part(dict.place(at)?);

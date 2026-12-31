@@ -898,6 +898,7 @@ impl Values<'_> {
                         compare: None,
                         make: None,
                         collection: None,
+                        result_op: None,
                     };
                     let held = parameter.ty.clone();
                     argument(

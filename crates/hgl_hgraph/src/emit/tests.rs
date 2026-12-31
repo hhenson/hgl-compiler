@@ -726,7 +726,7 @@ impl Family for Tests {
                 let raises = names::testing("raises");
                 text.push_str(&format!(
                     "{indent}{raises}({}, [&] {{\n",
-                    names::string(code)
+                    names::error_code(code)
                 ));
                 for (at, inner) in step.raised() {
                     emitter.statement_at(scope, at, inner, depth + 1, text);
@@ -734,7 +734,7 @@ impl Family for Tests {
                 text.push_str(&format!("{indent}}});\n"));
                 return true;
             }
-            TestStatement::Other(_) => return false,
+            TestStatement::Code(_) | TestStatement::Other(_) => return false,
         };
         let inner = INDENT.repeat(depth + 1);
         let written_left = emitter.compared(scope, left, statement, Some(right));

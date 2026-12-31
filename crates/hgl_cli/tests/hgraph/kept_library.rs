@@ -21,8 +21,9 @@ fi
 exec "$HGL_TEST_REAL_TOOL" "$@"
 "#;
 
-/// The first run compiles the library and keeps it. The second has another
-/// cache, compiles no library, and its program runs. The third has other
+/// The first run compiles the library and keeps it. After removal, the
+/// same cache restores the library. A second cache also takes the copy
+/// without compiling the library. The third cache has other
 /// flags, and so another key. Where the directory is marked read-only, it
 /// builds the library in its own cache and leaves none there. The records
 /// for the log of a step tell what each run did (#4138).
@@ -58,13 +59,30 @@ fn a_second_cache_takes_the_kept_runtime_library() {
     // in its path.
     for (name, flags, did, built) in [
         ("first", &flags, "built", 1),
+        ("repaired", &flags, "taken", 1),
         ("second cache", &flags, "taken", 1),
         ("third", &others, "built", 2),
     ] {
         if name == "third" {
             fs::write(store.join(".read-only"), "").unwrap();
         }
-        let cache = argument(&root.join(name));
+        let directory = if name == "repaired" {
+            let first = root.join("first");
+            let tool = fs::read_dir(first.join("toolchains"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.join("runtime/lib").is_dir())
+                .unwrap();
+            fs::remove_file(
+                tool.join("runtime/lib")
+                    .join(format!("libhglrt{}", std::env::consts::DLL_SUFFIX)),
+            )
+            .unwrap();
+            first
+        } else {
+            root.join(name)
+        };
+        let cache = argument(&directory);
         let records = root.join(format!("{name} records"));
         fs::create_dir(&records).unwrap();
         let timing = argument(&records);

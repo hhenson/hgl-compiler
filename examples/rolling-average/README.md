@@ -35,6 +35,8 @@ reader may also want to know which reading left.
   zero, from the newest ([EXPR-7][expressions], [GEN-21][generics]).
 - A slice of a window in a graph, by a count that ticks
   ([EXPR-35][expressions], [GEN-21][generics]).
+- A test that computes its readings and expectation in locals
+  ([TST-3][tests]).
 - Tests over dense and timed traces ([TST-6][tests], [TST-7][tests]).
 - An application whose output shows the windows' exits
   ([RUN-3][execution]).
@@ -82,6 +84,20 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 ```hgl
 test the_average_waits_for_two_readings {
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
+}
+```
+
+A test can work out its readings and what it expects with ordinary
+statements first ([TST-3][tests]):
+
+```hgl
+test a_steady_sensor_averages_its_reading {
+    let steady = 2.5
+    var sum = 0.0
+    for reading in [steady, steady] { sum += reading }
+    let mean = sum / 2.0
+    assert mean == steady
+    assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
 }
 ```
 
@@ -212,10 +228,13 @@ fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
 export fn dropped(reading: f64) -> f64 => left(last_three(reading))
 ```
 
-The fourth reading pushes out the first, and the fifth the second:
+The trace of `last_three` shows each arrival. The fourth reading pushes
+out the first, and the fifth pushes out the second.
 
 ```hgl
 test a_full_window_drops_its_oldest {
+    # TST-16. The trace shows arrivals, even before the average is ready.
+    assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
 }
 ```

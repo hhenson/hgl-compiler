@@ -445,3 +445,16 @@ fn a_candidate_requires_reads_a_stated_strip_null_on_either_side() {
         assert_eq!(finding.rule, "GEN-5");
     }
 }
+
+/// LEX-10, GEN-3d, GEN-14a: a value argument can call an ordinary function.
+#[test]
+fn strip_null_call_supplies_a_value_argument() {
+    let checked = module(concat!(
+        "const one: i64 = 1\n",
+        "const fn strip_null(x: i64) -> i64 => x\n",
+        "struct Tag<const N: i64> { v: i64 }\n",
+        "const fn read(x: Tag<strip_null(one)>) -> i64 => x.v\n",
+        "const fn same(x: Tag<1>) -> i64 => read(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

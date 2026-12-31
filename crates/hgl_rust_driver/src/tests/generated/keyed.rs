@@ -34,6 +34,42 @@ fn passes(source: &str) {
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
+/// END-5, TIME-7. Passing on a loss cancels a temporary field. Starting
+/// with both fields instead makes the same loss a publication.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_forwarded_loss_of_a_temporary_field_is_silent() {
+    passes(
+        "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn store(step: i64, p: Pair) -> dict<i64, Pair> {
+    inject out
+    when {
+        if step == 1 { out[0].a = 7 }
+        else {
+            out[0].b = 9
+            out[0] = p
+        }
+    }
+}
+fn tick(book: dict<i64, Pair>) -> i64 {
+    when modified(book) { return 1 }
+}
+fn watch(step: i64, a: i64, d: dict<i64, i64>) -> i64 =>
+    tick(store(step, Pair(a: a, b: d[0])))
+test cancelled {
+    assert eval watch([1, 2], [7, _], [{0: 8}, delta<dict<i64, i64>>(removed: {0,})]) == [1, _]
+}
+test held_before {
+    assert eval watch([0, 2], [7, _], [{0: 8}, delta<dict<i64, i64>>(removed: {0,})]) == [1, 1]
+}
+",
+    );
+}
+
 /// The laws of an evaluation (S1 to S7) on generated code: a write after a removal
 /// (END-5) and after an `invalidate` of another key, of the same one and of the
 /// whole (END-4, END-11), and a failure between two writes (ERR-5). The hgraph target

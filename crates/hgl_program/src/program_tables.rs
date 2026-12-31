@@ -744,6 +744,8 @@ pub struct Selecting {
     pub operator: OperatorRef,
     /// The generic arguments of the public operator signature.
     pub operator_generics: Vec<Argument>,
+    /// GEN-17: public packs used by inherited defaults after selection.
+    pub operator_type_packs: Vec<hir::TypePackArgument>,
     /// The public arguments written at the call, with holes for inferred
     /// ones. GEN-5c.5 asks which types the caller supplied.
     pub said: Option<Vec<Option<Argument>>>,

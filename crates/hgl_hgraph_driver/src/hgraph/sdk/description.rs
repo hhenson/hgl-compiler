@@ -129,7 +129,7 @@ mod tests {
 
     use super::super::choice::Build;
     use super::super::entry::toolchain_directory;
-    use super::super::fixtures::toolchain;
+    use super::super::fixtures::{install_fixture, toolchain};
     use super::{DESCRIPTION, read_description};
 
     /// Republishing an equal no-PCH description repairs its entry without
@@ -142,7 +142,7 @@ mod tests {
         plain.no_pch = true;
         let key = plain.key();
         let entry = toolchain_directory(root.path(), &key);
-        fs::create_dir_all(&entry).unwrap();
+        install_fixture(&entry);
         let description = read_description(
             r#"{"family":"gcc","compiler":"g++","compile":[],"link":[],"header":null,"libraries":[]}"#,
         )
