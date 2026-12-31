@@ -1459,7 +1459,8 @@ fn resolve_defaults<'a>(
             expression.walk_mut(&mut |part| {
                 if let ExprKind::Call { callee, .. } = &mut part.kind
                     && let Cow::Owned(resolved) = resolve_defaults(program, callee, active)
-                    && let (Callee::Function { generics, .. } | Callee::Candidate { generics, .. }) = callee
+                    && let Callee::Function { generics, .. } | Callee::Candidate { generics, .. } =
+                        callee
                 {
                     *generics = resolved;
                 }
