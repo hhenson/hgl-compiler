@@ -227,14 +227,21 @@ fn many_alternatives_are_read_one_by_one() {
 fn incomplete_alternatives_cannot_hide_a_missing_member() {
     let structs = ["(T in struct || T in struct)"; 7].join(" && ");
     let choices = ["(T == Depot || T == Other)"; 6].join(" && ");
-    for condition in [
-        format!("({structs}) && ({choices})"),
-        format!("T in struct && (({choices} && {choices}) || T == Depot)"),
+    let nested = format!("T in struct && (({choices} && {choices}) || T == Depot)");
+    // GEN-7b.2: the outer equalities still fix T. With choices on U
+    // alone, the direct check of T sees only the struct bound.
+    let linked = "T == U && !(U != Other)";
+    let through_u = nested.replace("T == ", "U == ");
+    for (inputs, condition) in [
+        ("<T>(x: T)", format!("({structs}) && ({choices})")),
+        ("<T>(x: T)", nested.clone()),
+        ("<T, U>(x: T, other: U)", format!("{linked} && {nested}")),
+        ("<T, U>(x: T, other: U)", format!("{linked} && {through_u}")),
     ] {
         let checked = module(&format!(
             "struct Depot {{ code: str }}\n\
              struct Other {{ size: i64 }}\n\
-             const fn read<T>(x: T) -> str requires {condition} => x.code\n"
+             const fn read{inputs} -> str requires {condition} => x.code\n"
         ));
         assert_eq!(checked.findings.len(), 1, "{condition}: {}", checked.report);
         assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");

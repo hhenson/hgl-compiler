@@ -170,12 +170,7 @@ impl<'a> Typer<'a> {
         listed: &mut Listed<'_, 'a>,
     ) -> Said {
         let expanded = condition_arms(condition);
-        // GEN-19: a dropped term may list a receiver without this member.
-        // Leave the direct judgement in place until every arm is known.
-        if !expanded.complete {
-            return Said::Nothing;
-        }
-        expanded
+        let surviving = expanded
             .arms
             .iter()
             .filter_map(|arm| {
@@ -198,7 +193,15 @@ impl<'a> Typer<'a> {
                 Some(said)
             })
             .reduce(Said::either_says)
-            .unwrap_or(Said::Nothing)
+            .unwrap_or(Said::Nothing);
+        // GEN-19, GEN-20b: retained equalities can still establish a
+        // missing or read-only part. Dropped terms may contain another
+        // such receiver, so partial evidence cannot justify acceptance.
+        if expanded.complete || matches!(surviving, Said::Lacks | Said::ReadOnly) {
+            surviving
+        } else {
+            Said::Nothing
+        }
     }
 
     /// What a type listed for `of` says that `has` the part. Of those that
