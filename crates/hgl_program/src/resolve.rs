@@ -1381,7 +1381,11 @@ impl<'a> Resolver<'a> {
                 names
                     .next()
                     .and_then(|name| self.qualified(first, name, None))
-            } else if names_a_parameter_around(body, node.term, &first.text) {
+            } else if crate::hir::ReceivingForm::of(&first.text).is_some()
+                || names_a_parameter_around(body, node.term, &first.text)
+            {
+                // SVC-16 item 1, LEX-10: a bare receiving form calls
+                // no channel by that name, whatever else binds it.
                 None
             } else {
                 self.lookup(first, None)
@@ -3051,7 +3055,11 @@ impl<'a> Resolver<'a> {
             self.hidden_callables
                 .push((site, name.into(), token.span, hidden));
         }
-        self.note_hidden_declaration(name, at, kind, hidden_site.is_some());
+        // FN-15, UNIT-12: a var parameter is mutable like a local var,
+        // but binds for the whole body and gets no local hiding warning.
+        if self.body().origin(origin).form != WrittenForm::Param {
+            self.note_hidden_declaration(name, at, kind, hidden_site.is_some());
+        }
         if let Some(frame) = self.frames.last_mut() {
             frame
                 .bound
@@ -3229,7 +3237,8 @@ impl<'a> Resolver<'a> {
         let name = node.identifiers().next()?;
         // ERR-13 and UNIT-10: result forms and the TIME-9 wake selector
         // keep their meaning when called, through grouping too (EXPR-1).
-        if reserved_call(&name.text) && (node.is_callee() || node.parent == Parent::GroupedCallee) {
+        let callee = node.is_callee() || node.parent == Parent::GroupedCallee;
+        if reserved_call(&name.text) && callee {
             return None;
         }
         // SVC-16 item 1, LEX-10: "As the callee of a call in an adaptor's
@@ -3283,6 +3292,11 @@ impl<'a> Resolver<'a> {
                 if !node.within.requires && !node.within.generic_parameter =>
             {
                 MissingName::PackView
+            }
+            // TIME-9, UNIT-10: only a call can be an endpoint operation.
+            // A bare value must have a binding, even for `scheduled`.
+            (name, _) if callee && EndpointOperation::language_form(name).is_some() => {
+                MissingName::Form
             }
             _ => MissingName::Unknown,
         };
@@ -3473,6 +3487,14 @@ impl<'a> Resolver<'a> {
             }
         }
 
+        // UNIT-10, LEX-10, GEN-17b: an unbound arg_keys here is a pack
+        // view, so a later local cannot turn it into a premature use.
+        if let MissingName::PackKeyLoop(loop_key, matched) = missing {
+            self.pack_key_loops.insert(loop_key);
+            *matched = true;
+            return None;
+        }
+
         // UNIT-6: "Ordinary block locals become visible after
         // declaration."
         let later = self
@@ -3491,20 +3513,6 @@ impl<'a> Resolver<'a> {
                 )
                 .with_related(later, "declared here"),
             );
-            return None;
-        }
-
-        // TIME-9: "The operations on an endpoint are intrinsics of the
-        // language ... These reserved intrinsics cannot be shadowed."
-        // No declaration binds one, the prelude's included, so its name
-        // is not one the prelude is waited on for.
-        if EndpointOperation::language_form(name).is_some() {
-            return None;
-        }
-
-        if let MissingName::PackKeyLoop(loop_key, matched) = missing {
-            self.pack_key_loops.insert(loop_key);
-            *matched = true;
             return None;
         }
 

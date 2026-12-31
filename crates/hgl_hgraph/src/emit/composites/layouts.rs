@@ -859,7 +859,7 @@ fn type_tag(
     if let ConstantValue::Type(ty) = value
         && let Some(identity) = ty.identity()
     {
-        let spelling = ty.canonical_spelling();
+        let spelling = ty.reflected_spelling(program);
         if spelling == identity {
             return Some(format!(
                 "::{}::type_tag{{{}}}",
@@ -893,7 +893,7 @@ fn type_tag(
 fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
     let identity = hgl_analyser::canonical::canonical_value(program, value)?;
     let spelling = value
-        .canonical_spelling()
+        .reflected_spelling(program)
         .unwrap_or_else(|| identity.clone());
     Some(format!(
         "::{}::type_tag{{{}, {}}}",
@@ -1607,46 +1607,10 @@ fn abstract_class(
 
 #[cfg(test)]
 mod tests {
-    use hgl_analyser::{Argument, CORE_FILES, Detail, ParsedFile, Program, Scalar, Type, analyse};
-    use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
+    use hgl_analyser::{Argument, Detail, Scalar, Type};
 
     use super::{Keeps, cpp_type, template_keeps};
-
-    /// The program of the module `m` that `source` is, with core.
-    fn analysed(source: &str) -> Program {
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let mut trees = Vec::new();
-        for (name, text) in std::iter::once(("m.hgl", source)).chain(CORE_FILES) {
-            let file = sources.add(name, text).expect("add a file");
-            let tokens = lex(&sources, file, &mut diagnostics);
-            let tree = parse(
-                &sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                Limits::default(),
-                &mut diagnostics,
-            );
-            trees.push((file, tree));
-        }
-        let parsed: Vec<ParsedFile> = trees
-            .iter()
-            .map(|(file, tree)| {
-                ParsedFile::new(*file, tree).with_source(sources.file(*file).clone())
-            })
-            .collect();
-        let program = analyse(&parsed, &mut diagnostics);
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        program
-    }
+    use crate::emit::analysed;
 
     /// TYPE-14, TYPE-16a: an atomic makes the `?` of `list<T>?` a mark of
     /// omission, which the template's delta property cannot leave out. A

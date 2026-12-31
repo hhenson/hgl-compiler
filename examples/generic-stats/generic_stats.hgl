@@ -320,6 +320,10 @@ test amounts_carry_their_currency {
     assert pounds.minor == 400
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
+    let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
+        entries })
+    assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
 # expect-error(type, "type.mismatch")
@@ -587,8 +591,13 @@ const fn bin_edges<const Edges: i64, const Bins: i64>(
 /** Start a batch of the same type as its first reading (GEN-7d). */
 const fn start_batch<Batch, T>(reading: T) -> Batch requires Batch == list<T> => [reading]
 
+/** Start a batch that the backup feed's readings can join (GEN-7d). */
+const fn start_shared_batch<Batch, Primary, Backup>(reading: Primary, backup: Backup) -> Batch
+    requires Batch == list<Backup> && Batch == list<Primary> => [reading, backup]
+
 test begins_batches_with_the_first_reading {
     assert start_batch<list<f64>, f64>(2.5) == [2.5]
+    assert start_shared_batch<list<f64>, f64, f64>(2.5, 2.75) == [2.5, 2.75]
 }
 
 /** The width of the first batch that has more than one reading. */
@@ -655,6 +664,19 @@ fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
 }
 
 fn observed_minor(sample: Money) -> i64 => observed_field<Money, "minor">(sample)
+
+# CTRL-15, CTRL-16: select the numeric field of the whole amount.
+fn minor_change(sample: atomic<Money>, previous: i64) -> i64 {
+    var change = previous
+    for name, value in sample {
+        if name == "minor" { change = value - previous }
+    }
+    return change
+}
+
+test compares_the_published_amount {
+    assert eval minor_change(sample: [Money(currency: "GBP", minor: 150)], previous: [120]) == [30]
+}
 
 test publishes_the_named_field {
     assert eval observed_minor(sample: [Money(currency: "GBP", minor: 150)]) == [150]

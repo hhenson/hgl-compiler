@@ -36,6 +36,15 @@ use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Signature, Type};
 use hgl_diagnostics::Location;
 
+/// ERR-12, TYPE-9, TYPE-14. A hook reads the atomic payload. An outer
+/// omission marker does not make that payload nullable.
+pub(crate) fn declared_read(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Atomic(inner) => inner,
+        ty => ty,
+    }
+}
+
 /// A run of statements in source order (CTRL-5).
 #[derive(Debug, Clone, Default)]
 pub struct Block {
