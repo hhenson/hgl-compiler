@@ -125,12 +125,26 @@ impl Emitter<'_> {
     /// `invalidate` of `place`, a part of the node's `out` (END-11).
     /// Nullable composite places need the child-bearing representation in #1605.
     pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
+        if self.part_of_nullable(place) {
+            return self.missing(place.at, "`invalidate` of a part of a nullable collection");
+        }
         let Some(path) = self.part_path(scope, place) else {
             return self.missing(place.at, "`invalidate` of a dictionary's entry");
         };
         scope.acted = true;
         let at = self.source_location(place.at);
         self.invalidate_part(&path, &at)
+    }
+
+    /// True where `place` is a part of an `out` that is a nullable collection.
+    fn part_of_nullable(&mut self, place: &Expr) -> bool {
+        let result = self
+            .temporal
+            .as_ref()
+            .and_then(|context| context.result.clone());
+        let root = endpoints::path(place).map(|path| path.root);
+        matches!(root, Some(Root::Local(local)) if self.role(local) == Role::Out)
+            && result.is_some_and(|ty| super::nullables::held_collection(self, &ty).is_some())
     }
 
     /// The field, or the position as C++ gives it, at each step from the node's
@@ -166,6 +180,30 @@ impl Emitter<'_> {
         self.endpoint_steps(scope, path, captures, where_)
     }
 
+    /// The view a selection is made in, at the end of `path`. TIME-9: the parts
+    /// of a nullable collection are those of the collection it holds.
+    fn parent_view(
+        &mut self,
+        scope: &mut Scope,
+        path: endpoints::Path<'_>,
+        captures: &mut Option<Vec<String>>,
+        where_: &str,
+    ) -> Option<String> {
+        let root = match path.root {
+            Root::Local(local) if path.steps.is_empty() => Some(local),
+            _ => None,
+        };
+        let view = self.endpoint_steps(scope, path, captures, where_)?;
+        let nullable = root.is_some_and(|local| {
+            super::nullables::held_collection(self, &scope.body.locals[local].ty).is_some()
+        });
+        Some(if nullable {
+            format!("::{}::held_collection({view})", runtime::NAMESPACE)
+        } else {
+            view
+        })
+    }
+
     /// EXPR-2, IDX-2: write the last selection around its parent. A named
     /// key can precede the entire parent, including its own selectors.
     fn endpoint_steps(
@@ -185,11 +223,11 @@ impl Emitter<'_> {
         let read = step.read()?;
         match read {
             Read::Field(member) => {
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.parent_view(scope, path, captures, where_)?;
                 Some(format!("::{lib}::child<{member}>({parent})"))
             }
             Read::Tuple(position) => {
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.parent_view(scope, path, captures, where_)?;
                 Some(format!("::{lib}::child<{position}>({parent})"))
             }
             Read::Position(index) | Read::Key(index) => {
@@ -210,14 +248,14 @@ impl Emitter<'_> {
                     if let Some(names) = captures {
                         scope.before.push(declaration);
                         names.push(selected.clone());
-                        let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                        let parent = self.parent_view(scope, path, captures, where_)?;
                         return Some(select(&parent, &selected));
                     }
-                    let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                    let parent = self.parent_view(scope, path, captures, where_)?;
                     let view = select(&parent, &selected);
                     return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
                 }
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.parent_view(scope, path, captures, where_)?;
                 let index_code = self.expression(scope, index);
                 if let Some(captures) = captures {
                     let held = temporary("selector", self.temporary());

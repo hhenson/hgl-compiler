@@ -470,8 +470,9 @@ hgraph: partial
   value), a tuple field with an atomic position, a tuple as a
   bundled list's or window's element,
   bundles with unsupported field or type argument schemas, atomic positions
-  in tuple fields of structs, a nullable list, set or
-  dictionary (#2351, #2587), nullable
+  in tuple fields of structs, a nullable fixed list (#2351), a nullable set,
+  dictionary or growing list inside another value, crossing an interface, or
+  holding a window or an atomic, nullable
   aggregate connections other than a bundled struct whose fields (at any depth)
   are scalars, enums, optional scalars or enums, nested structs or atomic
   structs, and a tuple (including `tuple<>` and nested empty tuple positions)
@@ -738,6 +739,10 @@ hgraph: partial
   null, applies partial field deltas and refines in a graph (ERR-12) and a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Writes `set<T>?`, `dict<K, V>?` and a growing `list<T>?` as `hglrt::NullOr<S>`, a
+  mark that a null is held beside the collection's own form, whose parts stay
+  endpoints (TYPE-9, TIME-9). They replay, record, take a value, a delta and a
+  null, and refine and widen in a graph with no node (ERR-12, #2587).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
   `tuple<requestor_id, request_id>` field as `TS<Optional<Asked>>`
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
@@ -825,6 +830,9 @@ hgraph: partial
 - Keeps a published null of a nullable struct, `Quote?`, or of a nullable
   tuple apart from silence: it replays and records a present value, a null,
   and a present value again (#1777).
+- A null of a nullable set, dictionary or growing list clears the collection, and each
+  null ticks (ERR-15). A delta after one starts from nothing, and one that names no
+  change makes the value valid and empty (TIME-7, #2587).
 - An invalid or null nullable struct needs a complete delta to publish a
   present value. A partial delta that sets a field fails, and a delta that
   sets no field leaves the endpoint unchanged (TYPE-16, TIME-7, #3227).

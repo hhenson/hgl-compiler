@@ -447,6 +447,8 @@ fn or_null(quantity: i64) -> i64? {
     return p
 }
 fn present(p: i64?) -> i64 => not_null(p)
+# FILT-5: a nullable set, dictionary or growing list passes on what changed.
+fn present_rows(rows: dict<str, i64>?) -> dict<str, i64> => not_null(rows)
 
 fn entry_listed(prices: dict<str, i64>) -> bool {
     when all_valid(prices) {
@@ -482,6 +484,7 @@ test connections {
     assert eval failed(quantity: [300, 250]) == [false, true]
     assert eval or_null(quantity: [300, 250]) == [3, null]
     assert eval present(p: [1, null, 2]) == [1, _, 2]
+    assert eval present_rows(rows: [{"a": 1}, null, {"b": 2}]) == [{"a": 1}, _, {"b": 2}]
 }
 
 test value_code {

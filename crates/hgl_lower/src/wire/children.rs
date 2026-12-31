@@ -442,7 +442,7 @@ impl Builder<'_, '_> {
                 }
                 _ => return None,
             };
-            let of = self.port(base);
+            let of = self.member_parent(base);
             if order.include(base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
@@ -478,20 +478,23 @@ impl Builder<'_, '_> {
     /// TIME-9: forwarding a child of a nullable connection projects the
     /// present payload. A null clears the children instead of raising.
     fn member_parent(&mut self, base: &Expr) -> Result<Operand, Unwritten> {
+        let endpoints = match &base.ty {
+            Type::Tuple(_)
+            | Type::Dict { .. }
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => true,
+            Type::List { size, .. } => fixed_list_size(size.as_ref()).is_none(),
+            _ => false,
+        };
         if let ExprKind::NullRead {
             value,
             raise: Raise::Reader,
             ..
         } = &base.kind
             && value.is_connection()
-            && matches!(
-                base.ty,
-                Type::Tuple(_)
-                    | Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    }
-            )
+            && endpoints
         {
             let read = Read::new(base, value, ReadKind::Present);
             return Ok(self.read_step(base, value, vec![read], None));

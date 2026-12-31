@@ -1,0 +1,96 @@
+//! TYPE-9, TYPE-14, TIME-9: the C++ of a temporal value of `set<T>?`,
+//! `dict<K, V>?` and `list<T>?`. What it does when it runs is checked by
+//! `demo.nullable_collections.hgl`.
+
+use super::{Emitted, emit_with};
+
+/// Each collection, and its own schema.
+const FORMS: [(&str, &str); 3] = [
+    ("set<i64>", "::hgraph::TSS<::hgraph::Int>"),
+    (
+        "dict<str, i64>",
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>",
+    ),
+    ("list<i64>", "::hgraph::TSL<::hgraph::TS<::hgraph::Int>>"),
+];
+
+fn emit(source: &str) -> Emitted {
+    emit_with(&[("m.hgl", source)], &|_| true)
+}
+
+/// Every C++ file of a program that is written whole.
+#[track_caller]
+fn written(source: &str) -> String {
+    let emitted = emit(source);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let files = emitted.output.files.iter();
+    files.map(|file| file.text.as_str()).collect()
+}
+
+/// ERR-12: a null test in a hook asks the mark, and reads no collection.
+#[test]
+fn a_nullable_collection_is_a_mark_beside_the_collection() {
+    for (ty, schema) in FORMS {
+        let text = written(&format!(
+            "module m\nexport fn absent(row: {ty}?) -> bool {{ when {{ return row == null }} }}\n"
+        ));
+        assert!(
+            text.contains(&format!("::hglrt::NullOr<{schema}>")),
+            "{text}"
+        );
+        assert!(text.contains("::hglrt::fn_holds_null("), "{text}");
+    }
+}
+
+/// TIME-9, TYPE-14: a refined connection is the collection itself, and a
+/// connection of the collection is widened with a mark that nothing sets.
+/// Neither takes a node.
+#[test]
+fn a_nullable_collection_is_refined_and_widened_with_no_node() {
+    for (ty, schema) in FORMS {
+        let text = written(&format!(
+            concat!(
+                "module m\n",
+                "fn seen(row: {ty}?) -> i64 {{ when {{ return 1 }} }}\n",
+                "export fn wide(row: {ty}) -> i64 => seen(row)\n",
+                "export fn held(row: {ty}?) -> {ty} {{ if row != null {{ row }} }}\n",
+            ),
+            ty = ty
+        ));
+        assert!(
+            text.contains(&format!("::hglrt::as_nullable<{schema}>(")),
+            "{text}"
+        );
+        assert!(text.contains("::hglrt::field_port<1>("), "{text}");
+        assert!(!text.contains("ProjectNullablePayload"), "{text}");
+    }
+}
+
+/// TIME-9: a child of the connection in a graph is one of the collection's.
+#[test]
+fn a_child_of_a_nullable_collection_is_the_collections() {
+    for (ty, index) in [("dict<str, i64>", "\"a\""), ("list<i64>", "0")] {
+        let text = written(&format!(
+            "module m\nexport fn part(row: {ty}?) -> i64 => row[{index}]\n"
+        ));
+        assert!(text.contains("::hglrt::field_port<1>("), "{text}");
+        assert!(!text.contains("require_non_null"), "{text}");
+    }
+}
+
+/// #2351: a nullable of a fixed list has another form, not written yet, and
+/// nor is a nullable collection inside another value.
+#[test]
+fn other_nullable_collections_are_reported() {
+    for ty in ["list<i64, 2>?", "list<set<i64>?>", "dict<str, list<i64>?>"] {
+        let emitted = emit(&format!(
+            "module m\nfn seen(row: {ty}) -> i64 {{ when {{ return 1 }} }}\n"
+        ));
+        let reason = format!("a temporal value of `{ty}`");
+        assert!(
+            emitted.reported.iter().any(|line| line.contains(&reason)),
+            "{ty}: {:?}",
+            emitted.reported
+        );
+    }
+}

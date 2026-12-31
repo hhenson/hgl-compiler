@@ -217,24 +217,35 @@ impl<'a> Emitter<'a> {
         Some(lines)
     }
 
+    /// The schema of what crosses between a caller and an interface (SVC-2,
+    /// SVC-13). The library takes a bundle there for a struct or a tuple, so a
+    /// nullable collection, whose bundle is neither, is reported.
+    pub(super) fn crossing_schema(&mut self, ty: &Type, at: Location) -> Option<String> {
+        if super::nullables::held_collection(self, ty.omission_removed()).is_some() {
+            self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));
+            return None;
+        }
+        self.temporal_schema(ty, at)
+    }
+
     /// The C++ of `types`, the types of an instance.
     fn service_types(&mut self, types: &ServiceTypes, at: Location) -> Option<Written> {
         self.piece.services = true;
         if types.kind == InterfaceKind::Publish {
-            let published = self.temporal_schema(types.value.as_ref()?, at)?;
+            let published = self.crossing_schema(types.value.as_ref()?, at)?;
             return Some(Written {
                 opened: published.clone(),
                 called: published,
             });
         }
         let result = match &types.result {
-            Some(result) => self.temporal_schema(result, at)?,
+            Some(result) => self.crossing_schema(result, at)?,
             None => "void".to_string(),
         };
         if types.kind == InterfaceKind::Channel {
             self.piece.channels = true;
             let sent = match &types.value {
-                Some(sent) => self.temporal_schema(sent, at)?,
+                Some(sent) => self.crossing_schema(sent, at)?,
                 None => "void".to_string(),
             };
             let both = format!("{sent}, {result}");

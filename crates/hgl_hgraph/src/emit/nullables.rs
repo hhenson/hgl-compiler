@@ -1,7 +1,8 @@
 //! The temporal form of a nullable scalar: the family of the dispatch
 //! point (`forms`) that writes a temporal value of `i64?`, `datetime?`
-//! and the other nullables of a scalar, an enum, a result or an error, and
-//! of a struct or a tuple held whole. Part of the transpiler, the last stage.
+//! and the other nullables of a scalar, an enum, a result or an error,
+//! of a struct or a tuple held whole, and of a set, a dictionary or a growing
+//! list. Part of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
@@ -11,6 +12,9 @@
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something |
 //! | A temporal value of `S?`, S a bundled struct whose fields (at any depth) are scalars, enums, optional scalars or enums, service IDs, request keys, nested structs or atomic structs (TYPE-14, TYPE-15, CSVC-6) | hgraph's `TS<Optional<S>>`, one endpoint whose published null holds nothing; its delta is the whole struct told as the struct's delta with every field, and a delta published to it is applied to what it held; a cell of its trace is a `Cell<std::optional<S>>`, the optional written whole |
 //! | A temporal value of `tuple<...>?`, each position (at any depth) a scalar with a temporal form, an enum, an optional of either, a struct such a nullable struct may hold, or a tuple of these (TYPE-14, TYPE-15) | hgraph's `TS<Optional<std::tuple<...>>>`, held and traced as a nullable struct is, published whole or null: a delta that reaches one, alone or inside another value, is reported (`tuple_delta`), but where core's `replay` yields a test's cells |
+//! | A temporal value of `set<K>?`, `dict<K, V>?` or `list<V>?`, the list a growing one and the collection one with a temporal form (TYPE-9, TYPE-14, TIME-9) | `::hglrt::NullOr<S>`, S the collection's own form: a mark that a null is held beside the collection, whose parts stay endpoints; read, published and compared whole as the other nullables are; a cell of its trace is a `Cell<std::optional<C>>` |
+//! | `row == null` of such an input in a hook (ERR-12) | `::hglrt::fn_holds_null(view)`, which asks the mark alone |
+//! | A connection of the collection where its nullable is expected, and one refined to the collection (TYPE-14, ERR-12) | `::hglrt::as_nullable<S>(port)` and `::hglrt::field_port<1>(port)`, neither of them a node |
 //! | A supported nullable connection, including `atomic<T?>`, compared with null in a graph (TYPE-9, TYPE-14, TYPE-15) | `::hglrt::CompareNull` publishes a Boolean on each input publication, and reads an input that loses its value as null (FN-11) |
 //! | `==`, `!=` of two connections of one nullable type in a graph (OPS-2, TYPE-14, TYPE-15) | `::hglrt::CompareNullable` compares them whole on each publication of either, the lifted `eq_<T>` and `ne_<T>` (FN-6) |
 //! | A connection refined to its payload in a graph (ERR-12) | `::hglrt::ProjectNullablePayload` reads the optional port and publishes its present value as the payload's form takes it, a tuple's position by position |
@@ -20,7 +24,8 @@
 //!
 //! A nullable of a struct with an optional struct field or a list field (at
 //! any depth, including behind an atomic field), a nullable of a tuple with
-//! a collection or an atomic position, a nullable of any other type, and a
+//! a collection or an atomic position, a nullable of a fixed list, a nullable
+//! collection that is a part of another value, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
 //! a type that is no ordinary value marks a parameter that may be left
@@ -37,6 +42,7 @@ use super::composites::changes_whole;
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::keyed::{id, request_key};
+use super::lists::fixed_list;
 use super::names;
 use super::natives::is_native_value;
 use super::nodes::Role;
@@ -69,6 +75,30 @@ pub(super) fn entry(ty: &Type) -> bool {
             | Type::Error
             | Type::Result { .. }
     )
+}
+
+/// The collection's own schema, where `ty` is a nullable of a set, of a
+/// dictionary or of a growing list that has a temporal form (TYPE-9, TYPE-14).
+/// `None` for one that holds a window or an atomic, whose delta the
+/// collection's C++ type does not give (TYPE-11, TYPE-16), or a plain abstract
+/// struct (TIME-9a), and for a nullable of a fixed list.
+pub(super) fn held_collection(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    let Type::Nullable(inner) = ty else {
+        return None;
+    };
+    let collection = matches!(
+        **inner,
+        Type::Set(_) | Type::Dict { .. } | Type::List { .. }
+    );
+    if !collection || fixed_list(inner) || changes_whole(inner) || emitter.keeps_given(inner) {
+        return None;
+    }
+    emitter.temporal_schema_of(inner)
+}
+
+/// The schema of the nullable of the collection whose schema is `held`.
+fn null_or(held: &str) -> String {
+    format!("::{}::NullOr<{held}>", runtime::NAMESPACE)
 }
 
 /// The C++ type of the payload of `ty`, where `ty` is a nullable this
@@ -404,6 +434,9 @@ fn nullable_input(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Loca
 
 impl Family for Nullables {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
+        if let Some(held) = held_collection(emitter, ty) {
+            return Some(null_or(&held));
+        }
         payload(emitter, ty).map(|written| format!("::hgraph::TS<::hgraph::Optional<{written}>>"))
     }
 
@@ -418,7 +451,9 @@ impl Family for Nullables {
         view: &str,
         checked: bool,
     ) -> Option<String> {
-        payload(emitter, ty)?;
+        if held_collection(emitter, ty).is_none() {
+            payload(emitter, ty)?;
+        }
         let native = if checked {
             "fn_delta_value_checked"
         } else {
@@ -430,6 +465,14 @@ impl Family for Nullables {
     // FN-3: a value or a null wired as a constant, one publication when the
     // graph starts. A null is a value, and so valid (TYPE-15).
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
+        if let Some(held) = held_collection(emitter, ty) {
+            let written = emitter.named_type(ty)?;
+            return Some(format!(
+                "::{}::constant<{written}, {}>({WIRING}, {value})",
+                runtime::NAMESPACE,
+                null_or(&held)
+            ));
+        }
         let written = payload(emitter, ty)?;
         Some(format!(
             "::{}::constant<::std::optional<{written}>, ::hgraph::TS<::hgraph::Optional<{written}>>>({WIRING}, {value})",
@@ -449,6 +492,19 @@ impl Family for Nullables {
         value: &Expr,
         publication: Publication,
     ) -> Option<String> {
+        // TST-5, TYPE-16: a collection's delta is no collection, so a cell says
+        // which of the two it is.
+        if held_collection(emitter, ty).is_some() {
+            let held = emitter.named_type(ty)?;
+            let value = emitter.expression(scope, value);
+            let testing = names::testing("");
+            let testing = testing.trim_end_matches("::");
+            return Some(if publication.is_delta() {
+                format!("{testing}::Cell<{held}>{{::std::in_place_index<0>, {value}}}")
+            } else {
+                format!("{testing}::Cell<{held}>{{{testing}::Whole<{held}>{{{held}{{{value}}}}}}}")
+            });
+        }
         let written = payload(emitter, ty)?;
         // A null cell is the null it publishes, whatever the type the
         // trace gives its cells: the analyser records it as whole.

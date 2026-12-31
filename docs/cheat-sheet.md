@@ -146,7 +146,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `fn membership_change(members: set<str>) -> delta<set<str>>` | Pass each change whole between nodes and read its properties downstream | [TYPE-16][types] |
 | `delta<Quote>(bid: 1, removed: {"ask",})`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: {1,})` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
 | `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
-| `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`; the rest do not tick | [FILT-1][filt] |
+| `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`, a `set<T>?`, `dict<K, V>?` or `list<T>?` included; the rest do not tick | [FILT-1][filt] |
 | `let tag: any = if chosen { value }` | A missing branch gives `any?` when `value` is `any`. Reading it as `any` raises `value.null` when `chosen` is false | [TYPE-8][types], [CTRL-10][ctrl], [ERR-12][err] |
 | `let r: result<i64, error> = ok(3)`<br>`r == ok(3)` | Both `ok` and `err` need the complete result type. The comparison gets it from `r`. An `any` annotation leaves it unspecified | [ERR-2][err] |
 | `if is_err(r) { return 0 }`<br>`return r.value` | The read is valid when every path reaching it proves success, including guards inside separate branches | [ERR-3][err] |

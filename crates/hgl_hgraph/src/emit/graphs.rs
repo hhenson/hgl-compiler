@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a set, a dictionary or a growing list `::hglrt::as_nullable<S>(x)`, the connection beside a mark that nothing sets; one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
 //! where it is read (`control`), and so is a block that gives a connection.
@@ -563,6 +563,14 @@ impl Emitter<'_> {
             );
         }
         is_struct
+    }
+
+    /// TYPE-14: `port`, seen as the wider `ty`, whose schema is `schema`.
+    pub(super) fn widened_port(&mut self, ty: &Type, port: &str, schema: &str) -> String {
+        match super::nullables::held_collection(self, ty) {
+            Some(held) => format!("::{}::as_nullable<{held}>({port})", runtime::NAMESPACE),
+            None => format!("({port}).as<{schema}>()"),
+        }
     }
 
     /// The C++ of `run`, a run lowering gives (`hgl_lower::wire`), over
@@ -1232,7 +1240,7 @@ impl<'a> Printer<'a> {
                         runtime::NAMESPACE
                     ))
                 } else {
-                    Some(format!("({port}).as<{schema}>()"))
+                    Some(emitter.widened_port(ty.omission_removed(), &port, &schema))
                 }
             }
             Wired::Child { parent, of, by, .. } => {

@@ -1781,8 +1781,8 @@ hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
-- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
-- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole. Partly valid composite members need a nullable representation that retains their parts (#1605, #2587).
+- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces remain `no-run` in the pin: the target now writes nullable collections (#2587), and not a nullable struct's parts (#1605).
+- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole. Partly valid composite members need a nullable representation that retains their parts (#1605).
 
 hgl-rust: partial
 
@@ -2758,7 +2758,8 @@ hgraph: done
 hgraph: partial
 
 - `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
-- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605), and a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- `not_null` of a `set<T>?`, a `dict<K, V>?` and a growing `list<T>?` passes on each change, and the first after a null as its difference from the value last passed on (#2587).
+- Left: a part of a struct published to a null `Quote?`, whose other fields read as zero (TYPE-14, #1605). Core's cases of it wait in hgl_core#785.
 
 ## FILT-6
 

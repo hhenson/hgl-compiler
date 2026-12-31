@@ -16,6 +16,7 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/nullable_collections.h>
 #include <hglrt/structs.h>
 #include <hglrt/windows.h>
 
@@ -38,11 +39,13 @@ struct dict_schema<hgraph::TSD<K, V>> : std::true_type {
 };
 
 /// Whether `S` is a form LIFT-11 asks to be all valid: a struct, a tuple, a
-/// fixed list or a window.
+/// fixed list or a window. A nullable collection is asked as what it holds is.
 template <class S>
 constexpr bool held_whole() {
     if constexpr (list_schema<S>::value) {
         return !list_schema<S>::growing;
+    } else if constexpr (null_or<S>::value) {
+        return held_whole<typename null_or<S>::held>();
     } else {
         return bundle<S> || is_window<S>::value;
     }
@@ -59,6 +62,8 @@ constexpr bool may_hold_back() {
         return may_hold_back<typename list_schema<S>::element>();
     } else if constexpr (dict_schema<S>::value) {
         return may_hold_back<typename dict_schema<S>::entry>();
+    } else if constexpr (null_or<S>::value) {
+        return may_hold_back<typename null_or<S>::held>();
     } else {
         return false;
     }

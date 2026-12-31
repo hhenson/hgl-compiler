@@ -67,7 +67,7 @@ impl Emitter<'_> {
     fn channel_types(&mut self, ends: &ServiceTypes, at: Location) -> Option<String> {
         self.piece.channels = true;
         let mut schema = |ty: &Option<Type>| match ty {
-            Some(ty) => self.temporal_schema(ty, at),
+            Some(ty) => self.crossing_schema(ty, at),
             None => Some("void".to_string()),
         };
         Some(format!(

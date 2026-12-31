@@ -122,6 +122,10 @@ impl Emitter<'_> {
                 return Some(port);
             };
             scope.acted = true;
+            // TYPE-14, TIME-9: the collection is a connection of its own.
+            if super::nullables::held_collection(self, &first.input).as_ref() == Some(&output) {
+                return Some(format!("::{library}::field_port<1>({port})"));
+            }
             return Some(format!(
                 "::hglrt::shared_node<::{library}::ProjectNullablePayload<{input}, {output}>>({WIRING}, {port})"
             ));

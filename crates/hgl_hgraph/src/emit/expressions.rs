@@ -335,6 +335,17 @@ impl Emitter<'_> {
                 match self.role(local) {
                     super::nodes::Role::Input => {
                         scope.acted = true;
+                        // ERR-12: the collection need not be complete.
+                        let declared = &scope.body.locals[local].ty;
+                        if self.input_reader(local).is_none()
+                            && super::nullables::held_collection(self, declared).is_some()
+                        {
+                            let mark = if equal { "" } else { "!" };
+                            return format!(
+                                "({mark}::{}::fn_holds_null({name}))",
+                                runtime::NAMESPACE
+                            );
+                        }
                         self.reader_value(scope, local, false, of.at)
                             .unwrap_or_else(|| {
                                 format!("::{}::checked_whole({name})", runtime::NAMESPACE)
