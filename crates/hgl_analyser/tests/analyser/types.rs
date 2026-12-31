@@ -2002,7 +2002,7 @@ fn named_arguments_follow_their_ordinary_field_uses() {
     );
 }
 
-/// TYPE-14: nullable generic arguments and value-function locals require
+/// TYPE-12, TYPE-14: nullable generic arguments and value-function locals require
 /// an ordinary base, including when a generic argument is used in a delta.
 #[test]
 fn nullable_named_windows_reject_in_generic_arguments_and_value_locals() {
@@ -2021,7 +2021,7 @@ fn nullable_named_windows_reject_in_generic_arguments_and_value_locals() {
         checked.summary(),
         [
             "m.hgl:4:30 type/type.not_ordinary TYPE-14",
-            "m.hgl:6:12 type/type.not_ordinary TYPE-14",
+            "m.hgl:6:12 type/type.not_ordinary TYPE-12",
             "m.hgl:10:23 type/type.not_ordinary TYPE-14",
         ]
     );
@@ -2514,6 +2514,39 @@ fn key_positions_follow_the_receiving_binder() {
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     assert!(signature(&checked, "keep").contains("Wrapped<Bond with key {.id}>"));
+}
+
+/// TYPE-25.8, GEN-10 (#4614): a pack passed on gives each of its entries to
+/// the parameter that takes it, so an entry keeps its key parts where that
+/// parameter stands in a key, and drops them where it does not.
+#[test]
+fn key_parts_follow_each_entry_of_a_forwarded_pack() {
+    let checked = module(concat!(
+        "struct Bond { id: str }\n",
+        "struct Inner<A, ...Xs> { first: A\n rest: set<tuple<...Xs>> }\n",
+        "struct Outer<...Ts> { inner: Inner<...Ts> }\n",
+        "struct Shifted<...Ts> { inner: Inner<i64, ...Ts> }\n",
+        "struct Last<...Xs, A> { first: tuple<...Xs>\n rest: set<A> }\n",
+        "struct Ends<...Ts, B> { inner: Last<...Ts>\n other: B }\n",
+        "fn second(x: Outer<i64, Bond with key {.id}>) {}\n",
+        "fn first(x: Outer<Bond with key {.id}, i64>) {}\n",
+        "fn both(x: Outer<Bond with key {.id}, Bond with key {.id}>) {}\n",
+        "fn shifted(x: Shifted<Bond with key {.id}>) {}\n",
+        "fn ends(x: Ends<Bond with key {.id}, Bond with key {.id}, Bond with key {.id}>) {}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for (name, ty) in [
+        ("second", "Outer<i64, Bond with key {.id}>"),
+        ("first", "Outer<Bond, i64>"),
+        ("both", "Outer<Bond, Bond with key {.id}>"),
+        ("shifted", "Shifted<Bond with key {.id}>"),
+        ("ends", "Ends<Bond, Bond with key {.id}, Bond>"),
+    ] {
+        let Detail::Callable(signature) = detail(&checked, name) else {
+            panic!()
+        };
+        assert_eq!(signature.parameters[0].ty.to_string(), ty, "{name}");
+    }
 }
 
 #[test]

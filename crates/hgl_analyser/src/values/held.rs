@@ -648,10 +648,9 @@ impl super::Typer<'_> {
         // GEN-7: only an instance with a non-ordinary type argument
         // can introduce a window field. This is the same condition that
         // makes a nullable parameter mark omission (TYPE-12, TYPE-14).
-        if !self.env.signature.generics.is_empty()
-            && (self.modes.graph() || self.reads_children() || self.node_condition())
-            && names_parameter(ty)
-        {
+        // Every place that takes a value waits so, a `state`, a `cache`,
+        // `start` and a source among them.
+        if !self.env.signature.generics.is_empty() && names_parameter(ty) {
             let owner = self.env.declaration.typing_owner();
             self.env.program.defer_omission_to_instances(
                 owner,

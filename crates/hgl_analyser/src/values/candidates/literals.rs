@@ -4,6 +4,7 @@
 //! counts at R3 (GEN-5j).
 
 use super::adapting::{WrittenTypes, adapts, literal_call_places};
+use super::exact::wider_delta;
 use super::*;
 use crate::body::terms::{Primitive, TypeConstructor};
 use crate::hir::dictionary_entries;
@@ -111,6 +112,10 @@ impl Widening<'_, '_> {
                 };
                 self.found(first, payload)
             }
+            // TYPE-16d: a tuple written out for a tuple's delta.
+            ExprKind::Delta { .. } if let Some(tuple) = widened_tuple(value) => {
+                self.found(first, tuple)
+            }
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
                 let first = match first.map(|first| &first.kind) {
                     Some(ExprKind::Sequence(first) | ExprKind::Tuple(first)) => {
@@ -179,6 +184,20 @@ impl Widening<'_, '_> {
         let alike = first.len() == values.len();
         (values.into_iter().enumerate())
             .any(|(index, value)| self.found(alike.then(|| first[index]), value))
+    }
+}
+
+/// TYPE-16d: the tuple that a place widened to its delta
+/// ([`as_tuple_delta`](crate::values::fit::as_tuple_delta)). The two then
+/// stand at one location. A `delta<...>(...)` written out stands around its
+/// arguments and writes its own type, so its literals are not the place's.
+fn widened_tuple(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::Delta { arguments } => match arguments.as_slice() {
+            [tuple] if tuple.value.at == value.at => Some(&tuple.value),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -318,7 +337,7 @@ fn retain_float_entries(
         return retain_float_entries(program, own_keys, &keys, widest)
             && retain_float_entries(program, own_items, &items, widest);
     }
-    if let Some(Type::Tuple(places)) = not_null(Some(types[0])) {
+    if let Type::Tuple(places) = written_place(types[0]) {
         return (0..places.len()).all(|index| {
             let types = parts(types, |ty| match ty {
                 Type::Tuple(other) if other.len() == places.len() => other.get(index),
@@ -335,8 +354,8 @@ fn retain_float_entries(
             })
         });
     }
-    let extent = match not_null(Some(types[0])) {
-        Some(Type::List { size, .. }) => size.as_ref(),
+    let extent = match written_place(types[0]) {
+        Type::List { size, .. } => size.as_ref(),
         _ => None,
     };
     let elements = parts(types, |ty| match ty {
@@ -470,14 +489,28 @@ fn retain_float_fields(
     })
 }
 
-/// The part of each of `types` that `of` gives, a `?` around the type left
-/// out; `None` where one of them has no such part.
+/// The type that something written out at `place` is read as: a `?` around it
+/// left out, and a delta that takes the value itself (TYPE-14, TYPE-16).
+/// GEN-5h.2 counts a literal at any depth, so also under such a delta.
+fn written_place(place: &Type) -> &Type {
+    match place {
+        Type::Nullable(inner) => written_place(inner),
+        Type::Delta(of) if wider_delta(place) => match of.as_ref() {
+            Type::Atomic(inner) => written_place(inner),
+            of => written_place(of),
+        },
+        _ => place,
+    }
+}
+
+/// The part that `of` gives of each of `types`, read as [`written_place`]
+/// has it; `None` where one of them has no such part.
 fn parts<'t>(
     types: &[&'t Type],
     of: impl Fn(&'t Type) -> Option<&'t Type>,
 ) -> Option<Vec<&'t Type>> {
     // Collecting options stops at the first `None`.
-    types.iter().map(|ty| of(not_null(Some(ty))?)).collect()
+    types.iter().map(|ty| of(written_place(ty))).collect()
 }
 
 /// GEN-5h.2, ERR-15, GEN-5i,j: a literal may also be inside a constructor
