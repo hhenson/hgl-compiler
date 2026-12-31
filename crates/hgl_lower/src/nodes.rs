@@ -131,7 +131,7 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
     }
     let bound = bound_roots(body);
-    walk_statements(&body.statements, &mut |expression| {
+    let mut observe = |expression: &Expr, selected_empty: bool| {
         if let ExprKind::Endpoint {
             operation:
                 EndpointOperation::DeltaValue
@@ -140,10 +140,12 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
             inputs,
         } = &expression.kind
         {
-            if let Some(inputs) = inputs {
-                read.extend_from_slice(inputs);
-            } else {
-                read.extend(0..signature.parameters.len());
+            // TIME-3, TIME-10. Outside the selected body, modified([])
+            // tests every input, including a passive list's designation.
+            match inputs.as_deref() {
+                Some([]) if selected_empty => {}
+                None | Some([]) => read.extend(0..signature.parameters.len()),
+                Some(named) => read.extend_from_slice(named),
             }
         }
         // A position of such a list read on its own is given the same
@@ -193,7 +195,31 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         {
             read.push(local);
         }
-    });
+    };
+    for statement in &body.statements {
+        if let Stmt::Hook {
+            header: Some(header),
+            condition,
+            body,
+            ..
+        } = statement
+        {
+            // TIME-3. Only the remaining guards read their operands as
+            // values. The empty selector itself observes no input.
+            if let Some(condition) = condition {
+                let parts = condition.conjuncts();
+                for &index in &header.conditions {
+                    parts[index].walk(&mut |part| observe(part, false));
+                }
+            }
+            let selected_empty = header.selects && header.subscribed.is_empty();
+            walk_statements(body, &mut |part| observe(part, selected_empty));
+        } else {
+            walk_statements(std::slice::from_ref(statement), &mut |part| {
+                observe(part, false)
+            });
+        }
+    }
     signature
         .parameters
         .iter()
