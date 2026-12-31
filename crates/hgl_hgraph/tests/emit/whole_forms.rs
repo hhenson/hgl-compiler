@@ -916,3 +916,47 @@ fn written(program: &str) -> String {
         .map(|file| file.text.as_str())
         .collect()
 }
+
+/// MAP-2, TYPE-14, FN-11, hgl-compiler#1564: a fixed-size `map` gives a whole
+/// tuple, struct or fixed list to a value function's `T?` as the connection it
+/// is, as a call written out does, so the helper waits for its parts. A node
+/// would see which parts are valid, which hgraph's one endpoint of a `T?` does
+/// not keep (TYPE-9, #1605), so one given there is reported.
+#[test]
+fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
+    let program = |callback: &str| {
+        format!(
+            "module m\n\
+             struct Quote {{ bid: i64 }}\n\
+             {callback}\n\
+             fn pairs(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_or, xs, pair)\n\
+             fn quotes(xs: list<i64, 2>, quote: Quote) -> list<i64, 2> => map(quote_or, xs, quote)\n\
+             fn rows(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(row_or, xs, row)\n\
+             fn split(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(pair_or, xs, pairs)\n"
+        )
+    };
+    let value = program(
+        "const fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 => a\n\
+         const fn quote_or(a: i64, quote: Quote?) -> i64 => a\n\
+         const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
+    );
+    let written = emit(&[("m.hgl", &value)]);
+    assert!(written.reported.is_empty(), "{:?}", written.reported);
+
+    let node = program(
+        "fn pair_or(a: i64, pair: tuple<i64, i64>?) -> i64 { when { return a } }\n\
+         fn quote_or(a: i64, quote: Quote?) -> i64 { when { return a } }\n\
+         const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
+    );
+    let refused = emit(&[("m.hgl", &node)]);
+    for expected in [
+        "a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected",
+        "a connection of `Quote` where `Quote?` is expected",
+    ] {
+        assert!(
+            refused.reported.iter().any(|line| line.contains(expected)),
+            "no `{expected}` in {:?}",
+            refused.reported
+        );
+    }
+}
