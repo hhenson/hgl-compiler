@@ -121,7 +121,7 @@ dispatch adjusted_depth(what: atomic<Contract>, offsets: list<i64, 2>) -> i64 =>
 impl fn adjusted_depth(what: atomic<Warrant>, offsets: list<i64, 2>) -> i64 {
     let future = not_null(what.on) as Future
     let depths = map(
-        fn(offset: i64, part: atomic<Future>) => adjusted_depth(part, offsets) + offset,
+        fn(offset: i64, underlying: atomic<Future>) => adjusted_depth(underlying, offsets) + offset,
         offsets,
         not_null(future),
     )
@@ -450,6 +450,15 @@ impl const fn empty_like<A, P>(value: A) -> list<P> => []
 
 const fn from_pair(pair: list<i64, 2>) -> list<i64> {
     let items = empty_like(pair)
+    return items
+}
+
+# GEN-3, GEN-5. The operator checks the element type the candidate infers.
+operator empty_text<U, T>(sample: U) -> list<T> requires T == str
+impl const fn empty_text<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn text_buffer() -> list<str> {
+    let items = empty_text("sample")
     return items
 }
 

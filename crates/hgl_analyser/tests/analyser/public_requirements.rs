@@ -974,6 +974,66 @@ fn an_operators_equality_decides_a_parameter_only_its_result_names() {
     }
 }
 
+/// GEN-3, GEN-5 A6: the candidate's equality takes the output element
+/// type from the argument, and the operator's condition checks that type.
+#[test]
+fn an_operators_condition_checks_a_type_resolved_by_its_candidate() {
+    let check = |result, arguments| {
+        module(&format!(
+            "operator empty<U, T>(x: U) -> {result} requires T == str\n\
+             impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n\
+             const fn use_empty() -> i64 {{\n    let found = empty({arguments})\n    return 1\n}}\n"
+        ))
+    };
+    let condition = "the operator's requires condition";
+    // GEN-6d.4: the plain candidate result can also supply the success of
+    // a public fallible result.
+    for result in ["list<T>", "result<list<T>, error>"] {
+        let refused = check(result, "1");
+        assert_eq!(
+            refused.summary(),
+            ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+            "{result}: {}",
+            refused.report
+        );
+        assert!(refused.report.contains(condition), "{}", refused.report);
+
+        let admitted = check(result, "\"sample\"");
+        assert!(
+            admitted.findings.is_empty(),
+            "{result}: {}",
+            admitted.report
+        );
+    }
+
+    // GEN-5c.5, GEN-5 A6: listed results come from the public condition.
+    let membership = module(concat!(
+        "operator empty<U, R>(x: U) -> R requires R in {list<str>, list<bool>}\n",
+        "impl const fn empty<U, T>(x: U) -> list<T> requires T == U => []\n",
+        "const fn use_empty() -> i64 {\n    let found = empty(1)\n    return 1\n}\n",
+    ));
+    assert_eq!(
+        membership.summary(),
+        ["m.hgl:5:17 operator/operator.no_candidate GEN-5"],
+        "{}",
+        membership.report
+    );
+    assert!(
+        membership.report.contains(condition),
+        "{}",
+        membership.report
+    );
+
+    // GEN-5 A3: an extra argument prevents admission before A6 matters.
+    let wrong_arity = check("list<T>", "1, 2");
+    assert!(wrong_arity.rejected, "{}", wrong_arity.report);
+    assert!(
+        !wrong_arity.report.contains(condition),
+        "{}",
+        wrong_arity.report
+    );
+}
+
 /// GEN-6f, GEN-16: the same of a temporal candidate and of a requirement;
 /// a result place that asks another type, and a condition that names no one
 /// type, select nothing.

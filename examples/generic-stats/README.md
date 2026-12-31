@@ -148,6 +148,20 @@ const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
 }
 ```
 
+A desk can also start a money-only batch from a single sample. The candidate
+infers the element type from the sample, and the operator checks that it
+is `Money` ([GEN-3][generics], [GEN-5][generics]).
+
+```hgl
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
+}
+```
+
 `Summary<T>` is a generic struct ([TYPE-3][types]); different arguments
 produce distinct nominal types (`Summary<i64>`, `Summary<f64>`,
 `Summary<Money>`):
@@ -256,10 +270,14 @@ impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
 `assert eval` runs `summary` over dense traces, with `_` marking a
 silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,
 `atomic<T>` normalizes to `T` and `T` is inferred from the trace
-([TYPE-9][types], [GEN-2][generics]):
+([TYPE-9][types], [GEN-2][generics]). A whole reading also seeds a
+nullable summary delta ([GEN-2][generics], [TYPE-16][types]).
 
 ```hgl
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
     assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
