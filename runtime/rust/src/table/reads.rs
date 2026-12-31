@@ -27,6 +27,13 @@ pub(super) fn record<T>(field: Field, value: &T) {
     let _ = (field, value);
 }
 
+/// Notes a slot that a walk over a whole collection gave, for the engine's own tests.
+#[inline(always)]
+pub(super) fn walked() {
+    #[cfg(test)]
+    crate::trial::count(|counts| counts.walked += 1);
+}
+
 #[cfg(feature = "table-reads")]
 pub use counters::{start, tick, totals};
 

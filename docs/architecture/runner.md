@@ -278,8 +278,8 @@ line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
-lines are those of the HGL source, and it writes cells of `i64` and `bool` results
-only. A test with a result of another type is `not run`.
+lines are those of the HGL source, and it writes cells of scalars, sets and
+dictionaries of scalars only. A test with a result of another type is `not run`.
 
 ### A trace on the hgl-rust target
 
@@ -299,16 +299,25 @@ microseconds, and values:
 - Two traces with a value at one time make one cycle.
 - The trace of a struct is one list for each field that its declared type has, down
   to the scalars. A cell gives a value to each field that it names (TST-5).
+- The trace of a set or a dictionary of scalars is given to `Wiring::replay_edits`.
+  Each cell is an edit: a whole value or a change (TST-5, TYPE-16). It publishes the
+  net change of what the source holds (TIME-7). So a set given the members that it
+  has, or a change of nothing, is no tick once the source is valid. An entry that is
+  given again is one.
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`, a null or nonliteral cell, a delta of a type that is no struct,
+  another `eval`, a null or nonliteral cell, a delta of a scalar,
   or a key that is nonliteral, before the start or past the year 9999.
 
 The target accepts literal `start`, `end` and `length` bounds and reads literal
 datetime keys relative to that start. The test host compares the publications
-of an `i64` or `bool` result with those written out (TST-4). It reports the
-first differing offset and both values after a successful run. A run that
+of a scalar, or of a set or a dictionary of scalars, with those written out (TST-4).
+Of a collection, a cell written whole is compared with what the result holds after
+its cycle, and one written as a delta with its change, neither by an order (TST-5).
+What it holds is copied only for the cycles of whole cells, or for each one where
+runs are recorded, so a failure at a delta may name the change alone. The host reports
+the first differing offset and both values after a successful run. A run that
 fails retains its partial record. An `assert raises` block accepts a matching
 execution failure only after successful cleanup (TST-10, TST-11). Its runs
 share the enclosing statement's location, as on hgraph.
