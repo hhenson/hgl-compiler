@@ -33,11 +33,58 @@ impl<'a> Typer<'a> {
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
+        self.public_call_bindings(operator, public, taken, asked, given)
+            .0
+    }
+
+    /// GEN-18b.5: also tell admission whether an omitted predicate
+    /// needs a law the calling body does not state.
+    pub(super) fn public_call_bindings(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        asked: (Option<&Type>, Option<&[Option<Argument>]>),
+        given: &[Given],
+    ) -> ((Vec<Argument>, Vec<hir::TypePackArgument>), bool) {
         let (found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
-        let (arguments, _) = self.public_arguments(operator, public, &packs, found);
+        let (mut arguments, defaults) = self.public_arguments(operator, public, &packs, found);
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let unstated = std::cell::Cell::new(false);
+        let (signature, (_, bound)) = taken;
+        // GEN-18a, GEN-18b.5: an omitted public predicate asks the
+        // supplied callback, even when the implementation defaults differently.
+        for index in defaults {
+            let Some(default) =
+                generic_default(self.env.program, declaration, &public.generics[index])
+            else {
+                continue;
+            };
+            let answer = self.law_answer(
+                (operator.module, operator.declaration),
+                public,
+                &default,
+                &|typer, parameter, law| {
+                    let slot = public.candidate_parameters(signature).nth(parameter)??;
+                    let input = given_for(given, bound, slot)?;
+                    let answer = typer.argument_law(law, input);
+                    if answer.is_none() && input.function_parameter().is_some() {
+                        unstated.set(true);
+                    }
+                    answer
+                },
+            );
+            if let Some(Some(value)) = answer {
+                arguments[index] = Argument::Constant(Constant {
+                    text: constant_text(&default),
+                    value: ConstantValue::Bool(value),
+                });
+            }
+        }
         let (arguments, captured) = self.public_packs(public, arguments);
         self.add_captured_packs(operator, public, taken, given, (captured, &mut packs));
-        (arguments, packs)
+        ((arguments, packs), unstated.get())
     }
 
     /// `arguments` for the operator's generic parameters, with each type
@@ -296,18 +343,12 @@ impl<'a> Typer<'a> {
             return Vec::new();
         };
         let operator = (reading.operator.module, reading.operator.declaration);
-        crate::values::law_calls::verdicts(&condition, &|node| {
-            self.law_call(operator, reading.public, node, &|parameter| {
-                let slot = reading
-                    .public
-                    .candidate_parameters(tried.signature)
-                    .nth(parameter)??;
-                let position = tried
-                    .bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(slot))?;
-                Some(&tried.given[position].value)
-            })
+        self.operator_laws(operator, reading.public, &condition, &|parameter| {
+            let slot = reading
+                .public
+                .candidate_parameters(tried.signature)
+                .nth(parameter)??;
+            given_for(&tried.given, &tried.bound, slot)
         })
     }
 

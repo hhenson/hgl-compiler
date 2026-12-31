@@ -378,6 +378,8 @@ impl<'a> BoundCandidate<'_, 'a> {
 /// A bound candidate as one trial takes it: its generic parameters and its
 /// packs resolved from the arguments (GEN-2).
 struct TakenCandidate<'a> {
+    /// GEN-2b, GEN-5g: the argument that decided each type parameter, if any.
+    decided_by: Vec<Option<usize>>,
     signature: Cow<'a, Signature>,
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
@@ -1764,6 +1766,7 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let chosen = Chosen {
+            decided_by: taken.decided_by,
             guard: None,
             module: tried.module,
             declaration: tried.declaration,
@@ -1823,12 +1826,19 @@ impl<'a> Typer<'a> {
     ) -> (Option<bool>, Option<Unjudged>) {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
+        // GEN-6f: without a public requirement only the candidate's
+        // own options and defaults apply. A list reduction, for example,
+        // need not declare the operator's commutative option.
         if declaration.requirement(self.env.program).is_none() {
             return (Some(true), None);
         }
         let declared_at = declaration.at;
         let asked = (wanted.place, wanted.said);
-        let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
+        let ((arguments, packs), unstated) =
+            self.public_call_bindings(operator, public, taken, asked, given);
+        if unstated {
+            return (Some(false), None);
+        }
         let mark = self.mark();
         let _ = self.solver.replace_unjudged(None);
         // GEN-17b.5: retain a reached lookup fault with this trial. Ranking
@@ -2050,22 +2060,23 @@ impl<'a> Typer<'a> {
         if literals.is_empty() {
             return PackLiteralFit::default();
         }
-        let map: Vec<_> = signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(generics)
-            .collect();
         let own: Vec<_> = signature
             .generics
             .iter()
             .map(|generic| generic.at)
             .collect();
+        let map: Vec<_> = own.iter().copied().zip(generics).collect();
         let own_readings: Vec<_> = literals
             .iter()
             .map(|literal| type_packs[literal.slot].types[literal.entry].clone())
             .collect();
+        let laws = candidate
+            .requirement(self.env.program)
+            .map_or_else(Vec::new, |condition| {
+                self.candidate_laws((module, declaration), signature, &condition, given, bound)
+            });
         let search = PackLiteralSearch {
+            laws,
             module,
             declaration,
             signature,
@@ -2084,8 +2095,9 @@ impl<'a> Typer<'a> {
             type_packs[literal.slot].types[literal.entry] = Type::Unknown;
         }
         let mut found = self.read_pack_literals(&search, type_packs, HashMap::new());
-        let excluded = !found.spent && found.readings.is_empty() && found.condition_failed;
-        let by_type = excluded && group.requires_reading();
+        // GEN-5i: a guard can prune a branch before a later literal
+        // fails its type domain, even when every reading is a list.
+        let by_type = !found.spent && found.readings.is_empty() && found.condition_failed;
         if by_type {
             let search = PackLiteralSearch {
                 by_type: Some(group),
@@ -2093,9 +2105,7 @@ impl<'a> Typer<'a> {
             };
             found = self.read_pack_literals(&search, type_packs, found.fits);
         }
-        let misfit = !found.spent
-            && found.readings.is_empty()
-            && if by_type { !found.unproven } else { !excluded };
+        let misfit = !found.spent && found.readings.is_empty() && !found.unproven;
         let chosen = match found.readings.first() {
             Some(first) if !found.spent => first,
             _ => &own_readings,
@@ -2288,7 +2298,7 @@ impl<'a> Typer<'a> {
                 search.generics,
                 type_packs,
                 None,
-                &[],
+                &search.laws,
             )
             .and_then(|(_, held, _)| held)
             != Some(false);
@@ -3054,7 +3064,7 @@ impl<'a> Typer<'a> {
         // A function already known contributes its types in declaration
         // order, before any later argument can decide them (GEN-2).
         // An unresolved callback contributes only what the probe knows.
-        let (mut found, type_packs, _) = candidate_bindings(
+        let (mut found, type_packs, _, _) = candidate_bindings(
             self,
             signature,
             (module, candidate),
@@ -3746,6 +3756,7 @@ struct PackLiteral {
 
 /// What the search over a candidate's pack literals reads.
 struct PackLiteralSearch<'s> {
+    laws: Vec<(crate::body::Site, Option<bool>)>,
     module: usize,
     declaration: usize,
     signature: &'s Signature,
@@ -4520,6 +4531,8 @@ pub(super) fn bound<'g>(
 
 /// A candidate a call admits.
 pub(super) struct Chosen<'s> {
+    /// GEN-2b, GEN-5g: the argument that decided each type parameter, if any.
+    decided_by: Vec<Option<usize>>,
     /// GEN-16f: the original guard inputs for a possible tie.
     pub(super) guard: Option<Box<GuardFacts>>,
     /// The test that admitted this candidate by its guard (GEN-16d).
@@ -4630,6 +4643,7 @@ fn instance<'s>(
 ) -> Option<TakenCandidate<'s>> {
     let generics = &signature.generics;
     let mut trial = TakenCandidate {
+        decided_by: Vec::new(),
         signature: Cow::Borrowed(signature),
         generics: Vec::new(),
         type_packs: Vec::new(),
@@ -4644,7 +4658,7 @@ fn instance<'s>(
     if generics.is_empty() {
         return Some(trial);
     }
-    let (mut found, mut type_packs, nullable_result_fallback) = candidate_bindings(
+    let (mut found, mut type_packs, nullable_result_fallback, decided_by) = candidate_bindings(
         typer,
         signature,
         (module, declaration),
@@ -4654,6 +4668,7 @@ fn instance<'s>(
         choose,
     )?;
     let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+    trial.decided_by = decided_by;
     trial.failed_option = fit_option_values(
         typer,
         generics,
@@ -4892,7 +4907,12 @@ fn candidate_bindings(
         )>,
     ),
     choose: &mut dyn FnMut([Option<ResultBinding>; 3]) -> ResultBinding,
-) -> Option<(Vec<Option<Argument>>, Vec<hir::TypePackArgument>, bool)> {
+) -> Option<(
+    Vec<Option<Argument>>,
+    Vec<hir::TypePackArgument>,
+    bool,
+    Vec<Option<usize>>,
+)> {
     let generics = &signature.generics;
     let value_candidate = declaration.kind.role() == Some(Role::Value);
     let mut found = binding::written_values(typer, generics, (given, bound), wanted);
@@ -4922,6 +4942,7 @@ fn candidate_bindings(
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
+    let mut decided_by = vec![None; generics.len()];
     // OPS-2 compares lists "whatever the size of each": core's `eq_<T>` and
     // `ne_<T>` take such a pair until core has `compare_` of lists (OPS-14).
     let sizes_compare = Some(module) == typer.env.program.core()
@@ -4983,14 +5004,14 @@ fn candidate_bindings(
         })
         .collect();
     for (index, parameter) in signature.parameters.iter().enumerate() {
-        let arguments = given
-            .iter()
-            .zip(&held)
-            .zip(bound)
-            .filter_map(|(arg, place)| (place.parameter() == Some(index)).then_some(arg));
+        let arguments = given.iter().zip(&held).zip(bound).enumerate().filter_map(
+            |(position, (arg, place))| {
+                (place.parameter() == Some(index)).then_some((position, arg))
+            },
+        );
         if let Some(generic) = type_pack(parameter, generics) {
             let mut entries = Vec::new();
-            for (position, (given, read)) in arguments.enumerate() {
+            for (position, (_, (given, read))) in arguments.enumerate() {
                 if given.by_place && given.explicit.is_none() {
                     contextual.push((generic, position));
                 }
@@ -5012,7 +5033,7 @@ fn candidate_bindings(
             type_packs.push(hir::TypePackArgument::keyed(generic, entries));
             continue;
         }
-        for (given, read) in arguments {
+        for (position, (given, read)) in arguments {
             let actual = read
                 .as_ref()
                 .filter(|_| given.type_evidence)
@@ -5083,7 +5104,10 @@ fn candidate_bindings(
                 pack_inputs.push((pattern.clone(), input.clone()));
             }
             for (generic, was) in before.into_iter().enumerate() {
-                by_argument[generic] |= !was && found[generic].is_some();
+                if !was && found[generic].is_some() {
+                    by_argument[generic] = true;
+                    decided_by[generic] = Some(position);
+                }
             }
             if let Some((index, place)) = open_atomic
                 && found[index].is_some()
@@ -5241,6 +5265,7 @@ fn candidate_bindings(
         found,
         type_packs,
         provisional_result.is_some() && !solved_result,
+        decided_by,
     ))
 }
 

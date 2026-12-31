@@ -562,6 +562,15 @@ impl<'a> Typer<'a> {
                 &mut explicit,
             );
         if named_generics && self.results.diagnostics.len() == reported {
+            // GEN-13a: a braced option forwards the same domain as an explicit argument.
+            self.misforwarded(
+                &name.text,
+                &public.generics,
+                written.iter().filter_map(|(key, node, _)| {
+                    let slot = key.generic_parameter(public)?;
+                    Some((slot, explicit[slot].as_ref()?, move || node.at()))
+                }),
+            );
             self.type_named_generic_values(public, &explicit, &mut written);
         }
         written.extend(self.values_after_name(public, &sources, &explicit));

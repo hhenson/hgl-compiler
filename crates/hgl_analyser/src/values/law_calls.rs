@@ -80,6 +80,48 @@ fn law_query(
     Some((crate::laws::parameter(signature, &name)?, law))
 }
 
+/// GEN-18b: opposite adverse answers to the same unstated law must
+/// be tried together. Each trial gives every site of that law one value.
+pub(super) fn mixed_laws(
+    program: &crate::Program,
+    (module, declaration): (usize, usize),
+    laws: &[(Site, Option<bool>)],
+) -> Vec<Vec<Site>> {
+    if !laws.iter().any(|(_, answer)| *answer == Some(true))
+        || !laws.iter().any(|(_, answer)| *answer == Some(false))
+    {
+        return Vec::new();
+    }
+    let unit = &program.modules[module];
+    let Some(crate::types::Detail::Callable(signature)) = unit.details.get(declaration) else {
+        return Vec::new();
+    };
+    let Some(condition) = unit.declarations[declaration].requirement(program) else {
+        return Vec::new();
+    };
+    let mut queries = Vec::new();
+    let mut groups: Vec<Vec<(Site, bool)>> = Vec::new();
+    for (node, _) in wanted(&condition) {
+        let Some(query) = law_query(unit, signature, &node) else {
+            continue;
+        };
+        let Some((site, Some(answer))) = laws.iter().find(|(site, _)| *site == node.site()) else {
+            continue;
+        };
+        if let Some(index) = queries.iter().position(|known| *known == query) {
+            groups[index].push((*site, *answer));
+        } else {
+            queries.push(query);
+            groups.push(vec![(*site, *answer)]);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|sites| sites.iter().any(|(_, answer)| *answer != sites[0].1))
+        .map(|sites| sites.into_iter().map(|(site, _)| site).collect())
+        .collect()
+}
+
 /// A formal takes only the laws of its lexical declaration. Read a concrete
 /// function's law from its metadata.
 pub(super) fn callback_law(
@@ -270,19 +312,6 @@ impl Typer<'_> {
     /// GEN-18: find the formal function a query names and read the
     /// supplied function's law. Outer `None` means an ordinary call;
     /// `Some(None)` is a law whose value is not known under GEN-7.
-    pub(super) fn law_call<'e>(
-        &self,
-        callee: (usize, usize),
-        signature: &Signature,
-        node: &SourceUse,
-        argument: &dyn Fn(usize) -> Option<&'e Expr>,
-    ) -> Option<Option<bool>> {
-        self.law_answer(callee, signature, node, &|typer, slot, law| {
-            argument(slot).and_then(|expression| typer.law_value(law, expression))
-        })
-    }
-
-    /// Resolve the law and its parameter before asking the current call for the answer.
     pub(super) fn law_answer(
         &self,
         callee: (usize, usize),
@@ -389,10 +418,23 @@ impl Typer<'_> {
         given: &[Given],
         bound: &[Place],
     ) -> Vec<(Site, Option<bool>)> {
+        self.operator_laws(candidate, signature, condition, &|slot| {
+            given_for(given, bound, slot)
+        })
+    }
+
+    /// GEN-18b: public and candidate predicates see the same lexical function.
+    pub(super) fn operator_laws<'g>(
+        &self,
+        candidate: (usize, usize),
+        signature: &Signature,
+        condition: &SourceUse,
+        argument: &dyn Fn(usize) -> Option<&'g Given>,
+    ) -> Vec<(Site, Option<bool>)> {
         let unstated = std::cell::RefCell::new(Vec::new());
         let mut laws = verdicts(condition, &|node| {
             self.law_answer(candidate, signature, node, &|typer, parameter, law| {
-                let given = given_for(given, bound, parameter)?;
+                let given = argument(parameter)?;
                 let answer = typer.argument_law(law, given);
                 if answer.is_none() && given.function_parameter().is_some() {
                     unstated.borrow_mut().push(node.site());

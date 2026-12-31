@@ -328,7 +328,10 @@ impl<'a> Typer<'a> {
         part: &SourceUse,
         reads: Option<&PredicateReads>,
     ) -> Option<bool> {
+        // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
+        let stated = self.stated_parts(callee, generics, part);
         let trial = TrialFacts {
+            stated: &stated,
             reads,
             laws,
             options,
@@ -379,19 +382,46 @@ impl<'a> Typer<'a> {
         // condition are, so that a relation compares its two sides alike:
         // `atomic<strip_null(bool?)>` is a `bool` on either.
         let generics = resolved_arguments(generics);
-        self.requires_for_trial(
-            (module, declaration),
-            (&generics, type_packs),
-            member_fault,
-            TrialFacts {
-                without,
-                laws,
-                options,
-                stated,
-                supplied_packs: true,
-                ..TrialFacts::default()
-            },
-        )
+        let judge = |typer: &mut Self, laws: &[LawAnswer]| {
+            typer.requires_for_trial(
+                (module, declaration),
+                (&generics, type_packs),
+                member_fault,
+                TrialFacts {
+                    without,
+                    laws,
+                    options,
+                    stated,
+                    supplied_packs: true,
+                    ..TrialFacts::default()
+                },
+            )
+        };
+        let groups =
+            crate::values::law_calls::mixed_laws(self.env.program, (module, declaration), laws);
+        if groups.is_empty() {
+            return judge(self, laws);
+        }
+        // GEN-18b: every consistent assignment must admit the candidate.
+        // Count in binary to avoid building an exponential table of trials.
+        let mut choices = vec![Some(false); groups.len()];
+        let mut pending = None;
+        loop {
+            if !self.may_reread() {
+                return None;
+            }
+            let result = judge(self, &answered(laws, &groups, &choices))?;
+            match result.1 {
+                Some(false) => return Some(result),
+                None => pending = Some(result.clone()),
+                Some(true) => {}
+            }
+            let Some(next) = choices.iter().position(|value| *value == Some(false)) else {
+                return pending.or(Some(result));
+            };
+            choices[..next].fill(Some(false));
+            choices[next] = Some(true);
+        }
     }
 
     /// ERR-9, GEN-15: preserve an evaluated failure through an enclosing

@@ -1439,7 +1439,8 @@ impl Reader<'_> {
             // (EXPR-5), with what an earlier argument gave a type or value
             // parameter in place: the `T` of `S<T, const v: T>` and the
             // `list<T>` of `width<T, const Factors: list<T>>` (GEN-8, GEN-13).
-            let at = known_at.map(|at| slots[at]);
+            // FN-4, GEN-8: the other role can declare a different value type.
+            let at = known_at.filter(|_| !defer_contextual).map(|at| slots[at]);
             let raw_expected = at.and_then(|at| types.get(at).cloned().flatten());
             // When `target` is known (a struct application or `instantiate`),
             // defer a value argument whose declared type depends on a later or
@@ -1601,9 +1602,10 @@ impl Reader<'_> {
                     // failed constant too: a type parameter asks for none.
                     (ValueNameKind::Constant(text), None)
                         if target.is_none()
-                            && known_at.is_some_and(|at| {
-                                matches!(given.parameters[at].1, Kind::Type | Kind::Pack)
-                            })
+                            && (defer_contextual
+                                || known_at.is_some_and(|at| {
+                                    matches!(given.parameters[at].1, Kind::Type | Kind::Pack)
+                                }))
                             && self.runtime_name(argument) =>
                     {
                         arguments.push(Argument::Constant(Constant {

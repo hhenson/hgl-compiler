@@ -284,6 +284,12 @@ fn nested_ordinary_position_rejection(
                 Type::Nullable(payload)
                     if nullables
                         && (!omissible || !std::ptr::eq(position, part))
+                        // TYPE-14, FN-17: a callback's own temporal
+                        // input can mark omission just like its caller's.
+                        && !matches!(position, Type::Function(function)
+                            if !function.value && function.ordinary_parameters().any(|input|
+                                std::ptr::eq(input.ty(), part)
+                                && input.declared().is_none_or(|p| !p.constant && p.pack.is_none())))
                         && unfit(payload) =>
                 {
                     Some("GEN-1a, TYPE-14")

@@ -153,6 +153,10 @@ hgraph: done
 
 analyser: partial
 
+- GEN-5i checks the types of all pack literals even when an option
+  excludes a candidate before the last literal. The check retains the
+  caller's stated relations and callback laws. Tested in `declaration_calls`.
+- GEN-5g compares declared list patterns and pack entries with sizes supplied by another argument. A requested result alone supplies no re-reading. Tested in `declaration_calls`.
 - A call that no candidate admits names, for each candidate that only a required setting it leaves out excludes, that setting (GEN-6, #2902). Left: a required generic option.
 - A dictionary written as pairs supplies a candidate's element types (EXPR-9). A written type argument can complete the result expected by `ok` or `err` (ERR-2, GEN-8).
 - A settled spread after a forwarded callback supplies the callback's arguments. If reflection defers, the call still rejects with `operator.no_candidate` when no candidate can bind what was supplied and omit the remaining fixed inputs (EXPR-2, FN-18, GEN-6g, #2931).
@@ -350,6 +354,7 @@ parser: done
 
 analyser: partial
 
+- GEN-8d lets an omitted default wait for a result parameter it reads, including through equalities. Tested in `declaration_calls`.
 - The selection report of a reference that does not fit its receiver has the result the reference writes (FN-17, #1854).
 - A written `any` fills a function request's fixed or positional pack slot when checking `requires` (GEN-8a.3). A retained `_` leaves the request open. A request containing `any` cannot supply a standalone instance.
 - Arithmetic on a field or entry of a named struct argument is folded when the instance supplies the struct and the read is known (GEN-8c).
@@ -476,6 +481,7 @@ analyser: partial
 
 analyser: partial
 
+- GEN-13a checks forwarded values in named options against the declared slot type. Tested in `declaration_calls`.
 - Forwarding a value into a nullable slot or a list without a fixed size still checks its inner type. A caller's equality can establish the element type of a forwarded set, including a parameter nested in a tuple or a set passed to a nullable slot (GEN-7a, EXPR-5, #3007).
 
 - Type constants share canonical identity for equality and collection keys; named declarations remain distinct across modules and constant argument spellings normalize (TYPE-18).
@@ -615,6 +621,7 @@ parser: done
 
 analyser: done
 
+- GEN-18b checks public predicates and their omitted defaults with the lexical callback. Opposite uses of one unstated law must agree within each trial. Tested in `declaration_calls`.
 - An operator's own `requires` that asks a law refuses a call whose function has not got it, or is not known to: `operator.no_candidate`, at the declaration of a wrapper that does not state the law (GEN-7c, GEN-18b, #1399).
 - `associative(f)` and `commutative(f)` query a supplied function's public operator and concrete domain, in requirements and bool generic defaults. Explicit options override defaults.
 - A law-predicate default uses the plain one-argument form. Grouping and recovery are followed to the predicate, with the whole default's span kept for the report: `((associative(f) junk))` is still `associative(f)`. Calls with braced configuration, including empty braces recovered after EXPR-10, resolve in the ordinary UNIT-7 default scope. Their configuration and positional argument types are checked at the arguments through grouping (EXPR-5), with the generic value parameter's declared type supplying result inference (GEN-2).

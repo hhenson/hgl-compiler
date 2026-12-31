@@ -92,6 +92,7 @@ parser: done
 
 analyser: partial
 
+- Signal traces reject untyped cells. A dependent pack uses the callback input to recognize ticks and omitted nulls (UNIT-8). Tested in `declaration_calls`.
 - An eval can target a module function, a helper of its test, a service, a dispatch or a mesh in scope. It selects the temporal definition where both roles exist. An operator or struct gives `eval.target`.
 - A channel call is restricted to an adaptor's own body (SVC-13), so a test's eval rejects it with the local `channel.call` diagnostic.
 - The call's arguments are bound as any call's are, its generic arguments among them: a `const` parameter takes configuration and every other a trace

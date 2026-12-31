@@ -518,6 +518,17 @@ test batch_totals_accept_missing_readings {
 }
 ```
 
+A batch update written as `[9]` supplies its own list. The candidate
+that declares `list<E>` wins over the one that takes the previous
+batch's fixed size from the pair ([GEN-5g][generics]).
+
+```hgl
+test written_batch {
+    let previous: list<i64, 1> = [8]
+    assert update_kind((0, previous), [9]) == "batch"
+}
+```
+
 `batch_kind` has a candidate for a list of two readings and one for a
 list of any fixed size. Both take a pair, and the call selects the one
 that writes the size ([GEN-5][generics], [GEN-12][generics]).

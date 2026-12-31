@@ -207,10 +207,27 @@ impl Typer<'_> {
             GenericKind::Value(ty) if !crate::constant::unknown(ty) => Some(ty),
             _ => None,
         };
-        let types = declared.map_or_else(
-            || source.stated_types.as_deref().unwrap_or_default(),
-            std::slice::from_ref,
-        );
+        // GEN-13a: membership can list values directly, as well as
+        // listing their types in a condition on type(X).
+        let choices;
+        let types = if let Some(ty) = declared {
+            std::slice::from_ref(ty)
+        } else if let Some(types) = &source.stated_types {
+            types.as_slice()
+        } else {
+            let domains = self.finite_domains();
+            choices = domains
+                .parameter_choices(own)?
+                .iter()
+                .filter_map(|choice| {
+                    let Argument::Constant(value) = choice else {
+                        return None;
+                    };
+                    crate::constant::given_type(self.env.program, &value.value)
+                })
+                .collect::<Vec<_>>();
+            choices.as_slice()
+        };
         types
             .iter()
             .find(|ty| {
