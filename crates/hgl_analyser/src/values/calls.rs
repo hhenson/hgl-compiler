@@ -40,7 +40,8 @@ use super::lifting::{fill_type, settle_type};
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
 use super::unification::{
-    TupleSplit, bare_parameter, expanded_pack, tuple_pack_cardinality, tuple_split, type_pack,
+    TupleSplit, atomic_result_input, bare_parameter, expanded_pack, tuple_pack_cardinality,
+    tuple_split, type_pack, whole_parameter,
 };
 use super::{Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter, substitute_with_packs, substitute_within};
@@ -236,6 +237,14 @@ struct ResolvedCall<'r> {
 }
 
 impl Inferred {
+    /// What each generic parameter is by the arguments, where they decided it.
+    fn decided_by_arguments(&self) -> Vec<Option<Argument>> {
+        let decided = |index: &usize| self.by_argument[*index] || self.by_tuples.contains(index);
+        (self.found.iter().enumerate())
+            .map(|(index, found)| found.clone().filter(|_| decided(&index)))
+            .collect()
+    }
+
     /// GEN-2b, TYPE-10: a list inferred from an argument fixes the
     /// size. Infer it again in declaration order so the instance
     /// distinguishes it from a written or expected unsized list.
@@ -422,6 +431,22 @@ impl<'a> Typer<'a> {
         given: Option<&CallArguments>,
         (evaluating, reads_activity): (bool, bool),
     ) -> (ExprKind, Type) {
+        let flags = (evaluating, reads_activity, &mut Vec::new());
+        self.read_function_call(name, list, (module, declaration), expected, given, flags)
+    }
+
+    /// [`Typer::call_function_with`], with `argued` given what the arguments
+    /// themselves decide of the generic parameters, and neither the place, the
+    /// `requires` nor a default.
+    fn read_function_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+        expected: Option<&Type>,
+        given: Option<&CallArguments>,
+        (evaluating, reads_activity, argued): (bool, bool, &mut Vec<Option<Argument>>),
+    ) -> (ExprKind, Type) {
         let program = self.env.program;
         let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
         else {
@@ -478,12 +503,11 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
-        let expected = self.binding_place(call, given, &found);
+        let expected = self.inference_place(call, given, &mut found, reads_activity);
         let call = FunctionCall { expected, ..call };
 
-        // The requested output: `let names: list<str> = repeat(3)` says
-        // what the `T` of `repeat<T>(count: i64) -> list<T>` is.
-        // What the call writes is found already, and is not changed.
+        // `let names: list<str> = repeat(3)` says what the `T` of
+        // `repeat<T>(count: i64) -> list<T>` is, if the call does not write it.
         let fixed_keys = fixed_key_parameters(program, signature, &found, expected);
         let result_fallback = signature
             .result
@@ -522,6 +546,7 @@ impl<'a> Typer<'a> {
                 .collect(),
         };
         let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        *argued = read.decided_by_arguments();
         if read.unknown && self.modes.graph() {
             read.reopen_list_sizes(&places);
         }
@@ -562,6 +587,36 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// [`Typer::binding_place`], after what goes before it: a nullable
+    /// argument that decides the `T` of an `atomic<T>` result whose place is
+    /// an `i64?` ([`atomic_result_input`]). The call is read on trial with no
+    /// place for that alone.
+    fn inference_place<'c>(
+        &mut self,
+        call: FunctionCall<'c, 'a>,
+        given: Option<&CallArguments>,
+        found: &mut [Option<Argument>],
+        reads_activity: bool,
+    ) -> Option<&'c Type> {
+        let place = self.binding_place(call, given, found)?;
+        if let Some(index) = atomic_result_input(call.signature, place, found)
+            && self.may_reread()
+        {
+            let mark = self.mark();
+            let mut argued = Vec::new();
+            let flags = (call.evaluating, reads_activity, &mut argued);
+            self.read_function_call(call.name, call.list, call.callee, None, given, flags);
+            // ERR-9: a trial that is rejected says nothing of T.
+            if self.take_back(mark, false)
+                && let Some(Some(Argument::Type(ty @ Type::Nullable(_)))) = argued.get(index)
+                && whole(ty)
+            {
+                found[index] = Some(Argument::Type(ty.clone()));
+            }
+        }
+        Some(place)
     }
 
     /// The place of `call`, where it can bind the result. GEN-11a, condition
@@ -1191,6 +1246,10 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let pattern = &patterns[index];
+                let name = &signature.parameters[index].name;
+                if self.reject_settled_null(pattern, &argument.value, (generics, found), name) {
+                    continue;
+                }
                 let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
                 let actual =
                     self.inference_input(pattern, &actual, generics, found, read.result_fallback);
@@ -1214,6 +1273,51 @@ impl<'a> Typer<'a> {
                 }
             }
         }
+    }
+
+    /// FN-11, ERR-15: a connection of `T?` given to a parameter declared `T`
+    /// or `atomic<T>` rejects where T was decided as a type that is not
+    /// nullable (GEN-2b). True where it is reported.
+    fn reject_settled_null(
+        &mut self,
+        pattern: &Type,
+        value: &Expr,
+        (generics, found): (&[GenericParameter], &[Option<Argument>]),
+        name: &str,
+    ) -> bool {
+        let ExprKind::NullRead { value: given, .. } = &value.kind else {
+            return false;
+        };
+        let Some(Argument::Type(decided)) =
+            whole_parameter(pattern, generics).and_then(|index| found[index].as_ref())
+        else {
+            return false;
+        };
+        // TYPE-9, TYPE-14: a `?` that marks omission publishes no null. That of
+        // an `atomic<T>?` does so, or waits for T to say, in the instance.
+        let omits = self.omission_removed(&given.ty) != &given.ty
+            || matches!(&given.ty, Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)));
+        if matches!(decided, Type::Nullable(_))
+            || matches!(given.kind, ExprKind::Raised { .. })
+            || !self.composes(given)
+            || omits
+        {
+            return false;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                value.at,
+                format!(
+                    "this is a connection of `{}`, and the parameter `{name}` is `{decided}`",
+                    given.ty
+                ),
+                "ERR-15",
+            )
+            .with_note("a connection that can publish a null is given to a nullable parameter"),
+        );
+        true
     }
 
     /// GEN-18b, condition 5: a law that an instance may yet settle keeps
@@ -1554,13 +1658,11 @@ impl<'a> Typer<'a> {
         {
             return (kind, Type::Unknown);
         }
-        // An already-rejected bare success supplies no result type for
-        // the nullable place to check again (ERR-9).
+        // ERR-9: the call already rejected its unresolved bare success. Do
+        // not check that success again against the nullable place.
         if judgement.reports_unresolved
-            && read
-                .result_fallback
-                .is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
             && matches!(&ty, Type::Result { value, .. } if **value == Type::Unknown)
+            && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
             return (kind, Type::Unknown);
         }

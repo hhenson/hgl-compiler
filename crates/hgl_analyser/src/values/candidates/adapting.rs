@@ -16,8 +16,11 @@ use crate::hir::{self, Callee, Expr, ExprKind, Stmt};
 use crate::program::Program;
 use crate::program_tables::Given;
 use crate::type_facts::mentions_where;
-use crate::types::{Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Type};
+use crate::types::{
+    Argument, Constant, Detail, FunctionType, GenericParameter, Scalar, Signature, Type,
+};
 use crate::values::fit::{not_null, open, whole};
+use crate::values::inference::given_slots;
 use crate::values::operands::{SourceOperands, has_ordered_block};
 use crate::values::shared_packs::{is_pack, with_written_packs};
 use crate::values::unification::{bare_parameter, infer};
@@ -144,8 +147,9 @@ pub(super) struct WrittenTypes<'n> {
 
 #[derive(Default)]
 struct Written {
-    /// The calls and constructions that write generic arguments.
-    generics: Vec<Location>,
+    /// The calls and constructions that write generic arguments, each with
+    /// how many it writes.
+    generics: Vec<(Location, usize)>,
     /// The anonymous functions: which inputs, and whether the result, have a
     /// written type.
     callbacks: Vec<(Location, Vec<bool>, bool)>,
@@ -163,8 +167,10 @@ impl<'n> WrittenTypes<'n> {
         self.found.get_or_init(|| {
             let mut found = Written::default();
             self.node.visit(|part| {
-                if (part.view().inputs().iter()).any(|input| input.role == Role::Generic) {
-                    found.generics.push(part.at());
+                let inputs = part.view().inputs().iter();
+                let count = inputs.filter(|input| input.role == Role::Generic).count();
+                if count > 0 {
+                    found.generics.push((part.at(), count));
                 }
                 if let Term::Lambda { params, result, .. } = part.term() {
                     let inputs = params.iter().map(|input| input.annotation.is_some());
@@ -177,9 +183,10 @@ impl<'n> WrittenTypes<'n> {
         })
     }
 
-    /// Whether the call or construction at `at` writes generic arguments.
-    pub(super) fn generics(&self, at: Location) -> bool {
-        self.read().generics.contains(&at)
+    /// How many generic arguments the call or construction at `at` writes.
+    fn generics(&self, at: Location) -> usize {
+        let mut generics = self.read().generics.iter();
+        generics.find(|own| own.0 == at).map_or(0, |own| own.1)
     }
 
     /// The types of `template`, a callback's parameter, that `callback` decides
@@ -238,8 +245,9 @@ impl<'n> WrittenTypes<'n> {
 /// literals its place can widen (GEN-5h.2): the type declared for each names a
 /// generic parameter that the place reaches. The literal of `scale: f64` is an
 /// `f64` in every place, and those of a call that gives a `bool` whatever its
-/// arguments are widened by that call alone: both are left out. Each comes with
-/// its index.
+/// arguments are widened by that call alone: both are left out. So is one whose
+/// generic parameters the call writes (GEN-8): the `1` of `make_pair<i64>(1, 2)`,
+/// and not the `2`. Each comes with its index.
 pub(super) fn placed_arguments<'e>(
     program: &Program,
     written: &WrittenTypes<'_>,
@@ -247,7 +255,7 @@ pub(super) fn placed_arguments<'e>(
 ) -> impl Iterator<Item = (usize, &'e Expr)> {
     let parts = generic_parts(program, value);
     parts.into_iter().flat_map(|parts| {
-        let own = parts.reached(program, written);
+        let own = parts.reached(program, written, written.generics(value.at));
         parts
             .arguments
             .iter()
@@ -264,6 +272,9 @@ pub(super) fn placed_arguments<'e>(
 /// A construction or a function's call, beside what its callee declares.
 struct GenericParts<'p, 'e> {
     generics: &'p [GenericParameter],
+    /// The callee's signature; `None` for a construction, which writes all of
+    /// its generic arguments or none (GEN-8).
+    signature: Option<&'p Signature>,
     /// What a call gives; `None` for a construction.
     result: Option<&'p Type>,
     /// The declared type of each parameter or field.
@@ -281,11 +292,31 @@ impl<'p> GenericParts<'p, '_> {
             .collect()
     }
 
+    /// The generic parameters that `count` written arguments give (GEN-8): those
+    /// of [`given_slots`] for a call, and every one of a construction's.
+    fn given(&self, count: usize) -> Vec<Location> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let Some(signature) = self.signature else {
+            return self.generics.iter().map(|own| own.at).collect();
+        };
+        let slots = given_slots(signature, count).into_iter();
+        slots.map(|slot| self.generics[slot].at).collect()
+    }
+
     /// The generic parameters that the type of the whole can decide: those it
     /// names, and those a callback leads to from them, the `A` of
     /// `apply<A, B>(f: const fn(A) -> B, a: A) -> B`. One that a callback given
-    /// here decides by what it writes is none: the `A` of `fn(x: f64) => x`.
-    fn reached(&self, program: &Program, written: &WrittenTypes<'_>) -> Vec<Location> {
+    /// here decides by what it writes is none: the `A` of `fn(x: f64) => x`. Nor
+    /// is one that the `count` generic arguments written here give.
+    fn reached(
+        &self,
+        program: &Program,
+        written: &WrittenTypes<'_>,
+        count: usize,
+    ) -> Vec<Location> {
+        let given = self.given(count);
         let decided: Vec<_> = (self.arguments.iter())
             .filter_map(
                 |argument| match (self.place(argument)?, &argument.value.kind) {
@@ -297,7 +328,8 @@ impl<'p> GenericParts<'p, '_> {
             )
             .flatten()
             .collect();
-        let open = |at: &Location| !decided.iter().any(|ty| mentions(ty, &[*at]));
+        let open =
+            |at: &Location| !given.contains(at) && !decided.iter().any(|ty| mentions(ty, &[*at]));
         let mut reached: Vec<_> = self.decided().into_iter().filter(open).collect();
         loop {
             let led = (self.places.iter())
@@ -330,6 +362,7 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
         } => match declared(*module, *declaration) {
             Some(Detail::Struct(own)) => Some(GenericParts {
                 generics: &own.generics,
+                signature: None,
                 result: None,
                 places: own.members.iter().map(|member| &member.ty).collect(),
                 arguments,
@@ -348,6 +381,7 @@ fn generic_parts<'p, 'e>(program: &'p Program, value: &'e Expr) -> Option<Generi
         } => match declared(*module, *declaration) {
             Some(Detail::Callable(own)) => Some(GenericParts {
                 generics: &own.generics,
+                signature: Some(own),
                 result: Some(own.result.as_ref()?),
                 places: own.parameters.iter().map(|own| &own.ty).collect(),
                 arguments,

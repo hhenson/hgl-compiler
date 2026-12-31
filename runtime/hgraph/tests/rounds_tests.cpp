@@ -74,7 +74,10 @@ struct Candidate {
         if (depth.value() == 0) {
             return hglrt::selected_child_result(wiring, spot);
         }
-        const auto inner = worth(wiring, hglrt::Round::on(), hgraph::wire<Part>(wiring, what), spot,
+        // The same boundary slot at different depths belongs to different layouts.
+        const auto part = hglrt::shared_node<Part>(wiring, what);
+        CHECK(part.erased().peered_node() == hglrt::shared_node<Part>(wiring, what).erased().peered_node());
+        const auto inner = worth(wiring, hglrt::Round::on(), part, spot,
                                  depth.value() < 0 ? depth.value() : depth.value() - 1);
         return hglrt::selected_child_result(wiring, hgraph::wire<Less>(wiring, inner, i64{2}));
     }

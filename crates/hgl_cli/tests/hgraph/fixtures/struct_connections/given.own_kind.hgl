@@ -1,0 +1,71 @@
+# eval-run: compiler, 6 tests: Hgraph registration of a struct whose dictionary or list leads back to it, which any graph that holds its parent realizes #4561
+module given.own_kind
+
+# TYPE-6. A `Group` holds its own kind, and each graph below holds a `Shape`.
+abstract struct Shape { area: f64 }
+struct Round: Shape { radius: f64 }
+struct Group: Shape {
+    parts: dict<str, atomic<Shape>> = {:}
+}
+struct ShapeSample {
+    label: str
+    shape: Shape
+}
+
+fn sample_area(sample: atomic<ShapeSample>) -> f64 {
+    when { return sample.shape.area }
+}
+
+test sample {
+    assert eval sample_area(sample: [ShapeSample(label: "dot", shape: Round(area: 0.75, radius: 0.5))]) == [0.75]
+}
+
+test sample_of_a_group {
+    let dot = Round(area: 0.75, radius: 0.5)
+    let group = Group(area: 3.0, parts: {"dot": dot})
+    assert eval sample_area(sample: [ShapeSample(label: "all", shape: group)]) == [3.0]
+}
+
+# TYPE-3, TYPE-9. The parts are still there when the whole value is read.
+fn part_count(group: atomic<Group>) -> i64 {
+    when { return len(group.parts) }
+}
+
+test parts_of_a_group {
+    let dot = Round(area: 0.75, radius: 0.5)
+    let inner = Group(area: 1.0, parts: {"dot": dot})
+    assert eval part_count(group: [Group(area: 0.0), Group(area: 3.0, parts: {"a": dot, "b": inner})]) == [0, 2]
+}
+
+fn main_area(shapes: dict<str, atomic<Shape>>) -> f64 {
+    when valid(shapes["main"]) { return shapes["main"].area }
+}
+
+test dictionary_of_the_parent {
+    let dot = Round(area: 0.75, radius: 0.5)
+    assert eval main_area(shapes: [{"main": dot}, {"main": Group(area: 3.0, parts: {"dot": dot})}]) == [0.75, 3.0]
+}
+
+# TYPE-6. The same by way of a list.
+abstract struct Layer { depth: i64 }
+struct Sheet: Layer { }
+struct Stack: Layer {
+    layers: list<atomic<Layer>> = []
+}
+
+fn depth_of(layer: atomic<Layer>) -> i64 {
+    when { return layer.depth }
+}
+
+test list_of_its_own_kind {
+    assert eval depth_of(layer: [Sheet(depth: 1), Stack(depth: 2, layers: [Sheet(depth: 1)])]) == [1, 2]
+}
+
+fn layer_count(stack: atomic<Stack>) -> i64 {
+    when { return len(stack.layers) }
+}
+
+test layers_of_a_stack {
+    let inner = Stack(depth: 1, layers: [Sheet(depth: 0)])
+    assert eval layer_count(stack: [Stack(depth: 0), Stack(depth: 2, layers: [Sheet(depth: 0), inner])]) == [0, 2]
+}

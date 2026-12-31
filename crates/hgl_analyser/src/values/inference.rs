@@ -2255,6 +2255,7 @@ impl<'a> Typer<'a> {
             checked: placed.checked,
             found: learned.found,
             by_argument: learned.by_argument,
+            by_tuples: learned.by_tuples,
             unknown,
             omitted,
             contextual: placed.contextual,
@@ -3605,6 +3606,25 @@ pub(super) struct ExplicitGenerics<'a> {
     pub(super) pack: Option<hir::TypePackArgument>,
 }
 
+/// The generic parameters of `signature` that the first `count` arguments a
+/// call writes give (GEN-8, GEN-8b): one for each before the first pack, then
+/// the [`written_pack`], which takes all the rest.
+pub(super) fn given_slots(signature: &Signature, count: usize) -> Vec<usize> {
+    let slots = signature.written_generics();
+    let is_pack =
+        |index: &usize| matches!(signature.generics[*index].kind, GenericKind::Pack { .. });
+    let first_pack = slots.iter().copied().find(is_pack);
+    let mut given: Vec<_> = (slots.into_iter())
+        .take_while(|index| !is_pack(index))
+        .collect();
+    if count > given.len() {
+        given.extend(written_pack(signature, first_pack));
+    } else {
+        given.truncate(count);
+    }
+    given
+}
+
 /// The type pack whose types a call of `signature` writes: a positional
 /// value pack's, or else the first that is no named pack, `first_pack`
 /// (GEN-8b).
@@ -3719,6 +3739,8 @@ pub(super) struct Inferred {
     pub(super) found: Vec<Option<Argument>>,
     /// Which bindings came from arguments and can still change in a graph instance (GEN-2b).
     pub(super) by_argument: Vec<bool>,
+    /// The parameters that the tuples among the arguments decided together (GEN-3, GEN-10).
+    pub(super) by_tuples: Vec<usize>,
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type.
     pub(super) unknown: bool,
@@ -3794,6 +3816,8 @@ struct Learned<'s> {
     evidence: Vec<(Type, Type)>,
     /// The parameter each tuple equation came from, in `evidence`'s order.
     evidence_slots: Vec<usize>,
+    /// The parameters that no argument decided alone and those equations did.
+    by_tuples: Vec<usize>,
     /// TYPE-5: the connections of `signal` that would decide a
     /// field's type parameter, reported once inference is done.
     signal_fields: Vec<(Location, &'s str)>,
@@ -3815,6 +3839,7 @@ impl Learned<'_> {
             pending: HashSet::new(),
             evidence: Vec::new(),
             evidence_slots: Vec::new(),
+            by_tuples: Vec::new(),
             signal_fields: Vec::new(),
         }
     }

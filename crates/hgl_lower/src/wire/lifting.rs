@@ -9,7 +9,7 @@ use super::{
     anonymous_signature, reader_inner, reader_operand,
 };
 use crate::calls::{LeftOut, left_out_with_parameter, may_fail};
-use crate::instances::NativePack;
+use crate::instances::{Instances, NativePack};
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::types::{fixed_list_size, may_hold_back, unwidened};
@@ -52,6 +52,69 @@ pub struct Lifted {
     pub body: Body,
     /// FN-7: absent for a sink.
     pub result: Option<Type>,
+}
+
+impl Lifted {
+    /// FN-3, FN-6, FN-17: the selected body, including static functions and
+    /// ordered packs. Lowering positions and analyser IDs are different.
+    pub fn identity(&self, program: &Program, instances: &Instances) -> String {
+        let call = &self.call;
+        let mut key = match call.instance.and_then(|index| instances.at(index)) {
+            Some(instance) => format!("instance {}", instance.id.index()),
+            None => match &call.callee {
+                Callee::Anonymous(function) => {
+                    // FN-17: include the static targets closed over by the
+                    // function. An open adapter still has a local identity.
+                    hgl_analyser::instance_set::FunctionKey::of(program, &call.callee)
+                        .text()
+                        .map(|(text, _)| text)
+                        .unwrap_or_else(|| {
+                            format!("anonymous {:?} {:?}", function.at, function.specialization)
+                        })
+                }
+                callee => {
+                    let declaration = callee.declaration().expect("a named lift");
+                    hgl_analyser::instance_set::bounded_instance_key(
+                        declaration,
+                        callee.generics(),
+                        callee.type_packs(),
+                        callee.requirements(),
+                    )
+                    .unwrap_or_else(|| format!("{callee:?}"))
+                }
+            },
+        };
+        // GEN-21h: brackets and a named slice can have the same arguments
+        // but disagree on whether a missing end or step holds the call back.
+        let mut fallbacks = Vec::new();
+        for ((_, input), admit) in call.evaluation_order().iter().zip(&self.admits) {
+            if admit.as_ref().is_some_and(|a| a.fallback.is_some()) {
+                fallbacks.push(input.parameter);
+            }
+        }
+        fallbacks.sort_unstable();
+        key.push_str(&format!(" fallback {fallbacks:?}"));
+        // FN-3, UNIT-8: a compact binding vector can skip nullable
+        // parameters. Keep the expanded slots, including scalar arguments.
+        for input in &call.inputs {
+            key.push_str(&format!(" slot {}", input.parameter));
+            for read in &input.reads {
+                key.push_str(&format!(" read {} {:?}", input.parameter, read.kind));
+            }
+        }
+        key
+    }
+}
+
+/// FN-3, TYPE-14: bind a scalar payload and its nullable spelling alike.
+/// A literal null can still carry the generic declaration's type.
+fn scalar_type(parameter: &Type, value: &Expr) -> Type {
+    if let Type::Nullable(payload) = parameter
+        && (**payload == value.ty || matches!(value.kind, ExprKind::Literal(Value::Null)))
+    {
+        return parameter.clone();
+    }
+    value.ty.clone()
 }
 
 /// FN-6, TST-8: lift a call with replayed or child inputs. Positions
@@ -249,6 +312,8 @@ impl Builder<'_, '_> {
                 bind_expression(&mut self.bound, arg);
             }
             let mut input = Input::new(index, parameter, from, Some(position));
+            let (taken, omitted) =
+                left_out_with_parameter(program, callee, original(index), parameter);
             let mut read_local = false;
             let (ty, read) = if let Some(ty) = input_ty {
                 if *ty == raw.ty {
@@ -261,8 +326,6 @@ impl Builder<'_, '_> {
                 // FN-11: "whose value contract admits null" is asked of the
                 // type this call gives the parameter: `T` is an `i64?` in
                 // `gen<i64?>`, though nothing may leave it out (UNIT-8).
-                let (taken, omitted) =
-                    left_out_with_parameter(program, callee, original(index), parameter);
                 // GEN-21h, condition 4: brackets wait for an end and a step of
                 // a type with no `?`. Neither a default nor a null stands in.
                 // What is sliced, the first ordinary parameter, follows FN-11.
@@ -318,7 +381,8 @@ impl Builder<'_, '_> {
             } else {
                 admits.push(None);
                 input.note_held(arg);
-                (arg.ty.clone(), arg.ty.clone())
+                let ty = scalar_type(&taken.ty, arg);
+                (ty.clone(), ty)
             };
             inputs[index] = Some(input);
             let local = Expr {
@@ -345,8 +409,8 @@ impl Builder<'_, '_> {
                 category: ValueCategory::Value,
             });
         }
-        // UNIT-8, EXPR-14: a non-failing nullable default may remain in
-        // the ordinary call. Evaluate other defaults during composition.
+        // FN-3, FN-6: a nullable default, even a literal null, is
+        // configuration just like the same value supplied explicitly.
         let held = held_defaults(defaults);
         for (index, parameter) in signature.parameters.iter().enumerate() {
             if inputs[index].is_some() || matches!(parameter.ty, Type::Function(_)) {
@@ -357,14 +421,24 @@ impl Builder<'_, '_> {
             }
             let declared = original(index);
             let (taken, omitted) = left_out_with_parameter(program, callee, declared, parameter);
-            let default = match omitted {
-                Some(LeftOut::Null) => continue,
-                Some(LeftOut::Default(default))
-                    if matches!(default.ty, Type::Nullable(_)) && !may_fail(&default) =>
-                {
-                    continue;
+            let configuration = |from| Input::new(index, &taken, Ok(from), None);
+            let (ty, input) = match omitted {
+                Some(LeftOut::Null) => (taken.ty.clone(), configuration(Operand::Null {})),
+                Some(LeftOut::Default(default)) => {
+                    let ty = scalar_type(&taken.ty, &default);
+                    let input = if let Some(&slot) = held.get(&declared) {
+                        let mut input = configuration(Operand::Input {
+                            index: given.len() + slot,
+                        });
+                        // FN-6: a held default may still need widening to the selected type.
+                        input.note_held(&default);
+                        input
+                    } else {
+                        order.failing += usize::from(may_fail(&default));
+                        configuration(default_operand(declared, default))
+                    };
+                    (ty, input)
                 }
-                Some(LeftOut::Default(default)) => default,
                 None => {
                     return Err(Unwritten {
                         parameter: Some(parameter.name.clone()),
@@ -372,20 +446,7 @@ impl Builder<'_, '_> {
                     });
                 }
             };
-            let ty = default.ty.clone();
-            // FN-6: the default may still need widening to the selected type.
-            inputs[index] = Some(if let Some(&slot) = held.get(&declared) {
-                let from = Operand::Input {
-                    index: given.len() + slot,
-                };
-                let mut input = Input::new(index, &taken, Ok(from), None);
-                input.note_held(&default);
-                input
-            } else {
-                order.failing += usize::from(may_fail(&default));
-                let from = default_operand(declared, default);
-                Input::new(index, &taken, Ok(from), None)
-            });
+            inputs[index] = Some(input);
             admits.push(None);
             synthetic.push(Argument {
                 parameter: Some(declared),
@@ -530,6 +591,39 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
     }
 }
 
+/// The null tests that guard a read, by the position of their operand.
+type GuardTests<'a> = BTreeMap<usize, &'a Expr>;
+
+/// EXPR-3, ERR-12: the tests that together prove `local` present. A `let`
+/// needs those of every connection its value can come from, and has none
+/// (`None`) when one of its sources is not tested. `traced` keeps each
+/// answer, so a chain of lets is followed once.
+fn tests_of<'a>(
+    local: LocalId,
+    tests: &HashMap<LocalId, (usize, &'a Expr)>,
+    lets: &HashMap<LocalId, &'a Expr>,
+    traced: &mut HashMap<LocalId, Option<GuardTests<'a>>>,
+) -> Option<GuardTests<'a>> {
+    if let Some(&(position, test)) = tests.get(&local) {
+        return Some(GuardTests::from([(position, test)]));
+    }
+    if let Some(known) = traced.get(&local) {
+        return known.clone();
+    }
+    let value = lets.get(&local)?;
+    let mut found = Some(GuardTests::new());
+    nullable_sources(value, &mut |source| {
+        let part = source.and_then(|source| tests_of(source, tests, lets, traced));
+        // `zip` gives `None` when either side is `None`.
+        found = found.take().zip(part).map(|(mut all, part)| {
+            all.extend(part);
+            all
+        });
+    });
+    traced.insert(local, found.clone());
+    found
+}
+
 /// EXPR-6, ERR-12: wire the continuation of a composed null guard as
 /// a branch (CTRL-2, CTRL-13). The other branch supplies the connective's
 /// short-circuit value.
@@ -545,34 +639,34 @@ pub(super) fn guarded_logic(site: &Site, value: &Expr) -> Result<Option<Expr>, U
     let mut guards = Vec::new();
     let mut assigns = false;
     for (position, &operand) in operands.iter().enumerate() {
-        // Deduplicate repeated reads and preserve the order of the tests.
-        let mut needed = BTreeMap::new();
+        let mut reads: Vec<LocalId> = Vec::new();
+        let mut lets = HashMap::new();
         let mut writes = false;
         operand.walk_nodes(&mut |node| match node {
             Node::Expression(expr) => {
                 // FN-15: a call can write a place through a var parameter.
                 writes |= crate::copies::call_assigns(site.program, site.locals, expr, |_| true);
-                payload_locals(expr, &mut |local| {
-                    if let Some(&(index, test)) = tests.get(&local) {
-                        needed.insert(index, test);
-                    }
-                });
+                payload_locals(expr, &mut |source| reads.extend(source));
             }
-            // EXPR-3, ERR-12: trace a let alias back to the tested connection.
+            // EXPR-3, ERR-12: trace a let back to the tested connections.
             // Local IDs are unique in this body, including nested blocks.
             Node::Statement(Stmt::Declare {
                 local,
                 value: Some(value),
             }) if site.locals[*local].kind == LocalKind::Let => {
-                if let Some(source) = nullable_connection_local(value)
-                    && let Some(&test) = tests.get(&source)
-                {
-                    tests.insert(*local, test);
-                }
+                lets.insert(*local, value);
             }
             Node::Statement(Stmt::Assign { .. } | Stmt::AssignPlace { .. }) => writes = true,
             _ => {}
         });
+        // Resolve the reads after the walk, which visits a projection
+        // before the lets of the block it reads.
+        // Deduplicate repeated reads and preserve the order of the tests.
+        let mut needed = GuardTests::new();
+        let mut traced = HashMap::new();
+        for local in reads {
+            needed.extend(tests_of(local, &tests, &lets, &mut traced).unwrap_or_default());
+        }
         if writes && !needed.is_empty() {
             // CTRL-14: selecting this operand would also select its assignment.
             return Err(Unwritten::new(operand.at, &reasons::GUARDED_ASSIGNMENT));
@@ -731,10 +825,10 @@ fn logic_null_test<'a>(program: &Program, mut expr: &'a Expr) -> Option<(&'a Exp
 }
 
 /// ERR-12: the analyser can record a contextual read or a refined local.
-fn payload_locals(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
+fn payload_locals(expr: &Expr, visit: &mut impl FnMut(Option<LocalId>)) {
     match &expr.kind {
         ExprKind::NullRead { value, .. } => nullable_sources(value, visit),
-        ExprKind::Narrowed(local) if expr.is_connection() => visit(*local),
+        ExprKind::Narrowed(local) if expr.is_connection() => visit(Some(*local)),
         _ => {}
     }
 }
@@ -742,7 +836,9 @@ fn payload_locals(expr: &Expr, visit: &mut impl FnMut(LocalId)) {
 /// CTRL-10, CTRL-13: a projection may read the whole block or conditional.
 /// Only the tail or the selected arm supplies that read. The outer walk
 /// visits statements and selectors for their own reads and writes.
-fn nullable_sources(value: &Expr, visit: &mut impl FnMut(LocalId)) {
+/// `None` is a source that can be null and is no local, such as a missing
+/// `else`. A source of the payload type is never null and is left out.
+fn nullable_sources(value: &Expr, visit: &mut impl FnMut(Option<LocalId>)) {
     match &value.kind {
         ExprKind::Block {
             value: Some(tail), ..
@@ -754,13 +850,16 @@ fn nullable_sources(value: &Expr, visit: &mut impl FnMut(LocalId)) {
             then, otherwise, ..
         } => {
             nullable_sources(then, visit);
-            if let Some(other) = otherwise {
-                nullable_sources(other, visit);
+            match otherwise {
+                Some(other) => nullable_sources(other, visit),
+                None => visit(None),
             }
         }
+        ExprKind::Block { value: None, .. } => visit(None),
         _ => {
-            if let Some(local) = nullable_connection_local(value) {
-                visit(local);
+            let null = matches!(value.kind.placed_literal(), Some(Value::Null));
+            if null || matches!(value.ty, Type::Nullable(_)) {
+                visit(nullable_connection_local(value));
             }
         }
     }

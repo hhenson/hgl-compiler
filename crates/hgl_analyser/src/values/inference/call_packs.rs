@@ -411,10 +411,17 @@ impl<'a> Typer<'a> {
                     && !given.source_contexts.iter().any(|ty| mentions(ty, &[at]))
             })
             .collect();
+        let open: Vec<_> = (0..generics.len())
+            .filter(|&index| learned.found[index].is_none())
+            .collect();
         settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
         for index in held {
             learned.found[index] = None;
         }
+        let decided = open
+            .into_iter()
+            .filter(|&index| learned.found[index].is_some());
+        learned.by_tuples.extend(decided);
         let captures =
             tuple_pack_bindings(generics, &mut learned.found, &self.env.signature.generics);
         let captures_width: Vec<(Location, usize)> = captures

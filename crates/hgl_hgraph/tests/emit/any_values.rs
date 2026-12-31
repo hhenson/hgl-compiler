@@ -909,11 +909,10 @@ fn any_and_nullable_any_emit_in_value_code() {
     );
 }
 
-/// TYPE-8, TYPE-14, NUM-2 (#1296): temporal `any` forms stay refused, and a
-/// node taking `const p: any` wraps its configuration in `configured<any>`
-/// without interning across hidden `f64` zero signs.
+/// TYPE-8, TYPE-14, FN-3, NUM-2: temporal `any` forms stay refused. Lookup
+/// receives the complete box so it can distinguish hidden zero signs.
 #[test]
-fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
+fn temporal_any_stays_refused_and_any_config_reaches_call_lookup() {
     let emitted = emit_with(
         &[(
             "m.hgl",
@@ -957,8 +956,11 @@ fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
         "expected const p: any to use hglrt::configured:\n{unit}"
     );
     assert!(
-        unit.contains("wire_unique_") || unit.contains("unique"),
-        "expected const p: any node wiring to disable interning for hidden f64 zero signs:\n{unit}"
+        unit.contains(concat!(
+            "::hglrt::shared_node<::hgl::m_hgl::m_::n_::takes_config_hgl::impl_>",
+            "(wiring_, ::hglrt::configured<::hglrt::any>{p_hgl}, x_hgl)"
+        )),
+        "expected call lookup with the boxed configuration and input:\n{unit}"
     );
 }
 
