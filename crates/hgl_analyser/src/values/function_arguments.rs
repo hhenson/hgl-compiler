@@ -701,7 +701,9 @@ impl<'a> Typer<'a> {
                     read.to_mut().result = Some(result.clone());
                 }
                 let mut found = vec![None; public.generics.len()];
-                infer_from_template(program, public, &read, operands, &mut found);
+                infer_from_template(program, public, &read, operands, &mut found, |operand| {
+                    self.held_candidate_input(operand, role == Role::Value)
+                });
                 if let Some((_, generic)) =
                     public
                         .generics
@@ -1260,7 +1262,14 @@ impl<'a> Typer<'a> {
         let value = declared.kind.role() == Some(Role::Value);
         let read = lifted_template(self.env.program, template, value);
         let supplied = given.unwrap_or_default();
-        infer_from_template(self.env.program, signature, &read, supplied, &mut found);
+        infer_from_template(
+            self.env.program,
+            signature,
+            &read,
+            supplied,
+            &mut found,
+            |_| None,
+        );
         let anonymous_slots: Vec<_> = given
             .unwrap_or_default()
             .iter()
@@ -1850,15 +1859,28 @@ fn infer_from_template(
     template: &FunctionType,
     given: &[Given],
     found: &mut [Option<Argument>],
+    held_operand: impl Fn(&Given) -> Option<Type>,
 ) {
     // GEN-3, GEN-10: a later input can settle a pack that an earlier
     // tuple could not split, so the equations are read to a fixed
     // point. A split nothing decides stays open.
     let fixed = already_found(&signature.generics, found);
     let mut equations = reference_equations(signature, template);
-    equations.extend(given.iter().filter_map(|given| {
+    // FN-17a: a lifted value candidate reads the held type of a reflected
+    // connection. An operand without type evidence stays open.
+    let held: Vec<_> = given
+        .iter()
+        .map(|operand| {
+            operand
+                .type_evidence
+                .then(|| held_operand(operand))
+                .flatten()
+        })
+        .collect();
+    equations.extend(given.iter().zip(&held).filter_map(|(given, held)| {
         let index = given.key.input_parameter(signature)?;
-        Some((&signature.parameters[index].ty, given.inference_type()))
+        let actual = held.as_ref().unwrap_or_else(|| given.inference_type());
+        Some((&signature.parameters[index].ty, actual))
     }));
     // GEN-2b, item 4: a result known in part leaves a pack to an input
     // that is whole, also one that a later input makes it possible to

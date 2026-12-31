@@ -411,3 +411,19 @@ fn use_it(items: atomic<list<i64, 2>>) -> i64 => apply(width, items)
     )]);
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// FN-17a, FN-17d, GEN-17: a lifted value candidate binds the size from
+/// the held list of a reflected atomic input.
+#[test]
+fn bare_lifted_operator_callbacks_bind_sizes_from_reflected_atomic_inputs() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+operator width<const N: i64 = 3>(items: list<i64, N>) -> i64
+impl const fn width<const N: i64>(items: list<i64, N>) -> i64 => N
+fn apply<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+fn use_it(items: atomic<list<i64, 2>>) -> i64 => apply(width, items)
+"#,
+    )]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
