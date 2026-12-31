@@ -20,7 +20,7 @@ use super::Typer;
 use super::candidates::{Given, Selecting};
 use super::control::{Outcome, ValueUse};
 use super::env::{BodyKind, Env, InstanceInputs};
-use super::fit::{NullReturns, have_returned, may_be_float, null_alone, null_site, widen_tail};
+use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{
@@ -29,6 +29,7 @@ use super::held::{
 use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
+use super::read_flow::Flow;
 use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut,
@@ -113,22 +114,23 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
 
 /// Gives each `return` of `body` the nullable `ty` they settle on: a null
 /// is of that type, and a value of its payload is widened to it (EXPR-5).
-fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
-    fn typed(program: &Program, value: &mut Expr, ty: &Type) {
+fn widen_returns(program: &Program, flow: &Flow, body: &mut [Stmt], ty: &Type) {
+    fn typed(flow: &Flow, value: &mut Expr, ty: &Type) {
+        let at = value.at;
         match &mut value.kind {
             // A branch that returns gives no value, whatever follows the
             // `return` (CTRL-5).
             ExprKind::Block { value: None, .. } => return,
-            ExprKind::Block { statements, .. } if have_returned(program, statements) => return,
+            ExprKind::Block { .. } if flow.returns_at(at) => return,
             ExprKind::Block {
                 value: Some(tail), ..
-            } => typed(program, tail, ty),
+            } => typed(flow, tail, ty),
             ExprKind::If {
                 then, otherwise, ..
             } => {
-                typed(program, then, ty);
+                typed(flow, then, ty);
                 if let Some(otherwise) = otherwise {
-                    typed(program, otherwise, ty);
+                    typed(flow, otherwise, ty);
                 }
             }
             _ => {}
@@ -140,8 +142,8 @@ fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
             value: Some(value), ..
         }) = node
         {
-            if null_alone(program, value).is_some() {
-                typed(program, value, ty);
+            if null_alone(flow, value).is_some() {
+                typed(flow, value, ty);
             } else {
                 widen_tail(program, value, ty);
             }
@@ -358,7 +360,7 @@ impl<'a> Typer<'a> {
                 bare.push(*at);
                 return;
             };
-            if nulls.record(self.env.program, value) {
+            if nulls.record(&self.flow, value) {
                 return;
             }
             let mut value = value.clone();
@@ -386,7 +388,7 @@ impl<'a> Typer<'a> {
                 Some(given) => {
                     given.ty = nullable(given.ty.clone());
                     if whole(&given.ty) {
-                        widen_returns(self.env.program, body, &given.ty);
+                        widen_returns(self.env.program, &self.flow, body, &given.ty);
                     }
                 }
                 None => {
@@ -451,7 +453,7 @@ impl<'a> Typer<'a> {
             // the result ([`Typer::given_result`]).
             Outcome::Null
                 if value_use == ValueUse::Inferred
-                    && null_site(self.env.program, &value, false).is_some() =>
+                    && null_site(&self.flow, &value, false).is_some() =>
             {
                 self.flow.record_return();
                 Stmt::Return {
@@ -763,7 +765,7 @@ impl<'a> Typer<'a> {
         if self.env.anonymous.is_some()
             && !whole(result)
             && !whole(&value.ty)
-            && null_alone(self.env.program, value).is_none()
+            && null_alone(&self.flow, value).is_none()
             && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
         {
             self.report_missing_context(node, result, (&[], &[]), (reported, false));

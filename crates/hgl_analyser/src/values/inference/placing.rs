@@ -10,13 +10,13 @@ use super::{
 use crate::body::TokenSite;
 use crate::declared::{mentions, names_parameter};
 use crate::hir::{self, Expr, ExprKind};
-use crate::program::{DeclarationKind, Program, Role};
+use crate::program::{DeclarationKind, Role};
 use crate::substitution::Specialization;
 use crate::types::{
     Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Type,
 };
 use crate::values::dependent_packs::PackTypes;
-use crate::values::fit::{NullReturns, display_sized_type, not_null, placed, whole};
+use crate::values::fit::{display_sized_type, not_null, placed, whole};
 use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
 use crate::values::shared_packs::{PartialGiven, forwards_caller_pack};
@@ -28,24 +28,45 @@ use hgl_diagnostics::{Category, Location};
 use std::collections::HashSet;
 
 /// FN-17c: distinguish a null result from a missing context inside
-/// another expression in the callback, such as a tuple entry.
-fn null_result_at(program: &Program, value: &Expr, at: Location) -> bool {
+/// another expression in the callback, such as a tuple entry. `at` is where
+/// that was reported, so it is no tail that a `return` cuts off (CTRL-5).
+fn null_result_at(value: &Expr, at: Location) -> bool {
+    /// Whether a null at `at`, written or of a missing `else`, is what
+    /// `value` gives on one of its paths (CTRL-10).
+    fn gives_null_at(value: &Expr, at: Location) -> bool {
+        match &value.kind {
+            ExprKind::Literal(hir::Value::Null) => value.at == at,
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => gives_null_at(tail, at),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                gives_null_at(then, at)
+                    || match otherwise {
+                        Some(otherwise) => gives_null_at(otherwise, at),
+                        None => value.at == at,
+                    }
+            }
+            _ => false,
+        }
+    }
     let ExprKind::StaticCallable(callee) = &value.kind else {
         return false;
     };
     let hir::Callee::Anonymous(function) = callee.as_ref() else {
         return false;
     };
-    let mut nulls = NullReturns::default();
+    let mut found = false;
     hir::walk_statement_nodes(&function.body.statements, &mut |node| {
         if let hir::Node::Statement(hir::Stmt::Return {
             value: Some(value), ..
         }) = node
         {
-            nulls.record(program, value);
+            found |= gives_null_at(value, at);
         }
     });
-    nulls.site() == Some(at)
+    found
 }
 
 impl<'a> Typer<'a> {
@@ -163,7 +184,7 @@ impl<'a> Typer<'a> {
                         && let [fault] = &self.results.diagnostics.as_slice()[reported..]
                         && fault.code.as_str() == codes::NULL_CONTEXT
                         && let Some(argument) = &argument
-                        && null_result_at(self.env.program, &argument.value, fault.primary)
+                        && null_result_at(&argument.value, fault.primary)
                         && !missing_results.insert(*at)
                     {
                         self.results.drop_diagnostics(reported);

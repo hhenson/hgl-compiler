@@ -370,6 +370,12 @@ impl<'a> Typer<'a> {
         } else {
             outcome
         };
+        // The tree keeps a tail that is not reached. Whoever reads the
+        // block's value from the tree asks here whether it has one.
+        if value_use.is_used() {
+            let returned = matches!(outcome, Outcome::Returns).then(Vec::new);
+            self.flow.record_returning_tail(at, returned);
+        }
         let ty = match &outcome {
             Outcome::Value(ty) => ty.clone(),
             Outcome::Nothing | Outcome::Returns | Outcome::Null => Type::Unknown,
@@ -447,8 +453,9 @@ impl<'a> Typer<'a> {
         // marking this path unconditionally returned (CTRL-14).
         let outcome = if value_use.is_used()
             && matches!(outcome, Outcome::Nothing)
-            && self.returning_expression(&value).is_some()
+            && let Some(switches) = self.returning_expression(&value).map(<[_]>::to_vec)
         {
+            self.flow.record_returning_tail(value.at, Some(switches));
             self.leave_result_use(node, value.at);
             Outcome::Returns
         } else {

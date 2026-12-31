@@ -137,15 +137,47 @@ fn a_dead_tail_is_no_value_of_a_returned_branch() {
     }
 }
 
-/// CTRL-10, ERR-9 (#4425): a branch of statements alone has no value. That is
-/// one error, and the missing `else` beside it is no second one.
+/// CTRL-6, GEN-7 (#4425): the same after a `switch` that returns for each
+/// value, by labels only an instance gives a value. Where such a `switch`
+/// ends the branch, the branch gives no value either.
+#[test]
+fn a_dead_tail_after_a_generic_switch_is_no_value() {
+    for tail in ["\n\"dead\"", "\nnull", ""] {
+        for key in ["true", "false"] {
+            let checked = module(&format!(
+                "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n\
+                 const fn sample<const Key: bool>(x: i64) -> i64? {{\n\
+                 let y = apply(fn(v) {{ return if v > 0 {{\n\
+                 switch v > 1 {{\ncase Key: return 3\ncase !Key: return 4\n}}{tail}\n\
+                 }} }}, x)\nreturn y\n}}\n\
+                 const fn called(x: i64) -> i64? => sample<{key}>(x)\n"
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{tail:?} {key}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-10, ERR-9 (#4425): a branch of statements alone has no value, and nor
+/// has one whose `switch` leaves a value out (CTRL-6). That is one error, and
+/// the missing `else` beside it is no second one.
 #[test]
 fn a_returned_branch_with_no_value_is_reported_once() {
-    let checked = module(concat!(
-        "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n",
-        "const fn sample(x: i64) -> i64? =>\n",
-        "    apply(fn(v) { return if v > 0 { let y = v } }, x)\n",
-    ));
-    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
-    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+    for branch in ["let y = v", "switch v > 1 { case true: return 3 }"] {
+        let checked = module(&format!(
+            "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n\
+             const fn sample(x: i64) -> i64? =>\n\
+             apply(fn(v) {{ return if v > 0 {{ {branch} }} }}, x)\n"
+        ));
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/type.mismatch"],
+            "{branch}: {}",
+            checked.report
+        );
+    }
 }
