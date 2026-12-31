@@ -24,7 +24,10 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
-use super::{Toolchain, dependency_library, file_digest, quoted};
+use super::key::dependency_library;
+use super::toolchain::Toolchain;
+use crate::hgraph::build::quoted;
+use crate::hgraph::stamp::file_digest;
 
 /// The variable that names the directory of the kept libraries. Nothing
 /// is kept where it is not set.
@@ -331,4 +334,247 @@ fn run_paths(link: &[String]) -> Vec<String> {
         named.extend(list.into_iter().flat_map(|list| list.split(':')));
     }
     named.into_iter().map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::super::choice::Build;
+    use super::super::fixtures::{lay_out, toolchain};
+    use super::super::identity::HGRAPH_TAG;
+    use super::Toolchain;
+
+    /// Lays out in `root` a toolchain with a file of each kind that the
+    /// runtime library is built from.
+    fn library_inputs(root: &Path) -> Toolchain {
+        let libexec = root.join("libexec");
+        lay_out(&libexec, HGRAPH_TAG);
+        let mut tool = toolchain(&libexec, Build::Optimised, false);
+        tool.compiler = root.join("bin/g++");
+        for path in LIBRARY_INPUTS {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "first").unwrap();
+        }
+        tool
+    }
+
+    /// A file of the compiler, of the SDK and of its dependencies.
+    const LIBRARY_INPUTS: [&str; 7] = [
+        "bin/g++",
+        "libexec/hgraph-sdk/include/hgraph/version.h",
+        "libexec/hgraph-sdk/lib/libhgraph_runtime.so",
+        "libexec/hgraph-sdk/lib/cmake/hgraph/hgraphConfig.cmake",
+        "libexec/hgraph-deps/include/fmt/format.h",
+        "libexec/hgraph-deps/lib/libfmt.so.12",
+        "libexec/hgraph-deps/lib/cmake/fmt/fmt-config.cmake",
+    ];
+
+    /// #4136: a run with the same inputs in another directory finds the
+    /// library that this one kept, and a changed input never does.
+    #[test]
+    fn a_kept_library_is_keyed_by_contents_and_by_no_path() {
+        use super::key;
+
+        let files = hgl_hgraph::runtime::FILES;
+        let [here, there] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let tool = library_inputs(here.path());
+        let original = key(&tool, files).unwrap();
+        assert_eq!(original, key(&library_inputs(there.path()), files).unwrap());
+
+        for path in LIBRARY_INPUTS {
+            let path = here.path().join(path);
+            fs::write(&path, "second").unwrap();
+            assert_ne!(original, key(&tool, files).unwrap(), "{}", path.display());
+            fs::write(&path, "first").unwrap();
+            assert_eq!(original, key(&tool, files).unwrap());
+        }
+        // The same bytes under another name are another header.
+        let header = here.path().join(LIBRARY_INPUTS[1]);
+        fs::rename(&header, header.with_file_name("other.h")).unwrap();
+        assert_ne!(original, key(&tool, files).unwrap());
+        fs::rename(header.with_file_name("other.h"), &header).unwrap();
+        // The library does not link the prefix's other packages.
+        fs::write(tool.hgraph.deps.join("lib/libother.so"), "").unwrap();
+        assert_eq!(original, key(&tool, files).unwrap());
+
+        let changes: [fn(&mut Toolchain); 5] = [
+            |tool| tool.flags.push("-fsanitize=address".to_string()),
+            |tool| tool.debug = true,
+            |tool| tool.hgraph.build = Build::Debug,
+            |tool| tool.version = "15.3.0".to_string(),
+            |tool| tool.banner = Some("gcc version 15.2.0 (Test build)".to_string()),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut changed = tool.clone();
+            change(&mut changed);
+            assert_ne!(original, key(&changed, files).unwrap(), "change {index}");
+        }
+
+        for (name, same) in [
+            ("include/hglrt/hglrt.h", false),
+            ("src/scalar.cpp", false),
+            ("CMakeLists.txt", false),
+            ("tests/main.cpp", true),
+        ] {
+            let mut files = files.to_vec();
+            let (_, bytes) = files.iter_mut().find(|(path, _)| *path == name).unwrap();
+            let mut edited = bytes.to_vec();
+            edited[0] ^= 1;
+            *bytes = &edited;
+            assert_eq!(original == key(&tool, &files).unwrap(), same, "{name}");
+        }
+
+        fs::remove_file(&tool.compiler).unwrap();
+        assert!(key(&tool, files).is_err());
+    }
+
+    /// #4136: a copy is taken whole or not at all, and a damaged one is
+    /// kept anew.
+    #[test]
+    fn a_kept_library_is_taken_only_as_it_was_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let built = root.path().join("built");
+        for (path, text) in [
+            ("lib/libhglrt.so", "library"),
+            ("include/hglrt.h", "header"),
+        ] {
+            let path = built.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let store = root.path().join("store");
+        let kept = super::Kept::at(&store, "key");
+        let taken = root.path().join("cache/runtime");
+        assert!(!kept.take(&taken));
+
+        kept.keep(&built).unwrap();
+        fs::create_dir_all(&taken).unwrap();
+        fs::write(taken.join("stale"), "").unwrap();
+        assert!(kept.take(&taken));
+        assert!(!taken.join("stale").exists());
+        let library = "lib/libhglrt.so";
+        assert_eq!(fs::read_to_string(taken.join(library)).unwrap(), "library");
+        assert!(!super::Kept::at(&store, "other").take(&taken));
+
+        let damaged = store.join("key/runtime").join(library);
+        fs::write(&damaged, "lib").unwrap();
+        assert!(!kept.take(&taken));
+        kept.keep(&built).unwrap();
+        assert!(kept.take(&taken));
+        // Another run with the same new key was first.
+        kept.keep(&built).unwrap();
+        assert!(kept.take(&taken));
+        let names: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["key"]);
+    }
+
+    /// #4138: a run takes a whole library from a directory that is marked
+    /// read-only, or that it may only read. It leaves a new or a damaged one
+    /// as it is, and that is no error.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_that_may_only_be_read_is_used_and_not_written() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for marked in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let built = root.path().join("built");
+            fs::create_dir_all(built.join("lib")).unwrap();
+            fs::write(built.join("lib/libhglrt.so"), "library").unwrap();
+            let store = root.path().join("store");
+            let at = |key: &str| super::Kept::at(&store, key);
+            at("whole").keep(&built).unwrap();
+            at("damaged").keep(&built).unwrap();
+            let damaged = store.join("damaged/runtime/lib/libhglrt.so");
+            fs::write(&damaged, "lib").unwrap();
+
+            let writable = fs::metadata(&store).unwrap().permissions();
+            if marked {
+                fs::write(store.join(".read-only"), "").unwrap();
+            } else {
+                fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
+                // Permissions do not hold for root.
+                if fs::write(store.join("probe"), "").is_ok() {
+                    continue;
+                }
+            }
+            let taken = root.path().join("cache/runtime");
+            let whole = at("whole").take(&taken);
+            let refused = [at("damaged").take(&taken), at("new").take(&taken)];
+            let kept = [at("damaged").keep(&built), at("new").keep(&built)];
+            fs::set_permissions(&store, writable).unwrap();
+            assert!(whole, "marked: {marked}");
+            assert_eq!(refused, [false, false], "marked: {marked}");
+            assert_eq!(kept, [Ok(()), Ok(())], "marked: {marked}");
+            assert_eq!(fs::read_to_string(&damaged).unwrap(), "lib");
+            assert!(!store.join("new").exists(), "marked: {marked}");
+            let entries = fs::read_dir(&store).unwrap().count();
+            assert_eq!(entries, 2 + usize::from(marked), "marked: {marked}");
+        }
+    }
+
+    /// #4136: `written` are link flags as CMake writes them, and `missing`
+    /// what is added for the directories they do not name.
+    #[test]
+    fn a_program_gets_each_run_path_that_a_kept_library_lacks_once() {
+        let cases: [(&[&str], &[&str], &[&str]); 7] = [
+            (
+                &["-Wl,-rpath,/sdk/lib:/sdk/library", "/deps/lib/libfmt.so"],
+                &["/sdk/lib", "/deps/lib", "/sdk"],
+                &["/deps/lib", "/sdk"],
+            ),
+            // CMake quotes a path with a space after the comma, or whole.
+            (
+                &[r#"-Wl,-rpath,"/empty cache/lib:/sdk/lib""#],
+                &["/empty cache/lib", "/sdk/lib"],
+                &[],
+            ),
+            (
+                &["'-Wl,-rpath,/empty cache/lib'"],
+                &["/empty cache/lib"],
+                &[],
+            ),
+            (
+                &[r"-Wl,-rpath,/empty\ cache/lib"],
+                &["/empty cache/lib"],
+                &[],
+            ),
+            // A directory that starts as another one does.
+            (
+                &[r#""-Wl,-rpath,/work/lib 2/lib""#],
+                &["/work/lib", "/work/lib 2/lib"],
+                &["/work/lib"],
+            ),
+            (
+                &[
+                    "-Wl,-rpath -Wl,/a",
+                    "-Xlinker -rpath=/b",
+                    "-Wl,-O1,-rpath,/c",
+                ],
+                &["/a", "/b", "/c"],
+                &[],
+            ),
+            (&[], &["/a,b", "/c d", "/a,b"], &["/a,b", "'/c d'"]),
+        ];
+        for (written, directories, missing) in cases {
+            let mut link: Vec<String> = written.iter().map(|flag| flag.to_string()).collect();
+            let directories: Vec<String> =
+                directories.iter().map(|path| path.to_string()).collect();
+            let added: Vec<String> = missing
+                .iter()
+                .map(|path| format!("-Xlinker -rpath -Xlinker {path}"))
+                .collect();
+            // What was added is read again as a run path.
+            for _ in 0..2 {
+                super::add_run_paths(&mut link, &directories);
+                assert_eq!(link[written.len()..], added, "{written:?}");
+            }
+        }
+    }
 }

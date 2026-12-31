@@ -1,0 +1,105 @@
+# `map` over dictionaries (MAP-2, MAP-5, MAP-7, MAP-8, MAP-10).
+module demo.maps
+
+fn counted(price: f64) -> f64 {
+    state n: i64 = 0
+    when valid(price) {
+        n += 1
+        return price * convert<f64>(n)
+    }
+}
+
+fn worths(prices: dict<str, f64>) -> dict<str, f64> => map(counted, prices)
+
+fn scaled(prices: dict<str, f64>, factor: f64) -> dict<str, f64> => map(fn(price: f64) => price * factor, prices)
+
+test per_key_state {
+    assert eval worths(prices: [{"VOD": 2.0}, delta<dict<str, f64>>(updated: {"VOD": 3.0, "BP": 5.0}), delta<dict<str, f64>>(updated: {"VOD": 4.0}, removed: {"BP",}), delta<dict<str, f64>>(updated: {"BP": 1.0})])
+        == [{"VOD": 2.0}, delta<dict<str, f64>>(updated: {"VOD": 6.0, "BP": 5.0}), delta<dict<str, f64>>(updated: {"VOD": 12.0}, removed: {"BP",}), delta<dict<str, f64>>(updated: {"BP": 1.0})]
+}
+
+test shared_input {
+    assert eval scaled(prices: [{"VOD": 2.0, "BP": 5.0}, _], factor: [10.0, 100.0])
+        == [{"VOD": 20.0, "BP": 50.0}, delta<dict<str, f64>>(updated: {"VOD": 200.0, "BP": 500.0})]
+}
+
+fn visits(x: i64) -> i64 {
+    state n: i64 = 0
+    when valid(x) {
+        n += 1
+        return n
+    }
+}
+
+# END-5: a key that comes and goes in one cycle was never there, and starts no member.
+fn flickers(id: str, x: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out[id] = x
+        if x < 0 { out = delta<dict<str, i64>>(removed: {id,}) }
+    }
+}
+fn flickered(id: str, x: i64) -> dict<str, i64> => map(visits, flickers(id, x))
+test added_and_removed_in_one_cycle {
+    assert eval flickered(["a", "b", "a", "b"], [1, -1, 2, 3])
+        == [{"a": 1}, _, {"a": 2}, delta<dict<str, i64>>(updated: {"b": 1})]
+}
+
+# MAP-7: a key that goes and comes back in one cycle keeps its member. One that comes
+# back in a later cycle starts fresh.
+fn restores(id: str, x: i64) -> dict<str, i64> {
+    inject out
+    when {
+        out = delta<dict<str, i64>>(removed: {id,})
+        if x > 0 { out[id] = x }
+    }
+}
+fn restored(id: str, x: i64) -> dict<str, i64> => map(visits, restores(id, x))
+test removed_and_added_again {
+    assert eval restored(["a", "a", "a", "a"], [1, 2, 0, 3])
+        == [{"a": 1}, {"a": 2}, delta<dict<str, i64>>(removed: {"a",}), {"a": 1}]
+}
+
+# MAP-10: a member that gave nothing yet has an entry with no value.
+fn above(x: i64, const low: i64) -> i64 {
+    when valid(x) { if x > low { return x } }
+}
+fn highs(xs: dict<str, i64>, const low: i64) -> dict<str, i64> => map(above, xs, low)
+test no_value_yet {
+    assert eval highs([{"a": 1}, {"a": 2, "b": 9}, {"a": 8, "b": 9}], 5)
+        == [_, {"b": 9}, delta<dict<str, i64>>(updated: {"a": 8, "b": 9})]
+}
+
+fn portion(x: i64) -> i64 {
+    when valid(x) { return 6 // x }
+}
+fn portions(xs: dict<str, i64>) -> dict<str, i64> => map(portion, xs)
+test a_member_fails {
+    assert raises("numeric.division_by_zero") {
+        eval portions([{"a": 1}, delta<dict<str, i64>>(updated: {"b": 0})])
+    }
+}
+
+# TIME-9: an empty dictionary is a value.
+test an_empty_first_dictionary {
+    assert eval worths([{:}, {"VOD": 2.0}]) == [{:}, {"VOD": 2.0}]
+}
+
+# MAP-5, MAP-8: the keys that both have, and those that one has.
+fn sum_there(x: i64, y: i64) -> i64 {
+    when valid([]) {
+        if valid(x) && valid(y) { return x + y }
+        if valid(x) { return x }
+        if valid(y) { return y }
+    }
+}
+fn both(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> => map(sum_there, xs, ys)
+fn either(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum_there, xs, ys)
+test two_dictionaries {
+    assert eval both([{"a": 1, "b": 2}, _], [{"a": 10}, delta<dict<str, i64>>(updated: {"b": 20})])
+        == [{"a": 11}, delta<dict<str, i64>>(updated: {"b": 22})]
+    assert eval either([{"a": 1, "b": 2}, _], [{"a": 10}, delta<dict<str, i64>>(updated: {"b": 20, "c": 30})])
+        == [{"a": 11, "b": 2}, delta<dict<str, i64>>(updated: {"b": 22, "c": 30})]
+}
+
+# eval-run: compiler, 8 tests: map over dictionaries, by one record for both targets

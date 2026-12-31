@@ -44,7 +44,7 @@ use hgl_lower::types::fields_of;
 
 use super::Emitter;
 use super::configuration::holds_result;
-use super::endpoints::{capability_type, declared_child, is_id, optional_child, part_of_payload};
+use super::endpoints::{capability_type, checked_reader, declared_child, is_id, part_of_payload};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
@@ -452,11 +452,7 @@ impl Family for Keyed {
                 scope.acted = true;
                 // TIME-9: an optional field or position that is not valid is null.
                 // The library keeps the check of an entry (`Child::entry`).
-                let native = if optional_child(emitter, scope, value) {
-                    "checked_whole<::hglrt::read_as::admitted_value>"
-                } else {
-                    "checked_whole"
-                };
+                let native = checked_reader(emitter, scope, value, true, false);
                 Some(format!("::{library}::{native}({view}, {at})"))
             }
             ExprKind::Index { .. } => {
