@@ -3,7 +3,8 @@
 `meshes.md`
 
 The Rust engine's [hand-wired mesh](../design/hgl-rust/mesh.md) exercises
-member ordering, handovers and circles (#3857). Generated meshes await #3905.
+member ordering, handovers and circles (#3857), asks from outside, members as
+clients of services, and `capture` (#3904). Generated meshes await #3905.
 
 ## MESH-1
 

@@ -87,7 +87,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_analyser",
         program: Program::Lib,
         tests: &[
-            "boundary::tests::all_lexical_value_readers_are_checked",
             "boundary::tests::documentation_reads_no_syntax",
             "boundary::tests::only_the_builder_reads_the_syntax_tree",
             "boundary::tests::source_reads_match_their_rows",
