@@ -27,7 +27,7 @@ mod ordinary;
 mod parts;
 mod repr;
 mod values;
-pub(crate) use functions::{constant, expression, function};
+pub(crate) use functions::{boolean_equality, constant, expression, function};
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(

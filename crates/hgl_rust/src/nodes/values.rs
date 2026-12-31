@@ -562,7 +562,15 @@ impl Writer<'_> {
             return self.membership(call, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
-            && !natives::boolean_equality(program, module, declaration, &call.generics)
+            && !natives::native_boolean_equality(
+                self.lowered,
+                (module, declaration),
+                &call.generics,
+                match call.instance {
+                    hgl_lower::code::Instance::Made(position) => Some(position),
+                    _ => None,
+                },
+            )
         {
             return self.invoke(call, (module, declaration), depth);
         }
@@ -676,6 +684,12 @@ impl Writer<'_> {
             .map(|index| format!("temp{}", index + 3))
             .collect::<Vec<_>>()
             .join(", ");
+        if natives::boolean_equality(self.lowered.program, id.0, id.1, &call.generics) {
+            let body =
+                super::boolean_equality(self.lowered, self.names, self.module, function, &args);
+            let result = self.piece.expression(body);
+            return format!("{{ {before}{result} }}");
+        }
         let path = self.names.path(self.module, id, instance);
         self.piece
             .reach
