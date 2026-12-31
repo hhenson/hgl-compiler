@@ -3163,7 +3163,8 @@ impl<'a> Typer<'a> {
                 // A pack takes every argument written from its place on
                 // (GEN-8b).
                 GenericKind::Pack { .. } => break,
-                GenericKind::Value(_) => (),
+                // GEN-13a.4: a constant below decides a plain slot as a value.
+                GenericKind::Value(_) | GenericKind::Plain => (),
                 _ => continue,
             };
             let (Some(source), Some(Argument::Constant(constant))) = (source, &read[index]) else {

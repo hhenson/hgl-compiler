@@ -98,9 +98,16 @@ pub(super) fn instance<'s>(
     }
     // A generic value parameter's type may name another generic
     // parameter: the `T` of `<T, const fallback: T>`.
-    for generic in &mut taken.generics {
+    for (generic, argument) in taken.generics.iter_mut().zip(&resolved) {
         if let GenericKind::Value(ty) = &mut generic.kind {
             *ty = placed(substitute_within(ty, &map), &own);
+        } else if generic.kind == GenericKind::Plain
+            && let Argument::Constant(value) = argument
+            && let Some(ty) = crate::constant::given_type(program, &value.value)
+        {
+            // GEN-13a.4, GEN-6f: the supplied value determines the
+            // parameter's type in this candidate instance alone.
+            generic.kind = GenericKind::Value(ty);
         }
     }
     // GEN-2b, GEN-5: a candidate is admitted only where what the call's
