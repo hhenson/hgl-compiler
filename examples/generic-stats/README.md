@@ -663,6 +663,25 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+Without the outer `?`, the feed must supply the levels field. The first
+bid arrives before any levels. The second arrives with a valid report of
+unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
+[TYPE-14][types]).
+
+```hgl
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+```
+
 A feed that always reports every bid can send an empty list to clear the
 book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
 

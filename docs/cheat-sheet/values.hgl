@@ -389,6 +389,32 @@ test a_whole_order_in_a_tuple_field {
     assert eval entered_lots(order: [Order(lots: 1), Order(lots: 2)]) == [1, 2]
 }
 
+# TYPE-5, TYPE-9, TYPE-14
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+fn levels_seen(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool =>
+    levels_seen(MarketDepth<f64>(bid: bid, levels: levels))
+
+test a_null_report_is_valid {
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+
+# TYPE-5, TYPE-6, TYPE-9
+struct Node<T> {
+    value: T
+    next: atomic<Node<T>?> = null
+}
+fn copy_node(n: Node<i64>) -> Node<i64> => n
+
+test a_nullable_link {
+    let end = Node<i64>(value: 2)
+    let start = Node<i64>(value: 1, next: end)
+    assert eval copy_node([end, start, end]) == [end, start, end]
+}
+
 # TYPE-6: a struct holds its own kind through an atomic.
 struct Step {
     lots: i64

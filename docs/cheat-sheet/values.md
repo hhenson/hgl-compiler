@@ -65,6 +65,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let order = lots[name]`, `order.lots` | The entry kept as a connection of its own, which follows the key. Its struct may have a field `atomic<S?>` or `atomic<S>?` | [TYPE-9][types], [EXPR-7][expr] |
 | `struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }` | `entry.part[1].value` is a whole order | [TYPE-9][types] |
 | `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
+| `levels: atomic<list<i64>?>`, `MarketDepth<f64>(bid: bid, levels: levels)` | The field is required. It becomes valid when the connection publishes a list or `null` | [TYPE-5][types], [TYPE-9][types], [TYPE-14][types] |
+| `next: atomic<Node<T>?> = null` | One tick carries the rest of the chain. The default `null` marks its end | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `book: dict<str, atomic<Chain>>` | Each updated key carries a whole chain. An omitted link defaults to `null` | [TYPE-6][types], [TYPE-9][types], [TYPE-16][types] |
 | `struct BidLevels<T> { levels: atomic<list<T>> }` | Each update supplies the whole list, even when empty. The field is required | [TYPE-5][types], [TYPE-9][types] |
