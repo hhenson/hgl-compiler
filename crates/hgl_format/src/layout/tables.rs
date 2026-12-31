@@ -14,15 +14,15 @@ use crate::source::parts;
 /// The brackets and cells of one trace. A short trace ends at its last
 /// written cell, even where another row has more columns.
 struct Row {
-    open: Document,
+    open: usize,
     cells: Vec<Document>,
     commas: Vec<Document>,
     close: Document,
 }
 
 impl Row {
-    fn aligned(&self, widths: &[usize]) -> Document {
-        let mut line = vec![self.open.clone()];
+    fn aligned(&self, layout: &Layout, widths: &[usize], prefix: usize) -> Document {
+        let mut line = vec![layout.padded_token(self.open, prefix)];
         for (index, cell) in self.cells.iter().enumerate() {
             if index > 0 {
                 line.extend([self.commas[index - 1].clone(), Document::space()]);
@@ -103,7 +103,7 @@ impl Layout {
         let rows = inputs.iter().flatten().chain(result.iter());
         let mut widths = Vec::new();
         let mut count = 0;
-        for row in rows {
+        for row in rows.filter(|row| !row.cells.is_empty()) {
             count += 1;
             for (index, cell) in row.cells.iter().enumerate() {
                 let width = cell.width()?;
@@ -139,17 +139,7 @@ impl Layout {
                 None => ordinary.clone(),
             })
             .collect();
-        let comma = if items.last()?.comma.is_none() {
-            Document::last_comma()
-        } else {
-            Document::empty()
-        };
-        let body = Document::all([
-            self.item_lines(&items, &lines),
-            comma,
-            self.comments_in_list(close),
-        ]);
-        let aligned = list.around(body).broken();
+        let (aligned, _) = self.list_lines(&arguments, close, &items, &list, &lines);
         let ordinary = self.finish_list(&arguments, open, close, &items, list);
         let ordinary = Document::all([head.clone(), ordinary]);
 
@@ -158,13 +148,13 @@ impl Layout {
                 // The inputs start one indent deeper. The closing `) ==`
                 // takes four columns before the space and the result.
                 let extra = (INDENT + label + 2).saturating_sub(5);
-                Document::all([padding(extra), row.aligned(&widths)])
+                row.aligned(self, &widths, extra)
             }
             None => expected.clone(),
         };
         let table = Document::all([
             head,
-            aligned,
+            aligned.broken(),
             Document::space(),
             operator.clone(),
             Document::space(),
@@ -203,7 +193,7 @@ impl Layout {
             return None;
         }
         Some(Row {
-            open: self.bare_token(first),
+            open: first,
             cells,
             commas,
             close: self.bare_token(last),
@@ -224,11 +214,11 @@ impl Layout {
                 self.token(self.source.first(&arg[1])),
                 Document::space(),
                 padding(label - width),
+                row.aligned(self, widths, 0),
             ]);
         } else {
-            line.push(padding(label + 2));
+            line.push(row.aligned(self, widths, label + 2));
         }
-        line.push(row.aligned(widths));
         if let Some(comma) = item.comma {
             line.extend([self.gap(comma), self.token(comma)]);
         }

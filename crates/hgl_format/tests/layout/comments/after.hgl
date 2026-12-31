@@ -22,7 +22,7 @@ const fn moves() -> i64 {
         first
             # Above an operand.
             + second
-    )          # beside one
+    )  # beside one
     let c = 3  # longer than the width, which is no reason to break the line: nothing breaks for a comment, and a comment is never wrapped
     return a
 }

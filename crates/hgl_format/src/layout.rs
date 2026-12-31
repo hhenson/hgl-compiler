@@ -158,9 +158,19 @@ impl Layout {
 
     /// A token without the comments before it.
     fn bare_token(&self, index: usize) -> Document {
+        self.padded_token(index, 0)
+    }
+
+    /// Keep the spaces with a token that starts a line, so its break keeps
+    /// the form written before the token (LEX-15).
+    fn padded_token(&self, index: usize, spaces: usize) -> Document {
         let token = &self.source.tokens[index];
+        let mut text = token.written.text();
+        if spaces > 0 {
+            text.insert_str(0, &" ".repeat(spaces));
+        }
         let word = Document::word(Word {
-            text: token.written.text(),
+            text,
             breaks: token.written.breaks.clone(),
             indentation: token.indentation,
             is_comment: false,

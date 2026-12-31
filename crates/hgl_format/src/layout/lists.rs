@@ -41,7 +41,7 @@ pub(super) struct List {
 
 impl List {
     /// The brackets around `inside`, which starts a line of its own.
-    pub(super) fn around(&self, inside: Document) -> Document {
+    fn around(&self, inside: Document) -> Document {
         Document::all([
             self.open.clone(),
             Document::all([self.edge.clone(), inside]).indented(),
@@ -155,18 +155,7 @@ impl Layout {
             });
             return list.around(Document::all(filled)).group();
         }
-        let has_comma = items.last().is_some_and(|last| last.comma.is_some());
-        let comma = if has_comma || !self.may_add_comma(node) {
-            Document::empty()
-        } else {
-            Document::last_comma()
-        };
-        let body = Document::all([
-            self.item_lines(items, &list.items),
-            comma,
-            self.comments_in_list(close),
-        ]);
-        let lines = list.around(body.clone());
+        let (lines, body) = self.list_lines(node, close, items, &list, &list.items);
         if keeps_lines {
             return lines.broken();
         }
@@ -183,6 +172,30 @@ impl Layout {
             return Document::choice(vec![lines.flat(), together, lines.broken()]);
         }
         lines.group()
+    }
+
+    /// The list with one item per line, and its body for the form that
+    /// joins the items on a line below the opening bracket.
+    pub(super) fn list_lines(
+        &self,
+        node: &SyntaxNode,
+        close: usize,
+        items: &[Item],
+        list: &List,
+        documents: &[Document],
+    ) -> (Document, Document) {
+        let has_comma = items.last().is_some_and(|last| last.comma.is_some());
+        let comma = if has_comma || !self.may_add_comma(node) {
+            Document::empty()
+        } else {
+            Document::last_comma()
+        };
+        let body = Document::all([
+            self.item_lines(items, documents),
+            comma,
+            self.comments_in_list(close),
+        ]);
+        (list.around(body.clone()), body)
     }
 
     /// `[]`, `()` or `{,}`.
@@ -221,7 +234,7 @@ impl Layout {
 
     /// The items, a line each where the list is broken. A blank line of the
     /// author stays between two.
-    pub(super) fn item_lines(&self, items: &[Item], documents: &[Document]) -> Document {
+    fn item_lines(&self, items: &[Item], documents: &[Document]) -> Document {
         let mut all = Vec::new();
         for (item, document) in items.iter().zip(documents) {
             if !all.is_empty() {
@@ -244,7 +257,7 @@ impl Layout {
 
     /// The comments before the closing bracket. One that shares the line of
     /// the last item stays there.
-    pub(super) fn comments_in_list(&self, close: usize) -> Document {
+    fn comments_in_list(&self, close: usize) -> Document {
         let token = &self.source.tokens[close];
         let own_line = token
             .before

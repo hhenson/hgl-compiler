@@ -52,6 +52,10 @@ test wide {
 
 test ordinary {
     assert eval sum(
+        a: [1, 22, 333],
+        b: [],
+    ) == [f(1), f(2), f(3)]
+    assert eval sum(
         a: [1, 2, 3],
         b: [4, offset(5), 6],
     ) == [5, 7, 9]
