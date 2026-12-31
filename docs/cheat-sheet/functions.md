@@ -22,6 +22,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `oldest(sampled(fn(xs) => xs[0], x))` | The candidate gives `xs` size `M = 3`. The window size `N` defaults to `M`, so a candidate returning five samples would fail | The selected candidate | [GEN-8][gen], [FN-17][fn] |
 | `batch_source((0, prior), [9])` | With `prior: list<i64, 1>`, the declared `list<E>` wins. The other candidate takes the size from `prior` | The selected candidate | [GEN-5g][gen] |
 | `batch_precision([1, 2, 3])` | Selects `list<f64>` because the integer candidate requires a list of size 2 | The selected candidate | [GEN-5j][gen] |
+| `fixed_count([8, 13])` | A direct call taking `atomic<list<i64, N>>` infers `N = 2` from the list and returns 2 | Inferred length | [FN-3][fn], [EXPR-9][expr], [TYPE-10][types] |
 | `batch_width([8, 13])` | A graph wires the list as one constant. The candidate taking `atomic<list<T, N>>` infers `i64` and length 2 | The selected candidate | [GEN-5g][gen], [TYPE-10][types] |
 | `combine(r, 10, if extra { 1 }, if extra { 2 })` | Reading the success of `r` leaves both conditional arguments whole when the candidate accepts `i64?` | The selected candidate | [GEN-5k][gen], [ERR-15][err] |
 | `const fn three_filled() -> list<f64, 3> => filled(1)` | The requested size 3 fails the integer candidate's `N == 2` condition. The `f64` candidate returns `[1.0, 1.0, 1.0]` | The selected candidate | [GEN-5c][gen], [GEN-5j][gen] |

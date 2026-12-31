@@ -5,7 +5,7 @@
 use super::*;
 use crate::values::Fact;
 use crate::values::inference::{
-    infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
+    counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
 use crate::values::lifting::{fill_type, settle_type};
 use crate::values::operands::{generic_default, has_ordered_block};
@@ -1257,12 +1257,20 @@ impl<'a> Typer<'a> {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
+            // GEN-7, FN-3: once the category settles, an ordinary
+            // value supplies the payload just as in source inference.
+            let payload = self.payload_pattern(false, value, &parameter.ty);
+            let pattern = payload.as_ref().unwrap_or(&parameter.ty);
             if let Some(source) = replay {
                 let partial = source.partial.as_slice();
                 match &source.offers {
                     None => return false,
                     Some(ty) if whole(ty) => {
-                        let input = (parameter.ty.clone(), ty.clone(), partial);
+                        let input = (
+                            pattern.clone(),
+                            counted(pattern, value, ty.clone()),
+                            partial,
+                        );
                         if source.last {
                             last.push(input);
                         } else {
@@ -1273,13 +1281,7 @@ impl<'a> Typer<'a> {
                     Some(_) => {
                         let mut parts = Vec::new();
                         let program = self.env.program;
-                        contextual_inputs(
-                            program,
-                            &signature.generics,
-                            &parameter.ty,
-                            value,
-                            &mut parts,
-                        );
+                        contextual_inputs(program, &signature.generics, pattern, value, &mut parts);
                         inputs.extend(parts.into_iter().map(|(pattern, part)| {
                             (pattern, self.contextual_input_type(part), partial)
                         }));
@@ -1290,7 +1292,7 @@ impl<'a> Typer<'a> {
                     return false;
                 }
                 let ty = self.inferred_from(listed, value, Takes::Parameters);
-                inputs.push((parameter.ty.clone(), ty, &[]));
+                inputs.push((pattern.clone(), counted(pattern, value, ty), &[]));
             }
         }
         let generics = &signature.generics;

@@ -3976,3 +3976,26 @@ test constant { assert eval select_side(input:"x") == [.buy] }
         checked.report
     );
 }
+
+/// GEN-7, FN-3: the ordinary branch result settles in the instance.
+/// Its nullable mark belongs to the payload of the constant connection.
+#[test]
+fn a_settled_ordinary_value_decides_the_atomic_payload() {
+    let checked = module(
+        r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool { when { return input > 0 } }
+struct Child { count: i64 }
+fn hold<U>(x: atomic<U>) -> i64 => 1
+fn wide<T>(const input: T) -> i64 {
+    let chosen = if predicate(input) { Child(count: 1) }
+    return hold(chosen)
+}
+fn widened() -> i64 => wide("x")"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        common::call_generics_in_instances(&checked, "wide", "hold"),
+        [["Child?"]]
+    );
+}

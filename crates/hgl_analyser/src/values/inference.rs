@@ -2461,7 +2461,7 @@ impl<'a> Typer<'a> {
             return;
         }
         // GEN-2b.6: a later parent can occur at any depth in an
-        // argument. GEN-1c limits constructor fields to a bare T.
+        // argument. A field can supply T through atomic<T> (GEN-1c).
         let widenable = widenable(
             pattern,
             generics,
@@ -2763,7 +2763,7 @@ impl<'a> Typer<'a> {
         let FirstReading {
             index,
             node,
-            pattern,
+            pattern: declared,
             widenable,
         } = *reading;
         let slot = &places.slots[index];
@@ -2771,14 +2771,16 @@ impl<'a> Typer<'a> {
             && self.modes.hook().is_none()
             && !whole(&value.ty)
             && self.category(value) == ValueCategory::Unsettled;
+        // FN-3, EXPR-9, TYPE-10: count a wired literal against the
+        // payload's list type, just as for a candidate.
+        let payload = self.payload_pattern(takes == Takes::Fields, value, declared);
+        let pattern = payload.as_ref().unwrap_or(declared);
         let actual = counted(
             pattern,
             value,
             self.inferred_from(slot.listed, value, takes),
         );
-        let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
-        let field_pattern = self.payload_pattern(takes == Takes::Fields, value, pattern);
-        let pattern = field_pattern.as_ref().unwrap_or(pattern);
+        let actual = without_later_parts(actual, unsettled, (node, declared), generics);
         let actual = self.inference_input(
             pattern,
             &actual,
@@ -4451,9 +4453,17 @@ fn signal_decides<'s>(
     true
 }
 
-/// The parameter that an argument or field at `pattern` can widen, where
-/// an argument decided it as a struct. A field's is `T` and nothing more
-/// (GEN-1c); an argument's may have something written around it (GEN-2b).
+/// GEN-1c, GEN-2e, TYPE-9: a field can supply the struct directly
+/// or as the payload of an atomic connection.
+pub(super) fn field_parameter(pattern: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    match pattern {
+        Type::Atomic(payload) => bare_parameter(payload, generics),
+        _ => bare_parameter(pattern, generics),
+    }
+}
+
+/// GEN-1c, GEN-2b: the parameter that an argument or field can widen
+/// where an earlier input decided it as a struct.
 pub(super) fn widenable(
     pattern: &Type,
     generics: &[GenericParameter],
@@ -4466,7 +4476,7 @@ pub(super) fn widenable(
             by_argument[index] && may_widen(&found[index]) && mentions(pattern, &[generic.at])
         });
     }
-    bare_parameter(pattern, generics).filter(|&generic| {
+    field_parameter(pattern, generics).filter(|&generic| {
         by_argument[generic]
             && matches!(&found[generic], Some(Argument::Type(ty)) if possible_struct(ty))
     })
