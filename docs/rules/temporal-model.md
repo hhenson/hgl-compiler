@@ -101,7 +101,7 @@ analyser: partial
 
 - A `when` inside another block is rejected
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name
-- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order (#2392, #2496)
+- `valid(out)` names no input: it stays in condition order (EXPR-6) and leaves default input admission intact. `valid(out, a)` requires both before checking conditions (#2392, #2496, #4814).
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
 - The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. A selector in a configured `&&` leaves the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
@@ -151,6 +151,10 @@ hgraph: partial
 - An unrelated captured failure leaves an empty designation or a switch
   away from a target publishing for the first time quiet (TIME-10, ERR-8,
   #4360). Tests: `demo.wake_guard`.
+- A failed key read that attachment handles interrupts no evaluation. A later
+  switch from a target publishing for the first time to one with no value is
+  no loss (CAP-6, ERR-8, #4420). Tested in
+  `runtime/hgraph/tests/timing_run_tests.cpp`.
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
@@ -176,6 +180,8 @@ analyser: partial
 - An `all_valid` guard with a deferred pack key is checked in the instance for a read of an immediate child. The resolved entry must be the one whose child is read (GEN-7, TIME-1).
 - A guard on a child of a heterogeneous pack entry proves that child and each containing collection valid up to the selected entry (TIME-1, TIME-9, FN-19). An inferred `let` keeps the written path for guards and reads through either name (ERR-14). A known sibling still needs its own guard or its immediate parent's `all_valid` (`payload.unguarded`). The instance resolves any unknown selector and checks whether a longer path reads an atomic payload (GEN-7, TYPE-9, #806, #3066).
 - A guard on an inferred child alias of a generic input proves each known ancestor valid, including for a parent's delta read. The instance checks the remaining path (ERR-14, GEN-7, TIME-9, #3853).
+- `getattr_(items["q"], "bid")` guards and reads the child that `items["q"].bid` is, before the entry's type is known too; the instance judges the field (GEN-19b, TIME-9, #3029). Tests: `children`.
+- A child of a heterogeneous pack entry at an index known only when the program runs, `items[0][at]`, is left to the instance, which checks it as the same read of an input of that type (TIME-1, GEN-7, #2971). Tests: `children`.
 - Where guards meet, `all_valid(q) || valid(q.bid)` admits `q.bid` alone. If either alternative uses a deferred pack entry or child index, fitting checks that both alternatives admit the selected child. Only a definite match rules out an atomic payload. A `delta_value` read requires the endpoint itself to be admitted (TIME-1, TIME-9, GEN-7a, TYPE-9, #3066).
 - An uncalled generic declaration checks admission for `delta_value(items[0].bid)`. When alternative guards conditionally select the same entry, their joined collection shape still excludes atomic projection for that entry. Positions counted from opposite ends can share a guard when the pack admits the length at which they coincide. For a pack of one type, the join preserves the fixed field path and fitting checks both alternatives against the resolved selectors (TIME-1, TIME-9, GEN-7a, GEN-7l/p, TYPE-9, #3605).
 - For a dictionary or an unsized list, `all_valid(xs) || valid(xs[3])` admits a read of that child but leaves its presence to be checked at runtime. This includes the error form for a `result` return (TIME-1, ERR-14, #3066).
@@ -361,6 +367,11 @@ hgl-rust: partial
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).
+  A temporary part absent at both cycle and evaluation start reports no loss
+  and leaves its composite unchanged. An equal write or loss of a held part
+  still publishes. A whole write on a later
+  walk preserves that walk’s initial field history. A key recreated on a later
+  walk still reports losses of fields held before the cycle (CTRL-13, #4889).
 - A window exposes the latest arrival during the cycle, including a null.
   A generated node publishes an arrival to its window result (#4507) and sees
   the updated list when it reads `out` in the same evaluation. An index that
@@ -406,7 +417,8 @@ analyser: partial
 - On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. What follows a returning `if` or `switch` knows of a binding only what all the branches that reach it give (CTRL-14, `Shared::settles`, #2429). A binding of a type that only holds a plain abstract struct is reported there. Tests: `fixtures/struct_connections`.
 - A fixed write replaces the source of its part. A moving key or end-relative index keeps both sources possible at each part. A fixed read follows the common concrete fields through nested parts. A dictionary admits a structure-only read of its length when its contents are partly unknown or when the possible sources at one key disagree on a concrete struct, including in a nested field. Where each part has a concrete struct, length waits for complete fields at every depth, including the fields of the current replacement (TIME-9a.3, FN-11). A live read of a common concrete struct carries its fields through branches and member replacement. Only surviving fields affect admission and ticks (FN-6, FN-11, EXPR-15). After admission a gap in a whole list follows TIME-1 at every depth (FN-12). The casts in `moved` and `moved_end` fail with `struct.unknown` at graph build (`given.held`, #4054).
 - Hgraph checks the selected child's validity before reading its size or keys, testing membership, or iterating it (TIME-1, ERR-14, TIME-9a.3). Forwarding the child still publishes only its delta (TIME-7). Tests: `given.checked_children` (#4263).
-- The forms of #4055 remain on hgraph. On hgl-rust, the rest of it (below).
+- What core's `map` gives a child graph has the struct that every entry of the dictionary, or element of the growing list, has. The child reads the fields beyond the declared ones by its own key through captures of the graph around (`<hglrt/given_children.h>`), some nodes for each entry in each child. An entry of the result has the declared struct. An ordinary value of an abstract struct wired as a connection has the value's own (`given_constant`). The code that makes a struct registers it (`emit/struct_constants.rs`), so a library can wire one that only its caller, an application or a test, can name (UNIT-14, TST-1). Tests: `given.mapped`, `given.constants` (#4055).
+- Left on hgraph (#4746): an ordered `reduce` over a list with a plain abstract struct in it; an argument or a result of `capture` declared so; a selection that gives several connections, or a struct, tuple or collection with one in it; a lifted call given such a collection whole; a temporal `Shape?`; a constant of a collection or struct with one in it, or of a concrete struct with an abstract field. On hgl-rust, the rest of it (below).
 - `modified` and `delta_value` of `out` or a place in it, and `removed_value` of a window that is one, are `out.tick_read` in a `when`'s condition, its body and `stop`, and that code alone (END-3). Of a `ref` result only `modified` is: the others are `ref.read` (FN-16). In `start` each is the lifecycle error alone, as one of an input is
 - Left: a child of `out` as an endpoint, `valid(out.bid)`, which the specification proposes (EXPR-18)
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
@@ -471,7 +483,7 @@ hgl-rust: partial
 - `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
   node is given, and of a part of one at a position that is written out (#4543).
 - Left: switched activity, timers and other endpoint operations.
-- A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
+- A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct or a silent graph result never ticks, even inside a node input. Replacing a field supplies its wire and leaves the other fields unchanged (CTRL-14, GEN-21c, #4830). An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
 - Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
 
 ## TIME-10

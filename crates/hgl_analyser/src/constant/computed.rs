@@ -56,6 +56,8 @@ const COPIED: usize = 1 << 16;
 /// What following calls for one expression has used.
 #[derive(Default)]
 pub(super) struct Calls {
+    /// GEN-13: the default whose operators the typer checks separately.
+    pub(super) default_owner: Option<OwnerId>,
     steps: Cell<usize>,
     nodes: Cell<usize>,
     copied: Cell<usize>,
@@ -119,6 +121,25 @@ pub(crate) fn computed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
+    compute(used, expected, scope, None)
+}
+
+/// GEN-2d, EXPR-6: compute only the value of a generic default or its guard.
+/// The typer checks operators in skipped operands on the original source.
+pub(crate) fn computed_default(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    compute(used, expected, scope, Some(used.0))
+}
+
+fn compute(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    default_owner: Option<OwnerId>,
+) -> Result<Typed, Fault> {
     let at = super::at(scope.program, used)?;
     if names(at, |at| runtime_name(at, scope)) {
         return Err(Fault::NotConstant);
@@ -131,7 +152,10 @@ pub(crate) fn computed(
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
         )),
-        followed: Some(Calls::default()),
+        followed: Some(Calls {
+            default_owner,
+            ..Calls::default()
+        }),
         settled: scope.constants.settled.clone(),
         ..Constants::default()
     };
@@ -670,7 +694,7 @@ pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
         let [input] = inputs.as_slice() else {
             return false;
         };
-        if input.role != Role::Operand(super::Operand::Sole) || super::configured(at) {
+        if input.role != Role::Operand(super::Operand::Sole) || walk::configured(at.body, at.used) {
             return false;
         }
         at = at.to(walk::ungrouped(at.body, input.value));

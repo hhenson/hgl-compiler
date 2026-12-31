@@ -13,7 +13,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `day.year`, `noon.hour`, `getattr_(day, "month")` | A part, an `i64`: `year`, `month`, `day`; `hour`, `minute`, `second`, `microsecond`. Read-only. A `date` has the first three, a `time` or a `zoned_time` the last four, the others all seven | [TYPE-2][types], [IDX-8][idx] |
 | `offset.hour`, `written.hour` | 8 and 12: a `datetime` is read in UTC, a `zoned_datetime` in its zone | [TYPE-2][types], [IDX-8][idx] |
 | `fn month_of(trade: date) -> i64 => trade.month` | In a graph, a tick each time the date ticks, with an equal month too. Of a connection of a `date?` it rejects: test for `null`, or read it in a node | [EXPR-7][expr], [GEN-19][gen] |
-| `1h30m`, `500ms` | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
+| `1h30m`, `500ms`, `0.0000000003125d` (= `27us`) | `duration`: `d` `h` `m` `s` `ms` `us` | [LEX-13][lex] |
 | `3M`, `1B` | `tenor`: `Y` `M` `W` `D`, or `B` business days | [LEX-28][lex] |
 | `rolling_window<f64, 3>`, `rolling_window<f64, 3, 2>` | The last 3 ticks, read once it holds 3; read from 2 | [TYPE-11][types] |
 | `rolling_window<f64, 2s, 0s>` | The last 2 seconds, read from the first tick | [TYPE-11][types] |

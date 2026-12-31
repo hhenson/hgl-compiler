@@ -1647,11 +1647,14 @@ impl<'a> Typer<'a> {
             && (self.composes(&value) || slot.listed || slot.constant)
             && self.fixed_list_input(&slot.ty, slot.listed, &value);
         // TYPE-14, TST-5: each publication of T can replay at a T? input.
-        // Preserve the trace's original cell type and notation.
+        // Preserve the trace's original cell type and notation. The cells are
+        // compared, as an `atomic<V>` publishes a V and no `delta<V>`: it is
+        // no V as a connection, and its trace is none of a V (TYPE-9).
         let nullable_trace = traced
             && matches!(
-                (slot.ty.trace_payload(), value.ty.trace_payload()),
-                (Some(Type::Nullable(payload)), Some(actual)) if *payload == actual
+                (slot.ty.trace_payload(), &value.ty),
+                (Some(Type::Nullable(payload)), Type::Trace { cell, .. })
+                    if Type::trace_cell((*payload).clone()) == **cell
             );
         if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value)) {
             value

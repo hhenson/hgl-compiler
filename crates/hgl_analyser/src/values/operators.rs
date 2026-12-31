@@ -194,6 +194,42 @@ struct OperatorOutput {
 }
 
 impl<'a> Typer<'a> {
+    /// GEN-7b, GEN-17: an operand of an operator that is an entry of a type
+    /// pack is, where value code is declared, of the pack's type at that key,
+    /// `As[0]`. The body knows of it what the `requires` states. What else is
+    /// made of the entry, its conversion among it, waits for the type that
+    /// each instance gives it (FN-19), so only the operand is typed here. A
+    /// hook reads an endpoint, which has rules of its own (GEN-19c, ERR-14).
+    /// Whether the pack has the entry is asked of each instance, so the
+    /// operator is judged as given one ([`Typer::with_given_entries`]).
+    pub(super) fn type_pack_operand(&self, given: &mut Given) {
+        if !matches!(given.value.kind, ExprKind::DeferredPackRead)
+            || given.value.ty != Type::Unknown
+            || self.modes.graph()
+            || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
+            || !self.env.instance().is_empty()
+        {
+            return;
+        }
+        if let Some(member) = self.type_pack_member(given.source()) {
+            if let Type::PackMember { pack, key, .. } = &member {
+                let mut entries = self.env.program.given_entries.borrow_mut();
+                entries.push((*pack, key.value.clone()));
+            }
+            given.value.ty = member;
+        }
+    }
+
+    /// Reads an operator's use, in which the entries of a pack that it is
+    /// given are there ([`Typer::type_pack_operand`]), and not after it.
+    pub(super) fn with_given_entries<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
+        let program = self.env.program;
+        let outer = program.given_entries.borrow().len();
+        let result = read(self);
+        program.given_entries.borrow_mut().truncate(outer);
+        result
+    }
+
     /// A GEN-6 declaration witness needs every public binding, including
     /// generic defaults, to decide whether the public condition holds.
     pub(super) fn public_witness_arguments(
@@ -318,6 +354,20 @@ impl<'a> Typer<'a> {
         generics: Option<&CallArguments>,
         reading: OperatorRead<'_>,
     ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_operator_call(name, list, operator, expected, generics, reading)
+        })
+    }
+
+    fn read_operator_call(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        operator: OperatorRef,
+        expected: Option<&Type>,
+        generics: Option<&CallArguments>,
+        reading: OperatorRead<'_>,
+    ) -> (ExprKind, Type) {
         let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
             .details
             .get(operator.declaration)
@@ -346,6 +396,9 @@ impl<'a> Typer<'a> {
         };
         let call = request.call;
         let mut given = self.read_operator_operands(&mut request);
+        for operand in &mut given {
+            self.type_pack_operand(operand);
+        }
         // FN-19: the operator supplies context for written arguments. Its
         // candidate is selected once the spread supplies the remaining slots.
         // FN-8, FN-18. Reflecting a callback against the written prefix
@@ -3115,7 +3168,8 @@ impl<'a> Typer<'a> {
                 // A pack takes every argument written from its place on
                 // (GEN-8b).
                 GenericKind::Pack { .. } => break,
-                GenericKind::Value(_) => (),
+                // GEN-13a.4: a constant below decides a plain slot as a value.
+                GenericKind::Value(_) | GenericKind::Plain => (),
                 _ => continue,
             };
             let (Some(source), Some(Argument::Constant(constant))) = (source, &read[index]) else {

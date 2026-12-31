@@ -1629,7 +1629,7 @@ pub(super) fn made_octets(at: At, scope: &Scope) -> Option<Octets> {
         ..
     } = at.term()
     {
-        if super::configured(at) {
+        if walk::configured(at.body, at.used) {
             return None;
         }
         let (left, right, _) = super::operands(at).ok()?;

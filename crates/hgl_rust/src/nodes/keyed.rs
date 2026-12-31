@@ -114,7 +114,7 @@ impl Writer<'_> {
     pub(super) fn gets(&self, (module, declaration): (usize, usize)) -> bool {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];
-        program.core() == Some(module)
+        self.names.core == Some(module)
             && declared.name == "get"
             && matches!(declared.kind, DeclarationKind::Implementation(..))
     }

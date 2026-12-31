@@ -115,48 +115,12 @@ impl<'a> Reader<'a> {
         self.name_of(used)
     }
 
-    /// GEN-30: the type pack the expansion of `pattern` is of: the first
-    /// type pack of the declaration it names, in written order, where a
-    /// type stands, and not inside an expansion of its own. `None` where
-    /// it names none.
+    /// GEN-30: the type pack of the declaration that the expansion of
+    /// `pattern` is of ([`walk::pattern_pack`]).
     pub(super) fn pattern_pack(&self, pattern: Use) -> Option<Location> {
-        let body = self.body();
-        let mut waiting = vec![pattern];
-        let mut found: Option<(u32, Location)> = None;
-        while let Some(used) = waiting.pop() {
-            let used = walk::own(body, used);
-            if self.named_type(used)
-                && self.bare_named_type(used)
-                && let Some(pack) = self.pack_binding(used)
-            {
-                let start = body.origin(used.at).span.start;
-                if found.is_none_or(|(first, _)| start < first) {
-                    found = Some((start, pack));
-                }
-                continue;
-            }
-            // `Ps[arg]` is one type and `...{T for f}` an element of a
-            // pack: neither writes its pack where a type stands.
-            if matches!(
-                super::constructor_of(body, used),
-                Some(TypeConstructor::PackMember | TypeConstructor::Pack)
-            ) {
-                continue;
-            }
-            if let Term::Apply { inputs, .. } = body.term(used.term) {
-                waiting.extend(
-                    inputs
-                        .iter()
-                        // An expansion inside the pattern takes the pack
-                        // it names (GEN-30, condition 2).
-                        .filter(|input| {
-                            !(input.role == Role::Generic && input.at != input.value.at)
-                        })
-                        .map(|input| input.value),
-                );
-            }
-        }
-        found.map(|(_, pack)| pack)
+        walk::pattern_pack(self.body(), pattern, |used| {
+            self.named_type(used).then(|| self.pack_binding(used))?
+        })
     }
 
     /// The pack the expansion that writes `element` is of, where it
@@ -165,7 +129,7 @@ impl<'a> Reader<'a> {
         let Around::Input { input, .. } = self.around(element) else {
             return None;
         };
-        if input.role != Role::Generic || input.at == input.value.at {
+        if !input.is_expansion() {
             return None;
         }
         self.pattern_pack(input.value)
