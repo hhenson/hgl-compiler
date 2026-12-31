@@ -1300,7 +1300,8 @@ impl<'a> Typer<'a> {
             return !reflected;
         }
         // Past the limit a trial may be one that the `requires` excludes.
-        // What a failing one reports is taken back: the limit is the reason.
+        // Where the call is not proved, what the trials observed and reported is
+        // taken back: the limit is the reason.
         let speculative = past_limit.then(|| self.mark());
         for combination in &combinations {
             let given: Vec<(Location, &Argument)> = bound
@@ -1353,6 +1354,9 @@ impl<'a> Typer<'a> {
                 member_trials.push(Vec::new());
             }
             let Some(rest) = remaining.checked_sub(member_trials.len()) else {
+                if let Some(mark) = speculative {
+                    self.take_back(mark, false);
+                }
                 self.report_branch_admission(limit());
                 return !reflected;
             };
