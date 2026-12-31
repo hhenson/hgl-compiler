@@ -4010,6 +4010,27 @@ fn a_disjunction_can_supply_a_late_options_partner() {
     }
 }
 
+/// GEN-6f.3, GEN-6h.2. Each omitted option would exclude one candidate.
+#[test]
+fn different_defaults_can_require_both_options_to_be_explicit() {
+    let left = "const a: bool = true, const b: bool = false";
+    let right = "const a: bool = false, const b: bool = true";
+    for (first, second) in [(left, right), (right, left)] {
+        check_boolean_tie_orders(first, second, " requires a && b", "a: true, b: true");
+    }
+}
+
+/// GEN-6h.2. The hints repeat single changes. Counting them twice
+/// would exhaust the budget before assignment 236.
+#[test]
+fn repeated_guard_probes_leave_room_for_a_late_combination() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool",
+        " requires (c && d && f && g && h) || (i && a)",
+        "a: false, b: false, c: true, d: true, e: false, f: true, g: true, h: true, i: false",
+    );
+}
+
 fn check_boolean_tie(options: &str, guard: &str, arguments: &str) {
     check_boolean_tie_orders(options, options, guard, arguments);
 }

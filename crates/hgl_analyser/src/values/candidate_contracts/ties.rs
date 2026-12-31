@@ -1446,13 +1446,30 @@ fn record_tied_call<'t>(
     let outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
     // GEN-6e: only a generic value option can be read by a guard.
     // Keep the omitted call's outcome for the configuration search.
-    let mut budget = MAX_CONFIG_TRIALS;
+    let mut readings = Vec::new();
+    let mut seen = BTreeSet::new();
     let base = given.len();
     let mut judge = |typer: &mut Typer<'t>, extras: &[Given]| {
-        if budget == 0 {
+        if seen.len() == MAX_CONFIG_TRIALS {
             return false;
         }
-        budget -= 1;
+        // GEN-6h.2: charge a named call once across all schedules.
+        // Give each typed option a small ID and sort only the cache key.
+        let mut call = Vec::with_capacity(extras.len());
+        for input in extras {
+            let id = readings
+                .iter()
+                .position(|known| known == input)
+                .unwrap_or_else(|| {
+                    readings.push(input.clone());
+                    readings.len() - 1
+                });
+            call.push(id);
+        }
+        call.sort_unstable();
+        if !seen.insert(call) {
+            return true;
+        }
         given.extend_from_slice(extras);
         judge_witness(typer, operator, public, candidates, witness, &given, ties);
         given.truncate(base);
@@ -1460,7 +1477,6 @@ fn record_tied_call<'t>(
     };
     let mut fallbacks = Vec::new();
     let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
-    let mut guarded = Vec::new();
     let mut tried = Vec::new();
     for &(module, index, signature) in candidates {
         let program = typer.env.program;
@@ -1495,17 +1511,14 @@ fn record_tied_call<'t>(
         // GEN-6h.2: try a guard's values before a large product
         // exhausts the budget, including overrides of defaulted options.
         if (!optional.is_empty() || !product_fits(&required))
-            && let Some(probes) =
-                guarded_options(typer, operator, candidate, signature, &required, &optional)
+            && let Some(probes) = guarded_options(
+                typer, operator, candidate, signature, candidates, &required, &optional,
+            )
         {
             for inputs in probes {
-                if guarded.contains(&inputs) {
-                    continue;
-                }
                 if !judge(typer, &inputs) {
                     return outcome;
                 }
-                guarded.push(inputs);
             }
         }
         let mut seeds: Vec<_> = required
@@ -1616,6 +1629,7 @@ fn guarded_options(
     operator: OperatorRef,
     candidate: &Declaration,
     signature: &Signature,
+    candidates: &[Candidate<'_>],
     required: &[OptionDomain<'_>],
     optional: &[OptionDomain<'_>],
 ) -> Option<impl Iterator<Item = Vec<Given>> + use<>> {
@@ -1626,6 +1640,7 @@ fn guarded_options(
     let large = !product_fits(required);
     let mut inputs = Vec::new();
     let mut alternatives = Vec::new();
+    let mut explicit = Vec::new();
     let mut changes = 0;
     for (index, (key, ty, values)) in required.iter().chain(optional).enumerate() {
         let slot = key.generic_parameter(signature)?;
@@ -1641,9 +1656,26 @@ fn guarded_options(
         let input = |value: &Constant| {
             generic_input(typer.env.declaration.at, key.clone(), ty, value.clone())
         };
-        // GEN-6h.2: leave a known fitting default to the candidate.
-        // Repeating it could displace the final required-only assignment.
-        let omitted = defaulted && (default.as_ref().is_some_and(fits) || values.iter().all(fits));
+        // GEN-6f.3, GEN-6h.2: omission uses each candidate's own default.
+        // Also try the joint override unless all share the fitting value.
+        let unrestricted = defaulted && values.iter().all(fits);
+        if !unrestricted
+            && let Some(value) = default.as_ref().filter(|v| fits(v))
+            && !candidates.iter().all(|&(module, index, peer)| {
+                let program = typer.env.program;
+                let declaration = &program.modules[module].declarations[index];
+                key.generic_parameter(peer)
+                    .map(|slot| &peer.generics[slot])
+                    .filter(|g| matches!(&g.kind, GenericKind::Value(other) if other == *ty))
+                    .and_then(|g| generic_default(program, declaration, g))
+                    .and_then(|node| context.constant_value(&node, Some(ty)))
+                    .as_ref()
+                    == Some(value)
+            })
+        {
+            explicit.push(input(value));
+        }
+        let omitted = unrestricted || default.as_ref().is_some_and(fits);
         let chosen = if omitted {
             default.as_ref()
         } else {
@@ -1667,6 +1699,11 @@ fn guarded_options(
     }
     // Keep the original proposal and vary one disjunct at a time. Build
     // each call only when the shared trial budget allows another probe.
+    let joint = (!explicit.is_empty()).then(|| {
+        let mut trial = inputs.clone();
+        trial.extend(explicit);
+        trial
+    });
     let overrides = inputs.len() > required.len();
     let base = (overrides || (changes > 1 && large)).then(|| inputs.clone());
     let variants = alternatives.into_iter().map(move |alternative| {
@@ -1678,7 +1715,7 @@ fn guarded_options(
         }
         trial
     });
-    Some(base.into_iter().chain(variants))
+    Some(joint.into_iter().chain(base).chain(variants))
 }
 
 /// GEN-6e.4: enumerate combinations without allocating the product.
