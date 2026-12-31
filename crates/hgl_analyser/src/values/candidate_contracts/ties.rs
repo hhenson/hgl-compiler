@@ -1480,6 +1480,8 @@ fn record_tied_call<'t>(
     let mut fallbacks = Vec::new();
     let mut overrides = Vec::new();
     let mut proposals = Vec::new();
+    let mut equality_seeds: Vec<EqualitySeed<'_>> = Vec::new();
+    let mut joint_products = Vec::new();
     let mut products: Vec<Vec<OptionDomain<'_>>> = Vec::new();
     let mut tried = Vec::new();
     for (owner, &(module, index, signature)) in candidates.iter().enumerate() {
@@ -1489,6 +1491,7 @@ fn record_tied_call<'t>(
         // Keep sets separate so another overload's keys cannot spoil a call.
         let mut optional = Vec::new();
         let mut required = Vec::new();
+        let mut fixed = Vec::new();
         // GEN-3c, GEN-6h.2: omitting an equality-bound option lets
         // each candidate infer its own value. Seed only the remaining
         // inputs, keeping the inferred ones available as overrides.
@@ -1521,14 +1524,19 @@ fn record_tied_call<'t>(
                 continue;
             }
             let values = witness_constants(typer, candidates, &key, ty);
-            if !values.is_empty()
-                && generic_default(program, candidate, generic).is_none()
-                && inferred[slot].is_none()
-            {
-                required.push((key, ty, values));
-            } else {
-                optional.push((key, ty, values));
+            if !values.is_empty() && generic_default(program, candidate, generic).is_none() {
+                match &inferred[slot] {
+                    None => {
+                        required.push((key, ty, values));
+                        continue;
+                    }
+                    Some(Argument::Constant(value)) => {
+                        fixed.push((key.clone(), ty, vec![value.clone()]));
+                    }
+                    Some(_) => {}
+                }
             }
+            optional.push((key, ty, values));
         }
         // GEN-6h.2: try a guard's values before a large product
         // exhausts the budget, including overrides of defaulted options.
@@ -1561,12 +1569,27 @@ fn record_tied_call<'t>(
                 }
             }
         }
-        let mut seeds: Vec<_> = required
-            .iter()
-            .map(|(key, ty, values)| {
-                generic_input(declaration.at, key.clone(), ty, values[0].clone())
-            })
-            .collect();
+        let mut seeds = option_seed(declaration.at, &required);
+        // GEN-3c, GEN-6h.2: each candidate may require a key the
+        // other infers. Try their union before either product exhausts
+        // the budget. Keys inferred by both stay omitted.
+        if !fixed.is_empty() && !required.is_empty() {
+            let seed = EqualitySeed {
+                required: required.clone(),
+                fixed,
+            };
+            for prior in &equality_seeds {
+                if let Some(product) = prior.joint_product(&seed)
+                    && !joint_products.contains(&product)
+                {
+                    if !judge(typer, &option_seed(declaration.at, &product)) {
+                        return outcome;
+                    }
+                    joint_products.push(product);
+                }
+            }
+            equality_seeds.push(seed);
+        }
         // GEN-6e: compare options by name, type and values without
         // changing which option varies first in the bounded traversal.
         let new_product = required.len() > 1
@@ -1638,8 +1661,9 @@ fn record_tied_call<'t>(
     }
     // GEN-6h.2: finish products that fit before spending trials on
     // incomplete calls. Large products still get the remaining budget.
-    let (complete, large): (Vec<_>, Vec<_>) = products
+    let (complete, large): (Vec<_>, Vec<_>) = joint_products
         .into_iter()
+        .chain(products)
         .partition(|product| product_fits(product.iter(), product.len()));
     for product in complete {
         if !option_combinations(declaration.at, &product, product.len(), |inputs| {
@@ -1699,6 +1723,50 @@ fn record_tied_call<'t>(
 
 /// GEN-6e: an option key, its declared type and the values to try.
 type OptionDomain<'a> = (Key, &'a Type, Vec<Constant>);
+
+fn option_seed(at: Location, product: &[OptionDomain<'_>]) -> Vec<Given> {
+    product
+        .iter()
+        .map(|(key, ty, values)| generic_input(at, key.clone(), ty, values[0].clone()))
+        .collect()
+}
+
+/// GEN-3c, GEN-6h.2: a candidate can supply some options by equality.
+struct EqualitySeed<'a> {
+    required: Vec<OptionDomain<'a>>,
+    fixed: Vec<OptionDomain<'a>>,
+}
+
+impl<'a> EqualitySeed<'a> {
+    /// Vary shared keys together. A key required on just one side
+    /// must take the value inferred by the other side.
+    fn joint_product(&self, other: &Self) -> Option<Vec<OptionDomain<'a>>> {
+        let mut product = Vec::new();
+        for (owner, peer) in [(self, other), (other, self)] {
+            let mut complementary = false;
+            for option in &owner.required {
+                if peer.required.contains(option) {
+                    if !product.contains(option) {
+                        product.push(option.clone());
+                    }
+                } else {
+                    let fixed = peer
+                        .fixed
+                        .iter()
+                        .find(|(key, ty, _)| *key == option.0 && *ty == option.1)?;
+                    product.push(fixed.clone());
+                    complementary = true;
+                }
+            }
+            // If one required set contains the other, its product
+            // already supplies all the keys.
+            if !complementary {
+                return None;
+            }
+        }
+        Some(product)
+    }
+}
 
 /// GEN-6f.3: the last choice for each optional key is omission.
 fn choices(values: &[Constant], index: usize, required: usize) -> usize {

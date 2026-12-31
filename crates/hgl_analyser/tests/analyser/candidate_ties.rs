@@ -3935,19 +3935,41 @@ fn two_required_generic_options_can_tie() {
     }
 }
 
+const EIGHT_BOOLEAN_OPTIONS: &str = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
+
 /// GEN-3c, GEN-6h.2. The candidates infer opposite values of h.
 /// Supplying all eight options explicitly cannot expose the tie.
 #[test]
 fn equality_bound_options_leave_only_one_required_input() {
-    let options = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
     let common =
         " requires b == true && c == true && d == true && e == true && f == true && g == true";
     let yes = format!("{common} && h == true");
     let no = format!("{common} && h == false");
-    let left = (options, yes.as_str());
-    let right = (options, no.as_str());
+    let left = (EIGHT_BOOLEAN_OPTIONS, yes.as_str());
+    let right = (EIGHT_BOOLEAN_OPTIONS, no.as_str());
     for (one, two) in [(left, right), (right, left)] {
         check_guarded_tie(one, two, "a: false");
+    }
+}
+
+/// GEN-3c, GEN-6h.2. Each candidate needs the other's inferred key
+/// explicitly. Neither seven-key product can supply both.
+#[test]
+fn complementary_equalities_can_require_both_keys() {
+    for (guard, c) in [("", "false"), (" && c", "true")] {
+        let a = format!(" requires a == true{guard}");
+        let b = format!(" requires b == true{guard}");
+        let left = (EIGHT_BOOLEAN_OPTIONS, a.as_str());
+        let right = (EIGHT_BOOLEAN_OPTIONS, b.as_str());
+        for (one, two) in [(left, right), (right, left)] {
+            check_guarded_tie(
+                one,
+                two,
+                &format!(
+                    "a: true, b: true, c: {c}, d: false, e: false, f: false, g: false, h: false"
+                ),
+            );
+        }
     }
 }
 
@@ -3956,7 +3978,7 @@ fn equality_bound_options_leave_only_one_required_input() {
 #[test]
 fn a_tie_can_require_the_last_complete_boolean_assignment() {
     check_boolean_tie(
-        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool",
+        EIGHT_BOOLEAN_OPTIONS,
         " requires a && b && c && d && e && f && g && h",
         "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
     );
@@ -4122,7 +4144,7 @@ fn different_defaults_can_require_both_options_to_be_explicit() {
 /// The required options alone fill the entire 256-call budget.
 #[test]
 fn opposite_defaults_can_tie_only_when_omitted() {
-    let required = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
+    let required = EIGHT_BOOLEAN_OPTIONS;
     let guard = "a && b && c && d && e && f && g && h";
     let left = format!("{required}, const z: bool = true");
     let right = format!("{required}, const z: bool = false");
