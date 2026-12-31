@@ -288,8 +288,9 @@ impl<'a> Typer<'a> {
         );
         let mut report = self.no_one_candidate(sites, public, (&given, &wanted), found);
         if selected.is_empty() {
-            let operator = (operator.module, operator.declaration);
-            report = self.with_law_note(report, operator, public, &given);
+            let of = (operator.module, operator.declaration);
+            report = self.with_law_note(report, of, public, &given);
+            report = self.with_missing_settings(report, operator, &candidates, (&given, &wanted));
         }
         AtInstance::Rejected(report)
     }

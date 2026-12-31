@@ -124,18 +124,20 @@ fn select_if(program: &Program, value: &mut Expr, known: &[(LocalId, Rc<Expr>)])
             ExprKind::Block {
                 statements: Vec::new(),
                 value: Some(picked),
+                returns: false,
             }
         };
     } else {
         // Keep the no-result path of an if with no else. In wiring, a
         // connection on this path never ticks (CTRL-13).
-        if matches!(&then.kind, ExprKind::Block { statements, value: None } if statements.is_empty())
+        if matches!(&then.kind, ExprKind::Block { statements, value: None, .. } if statements.is_empty())
         {
             return false;
         }
         then.kind = ExprKind::Block {
             statements: Vec::new(),
             value: None,
+            returns: false,
         };
     }
     true

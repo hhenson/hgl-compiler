@@ -7,7 +7,6 @@
 use super::call_terms::{CallbackOption, CallbackOptionSource, CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
-use crate::constant::ConstantSubstitution;
 use crate::declared::{
     MemberTypes, agree, bind_result, names_parameter, substitute_within, weight,
 };
@@ -227,6 +226,10 @@ struct AdmissionOptions<'a> {
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
+    // Only to explain a rejection: takes a candidate whose settings the call
+    // leaves out. It holds their positions among the parameters for the
+    // reading being judged, and [`Chosen::lacking`] keeps them.
+    lacking: Option<&'a RefCell<Vec<usize>>>,
 }
 
 /// The fewer of two counts, where there is one.
@@ -1219,6 +1222,9 @@ impl<'a> Typer<'a> {
                     let refused =
                         matches!(admits, Admits::No | Admits::Guarded | Admits::PublicRefusal);
                     let (reads, mut chosen) = self.chosen_reading(&reading, &tried, taken, admits);
+                    if let Some(lacking) = options.lacking {
+                        chosen.lacking = lacking.take();
+                    }
                     // GEN-2d.7: even a false condition may have needed a
                     // failing default before reaching its verdict. Keep
                     // only that failure for required_default.
@@ -1719,6 +1725,7 @@ impl<'a> Typer<'a> {
             ambiguous_literal: taken.ambiguous_literal,
             default,
             nullable_result_fallback: taken.nullable_result_fallback,
+            lacking: Vec::new(),
             test: self
                 .solver
                 .candidate_test(reading.options.frame, (tried.module, tried.declaration)),
@@ -2216,7 +2223,7 @@ impl<'a> Typer<'a> {
                             == crate::program::DeclarationKind::Operator
                     })
                 {
-                    errors.retain(|error| error.code.as_str() != codes::TYPE_MISMATCH);
+                    errors.retain(|error| !super::fit::misfit(error));
                 }
                 return Some(Err(Failure {
                     diagnostics: errors,
@@ -2230,34 +2237,6 @@ impl<'a> Typer<'a> {
             checking[position].value = value;
         }
         Some(Ok(checking))
-    }
-
-    /// The constant expression `node` comes to, as
-    /// [`Typer::read_constant`] reads it, with what the instance being
-    /// read gives each generic value parameter of the declaration in
-    /// place ([`super::Env::instance`]), and what the declaration's `requires`
-    /// binds one to ([`Typer::bound`]): `mode: M` in an instance for `M =
-    /// .medium` is `.medium`, and under `requires M == .slow` is `.slow`.
-    pub(super) fn given_constant(
-        &self,
-        node: &SourceUse,
-        expected: Option<&Type>,
-    ) -> Result<ConstantValue, Fault> {
-        let read = self.source_constant(node, expected)?;
-        if self.env.instance().is_empty() && self.flow.bound().is_empty() {
-            return Ok(read);
-        }
-        Ok(read.substituted(&|at| {
-            self.env
-                .instance()
-                .iter()
-                .chain(self.flow.bound())
-                .find(|(declared, _)| *declared == at)
-                .and_then(|(_, given)| match given {
-                    Argument::Constant(given) => Some(given.value.clone()),
-                    Argument::Type(_) | Argument::NoResult => None,
-                })
-        }))
     }
 
     /// GEN-7 D2/D4, TYPE-18: when rereading a literal for one member,
@@ -2940,6 +2919,9 @@ pub(super) struct Chosen<'s> {
     /// A nullable place supplied an unresolved bare success type for
     /// ranking. A named call cannot use that type to settle the result.
     pub(super) nullable_result_fallback: bool,
+    /// The required settings that the call leaves out, by their positions,
+    /// where the reading overlooks them to explain a rejection.
+    lacking: Vec<usize>,
     /// The call to select again after its generic operand types are known (GEN-7).
     pub(super) selecting: Option<Box<Selecting>>,
     /// Set for a candidate this compiler cannot tell to admit the call,
