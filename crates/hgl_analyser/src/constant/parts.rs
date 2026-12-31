@@ -404,6 +404,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
                 declaration,
                 offset_left_out: false,
                 nullable: false,
+                alias: None,
             };
             for prior in steps[index + 1..].iter().rev() {
                 path = prior.project(&path, ProjectionType::default());

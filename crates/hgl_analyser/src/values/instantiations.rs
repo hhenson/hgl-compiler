@@ -162,7 +162,9 @@ fn trial_request(
     let Some(Detail::Callable(signature)) = callee_module.details.get(check.callee.1) else {
         return Vec::new();
     };
-    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments);
+    let entries = crate::read::generic_entries(body, check.request);
+    let written = |index| crate::read::entry_location(body, &entries, index, check.at);
+    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &written);
     if typer.results.diagnostics.as_slice()[before..]
         .iter()
         .any(|report| report.severity == Severity::Error)
@@ -175,11 +177,9 @@ fn trial_request(
     if typer.misforwarded(
         &callee_decl.name,
         &signature.generics,
-        given.enumerate().map(|(index, (slot, argument))| {
-            (slot, argument, move || {
-                crate::read::generic_location(body, check.request, index, check.at)
-            })
-        }),
+        given
+            .enumerate()
+            .map(|(index, (slot, argument))| (slot, argument, move || written(index))),
     ) {
         return Vec::new();
     }
@@ -235,19 +235,29 @@ fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
 
 /// Resolves written `instantiate` arguments in the request owner's scope.
 /// A deferred span names the entire value argument, which is evaluated after
-/// its cold operands are checked (TYPE-18, GEN-8).
+/// its cold operands are checked (TYPE-18, GEN-8). A struct that a written
+/// type applies is held to its parameters' types and its `requires`, at the
+/// place `written` gives for the argument (GEN-3, GEN-8).
 fn resolve_arguments(
     typer: &mut Typer<'_>,
     at: Location,
     signature: &Signature,
     arguments: &[Argument],
+    written: &dyn Fn(usize) -> Location,
 ) -> Vec<Argument> {
     let slots = signature.written_generics();
     arguments
         .iter()
         .enumerate()
         .map(|(index, argument)| match argument {
-            Argument::Type(ty) => Argument::Type(typer.resolve_deferred_in_type(at, ty)),
+            Argument::Type(ty) => {
+                // Resolving a deferred query checks the type it gives. An
+                // open `_` inside the type leaves nothing to judge yet.
+                if whole(ty) && !crate::constant::type_has_deferred_query(ty) {
+                    typer.check_struct_applications(written(index), ty);
+                }
+                Argument::Type(typer.resolve_deferred_in_type(at, ty))
+            }
             Argument::Constant(Constant {
                 text,
                 value: ConstantValue::DeferredTypeQuery(expr_at),

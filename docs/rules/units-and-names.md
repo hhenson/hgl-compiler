@@ -91,7 +91,7 @@ analyser: partial
 
 lowering: partial
 
-- Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
+- Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; whether a default that only evaluates to null does so too, as it does where the type is written `T?` and not for an `atomic<V?>` (#2919); and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - When lowering reads a generic declaration, `call_inputs::left_out` fits aggregate defaults to the selected input type (EXPR-5). A nullable candidate that refuses its operator's default keeps its own null (GEN-6g). A sequenced eval holds the fitted default (EXPR-2, #3175).
 - A value call lists the defaults of what it leaves out after the arguments written, by parameter, each lowered in a scope of its own (UNIT-7, `code::Source`, #3713). Tested in `node_calls`.
 - A `null` written for a temporal parameter of a `V?` whose V is no ordinary value, a window or an atomic, leaves the argument out (TYPE-14, #1559).
@@ -99,7 +99,7 @@ lowering: partial
 
 hgraph: partial
 
-- An omitted temporal argument whose default is null once evaluated, a function's result among them, binds an input that is never valid, as a literal `null` default does (`hglrt::left_out`).
+- An omitted temporal argument of a type written `T?` whose default is null once evaluated, a function's result among them, binds an input that is never valid, as a literal `null` default does (`hglrt::left_out`). An `atomic<V?>` publishes that null, and an `atomic<V>?` any other default as its `atomic<V>` (`demo.made_of_connections.hgl`, #2919).
 - Binds omitted defaults or null after explicit arguments. A literal null default is held as the selected nullable parameter type, including when its declaration names a generic. A graph call wires an omitted non-null temporal default as a constant and supplies a never-valid connection when an optional temporal input is omitted.
 - An optional window or atomic input has its type's own form (TYPE-14), and is never valid where it is left out. A trace gives it as it gives the type without the `?` (TST-5).
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
