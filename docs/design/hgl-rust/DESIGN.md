@@ -251,12 +251,13 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
   moves per insert. Only a `Table`'s blocks move, never a frame. An empty collection allocates nothing. Marks of a
   cycle are cleared by the owner's first write of a later cycle, in the number of changes.
   **As built (hgl-compiler#4543, the first part of 3c).** A composite is a list of its parts in the types of Rust (`composite`), so no
-  offset is written by hand. The output has its own stamp and one for each leaf. An evaluation writes the whole, every leaf ticks, and
-  the readers of a leaf are those of the node: its record has one list. A leaf has a number among the nodes of the wiring and no
+  offset is written by hand. The output has its own stamp and one for each leaf. A whole write ticks every leaf. A leaf has a number among the nodes of the wiring and no
   record, no place in the frame of its own and no `seq`. Its reader has a `Link` into the output, which the unsafe core makes from the
   field's type, one step at a time. Those steps raised the limit of the unsafe core from 950 to 1010 lines. An input is a link for each
-  leaf, as its parts may come from several nodes. Writes and `invalidate` of one part, with a list of readers for each part and the
-  count of valid children, are the second part.
+  leaf, as its parts may come from several nodes.
+  **As built (#4547).** A fixed output can publish or invalidate one part. Its record groups readers by leaf.
+  The evaluation saves each edited leaf’s first stamp in a local array. A bit per leaf marks surviving changes
+  for notifications, including on a later walk. Edits still scan the leaves for validity at all sizes.
   **As built (hgl-compiler#4608).** An entry of a dictionary can be such a composite. A write of an entry is a change with a place for
   each leaf (`composite::EntryParts`), so one part is stamped and the others keep theirs. The leaf is stamped at once and the entry as
   the evaluation ends, so a leaf counts only while its entry has a value. In a graph a part of an entry has a node of its own, which

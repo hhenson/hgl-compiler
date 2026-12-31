@@ -2,7 +2,7 @@
 //!
 //! A part has a number among the nodes, so that it is given on, compared and
 //! read as any connection is. It gets no record, no place and no `seq`: the plan
-//! counts its readers as those of the node that gives it, and its link leads
+//! keeps its readers together in the record of its producer, and its link leads
 //! into the output of that node.
 //!
 //! The parts of an entry of a dictionary change apart, so each that is read is

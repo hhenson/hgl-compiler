@@ -18,9 +18,8 @@
 //! so nothing is copied and there is no node between. An input holds a link for
 //! each leaf, since the parts of a connection may come from several nodes.
 //!
-//! An evaluation writes an output whole, and then every part ticks. A write or
-//! an `invalidate` of one part is not here yet (slice 3c, second part). Only an
-//! entry of a dictionary is written by its parts (`entries`).
+//! A whole write ticks every part. A node editing individual parts uses
+//! [`Editing`] to keep their history for one evaluation (TIME-7, END-5).
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -98,9 +97,8 @@ registered! {
     // END-4, END-11. The parts go with the whole.
     fn invalidate_children(out: &mut Out<'_, Self>) {
         if out.valid() {
-            // Every write is whole, so a part had a value before this evaluation
-            // exactly where the whole had one. An earlier walk of the cycle may have
-            // given it, or taken it away.
+            // This is the whole-only path. Nodes with individual writes
+            // also clear the whole through Editing, one leaf at a time.
             let now = out.now();
             let lost = out.was_valid() || out.last == -now;
             out.inside().0.lose(now, lost);
@@ -121,6 +119,106 @@ impl<P: Placed> InPlace<P> {
 impl<P: Placed> Default for InPlace<P> {
     fn default() -> Self {
         InPlace(P::never())
+    }
+}
+
+/// Publications and losses still standing in this evaluation, one bit per
+/// leaf up to the generated type limit. Never stored in the frame.
+#[derive(Default)]
+pub(crate) struct Touched([u64; 16]);
+
+impl Touched {
+    fn set(&mut self, index: usize, changed: bool) {
+        let bit = 1 << (index % 64);
+        let word = &mut self.0[index / 64];
+        if changed {
+            *word |= bit;
+        } else {
+            *word &= !bit;
+        }
+    }
+
+    pub(crate) fn has(&self, index: usize) -> bool {
+        self.0[index / 64] & (1 << (index % 64)) != 0
+    }
+}
+
+/// A fixed output during one evaluation. Each leaf saves its old stamp on
+/// first use so computed indices can alias (TIME-7, END-5).
+pub struct Editing<'a, 'c, P, const N: usize> {
+    output: &'a mut Out<'c, InPlace<P>>,
+    before: [Option<Stamp>; N],
+    touched: &'a mut Touched,
+    cleared: Touched,
+}
+
+impl<'c, P: EntryParts> Out<'c, InPlace<P>> {
+    /// Begin editing the N leaves of this output. Generated shapes have
+    /// at most 1024 leaves.
+    pub fn edit_parts<'a, const N: usize>(
+        &'a mut self,
+        cx: &'a mut crate::Cx<'_>,
+    ) -> Editing<'a, 'c, P, N> {
+        assert!(N == P::LEAVES as usize && N <= 1024);
+        Editing {
+            output: self,
+            before: [None; N],
+            cleared: Touched::default(),
+            touched: cx.parts.insert(Touched::default()),
+        }
+    }
+}
+
+impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
+    /// TIME-7. Reads see all writes so far.
+    pub fn parts(&self) -> P::Views<'_> {
+        P::views(
+            Some(&self.output.stored().0),
+            In::<()>::gone(self.output.now()),
+        )
+    }
+
+    /// END-11. Remember explicit invalidations, even of absent fields.
+    pub fn clear(&mut self, change: P::Change) {
+        P::visit(&change, 0, &mut |index, given| {
+            assert!(!given, "invalidate only removes");
+            self.cleared.set(index, true);
+        });
+        self.apply(change);
+    }
+
+    /// TIME-7, END-4. Computed indices can resolve to the same place.
+    /// Reject the entire write before it restores any invalidated leaf.
+    pub fn publish(&mut self, change: P::Change, at: crate::Place) -> Result<(), crate::Fault> {
+        if self.cleared.0.iter().any(|word| *word != 0) {
+            let mut denied = false;
+            P::visit(&change, 0, &mut |index, given| {
+                denied |= given && self.cleared.has(index);
+            });
+            if denied {
+                return Err(crate::Fault::new("value.write_after_invalidate", at));
+            }
+        }
+        self.apply(change);
+        Ok(())
+    }
+
+    /// END-4, END-5. Losing a part publishes a change while any part
+    /// remains. Losing the last one invalidates the whole.
+    fn apply(&mut self, change: P::Change) {
+        let now = self.output.now();
+        let mut edits = Edits {
+            fixed: Some((&mut self.before, self.touched)),
+            ..Edits::default()
+        };
+        self.output.inside().0.change(change, now, &mut edits);
+        if !edits.valid {
+            self.output.lose_value();
+        } else if self.touched.0.iter().any(|word| *word != 0) {
+            self.output.publish();
+        } else {
+            self.output.take_back();
+        }
     }
 }
 
@@ -758,6 +856,70 @@ mod tests {
             removed.to_text(),
             "delta<list<tuple<i64, i64>, 2>>(removed: {1,})"
         );
+    }
+
+    /// TIME-7, END-4. An invalidation also guards an absent field.
+    /// Reject a whole write before it can change even the first field.
+    #[test]
+    fn a_cleared_ask_blocks_replacement_but_allows_a_bid() {
+        let mut place = Place::never(InPlace::default());
+        let mut cx = crate::Cx::ending(1);
+        let mut out = Out::new(&mut place, 1);
+        let mut edit = out.edit_parts::<2>(&mut cx);
+        let at = crate::Place {
+            file: file!(),
+            line: line!(),
+        };
+        edit.clear(Both {
+            first: Moved::Kept,
+            rest: Both {
+                first: Moved::Lost,
+                rest: (),
+            },
+        });
+        let change = Quote::given(quote(3, 4));
+        assert_eq!(
+            edit.publish(change, at).unwrap_err().code,
+            "value.write_after_invalidate"
+        );
+        assert!(!valid(&edit.parts()));
+        edit.publish(
+            Both {
+                first: Moved::Given(5),
+                rest: Both::default(),
+            },
+            at,
+        )
+        .unwrap();
+        assert_eq!(edit.parts().first.value(), Some(&5));
+        assert!(!edit.parts().rest.first.valid());
+    }
+
+    /// END-5, CTRL-13. A walk can lose an earlier walk's field. Giving
+    /// and clearing the same absent field on a third walk adds no news.
+    #[test]
+    fn cancellation_restores_the_previous_walks_loss() {
+        let mut place = Place::never(InPlace::default());
+        evaluate(&mut place, 1, true, false);
+        let mut cx = crate::Cx::ending(1);
+        let clear = || Both {
+            first: Moved::Lost,
+            rest: Both::default(),
+        };
+        Out::new(&mut place, 1)
+            .edit_parts::<2>(&mut cx)
+            .clear(clear());
+        let mut out = Out::new(&mut place, 1);
+        let mut edit = out.edit_parts::<2>(&mut cx);
+        edit.apply(Both {
+            first: Moved::Given(7),
+            rest: Both::default(),
+        });
+        edit.clear(clear());
+        assert!(edit.parts().first.lost());
+        assert!(!edit.parts().rest.first.lost());
+        assert!(!out.changed());
+        assert!(!cx.parts.unwrap().has(0));
     }
 
     /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.

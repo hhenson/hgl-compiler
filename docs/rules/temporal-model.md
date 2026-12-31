@@ -57,7 +57,9 @@ hgl-rust: partial
 - A node reads a part of a dictionary's entry through a view of its own, or the entry
   whole, which fails with `value.unset_read` where a part has no value. So does a loop
   over the entries (#4608).
-- Left: a read of a whole struct, tuple or fixed list that is an input.
+- A node can read a struct, tuple or fixed list whole from its leaf views
+  (#4547). A missing leaf fails with `value.unset_read`. Generic and abstract
+  structs and structs in tuples or lists remain open.
 
 ## TIME-2
 
@@ -161,6 +163,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- The plan groups readers by output leaf. A write or loss wakes only readers
+  of that part and of the enclosing value (#4547).
 - `when modified(p)` observes the loss of a part when the composite stays valid (END-3, END-4).
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
@@ -279,7 +283,9 @@ analyser: partial
 lowering: partial
 
 - Lowers whole output writes and returns in written handlers to `Publish` (#3296).
-- Left: partial writes, designations and distinct changes for deltas and window arrivals.
+- Plans writes and invalidations of fields and fixed positions alongside
+  their typed statements, including computed indices (#4547).
+- Left: other partial writes, designations and distinct changes for deltas and window arrivals.
 
 hgraph: partial
 
@@ -380,9 +386,10 @@ hgl-rust: partial
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
 - A node gives a struct, a tuple or a fixed list whole. Every part is evaluated
-  before the first is written, and every part ticks (#4543). Writes of one part of
-  such a result remain open.
-- Left: invalidation, partial writes, composite changes and designations.
+  before the first is written, and every part ticks (#4543).
+- A node can write, clear and read back individual fields and positions of
+  these results. An input passed on directly supplies its change (#4547).
+- Left: other partial writes, explicit composite deltas in general and designations.
 
 ## TIME-8
 
@@ -482,6 +489,7 @@ hgl-rust: partial
 - The engine confines `is_active` to the node's input positions (TIME-5).
 - `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
   node is given, and of a part of one at a position that is written out (#4543).
+  The same questions see writes so far on fixed outputs (#4547).
 - Left: switched activity, timers and other endpoint operations.
 - A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct or a silent graph result never ticks, even inside a node input. Replacing a field supplies its wire and leaves the other fields unchanged (CTRL-14, GEN-21c, #4830). An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
 - Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).

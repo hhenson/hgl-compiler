@@ -474,3 +474,19 @@ fn ordered(n: i64) -> i64 {
 test output_guard_order {
     assert raises("numeric.division_by_zero") { eval ordered([0]) }
 }
+
+# TIME-7, TIME-3. Only a write to the ask wakes its reader.
+fn bid_first(price: f64) -> Level {
+    inject out
+    when {
+        out.bid = price
+        if price > 2.0 { out.ask = out.bid + 1.0 }
+    }
+}
+fn ask_seen(price: f64) -> f64 {
+    let q = bid_first(price)
+    return q.ask
+}
+test writes_one_field {
+    assert eval ask_seen([1.0, 5.0, 1.0, 3.0]) == [_, 6.0, _, 4.0]
+}

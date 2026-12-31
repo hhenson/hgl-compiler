@@ -949,6 +949,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A fixed output rejects writes that restore a cleared leaf in the same
+  evaluation, including through a computed index or a whole write (#4547).
 - A struct, tuple or fixed list assembled from parts ticks on a loss if it stays valid (END-3, TIME-3).
   Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
@@ -997,6 +999,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A write and clear of a fixed part absent on entry cancel. A held part
+  reports one loss, including when two indices name the same position (#4547).
 - The engine dictionary reports net changes on both planes across writes and walks. For structs, tuples and fixed lists, only surviving field writes and losses of held fields publish a still-valid entry (#4889). General nested collection deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
@@ -1174,6 +1178,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- Invalidates a struct field or a tuple or fixed list position, including
+  the leaves of a nested part. Siblings keep their stamps (#4547).
 - Invalidates a whole dictionary or an entry alone.
 - Left: a part inside that entry.
 
