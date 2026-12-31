@@ -56,6 +56,45 @@ pub enum Otherwise {
 }
 
 impl Lower<'_> {
+    /// The plan of a statement of a hook that stays typed: a `var` of the hook,
+    /// what assigns it, and a loop (EXPR-3, CTRL-12). `None` for an assignment
+    /// of `out` or of a cell, for a `switch` and for a binding of an endpoint.
+    pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
+        if self.returns != super::Returns::Publishes {
+            return None;
+        }
+        // Those are for the first call that the target itself lowers, and no
+        // call inside this plan is that.
+        let pending = self.calls.pending;
+        let (selected, updating) = (pending.selected.take(), pending.updating.take());
+        let var = |local: LocalId| self.body.locals[local].kind == LocalKind::Var;
+        let action = match statement {
+            Stmt::Assign {
+                local,
+                operator: Some(_),
+                value,
+                ..
+            } if var(*local) => {
+                // EXPR-18. Only this call's first operand is read last.
+                pending.updating.set(true);
+                let value = self.values().value(value);
+                pending.updating.set(false);
+                Some(K::Do {
+                    value,
+                    effect: Effect::Store(*local),
+                })
+            }
+            Stmt::Declare { local, .. } | Stmt::Assign { local, .. } if var(*local) => {
+                self.function_action(statement, hoisted)
+            }
+            Stmt::While { .. } | Stmt::For { .. } => self.function_action(statement, hoisted),
+            _ => None,
+        };
+        pending.selected.set(selected);
+        pending.updating.set(updating);
+        action
+    }
+
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         let values = self.values();
         Some(match statement {
@@ -151,10 +190,9 @@ impl Lower<'_> {
                 let mut reserve = Block::default();
                 for local in crate::choice::outliving(statement, &self.body.statements, hoisted) {
                     shared.push(local);
-                    reserve.statements.push(Statement {
-                        at: self.body.locals[local].at,
-                        kind: K::Var { local, value: None },
-                    });
+                    let at = self.body.locals[local].at;
+                    let kind = K::Var { local, value: None };
+                    reserve.statements.push(Statement::new(at, kind));
                 }
                 let arm = |body: &[Stmt]| self.actions(body, &shared);
                 K::Switch {

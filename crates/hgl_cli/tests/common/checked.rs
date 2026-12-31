@@ -1041,11 +1041,12 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     if problems.is_empty() {
         return problems;
     }
+    // The problems stand last: a long report is shown from its end.
     vec![format!(
-        "{}: {}\n{output}{}",
+        "{}:\n{output}{}\n{}",
         checked.name(),
-        problems.join("\n"),
-        String::from_utf8_lossy(&ran.stderr)
+        String::from_utf8_lossy(&ran.stderr),
+        problems.join("\n")
     )]
 }
 

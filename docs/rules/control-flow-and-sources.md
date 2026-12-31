@@ -415,6 +415,8 @@ hgraph: partial
 hgl-rust: partial
 
 - Value functions evaluate the condition before each pass of a `while` and the bounds once for a range loop. A loop over an ordinary collection of scalars takes a snapshot. Collection construction still has typed leaves.
+- A hook loops over a range, an ordinary collection of scalars and the elements of a
+  fixed list it is given (#4543).
 
 ## CTRL-13
 

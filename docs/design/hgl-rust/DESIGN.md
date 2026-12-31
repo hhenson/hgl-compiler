@@ -149,13 +149,13 @@ pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Emp
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and one
 global, the number of the next layout, on which nothing that a program can see depends. Nothing holds an address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (at most 950 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
+**The unsafe core** (at most 1010 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
 host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
-The four files that implement `memory` have the 950-line limit. The other file
+The four files that implement `memory` have the 1010-line limit. The other file
 that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field
@@ -182,7 +182,7 @@ body fails or panics.
 reference. `table` is the identity of the dictionary: one that is an entry itself may leave, and the next one in its place begins its
 generations again (hgl-compiler#3177). It holds no offset, and none is made from it. It is the second output of the resolver, beside the
 value, so it has the stamp and the link of any output. The generation is raised after an entry left, not where its key was removed and
-set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stays within its 950 lines.
+set again in one evaluation (END-10); a slot at its last generation gets no key again. The unsafe core stayed within its limit, 950 lines then.
 A node may name an entry by a key of any type (hgl-compiler#3724). An `i64` lies in the 24 bytes, and a key of another type behind a shared
 pointer, one allocation each time a node names by it. What a resolver gives has no key, so it is copied and needs no `drop`. A graph that
 selects by `d[key]` reads the key where it lies and allocates nothing.
@@ -248,6 +248,13 @@ A structural composite made in a graph is its parts (TYPE-5). Test: pack (END, T
   (inside its writer's turn only); beyond, blocks that never move and an index that grows by a bounded number of
   moves per insert. Only a `Table`'s blocks move, never a frame. An empty collection allocates nothing. Marks of a
   cycle are cleared by the owner's first write of a later cycle, in the number of changes.
+  **As built (hgl-compiler#4543, the first part of 3c).** A composite is a list of its parts in the types of Rust (`composite`), so no
+  offset is written by hand. The output has its own stamp and one for each leaf. An evaluation writes the whole, every leaf ticks, and
+  the readers of a leaf are those of the node: its record has one list. A leaf has a number among the nodes of the wiring and no
+  record, no place in the frame of its own and no `seq`. Its reader has a `Link` into the output, which the unsafe core makes from the
+  field's type, one step at a time. Those steps raised the limit of the unsafe core from 950 to 1010 lines. An input is a link for each
+  leaf, as its parts may come from several nodes. Writes and `invalidate` of one part, with a list of readers for each part and the
+  count of valid children, are the second part.
 - A removal stamps the value's children lost; key and bytes stay readable for the delta's `removed`. The writer's
   epilogue raises the generation, only for a slot that ends removed: a key removed and set again in one evaluation
   ends no saved reference (END-10). The slot is freed after the cycle, in slices; an insert that finds its key

@@ -10,6 +10,7 @@
 use super::*;
 
 mod arithmetic;
+mod composites;
 mod format;
 mod nodes;
 mod shapes;

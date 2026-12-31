@@ -32,6 +32,7 @@ pub mod waits;
 pub mod activity;
 pub mod activity_model;
 pub mod branches;
+pub mod composites;
 pub mod waits_model;
 pub mod windows;
 

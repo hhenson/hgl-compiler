@@ -48,6 +48,9 @@ hgraph: partial
 hgl-rust: partial
 
 - A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+- A node reads a part of an input through its own view. One without a value fails
+  with `value.unset_read` (#4543).
+- Left: a read of a whole struct, tuple or fixed list, or of a part that has parts.
 
 ## TIME-2
 
@@ -355,6 +358,8 @@ hgl-rust: partial
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.
+- A node gives a struct, a tuple or a fixed list whole. Every part is evaluated
+  before the first is written, and every part ticks (#4543). Writes of one part remain open.
 - Left: invalidation, partial writes, composite changes and designations.
 
 ## TIME-8
@@ -452,9 +457,11 @@ hgl-rust: partial
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
 - The engine confines `is_active` to the node's input positions (TIME-5).
-- Left: switched activity, composite views, timers and other endpoint operations.
+- `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
+  node is given, and of a part of one at a position that is written out (#4543).
+- Left: switched activity, timers and other endpoint operations.
 - A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct never ticks. An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
-- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, struct inputs and results of nodes, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
+- Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).
 
 ## TIME-10
 

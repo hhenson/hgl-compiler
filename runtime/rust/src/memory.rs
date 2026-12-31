@@ -13,7 +13,8 @@
 //!
 //! 1. An `Off<T>` comes from `Layout::place` alone. It is aligned for `T`, no
 //!    two values of a layout overlap, and later ones lie higher. A `Link<T>`
-//!    comes from an `Off` alone, and names a part of its value, or no place.
+//!    comes from an `Off` alone, and names a part of its value, or no place. A
+//!    `Spot<T>` comes from a `Link`, one field of a known type at a time.
 //! 2. An offset carries the number of its layout, and each use compares it with
 //!    the frame's, in every build.
 //! 3. A frame exists only once every value of its layout is made. The layout is
@@ -25,6 +26,7 @@
 //!
 //! Generated code sees [`Stored`] and the views of `views.rs`, and nothing else.
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, needs_drop};
 use std::ptr::NonNull;
@@ -38,7 +40,7 @@ mod slab;
 mod tests;
 
 pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
-pub(crate) use link::{Link, Node};
+pub(crate) use link::{Link, Node, Spot};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
@@ -79,6 +81,15 @@ pub unsafe trait Stored: 'static + Send + Sync {
         NEVER
     }
 
+    /// TYPE-5. Show each part of the output `whole` that readers can have, in
+    /// order: its offset and its `Link`.
+    #[doc(hidden)]
+    fn parts(_whole: Link<Self>, _show: &mut dyn FnMut(u32, &dyn Any))
+    where
+        Self: Sized,
+    {
+    }
+
     /// END-11. Retire any children on whole-output invalidation.
     #[doc(hidden)]
     fn invalidate_children(_out: &mut Out<'_, Self>)
@@ -99,7 +110,7 @@ macro_rules! copied {
         impl<T> Copy for $name {}
     )*};
 }
-copied!(Off<T>, Link<T>);
+copied!(Off<T>, Link<T>, Spot<T>);
 
 /// Offset in one layout. The invariant marker `fn(T) -> T` prevents coercions.
 pub(crate) struct Off<T> {
