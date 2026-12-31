@@ -248,9 +248,12 @@ pub enum KeyedMapInput {
 pub enum KeyedMapProblem {
     /// The key is a connection, but this callback takes a constant.
     ConstantKey(Location),
-    /// A dependent argument supplies a child with a static callable that it
-    /// cannot take: an anonymous child, or one the checker still defers.
+    /// A dependent argument supplies a function to an anonymous child, which
+    /// has no instance to take it.
     FunctionArgument(Location),
+    /// A dependent argument is a function that the checker still defers, so it
+    /// is not known here which one the child is given.
+    DeferredFunction(Location),
 }
 
 // MAP-4: an untyped graph local has no result place to reveal the
@@ -382,7 +385,7 @@ pub fn keyed_map_call<'e>(
     {
         // The checker can defer a forwarded function argument before the
         // native candidate and its dependent pack slots are recorded.
-        return Some(Err(KeyedMapProblem::FunctionArgument(callback.value.at)));
+        return Some(Err(KeyedMapProblem::DeferredFunction(callback.value.at)));
     }
     let (signature, callback, target) =
         native_collection_callback(program, callee, arguments, "map")?;
@@ -438,7 +441,12 @@ pub fn keyed_map_call<'e>(
             && (matches!(target, Callee::Anonymous(_))
                 || !matches!(argument.value.kind, ExprKind::StaticCallable(_)))
     }) {
-        return Some(Err(KeyedMapProblem::FunctionArgument(argument.value.at)));
+        let at = argument.value.at;
+        return Some(Err(if matches!(target, Callee::Anonymous(_)) {
+            KeyedMapProblem::FunctionArgument(at)
+        } else {
+            KeyedMapProblem::DeferredFunction(at)
+        }));
     }
     let bindings = map_bindings(signature, &function.parameters, arguments)?;
     // MAP-4: the selected result carries the key type of what is split.

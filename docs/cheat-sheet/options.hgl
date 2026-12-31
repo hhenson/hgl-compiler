@@ -153,7 +153,7 @@ fn partial(a: i64, b: i64) -> str => format{require_valid: false}("{} {}", a, b)
 fn dashed(a: i64, b: i64) -> str => format{require_valid: false, not_valid: "-"}("{} {}", a, b)
 fn marked(a: i64, b: i64) -> str => format{ticked: "!"}("{*} {*}", a, b)
 fn sampled(a: i64) -> str => format{sample: 2}("{}", a)
-fn opened() -> str => format{sample: 1}("open {engine_time:%H:%M}")
+fn opened() -> str => format("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
 
 fn watched(a: i64, beat: bool) -> i64 {

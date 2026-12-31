@@ -262,10 +262,11 @@ fn discover(
     index: usize,
     deadline: Instant,
 ) -> Result<Option<Vec<PlannedCase>>> {
+    let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
     command.current_dir(&krate).arg("--list");
-    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), deadline)?;
+    let ignored = discovery_output(command.args(["--ignored", "--format=terse"]), expired)?;
     let Some(ignored) = ignored else {
         return Ok(None);
     };
@@ -290,7 +291,7 @@ fn discover(
                 "--exact",
             ])
             .args(ignored.flat_map(|name| ["--skip", name])),
-        deadline,
+        expired,
     )?;
     let Some(output) = output else {
         return Ok(None);
@@ -308,19 +309,20 @@ fn discover(
     Ok(Some(selected))
 }
 
-/// The output of a listing command, or None where `deadline` stopped it.
+/// The output of a listing command, or None where it did not end before
+/// `expired` said that its time is over.
 pub(super) fn discovery_output(
     command: &mut Command,
-    deadline: Instant,
+    expired: impl Fn() -> bool,
 ) -> Result<Option<Vec<u8>>> {
-    if Instant::now() >= deadline {
+    if expired() {
         return Ok(None);
     }
     let mut log = Report::capture(command)?;
     // The build's own listing is not watched, and `spawn` gives a group only
     // to a watched command. `wait_until` needs one in both.
     let child = children::spawn(command.process_group(0))?;
-    let Some(status) = children::wait_until(child, deadline)? else {
+    let Some(status) = children::wait_until(child, expired)? else {
         return Ok(None);
     };
     log.rewind()?;
@@ -554,7 +556,8 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                 .args(["--exact", "--color=never", "--", name]);
         })?;
         Ok(Some(move || {
-            let ended = harness.wait(|child| children::wait_until(child, deadline));
+            let ended =
+                harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline));
             // The runner needs an error of the wait before the record is written.
             let waited = match &ended.state {
                 Ok(Err(error)) => Err(error.to_string().into()),
@@ -586,6 +589,7 @@ mod fixture_second;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     #[test]
     fn a_program_gets_at_most_the_remaining_discovery_budget() {
@@ -600,15 +604,19 @@ mod tests {
 
     #[test]
     fn listing_a_stalled_program_does_not_consume_the_next_programs_time() -> Result<()> {
-        let mut stalled = Command::new("sh");
-        stalled.args(["-c", "exec sleep 60"]);
-        let deadline = Instant::now() + Duration::from_millis(50);
-        assert!(discovery_output(&mut stalled, deadline)?.is_none());
+        // The pipe stays open and empty, so `cat` cannot end by itself.
+        let (reader, _writer) = io::pipe()?;
+        let mut stalled = Command::new("cat");
+        stalled.stdin(reader);
+        // Its time is over at the first look after its start.
+        let looks = Cell::new(0);
+        let expired = || looks.replace(looks.get() + 1) > 0;
+        assert!(discovery_output(&mut stalled, expired)?.is_none());
+        assert_eq!(looks.get(), 2);
 
         let mut next = Command::new("sh");
         next.args(["-c", "printf listed"]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        assert_eq!(discovery_output(&mut next, deadline)?.unwrap(), b"listed");
+        assert_eq!(discovery_output(&mut next, || false)?.unwrap(), b"listed");
         Ok(())
     }
 
@@ -651,8 +659,7 @@ mod tests {
     fn listing_errors_are_failures() {
         let mut command = Command::new("sh");
         command.args(["-c", "exit 7"]);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let error = discovery_output(&mut command, deadline).unwrap_err();
+        let error = discovery_output(&mut command, || false).unwrap_err();
         assert!(error.to_string().contains("could not list sh"));
     }
 

@@ -529,17 +529,16 @@ fn refused_callbacks_keep_parent_diagnostics() {
 /// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
 /// declaration's temporal type to check. Diagnostics follow source order.
 /// MAP-2: a map that gives its child a function is itself written, and leaves
-/// its result's type and its child's call to report theirs.
+/// its result's type and its child's call to report theirs. A form that an
+/// issue tracks names it, and no other does (#4758).
 #[test]
 fn refused_maps_keep_the_declaration_diagnostic() {
     let temporal = "a temporal value of `dict<i64, any>`";
+    let keys = "a keyed map with a nullable keys connection";
     for (file, expected) in [
         (
             "demo.map_nullable_keys.hgl",
-            &[
-                ("6:9", temporal),
-                ("6:43", "a keyed map with a nullable keys connection"),
-            ][..],
+            &[("6:9", temporal), ("6:43", keys)][..],
         ),
         (
             "demo.map_function_argument.hgl",
@@ -561,6 +560,8 @@ fn refused_maps_keep_the_declaration_diagnostic() {
                 message.contains(&format!("{file}:{place}")) && message.contains(reason),
                 "{errors}"
             );
+            let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+            assert_eq!(message.contains(issue), *reason == keys, "{errors}");
         }
         assert!(messages.next().is_none(), "{errors}");
     }
