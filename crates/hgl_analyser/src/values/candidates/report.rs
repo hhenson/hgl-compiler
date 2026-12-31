@@ -7,7 +7,7 @@ use crate::values::Written;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::forms::Taken;
-use crate::values::lifting::{join_categories, no_else_type};
+use crate::values::lifting::join_categories;
 use crate::values::read_results::Event;
 use crate::values::reports::identity;
 use std::rc::Rc;
@@ -633,9 +633,8 @@ impl Typer<'_> {
                 return true;
             }
             let value = self.read_source(&node.retain(), None);
-            if let Type::Nullable(payload) = ty
+            if matches!(ty, Type::Nullable(_))
                 && exact::writes_member(node)
-                && !self.member_already_nullable(&value, payload)
                 && self.placed_widening(&value, ty, false, true) == Some(true)
             {
                 return false;
@@ -665,38 +664,6 @@ impl Typer<'_> {
             }
             _ => false,
         }
-    }
-
-    /// CTRL-10, CTRL-13: without its enum, a member has unknown type and
-    /// `nullable(Unknown)` stays unknown. Check the branch values for null
-    /// and use the enum payload to classify a missing else in a graph.
-    fn member_already_nullable(&self, value: &Expr, payload: &Type) -> bool {
-        if matches!(value.ty, Type::Nullable(_))
-            || matches!(value.kind, ExprKind::Literal(hir::Value::Null))
-        {
-            return true;
-        }
-        if let ExprKind::If {
-            condition,
-            then,
-            otherwise: None,
-            ..
-        } = &value.kind
-        {
-            if !self.modes.graph() {
-                return true;
-            }
-            let selects = self.category(condition);
-            let ty = no_else_type(payload.clone(), selects, self.category(then));
-            if matches!(ty, Type::Nullable(_)) {
-                return true;
-            }
-        }
-        value.kind.branch_values().is_some_and(|branches| {
-            branches
-                .into_iter()
-                .any(|branch| self.member_already_nullable(branch, payload))
-        })
     }
 }
 

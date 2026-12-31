@@ -1,4 +1,4 @@
-// ERR-7, ERR-8: try_except_ supplies canonical errors and preserves writes
+// ERR-7, ERR-8: the boundary supplies canonical errors and preserves writes
 // made before failure. Its child lifetime is shorter than the boundary's.
 // A switch selects a fresh attempt. Its parent holds both outputs.
 // Each switch owns its selector, including in a map or another capture.
@@ -19,6 +19,7 @@
 #include <expected>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -83,6 +84,11 @@ using CaptureKey = hgraph::TS<i64>;
 
 /// ERR-8: the selector owns the current attempt, separately for each activation.
 hgraph::Port<CaptureKey> capture_key(hgraph::Wiring& wiring, const hgraph::Port<CaptureKey>& ticks);
+
+/// ERR-1, ERR-8: hgraph's `compiled::try_except_` of `part`, with canonical
+/// errors, which takes failures alone: an exception of the host passes it.
+hgraph::WiringPortRef capture_boundary(hgraph::Wiring& wiring, std::span<const hgraph::WiringPortRef> inputs,
+                                       hgraph::CompiledSubGraph part);
 
 /// TIME-10, ERR-8.5: a reference reader takes the returned designation.
 /// An ordinary reader can still be observing the previous attempt's endpoint.
@@ -258,7 +264,7 @@ struct ObservedDesignation {
     }
 };
 
-/// Register the child that try_except_ actually starts. Only this graph
+/// Register the child that the boundary actually starts. Only this graph
 /// stops on failure. The enclosing branch can still publish both fields.
 struct CapturePart {
     static constexpr auto name = "hgl.capture_part";
@@ -366,7 +372,7 @@ struct CaptureBranches<G, R (*)(hgraph::Wiring&, P...)> {
                 }
             }(), ...);
             const hgraph::Port<void> boundary{
-                wiring, hgraph::compiled::try_except_(wiring, inputs, hgraph::CompiledSubGraph{*part}, capture_options)};
+                wiring, capture_boundary(wiring, inputs, hgraph::CompiledSubGraph{*part})};
             if constexpr (std::is_void_v<R>) {
                 auto failure = boundary.template as<hgraph::TS<hgraph::CanonicalError>>();
                 hgraph::wire<EndCapture>(wiring, failure);

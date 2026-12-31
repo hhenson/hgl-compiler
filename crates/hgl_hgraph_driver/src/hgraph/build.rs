@@ -472,7 +472,8 @@ impl Workspace {
             Err(error) => return Err(failed(error)),
         }
         let inner = lock(&directory)?;
-        let stamped = || super::PreviousBuild::read_dir(&directory).is_some();
+        let stamped =
+            || super::PreviousBuild::read_checked(&directory).map(|stamp| stamp.is_some());
         if !super::clean::owns_workspace(&directory, stamped).map_err(failed)? {
             for entry in fs::read_dir(&directory).map_err(failed)? {
                 if entry.map_err(failed)?.file_name() != LOCK {

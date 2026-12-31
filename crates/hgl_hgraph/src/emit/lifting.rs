@@ -19,7 +19,7 @@
 //! | A struct, a tuple, a fixed list or a window given to one, or in what is given, however deep (FN-11, FN-12) | the helper is not called where one is valid and not all valid: `if (!::hglrt::fn_admitted(view)) return;`, asked of every input before a value or a default is bound |
 //! | `eval scale(value: [1, _, 3])` of a value function (TST-8) | the same node, given the replays of the traces as its inputs, at the scope of the test's namespace ahead of the test |
 //! | `ok(quote)` of a connection (ERR-15) | a read node, whose input is `InputValidity::Unchecked`: it publishes the value `::hglrt::whole_if_held(input_)` gives as a success, and where that gives none clears its output and fails nothing |
-//! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by hgraph's `compiled::try_except_` with canonical errors, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
+//! | `let seen = capture(attempt, value)` (ERR-7) | a graph of its own for the call, a struct `captured_00_` in the graph's struct, wired by the library's capture boundary, `::hglrt::capture<captured_00_>(wiring_, value)` (`<hglrt/capture.h>`): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 //! | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)` |
 //! | A call that may return a designation: a `ref` result, or a graph that gives on one, an argument, a part of one or a selection (ERR-7, FN-16) | the graph of the call gives it apart, `::hglrt::designating<S>(wiring_, value)`, and a `REF` input given `seen.value` takes it (`::hglrt::designated`) |
 //! | A call whose only designations are those of its arguments, `capture(same, price)` (ERR-8, FN-16) | `passes_designation` in its graph says which: the runtime keeps the designation apart only where one of them is given a reference, so `.value` of an ordinary argument is the boundary's own output |
@@ -726,8 +726,8 @@ impl Emitter<'_> {
     /// `capture(callable, args...)` of the call `call` (ERR-7: "In
     /// composition, `capture(callable, args...)` creates a temporal error
     /// boundary"), wired: a graph written for the call, a struct
-    /// `captured_00_` in the context's `lifted`, which hgraph's
-    /// `try_except_` evaluates as a child graph with canonical errors
+    /// `captured_00_` in the context's `lifted`, which the
+    /// library's boundary evaluates as a child graph with canonical errors
     /// (`::hglrt::capture`). Each argument that is a connection is a port
     /// of the child graph, and each other an `hgraph::Scalar` of it, in
     /// the order written; the child calls the callable with them. What an
@@ -738,7 +738,7 @@ impl Emitter<'_> {
     /// covers failures that leave that subgraph. Each evaluation failure
     /// ticks its canonical error; before failure the stream is invalid,
     /// and later success leaves its retained error valid but unmodified."
-    /// ERR-8: "Start/stop failures escape": hgraph's `try_except_` gives
+    /// ERR-8: "Start/stop failures escape": the library's boundary gives
     /// an evaluation's failure to its error output and lets a start's and
     /// a stop's through.
     pub(super) fn capture_step(
@@ -971,8 +971,8 @@ impl Emitter<'_> {
             String::new()
         };
         let text = format!(
-            "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph hgraph's\n\
-             // `try_except_` evaluates as its child.\n\
+            "// The `capture` of `{callee_name}` on line {line} (ERR-7): the graph the\n\
+             // library's boundary evaluates as its child.\n\
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
              {watches}{designates}{INDENT}static {result} compose({})\n{INDENT}{{\n{before}{INDENT}{INDENT}{statement}\n{INDENT}}}\n}};\n",

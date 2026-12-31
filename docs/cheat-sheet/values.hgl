@@ -8,6 +8,10 @@ struct Quote {
 
 struct Order { lots: i64 }
 
+# TYPE-5, EXPR-9, EXPR-19. Only the Order candidate takes field entries.
+impl const fn add_(lhs: Order, rhs: Order) -> Order => Order(lots: lhs.lots + rhs.lots)
+impl const fn add_(lhs: Order, rhs: list<i64>) -> list<i64> => [lhs.lots] + rhs
+
 # LEX-5, LEX-9
 struct Flags {
     x: i64 = 1
@@ -59,6 +63,8 @@ test a_struct {
     assert eq_(order, {lots: 3})
     assert order == ({lots: 3})
     assert eval three_lots(order: [Order(lots: 3), Order(lots: 4)]) == [true, false]
+    assert (order + ({lots: 2})).lots == 5
+    assert add_(order, {lots: 2}).lots == 5
 }
 
 const GREETING: bytes = convert<bytes>("hello")
@@ -157,11 +163,15 @@ test a_stored_change {
 
 # TYPE-16b: a delta as the type argument travels whole.
 struct Kept<T> { value: T }
+# GEN-2e, TYPE-16
+const fn kept_change() -> delta<atomic<Kept<f64>?>> => Kept(value: 1)
+
 fn kept_names(kept: Kept<delta<set<str>>>) -> set<str> {
     when all_valid(kept) { return kept.value.added }
 }
 
 test a_delta_argument {
+    assert kept_change().value != null
     assert eval kept_names(kept: [Kept<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
 }
 
@@ -243,6 +253,14 @@ fn all_there<T>(value: T) -> bool requires T in struct {
 }
 fn quote_there(quote: Quote) -> bool => all_there(quote)
 
+# GEN-3b.5, GEN-7q, TIME-9: V is i64 in the first arm, so U is Order.
+struct BidOf<T> { bid: T }
+struct Bids { bid: list<i64, 2> }
+fn bids_there<T, U, V>(q: T, other: U, third: V) -> bool
+    requires (T == BidOf<U> && U in {i64, Order} && V in {i64, Quote} && V != Quote && U != V) || T == Bids {
+    when valid([]) { return all_valid(q.bid) }
+}
+
 test valid_and_all_valid {
     assert eval started(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [true, true]
     assert eval complete(quote: [delta<Quote>(bid: 1), delta<Quote>(ask: 2)]) == [false, true]
@@ -284,6 +302,15 @@ fn count_prices(r: RecentPrices) -> i64 => count_one(r.prices)
 const fn is_present<T>(x: T?) -> bool => x != null
 # expect-error(type, "type.not_ordinary")
 const fn no_recent() -> bool => is_present<RecentPrices>(null)
+
+# TYPE-12, TST-3: the test local needs the whole value of Rows.
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+test hidden_window {
+    # expect-error(type, "type.not_ordinary")
+    let b: Base = Rows(n: 7, rows: [])
+    assert b.n == 7
+}
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
@@ -927,7 +954,11 @@ test a_nullable_generic_value {
 const TIGHT: i64 = 2
 const fn is_on<const on: bool>() -> bool => on
 
+const fn flag_count<const on: bool>() -> i64 => if on { 1 } else { 0 }
+
 test a_comparison_as_a_generic_argument {
+    assert flag_count<TIGHT<3>() >(0)
+    assert flag_count<TIGHT<3>() + 1 >(1)
     assert is_on<TIGHT<3>()
     assert is_on<(TIGHT > 3)>() == false
 }
@@ -1075,3 +1106,43 @@ test a_struct_compared_with_a_computed_constant {
     assert ladder_of(6) != FIRST_LADDER
     assert FIRST_LADDER == Ladder(top: 5, sizes: [5, 10], notes: {"b": 2, "a": 1})
 }
+
+# MESH-1, EXPR-3. Only a mutable binding can be assigned.
+mesh quotes(symbol: str) -> result<i64, error> => ok(1)
+const fn write_quotes() -> i64 {
+    # expect-error(name, "binding.immutable")
+    quotes = 2
+    # expect-error(name, "binding.immutable")
+    quotes += 3
+    return 0
+}
+
+# EXPR-18. A connection needs the old binding before the right operand.
+fn late_count(input: i64) -> i64 {
+    var count: i64
+    # expect-error(name, "binding.unassigned")
+    count += {
+        count = input
+        2
+    }
+    return count
+}
+
+# EXPR-18, FN-14. Selection determines whether the captured seed is live.
+operator count_seed<T>(input: T) -> i64
+impl const fn count_seed<T>(input: T) -> i64 => 1
+impl fn count_seed(input: i64) -> i64 { when { return input } }
+fn nested_count<T>(const input: T, x: i64) -> i64 {
+    let seed = count_seed(input)
+    return (fn(y: i64) -> i64 {
+        var count: i64
+        count += {
+            count = seed
+            2
+        }
+        return count
+    })(x)
+}
+fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
+# expect-error(name, "binding.unassigned")
+fn live_count(x: i64) -> i64 => nested_count(1, x)

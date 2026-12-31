@@ -1726,6 +1726,13 @@ fn literals_rank_under_a_nullable_delta() {
         ("delta<result<Duo<A, B>, str>?>", "ok(Duo(a: 1, b: 2))"),
         ("delta<tuple<A, B>>", "(1, 2)"),
         ("delta<tuple<A, B>?>", "(1, 2)"),
+        // GEN-2b, GEN-2e, TYPE-16 (#4823): the constructor and the
+        // function take the same context as at the bare struct.
+        ("Duo<A, B>", "Duo(a: 1, b: 2)"),
+        ("Duo<A, B>", "two(1, 2)"),
+        ("delta<atomic<Duo<A, B>?>>", "Duo(a: 1, b: 2)"),
+        ("delta<atomic<Duo<A, B>?>>", "two(1, 2)"),
+        ("delta<atomic<Duo<A, B>?>>", "update(1, 2)"),
         ("delta<atomic<tuple<A, B>?>>", "(1, 2)"),
         ("delta<atomic<list<tuple<A, B>>?>>", "[(1, 2)]"),
         // TYPE-16c: a position is read as its delta, here the tuple itself.
@@ -1751,6 +1758,8 @@ fn literals_rank_under_a_nullable_delta() {
             let checked = module(&format!(
                 "struct Duo<A, B> {{\n    a: A\n    b: B\n}}\n\
                  const fn pair<A, B>(a: A, b: B) -> tuple<A, B> => (a, b)\n\
+                 const fn two<A, B>(a: A, b: B) -> Duo<A, B> => Duo(a: a, b: b)\n\
+                 const fn update<A, B>(a: A, b: B) -> delta<atomic<Duo<A, B>?>> => two(a, b)\n\
                  const fn changed<A, B>(a: A, b: B) -> delta<result<tuple<A, B>, str>?> => \
                  ok((a, b))\n\
                  const fn raised<A, B>(a: A, b: B) -> \
@@ -1763,8 +1772,102 @@ fn literals_rank_under_a_nullable_delta() {
             calls.retain(|name| name.starts_with("pick("));
             calls
         };
+        if whole.contains("Duo") && !whole.contains("result") {
+            let pair = [mixed[0].clone(), mixed[2].clone()];
+            assert_eq!(call(&pair), [format!("pick({})", pair[1])]);
+        }
         assert_eq!(call(&mixed), [format!("pick({})", mixed[2])]);
         let all = [&mixed[..], &[of("i64", "i64")]].concat();
         assert_eq!(call(&all), [format!("pick({})", all[3])]);
     }
+}
+
+/// GEN-5g, TYPE-5, TYPE-16: follow the literal's place through a
+/// named field or the nullable payload of an atomic delta.
+#[test]
+fn a_field_or_delta_supplies_the_bracket_reading() {
+    let checked = module(
+        r#"struct Bag<T> { items: T }
+operator bag(x: Bag<list<tuple<str, i64>>>) -> i64
+impl const fn bag(x: Bag<list<tuple<str, i64>>>) -> i64 => 1
+const fn field() -> i64 => bag({items: ["a": 1]})
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: delta<atomic<list<i64>?>>) -> i64 => 1
+impl const fn pick(x: delta<atomic<set<i64>?>>) -> i64 => 2
+const fn call() -> i64 => pick([1])
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "field"),
+        ["bag(Bag<list<tuple<str, i64>>>)"]
+    );
+    assert_eq!(
+        selected(&checked, "call"),
+        ["pick(delta<atomic<list<i64>?>>)"]
+    );
+}
+
+/// GEN-5f, GEN-5k, ERR-12, ERR-14, ERR-15: count each implicit
+/// read at its own round, including a nullable success.
+#[test]
+fn a_nullable_result_place_and_a_nullable_success_avoid_reads() {
+    let checked = module(
+        r#"operator look<T>(x: T) -> str
+impl const fn look(x: result<i64, error>?) -> str => "whole"
+impl const fn look(x: i64) -> str => "read"
+fn probe(d: dict<str, i64>) -> str {
+    when valid(d) { return look(d["a"]) }
+}
+operator take<X>(x: X) -> str
+impl const fn take<T>(x: T?) -> str => "whole"
+impl const fn take(x: i64) -> str => "read"
+const fn run(r: result<i64?, error>) -> result<str, error> => ok(take(r))
+"#,
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert!(
+        selected(&checked, "probe")
+            .iter()
+            .any(|name| name == "look(result<i64, error>?)"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(selected(&checked, "run"), ["take(T?)"]);
+}
+
+/// GEN-5l.6, TYPE-7, CTRL-10: only an enum supplies a member's
+/// context. A null branch makes the whole expression nullable already.
+#[test]
+fn a_contextual_member_needs_an_enum_and_keeps_a_null_branch() {
+    let checked = module(
+        "enum Color { red, green }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Color?) -> i64 => 1
+impl const fn pick(x: any) -> i64 => 2
+const fn direct() -> i64 => pick(.red)
+const fn branch(q: bool) -> i64 => pick(if q { .red } else { null })
+const fn omitted(q: bool) -> i64 => pick(if q { .red })
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    for name in ["direct", "branch", "omitted"] {
+        assert_eq!(selected(&checked, name), ["pick(Color?)"]);
+    }
+}
+
+/// CTRL-13, GEN-5l.6: a connection condition without an else keeps
+/// the member's type, so only the nullable candidate widens it.
+#[test]
+fn a_conditional_connection_keeps_the_exact_enum() {
+    let checked = module(
+        "enum Color { red, green }
+operator pick<T>(x: T) -> i64
+impl const fn pick(x: Color?) -> i64 => 1
+impl const fn pick(x: Color) -> i64 => 2
+fn choose(q: bool) -> i64 => pick(if q { .red })
+",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(selected(&checked, "choose"), ["lifted pick(Color)"]);
 }

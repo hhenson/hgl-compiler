@@ -1379,6 +1379,30 @@ fn written_of(program: &hgl_analyser::Program, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// SDOC-9, TST-3, TYPE-12, TYPE-14: a runnable example checks the
+/// local as a test does, without a second report for its nullable type.
+#[test]
+fn an_example_reports_a_non_ordinary_local_once() {
+    let (_, diagnostics) = analyse_clean(
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+/**
+Examples:
+    > ~~~hgl
+    > let v: Recent? = null
+    > assert true
+    > ~~~
+*/
+export const fn helper() -> i64 => 1
+"#,
+    );
+    let [finding] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}");
+    };
+    assert_eq!(finding.code.as_str(), "type.not_ordinary");
+    assert_eq!(finding.rule, Some("TYPE-12"));
+}
+
 /// SDOC-9, FN-20, EXPR-1: a line in a runnable example keeps its condition
 /// as the parser reads it. The comment's `>` margin is spaces in that
 /// spelling, and the grouping written around the condition is kept.

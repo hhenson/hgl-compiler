@@ -6,6 +6,8 @@
 
 analyser: partial
 
+- In an `expect` condition, whole struct keys include the concrete type arguments even when a parameter names an abstract parent (GEN-2, FN-20, tested in `expected_calls.rs`).
+- In an `expect` condition, inserting an `any` that holds an unstable type into a set or as a dictionary key fails the evaluation of that line. Later lines can still reject the call (FN-20, tested in `expected_calls.rs`).
 - An inferred key that always holds an `f64` rejects at the literal, even when another component is generic (GEN-7).
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956). This includes either side of a result, window arrivals and whole atomic payloads in a struct delta (TYPE-16a,c, #3421).
@@ -178,8 +180,9 @@ hgl-rust: partial
 analyser: done
 
 - Cycle and growth checks follow the pack entries that can reach the selected index. Repeated expansions share one length (GEN-10d). A selected nullable field can end recursion inside `atomic` (TYPE-6). Pack arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
-- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
+- No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or the empty collection, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
+- The recursive-default diagnostic names the field's EXPR-9 empty literal: `[]` for lists, `{,}` for sets and `{:}` for dictionaries. Tested in `analyser_declarations` (#4620).
 - A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
 
 lowering: partial
@@ -269,6 +272,7 @@ hgraph: done
 
 analyser: partial
 
+- When looking up, counting or iterating entries in an `expect` condition, the reader compares boxed keys by payload type and contents, including boxes inside a struct. Projected keys still wait for the run (FN-20, TYPE-25, tested in `expected_calls.rs`).
 - Equality in an `expect` line and native value constraints distinguishes boxed integers from boxed floats, including generic values. A required generic `any` retains a nullable payload’s type even when it holds null. At an `any?` parameter a null optional argument leaves the box absent (FN-20, NATIVE-2, #4477).
 - A box widens no further to a concrete value (EXPR-5). A place expecting
   `any` reads `any?` with `NullRead`, including the result of an `if` with
@@ -717,7 +721,8 @@ analyser: partial
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 - A hook's value locals, a source's working `let`, `state` and `cache` reject a struct with a window in an own, inherited or nested field outside a `delta` (`type.not_ordinary`). This includes computed lets and instances whose input is a bare `T`. Inferred endpoint aliases keep the input or child, including a field selected through an alias of a homogeneous pack entry before fitting (ERR-14, FN-19, SOURCE-1, #2528, #3062).
 - For a window given as a generic argument, the ordinary field `value: T` holds the list even when another field uses `delta<T>`. The latter keeps the window's arrival type (TYPE-11, TYPE-16, #3062).
-- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066). So does what is under the `?` of a local's annotation in a graph or a test, and a type a call writes for a parameter of a value function, `is_present<Recent>(null)` (TYPE-14, FN-1, #4503). Tests: `window_values`, `window_generics`. An annotation whose type an instance supplies is checked at a `state`, a `cache` and a local of a hook, a source or a value function (#4614). Left: one in a graph, a test or inside the initializer of a `state` or a `cache` (#4773), such a call whose type an instance supplies, and a `T?` inside a generic temporal signature.
+- Written ordinary positions, including value signatures and atomic payloads, reject a named type with a window in an instantiated own, inherited or nested field outside a `delta` argument (#2066). So does what is under the `?` of a local's annotation in a graph or a test, and a type a call writes for a parameter of a value function, `is_present<Recent>(null)` (TYPE-14, FN-1, #4503). Tests: `window_values`, `window_generics`. An annotation whose type an instance supplies is checked at a `state`, a `cache` and a local of a hook, a source or a value function (#4614). Left: a nullable annotation in a generic graph, such a call whose type an instance supplies, and a `T?` inside a generic temporal signature.
+- A test local outside the call of an `eval` or `run` rejects a struct with a window even when the annotation names its abstract parent. A graph can alias that connection. A nullable local in a runnable example or a test’s run configuration is checked once as a value (SDOC-9, RUN-6, TST-17). Locals inside `state` and `cache` initializers require ordinary values in each instance (TST-3, GEN-7, #4773). Test: `window_values::test_and_initializer_locals_require_ordinary_values`.
 - Value calls in graphs and hooks check the actual argument, including inferred packs and joins at an abstract parent or `any`. Ordinary hook literals, result payloads, atomic publications and `convert<list<Shape>>` also require whole values. A loop binds a child and checks it where a whole value is needed (TIME-9a). A dictionary, list or list comprehension published by `return` or `out =` writes each entry to its own place, including a constructed struct or a forwarded child (TIME-7). A graph wires struct, tuple, list, comprehension and ordinary-keyed dictionary entries as connections. Sets and dictionaries with connected keys take values whole (TYPE-5, EXPR-8, EXPR-9, EXPR-17, #4282). Tests: `window_values`.
 - A value function's locals, assignments and widened results, and the assignments of `start` and a source, reject a constructed struct with a window at its abstract parent. A `state`, a `cache` and a local of `start`, a source or a value function whose type names a type parameter is checked in each instance (GEN-7, #4614). Tests: `window_values::a_widened_construction_with_a_window_is_no_value`, `window_values::each_generic_value_local_is_checked_in_its_instance`.
 - Left: checking remaining whole-value reads, including conversions and implicit reads deferred to candidate or pack selection.
@@ -849,7 +854,8 @@ hgl-rust: partial
 - The Rust engine preserves null in ordinary values. Its type metadata excludes `T?` as a dictionary key or set element while allowing a nullable part of a key when `T` can be hashed (TYPE-1).
 - Generated scalar handlers use ordinary nullable locals and test their presence.
 - Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
-- Left: nullable temporal interfaces, `not_null`, temporal widening and collection key checks.
+- Scalar wires and test traces carry nullable payloads, including a published null (#4692).
+- Left: nullable composite interfaces, `not_null`, temporal widening and collection key checks.
 
 ## TYPE-15
 
@@ -908,6 +914,10 @@ analyser: partial
 - A constructor whose delta shape depends on a generic operand keeps its symbolic type in the declaration. Each instance checks the constructor against the substituted operand (TYPE-16d, GEN-7).
 - A generic graph instance fills inferred types inside a retained `delta<T>` wrapper, derives a property's type from its settled base and fits a constructor's property value (GEN-7, EXPR-5, EXPR-7).
 - A delta that is another type the language has, a scalar's, a non-nullable atomic's or a non-nullable window's, has no constructor: each property its constructor names, or the constructor where it names none, is `delta.argument_name`
+- A generic body returning W under `P == delta<atomic<W?>>` must establish
+  that W cannot be nullable. A struct with an open field type and a
+  `delta<T>` both qualify. A `delta<T>?` can be null (TYPE-16, GEN-7d,
+  #4823). Tests: `membership_conversions`.
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
 - A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
@@ -941,6 +951,7 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A test can expect the changed parts of a fixed list, tuple or concrete struct (#4692).
 - A node publishes a written change of a set or a dictionary of scalars, passes on
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
@@ -991,6 +1002,7 @@ analyser: partial
 - An inherited operator default reconstructs the public operator’s bound pack from its tuple argument, including for a selected candidate with no generic parameters (GEN-6). Its query agrees with a body query, and explicit configuration bypasses the default.
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
 - A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<5m>` for `W<300s>` (a duration as FMT-5 writes it, in its largest units: `1h30m`, `1s500ms`, `-250ms`, `0s`), `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
+- Constant set arguments use EXPR-9 braces in type text, including `Tab<{"a", "b"}>`, `Tab<{"a",}>` and `Tab<{,}>`. Tested in `hgl_program` (#4620).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields and parents, native properties, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
 - Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13). A declared type that names a struct without generic arguments depends on the struct's omitted generic defaults (GEN-2), not its field types, the same as the spelled default (#1198).
 - Proposed: an explicit delta of Type or a value that stores one rejects with `shape/delta.unsupported_shape` (TYPE-19).
@@ -1070,7 +1082,7 @@ analyser: partial
 
 - Check repeated and overlapping parts, field paths, terminal field stability and collection identity. Loop bindings, dictionary indices and collection entries use ordinary values. Generic substitution carries parts through key positions (#3884).
 - A struct argument that its struct uses in a key, the `Bond with key {.id}` of a `Bucket` with a field `items: set<T>`, gives a call's T its parts, after a plain argument too. A struct that does not use it is the plain one in an operator's result as in a function's (conditions 7 and 8, GEN-2b.8, #4432). A listed result whose key names a part that the type lacks is passed over (condition 3, GEN-1a.3, GEN-5c.5). Tests: `types::a_struct_holding_a_key_decides_its_parts`, `types::an_impossible_key_is_no_listed_result`.
-- A call in the body of a generic function or a candidate gives its callee the key that the instance has, parts included, through any number of helpers, in core's `+`, `-` and `map` too. A `list<K>` in an instance has no parts, so a callee that takes K from one has the K that the declaration gives it (condition 7, GEN-2b.8, GEN-7, #4552). One case waits: a call without a spread, inside the arguments of a call with one, that takes K only from a `list<K>` can still lose the parts (#4595). Tests: `types::a_helper_of_an_instance_keeps_the_parts_of_its_key`, `types::a_list_of_keys_gives_a_helper_the_key_of_the_instance`, `types::each_field_gives_a_helper_its_own_type`, `types::a_pack_gives_a_selected_candidate_the_parts_of_its_key`, `types::core_joins_collections_by_the_parts_of_their_key`.
+- A call in the body of a generic function or a candidate gives its callee the key that the instance has, parts included, through any number of helpers, in core's `+`, `-` and `map` too. A `list<K>` in an instance has no parts, so a callee that takes K from one has the K that the declaration gives it (condition 7, GEN-2b.8, GEN-7, #4552). This includes an ordinary call inside the arguments of a call with a spread (#4595). Tests: `types::a_helper_of_an_instance_keeps_the_parts_of_its_key`, `types::a_list_of_keys_gives_a_helper_the_key_of_the_instance`, `types::each_field_gives_a_helper_its_own_type`, `types::a_pack_gives_a_selected_candidate_the_parts_of_its_key`, `types::core_joins_collections_by_the_parts_of_their_key`.
 - A pack that a struct passes on, `Inner<...Ts>`, gives each entry to the parameter that takes it: the entry keeps its parts where that parameter stands in a key (condition 8, GEN-10, GEN-17, #4614). An entry that `Ts[k]` does not select loses them where `k` is a literal, a parameter given a known integer, a constant that is one, or the minus of these. Left: where a struct passes on any other index, as the `k + 1` of `Indexed<k + 1, ...Ts>`, each entry that it could select keeps its parts, also one that reaches no key. Tests: `types::key_parts_follow_each_entry_of_a_forwarded_pack`, `types::key_parts_follow_a_pack_given_whole_inside_a_pattern`, `types::key_parts_follow_the_selected_entry_of_a_pack`, `types::key_parts_wait_for_a_pack_yet_to_be_expanded`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 

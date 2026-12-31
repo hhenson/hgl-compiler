@@ -882,7 +882,6 @@ impl Values<'_> {
                         changes: false,
                         null_only: true,
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
-                        element: None,
                         part: None,
                         member: None,
                         compare: None,

@@ -121,17 +121,20 @@ impl Parser<'_> {
     /// the list, for the caller that has to judge it (GEN-14).
     pub(crate) fn generic_args_unchecked(&mut self, called: bool) -> AngleList {
         self.start(GenericArgs);
-        let shape = self.argument_list(called, |parser| {
-            // GEN-10, GEN-29: an expansion is always a type argument.
-            // GEN-8 materialization arguments omit this alternative.
-            if parser.at(Ellipsis) {
-                parser.type_expansion();
-            } else {
-                parser.type_or_value_argument();
-            }
-        });
+        let shape = self.argument_list(called, Self::generic_entry);
         self.finish();
         shape
+    }
+
+    /// GEN-10, GEN-14: one argument under either choice of closer.
+    pub(super) fn generic_entry(&mut self) {
+        // GEN-10, GEN-29: an expansion is always a type argument.
+        // GEN-8 materialization arguments omit this alternative.
+        if self.at(Ellipsis) {
+            self.type_expansion();
+        } else {
+            self.type_or_value_argument();
+        }
     }
 
     /// Reads the arguments of a list, with the cursor on its `<`.
