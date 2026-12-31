@@ -1538,9 +1538,9 @@ fn record_tied_call<'t>(
             }
             optional.push((key, ty, values));
         }
-        // GEN-6h.2: try a guard's values before a large product
-        // exhausts the budget, including overrides of defaulted options.
-        if (!optional.is_empty() || !product_fits(required.iter(), required.len()))
+        // GEN-6h.2: even products that fit separately can exhaust the
+        // shared budget together. Try guard proposals before enumeration.
+        if (!optional.is_empty() || !required.is_empty())
             && let Some(condition) = candidate.written_condition(program)
         {
             // GEN-6h.2: one call can need an override from each of

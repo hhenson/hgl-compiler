@@ -4126,6 +4126,20 @@ fn small_required_product_precedes_unrelated_joint_product() {
     check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
 }
 
+/// GEN-6h.2. Both products fit separately, but the 128 unrelated
+/// calls would leave too few trials to reach g and h together.
+#[test]
+fn guard_proposals_precede_competing_required_products() {
+    let tied = [(EIGHT_BOOLEAN_OPTIONS, " requires g && h"); 2];
+    let options = "const p: bool, const q: bool, const r: bool, const s: bool, const t: bool, const u: bool, const v: bool";
+    let disjoint = [(options, " requires p"), (options, " requires !p")];
+    check_tie_with_unrelated_pair(
+        tied,
+        disjoint,
+        "a: false, b: false, c: false, d: false, e: false, f: false, g: true, h: true",
+    );
+}
+
 fn check_tie_with_unrelated_pair(
     tied: [(&str, &str); 2],
     disjoint: [(&str, &str); 2],
