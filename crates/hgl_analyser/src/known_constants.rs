@@ -161,6 +161,8 @@ pub(crate) struct Reader<'a> {
     /// CTRL-6: only a label follows configured implementations. For
     /// a label, remember whether we found one through its declarations.
     configured_label: Option<bool>,
+    /// CTRL-6, TYPE-5: a label may reach a fixed field before its default is published.
+    early_field_default: Option<EarlyFieldDefault>,
     /// Selected ordinary results in the HIR currently being walked (SVC-13).
     /// This read may keep collections with unread entries for projection.
     composed: Option<&'a HashMap<*const Expr, Expr>>,
@@ -451,6 +453,10 @@ pub(crate) fn composed_value(
     reader.read(expression, INPUT_DEPTH, &[]).ok()
 }
 
+/// A typing callback for fields whose defaults are still being checked.
+type EarlyFieldDefault =
+    fn(&Program, crate::types::FieldRef, &Type) -> Option<crate::hir::DefaultExpr>;
+
 /// EXPR-13, GEN-5, CTRL-6: read a configured label, including builtin
 /// expressions around configured symbols. Leave other labels to the
 /// source reader and the memoized placement check.
@@ -458,6 +464,7 @@ pub(crate) fn configured_label(
     program: &Program,
     expression: &Expr,
     instance: &[(Location, GenericArgument)],
+    early_field_default: EarlyFieldDefault,
 ) -> Option<Expr> {
     let mut configured = false;
     let mut indirect = false;
@@ -474,31 +481,10 @@ pub(crate) fn configured_label(
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
     reader.configured_label = Some(configured);
+    reader.early_field_default = Some(early_field_default);
     let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
     let result = reader.read(expression, INPUT_DEPTH, &generics).ok()?;
     (reader.configured_label == Some(true)).then_some(result)
-}
-
-/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
-/// label with a fresh reader. Leave nested speculative reads to the
-/// ordinary defaults pass and its cycle check. Once typing returns, the
-/// original reader follows further defaults with its own dependency stack.
-fn early_label_default(
-    program: &Program,
-    field: crate::types::FieldRef,
-    ty: &Type,
-) -> Option<crate::hir::DefaultExpr> {
-    use crate::FieldDefaultInstances;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
-    }
-    SPECIALIZING.with(|active| {
-        // The borrow spans specialization and is released even on unwinding.
-        let _guard = active.try_borrow_mut().ok()?;
-        program.specialize_field_default(field, &[], ty)
-    })
 }
 
 fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
@@ -533,6 +519,7 @@ impl<'a> Reader<'a> {
             helper_reads: 0,
             read_string_helpers: true,
             configured_label: None,
+            early_field_default: None,
             composed: None,
             frame: None,
             value_calls: None,
@@ -891,8 +878,12 @@ impl<'a> Reader<'a> {
                             {
                                 return Err(Unread);
                             }
-                            early = early_label_default(self.program, default, &member.ty)
-                                .ok_or(Unread)?;
+                            early = self.early_field_default.ok_or(Unread)?(
+                                self.program,
+                                default,
+                                &member.ty,
+                            )
+                            .ok_or(Unread)?;
                             &early
                         };
                         self.read_declaration(
@@ -1485,6 +1476,7 @@ impl<'a> Reader<'a> {
             helper_reads: self.helper_reads,
             read_string_helpers: self.read_string_helpers,
             configured_label: self.configured_label,
+            early_field_default: self.early_field_default,
             composed: None,
             frame: None,
             value_calls: None,
