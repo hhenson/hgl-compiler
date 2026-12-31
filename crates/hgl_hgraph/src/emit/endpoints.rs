@@ -32,6 +32,7 @@ use hgl_lower::types::is_nullable;
 
 use super::Emitter;
 use super::forms::Family;
+use super::keyed;
 use super::names::temporary;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
@@ -295,11 +296,24 @@ impl Family for Endpoints {
                 scope.acted = true;
                 Some(view)
             }
-            // TIME-1: an entry or an element of `out`, `out["a"]` or
-            // `out[0]`, is a child endpoint, read under its own admission:
-            // not written yet, though `out` itself is read whole below.
+            // TIME-1, TIME-7: an entry of a dictionary `out`, at any depth, is
+            // a child endpoint, checked where it is read. As `out` itself, it
+            // holds what the hook has written so far. What an atomic entry
+            // holds is a part of the value read.
             ExprKind::Index { .. } if collection_out_child(emitter, locals, value) => {
-                Some(emitter.missing(value.at, "a read of `out`"))
+                match declared(emitter, scope, value) {
+                    Some(Declared::Payload) => None,
+                    Some(Declared::Endpoint(_)) if keyed::out_entry(emitter, value) => {
+                        let view = emitter.read_endpoint_view(scope, value)?;
+                        let at = emitter.source_location(value.at);
+                        scope.read = true;
+                        scope.acted = true;
+                        Some(format!("::{lib}::checked_whole({view}, {at})"))
+                    }
+                    // Left: an element of a list, and an entry whose own parts
+                    // are endpoints (#2026).
+                    _ => Some(emitter.missing(value.at, "a read of `out`")),
+                }
             }
             ExprKind::ChildEndpoint { operation, child } => {
                 let view = emitter.read_endpoint_view(scope, child)?;
@@ -408,11 +422,16 @@ impl Family for Endpoints {
                     Some(format!("::{lib}::checked_whole({OUT})"))
                 }
                 // TIME-7: "`inject out` exposes that same result for
-                // reads": a dictionary or a list result is read whole, as
-                // its temporal form reads an input (TIME-1). A read of `out`
-                // keeps the keyed result's writes unstaged (`keyed`), so
-                // the view holds what the hook has written so far.
-                Role::Out if matches!(locals[*local].ty, Type::Dict { .. } | Type::List { .. }) => {
+                // reads": a set, a dictionary or a list result is read
+                // whole, as its temporal form reads an input (TIME-1). What
+                // `OUT` names holds what the hook has written so far: the
+                // output, or the evaluation that holds its writes (`keyed`).
+                Role::Out
+                    if matches!(
+                        locals[*local].ty,
+                        Type::Set(_) | Type::Dict { .. } | Type::List { .. }
+                    ) =>
+                {
                     scope.read = true;
                     scope.acted = true;
                     Some(emitter.temporal_read(&locals[*local].ty, OUT, value.at))

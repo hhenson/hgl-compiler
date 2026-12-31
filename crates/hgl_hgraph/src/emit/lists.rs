@@ -498,8 +498,8 @@ impl Emitter<'_> {
     /// list, an element at any depth (TIME-1: "A
     /// child of a collection ... is an endpoint whether or not it is
     /// valid"), as the library's `Child` of it: `None` where it is no
-    /// child of an input of a form of this family's. A child of `out` is
-    /// not written yet: a read of `out` is reported (`endpoints`).
+    /// child of an input of a form of this family's. An element of `out` is
+    /// not written yet: a read of it is reported (`endpoints`).
     fn child_endpoint(&mut self, scope: &mut Scope, child: &Expr) -> Option<String> {
         let ExprKind::Index { base, index } = &child.kind else {
             return None;

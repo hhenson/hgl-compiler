@@ -553,6 +553,8 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
+        /// The view of a test that calls the function (TST-1).
+        test_candidates: Option<crate::TestCandidateScope>,
         expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
     },
@@ -591,14 +593,21 @@ pub(crate) fn reread_parameter_default(
     let no_arguments: &[Argument] = &[];
     let no_packs: &[TypePackArgument] = &[];
     let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
-    let (arguments, type_packs, expected, project) = match reading {
+    let (arguments, type_packs, view, expected, project) = match reading {
         ParameterDefaultRead::Specialization {
             arguments,
             type_packs,
+            test_candidates,
             expected,
             project,
-        } => (arguments, type_packs, Some(expected), project),
-        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, identity),
+        } => (
+            arguments,
+            type_packs,
+            test_candidates,
+            Some(expected),
+            project,
+        ),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, None, identity),
     };
     let map: Vec<_> = read
         .generics
@@ -665,7 +674,7 @@ pub(crate) fn reread_parameter_default(
             }),
             ..Default::default()
         },
-        ..super::Env::new(program, owner, declared, &signature, found)
+        ..super::Env::new(program, owner, declared, &signature, found).with_test_candidates(view)
     };
     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
     if lexical {
