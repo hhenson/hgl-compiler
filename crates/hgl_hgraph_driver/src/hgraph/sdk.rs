@@ -3062,6 +3062,12 @@ mod tests {
         assert_eq!(kept, [Ok(()), Ok(())]);
         assert_eq!(fs::read_to_string(&damaged).unwrap(), "lib");
         assert_eq!(fs::read_dir(&store).unwrap().count(), 2);
+
+        // A mark does the same as the permissions.
+        fs::write(store.join(".read-only"), "").unwrap();
+        assert_eq!(at("new").keep(&built), Ok(()));
+        assert!(!store.join("new").exists());
+        assert!(at("whole").take(&taken));
     }
 
     /// #4136: `written` are link flags as CMake writes them, and `missing`

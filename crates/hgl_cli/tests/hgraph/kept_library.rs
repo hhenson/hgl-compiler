@@ -88,4 +88,30 @@ fn a_second_cache_takes_the_kept_runtime_library() {
             );
         }
     }
+
+    // Other flags have another key. Where the directory may only be read,
+    // the run builds the library in its own cache and leaves none there.
+    let writable = fs::metadata(&store).unwrap().permissions();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o500)).unwrap();
+    let flags = std::env::var("HGL_CPP_FLAGS").unwrap_or_default() + " -DHGL_TEST_KEPT=1";
+    let cache = argument(&root.join("third"));
+    let output = hgl_in(
+        &["test", &source, "--target", "hgraph"],
+        &[
+            ("PATH", path),
+            ("HGL_TEST_REAL_TOOL", &real),
+            ("HGL_TEST_CMAKE_TRACE", &traced),
+            ("HGL_NATIVE_CACHE", &cache),
+            ("HGL_NATIVE_LIBRARIES", &libraries),
+            ("HGL_CPP_FLAGS", &flags),
+        ],
+        &[],
+    );
+    fs::set_permissions(&store, writable).unwrap();
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(!said.contains("is not kept"), "{said}");
+    let builds = fs::read_to_string(&trace).unwrap();
+    assert_eq!(builds.lines().count(), 2, "{builds}");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
 }

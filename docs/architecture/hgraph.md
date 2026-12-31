@@ -732,12 +732,16 @@ paths. The programs that link it get those of the runtime library, the SDK
 and the dependencies. Its debug information names the sources where they
 were compiled. A test of how the library is made unsets the variable.
 
-The packed SDK tests take the library that the builder keeps on their host.
-The two `[[resource]]` entries of `recipe.toml`, `hglrt/plain` and
-`hglrt/sanitized`, make it with `scripts/pack/keep-runtime` when an input
-changes. The steps of `tests.toml` may only read it. Without one that is
-whole, or with a changed input that it was not made from, a step builds the
-library in its own cache. The library of a debug build is not kept there.
+A directory with a file `.read-only` is used and never added to.
+
+On Linux the build step `kept-runtime` packs the library that the plain SDK
+steps need, made by the packed `hgl` with their compiler and flags
+(`scripts/pack/keep-runtime`). `hgl-tests packed` unpacks it for each step
+that has the SDK, marks the copy `.read-only` and sets
+`HGL_NATIVE_LIBRARIES`. The log says so. Where the build has none, or
+`HGL_CPP_FLAGS` is set, the variable stays unset and the step builds the
+library in its own cache. One with another key is not taken. macOS, the
+sanitizers and debug builds have no packed library.
 
 What differs between the two families is said in one place, `Family` in
 `crates/hgl_hgraph_driver/src/hgraph/sdk.rs`. On Linux, links add
