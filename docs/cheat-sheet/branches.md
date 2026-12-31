@@ -11,6 +11,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `if big { 100 }` | In value code, a `T?`: `null` | [CTRL-10][ctrl] |
 | `if tier == 1 { 10 } else if tier == 2 { 20 }` | In value code, a `T?`: `null` where no condition holds | [CTRL-10][ctrl] |
 | `let rate = if a { 1.5 } else if b { 2 } else { 3 }` | In value code, infers `f64` for the whole conditional and widens the integers in the nested arms | [CTRL-10][ctrl], [EXPR-5][expr] |
+| `let rate = if a { 1.5 } else if b { 2 } else { null }` | The inferred type is `f64?`. The middle arm gives `2.0` and the last gives `null` | [CTRL-10][ctrl], [EXPR-5][expr], [TYPE-14][types] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
 | `if key { if other { return 1 } }`<br>`return 0` | Two paths reach `return 0`, so lowering writes one extra copy. Repeating the guard doubles the paths each time. Both targets report a local limit above 128 extra copies per graph. | [CTRL-5][ctrl], [CTRL-14][ctrl] |

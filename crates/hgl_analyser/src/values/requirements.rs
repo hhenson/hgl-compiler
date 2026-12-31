@@ -65,7 +65,7 @@ pub(crate) use omitted::default_arguments_settled;
 pub(super) use omitted::{
     concrete_default_calls, default_passes_arguments, dependent_default_call_sites,
 };
-pub(super) use omitted_arguments::{Omitted, take_defaults, try_take_defaults};
+pub(super) use omitted_arguments::{Omitted, take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
 pub(in crate::values) use pack_instances::without_empty;
@@ -1081,6 +1081,7 @@ impl<'a> Typer<'a> {
                 (type_packs, &[]),
                 type_packs,
                 &mut trial,
+                &mut |_, _| {},
             ) {
                 return false;
             }

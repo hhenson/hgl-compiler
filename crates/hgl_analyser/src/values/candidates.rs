@@ -36,8 +36,8 @@ pub(crate) use at_instance::in_instance;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
-    FailedDefault, Implementation, Read, TakenDefault, declared_arguments, reads_open_value,
-    reads_type, settled_operator_error,
+    Implementation, Read, TakenDefault, declared_arguments, reads_open_value, reads_type,
+    settled_operator_error,
 };
 mod exact;
 use exact::callback_input_from_arguments;
@@ -1130,8 +1130,9 @@ impl<'a> Typer<'a> {
                 argument.reads_child()
                     || !argument.by_place && matches!(argument.ty(), Type::Result { .. })
             })
-            && (given.iter())
-                .any(|argument| !argument.by_place && matches!(argument.ty(), Type::Nullable(_)));
+            && given
+                .iter()
+                .any(|argument| matches!(argument.ty(), Type::Nullable(_)));
         let of_core = self.slices_a_row(operator, public, given);
         let kept = |module: usize| !of_core || Some(module) == program.core();
         for &candidate in group.candidates.iter().filter(|of| kept(of.0)) {

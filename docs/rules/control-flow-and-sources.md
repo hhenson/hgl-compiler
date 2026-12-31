@@ -357,7 +357,7 @@ analyser: done
   and rejects a branch written as `null`.
 - A float arm supplies the type of integer literal tails in nested blocks and
   else-if chains, including when the float arm is nullable. An omitted inner
-  arm keeps its null path (EXPR-5, TYPE-14).
+  arm or an explicit `null` keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
@@ -606,6 +606,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
 - When a graph loop's sequence type awaits an instance, a guard on the first name waits too. The instance checks the selected branch for each struct field and both branches for a runtime list element (GEN-7, `graph_settlement`).
 - A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
 - A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
