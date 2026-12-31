@@ -382,6 +382,8 @@ pub struct Unwritten {
 /// One branch while it is lowered: what selects it, its statements, and
 /// what it gives after them.
 struct Pending {
+    // CTRL-6, FN-3: a covered default wires, but supplies no assignments.
+    wiring_only: bool,
     key: Key,
     statements: Vec<Stmt>,
     value: Option<Expr>,
@@ -453,7 +455,7 @@ pub(crate) fn statement(
                 let lowered = returned(site, (condition, Form::If), branches, rest, *at);
                 return Some(Selected::Steps(selected(lowered, Vec::new()), true));
             }
-            let lowered = assigned(site, (condition, Form::If), branches, *at);
+            let lowered = assigned(site, (condition, Form::If), branches, false, *at);
             Some(Selected::Steps(selected(lowered, Vec::new()), false))
         }
         // CTRL-15: "over a connection each case is a child graph selected
@@ -475,7 +477,8 @@ pub(crate) fn statement(
                     (Key::Label(label, case.value.clone()), case.body.clone())
                 })
                 .collect();
-            match default.as_ref().filter(|_| !*covered) {
+            // FN-3, FN-9: even an unreachable temporal default wires once.
+            match default {
                 Some(default) => branches.push((Key::Default, default.clone())),
                 // CTRL-6: "An unmatched selector uses default or fails".
                 None => branches.push((Key::Unmatched, Vec::new())),
@@ -484,6 +487,17 @@ pub(crate) fn statement(
                 .iter()
                 .any(|(_, statements)| may_return(statements))
             {
+                // CTRL-6, CTRL-14: close a covered default with a silent
+                // result so no continuation is wired through its exit.
+                if *covered
+                    && let Some((Key::Default, body)) = branches.last_mut()
+                    && !always_returns(site.program, body)
+                {
+                    body.push(Stmt::Return {
+                        value: None,
+                        at: *at,
+                    });
+                }
                 let lowered = returned(site, (selector, Form::Switch), branches, rest, *at);
                 return Some(Selected::Steps(selected(lowered, labels()), true));
             }
@@ -501,7 +515,7 @@ pub(crate) fn statement(
                 };
                 return Some(Selected::Steps(refused(unwritten, labels()), true));
             }
-            let lowered = assigned(site, (selector, Form::Switch), branches, *at);
+            let lowered = assigned(site, (selector, Form::Switch), branches, *covered, *at);
             Some(Selected::Steps(selected(lowered, labels()), false))
         }
         // A `let` or a `var` given the value of an `if` over a connection,
@@ -1005,11 +1019,13 @@ pub(crate) fn named_value(
     let other = otherwise.as_deref().map(parts);
     let branches = vec![
         Pending {
+            wiring_only: false,
             key: Key::Condition(true),
             statements: then_statements.to_vec(),
             value: then_value.cloned(),
         },
         Pending {
+            wiring_only: false,
             key: Key::Condition(false),
             statements: other.map_or(Vec::new(), |(statements, _)| statements.to_vec()),
             value: other.and_then(|(_, value)| value.cloned()),
@@ -1186,6 +1202,7 @@ fn went_on(
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
+            wiring_only: false,
             key,
             statements,
             value: None,
@@ -1265,11 +1282,13 @@ fn assigned(
     site: &Site,
     (key, form): (&Expr, Form),
     branches: Vec<(Key, Vec<Stmt>)>,
+    covered: bool,
     at: Location,
 ) -> Result<Vec<Step>, Unwritten> {
     let branches = branches
         .into_iter()
         .map(|(key, statements)| Pending {
+            wiring_only: covered && matches!(key, Key::Default),
             key,
             statements,
             value: None,
@@ -1490,7 +1509,7 @@ fn selection(
             value.walk_nodes(&mut visit);
         }
         let writes = assigned_outside(&branch.statements, branch.value.as_ref());
-        if !continues {
+        if !continues && !branch.wiring_only {
             assigned.extend_from_slice(&writes);
         }
         branch_writes.push(writes);
@@ -1511,7 +1530,8 @@ fn selection(
         }
         if bound.contains(&var)
             || branches.iter().all(|branch| {
-                matches!(branch.key, Key::Unmatched)
+                branch.wiring_only
+                    || matches!(branch.key, Key::Unmatched)
                     || binds_on_exit(var, &branch.statements, branch.value.as_ref())
             })
         {
@@ -1648,7 +1668,7 @@ fn child(
         let ty = output.ty(site.locals);
         sources.push(match (output, &branch.value) {
             (Output::Returned(_), _) => continue,
-            _ if refused => last.silent(at, ty),
+            _ if refused || branch.wiring_only => last.silent(at, ty),
             (Output::Var(local), _) => Operand::Local { local: *local },
             (Output::Value { .. }, Some(value)) => {
                 if gives.len() == 1 {

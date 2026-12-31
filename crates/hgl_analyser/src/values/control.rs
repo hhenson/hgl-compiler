@@ -2684,8 +2684,11 @@ impl<'a> Typer<'a> {
                 _ => {}
             }
         }
-        // Both labels of a `bool` leave no value out (CTRL-6, CTRL-11).
-        let left_out = self.values_left_out(&of, &seen);
+        // CTRL-6: without a named case the sole default stays in the
+        // flow even for an enum with no members.
+        let left_out = self
+            .values_left_out(&of, &seen)
+            .filter(|_| !cases.is_empty());
         let covers = default.is_some() || left_out == Some(0);
         // GEN-7: or they do in each instance that keeps its labels
         // distinct, which every instance judges for itself (I8). One that
@@ -2702,11 +2705,6 @@ impl<'a> Typer<'a> {
             || default.is_some()
                 && declared
                 && covers_every_value(self.env.program, &selector, &cases, declared);
-        if !covered && let Some((end, tail, facts)) = default_exit {
-            ends.push(end);
-            tails.push(tail);
-            end_facts.push(facts);
-        }
         let distinct = !covers
             && left_out.is_some_and(|left| {
                 if declared {
@@ -2720,11 +2718,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, I3: a candidate each instance selects gives the selector
         // a type of its own, whose values may be more or fewer.
-        let provisional =
-            declared && default.is_none() && self.provisional_type(&selector, 0).is_some();
-        if covers && provisional {
-            self.defer_use(node, Entry::ResultUse, at);
-        }
+        let provisional = declared && self.provisional_type(&selector, 0).is_some();
         let deferred = provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. });
         let explicit = if deferred {
             self.explicit_label_type(&cases, &implied)
@@ -2732,8 +2726,26 @@ impl<'a> Typer<'a> {
             None
         };
         let exhaustive = covers || distinct;
-        let waits =
-            !exhaustive && deferred && self.switch_waits_for_instance(&cases, explicit, &seen);
+        // GEN-7 I3: a default makes the switch exhaustive, but whether
+        // its exit contributes still depends on the instance's selector.
+        // Check the named exits now and reread the join at each call.
+        let pending_coverage = deferred
+            && !covered
+            && !cases.is_empty()
+            && self.switch_waits_for_instance(&cases, explicit, &seen);
+        let defer_default = default.is_some() && pending_coverage;
+        if covers && provisional || defer_default {
+            self.defer_use(node, Entry::ResultUse, at);
+        }
+        if !covered
+            && !defer_default
+            && let Some((end, tail, facts)) = default_exit
+        {
+            ends.push(end);
+            tails.push(tail);
+            end_facts.push(facts);
+        }
+        let waits = !exhaustive && pending_coverage;
         if ends.is_empty() || !(exhaustive || waits) {
             self.flow.resume(&before, before_returned, false);
         } else if exhaustive {
@@ -2983,6 +2995,10 @@ pub(crate) fn covers_every_value(
     cases: &[hir::Case],
     declared: bool,
 ) -> bool {
+    // CTRL-6: a default-only switch has no covering labels.
+    if cases.is_empty() {
+        return false;
+    }
     let boolean = selector.ty == Type::Scalar(Scalar::Bool);
     let size = if boolean {
         2

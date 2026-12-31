@@ -72,6 +72,7 @@ fn select_pass(program: &Program, body: &mut Body, mut known: Vec<(LocalId, Rc<E
             selector,
             cases,
             default,
+            covered,
             ..
         }) if !selector.is_connection() && cases.iter().all(|case| case.value.is_some()) => {
             let Some(selected) = program
@@ -87,6 +88,8 @@ fn select_pass(program: &Program, body: &mut Body, mut known: Vec<(LocalId, Rc<E
             }
             changed |= !cases.is_empty();
             cases.clear();
+            // CTRL-6: no named case remains to exclude the selected body.
+            *covered = false;
         }
         _ => {}
     });

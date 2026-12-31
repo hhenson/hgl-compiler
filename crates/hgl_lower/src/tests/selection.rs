@@ -2277,3 +2277,85 @@ fn numbers(n: i64, x: i64) -> i64 {
         .collect();
     assert_eq!(values, [-7, 2, 3].map(|value| Some(LabelValue::Int(value))));
 }
+
+/// CTRL-6, CTRL-15, SVC-11: selecting a known arm leaves its body
+/// as the sole default in the graph, with no labels left to cover it.
+#[test]
+fn service_planning_keeps_the_selected_body_of_a_covered_switch() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+mesh price(id: str) -> result<i64, error> => ok(1)
+fn pick(x: i64) -> i64 {
+    switch true {
+        case true: return x
+        case false: return -x
+    }
+}
+",
+    )]);
+    let at = At::new(&program, "pick", 0);
+    let graph = crate::body::GraphBody::of(
+        &program,
+        &at.instances,
+        &at.readers,
+        (signature(&program, "m", "pick"), at.body),
+        crate::tests::PASSES,
+    )
+    .unwrap();
+    let [Step::Choice(choice)] = graph.graph.body[0].steps.as_slice() else {
+        panic!("expected an ordinary switch")
+    };
+    let [arm] = choice.arms.as_slice() else {
+        panic!("expected only the selected arm")
+    };
+    assert!(matches!(arm.key, Key::Default));
+    assert!(!arm.body.is_empty());
+}
+
+/// FN-3, FN-9, CTRL-6: a covered temporal default still wires its
+/// ordinary switch, but need not return or initialise the result variable.
+#[test]
+fn a_covered_temporal_default_wires_without_contributing_an_exit() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pick(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return x
+        default: switch choice { case 1: return x }
+    }
+}
+fn assigned(b: bool, x: i64) -> i64 {
+    var y: i64
+    switch b {
+        case true: y = x
+        case false: y = -x
+        default: {}
+    }
+    return y
+}
+",
+    )]);
+    let (pick, _) = selection(At::new(&program, "pick", 0).lower(0));
+    let last = pick.branches.last().unwrap();
+    assert!(matches!(last.key, Key::Default));
+    let [Step::Choice(inner)] = last.body.body[0].steps.as_slice() else {
+        panic!("expected the default's wiring switch")
+    };
+    assert!(matches!(inner.arms.last().unwrap().key, Key::Unmatched));
+    let at = At::new(&program, "assigned", 1);
+    let (assigned, _) = selection(at.lower(1));
+    assert_eq!(assigned.gives, [Output::Var(at.local("y"))]);
+    let default = assigned.branches.last().unwrap();
+    assert!(matches!(default.key, Key::Default));
+    assert!(
+        default
+            .body
+            .body
+            .last()
+            .unwrap()
+            .silent(&default.sources[0])
+    );
+}

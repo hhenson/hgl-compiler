@@ -241,7 +241,7 @@ fn a_deferred_selector_with_an_arm_missing_rejects() {
 /// instance of another type that the labels do not cover rejects.
 #[test]
 fn a_value_function_waits_for_a_deferred_selector() {
-    let checked = module(concat!(
+    let source = concat!(
         "enum Side { buy, sell }\n",
         "enum Wide { buy, sell, hold }\n",
         "operator side<T, R>(value: T) -> R\n",
@@ -249,36 +249,41 @@ fn a_value_function_waits_for_a_deferred_selector() {
         "impl const fn side(value: i64) -> Side => Side.buy\n",
         "const fn returned<T>(value: T) -> i64 {\n",
         "    let chosen = side(value)\n",
-        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2@\n    }\n",
         "}\n",
         "const fn assigned<T>(value: T, flag: bool) -> i64 {\n",
         "    let chosen = side(value)\n",
         "    var y: i64\n",
         "    if flag {\n",
-        "        switch chosen {\n            case .buy: y = 1\n            case .sell: y = 2\n        }\n",
+        "        switch chosen {\n            case .buy: y = 1\n            case .sell: y = 2@\n        }\n",
         "    } else { y = 3 }\n",
         "    return y\n",
         "}\n",
         "const fn a() -> i64 => returned(1) + assigned(1, true)\n",
         "const fn b() -> i64 => returned(\"s\")\n",
         "const fn c() -> i64 => assigned(\"s\", true)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:26:24 type/return.missing FN-7",
-            "m.hgl:27:24 name/binding.unassigned EXPR-3"
-        ],
-        "{}",
-        checked.report
     );
+    // CTRL-6, GEN-7 I3: a written empty default changes neither
+    // the narrow instance's completeness nor the wide instance's error.
+    for suffix in ["", " default: {}"] {
+        let checked = module(&source.replace('@', suffix));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:26:24 type/return.missing FN-7",
+                "m.hgl:27:24 name/binding.unassigned EXPR-3"
+            ],
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-7, I3: cases that cover the provisional type of a selector need not
 /// cover the one an instance gives it.
 #[test]
 fn an_instance_with_more_values_than_the_provisional_type_rejects() {
-    let checked = module(concat!(
+    let source = concat!(
         "enum Side { buy, sell }\n",
         "enum Wide { buy, sell, hold }\n",
         "operator side<T, R>(value: T) -> R\n",
@@ -286,17 +291,22 @@ fn an_instance_with_more_values_than_the_provisional_type_rejects() {
         "impl const fn side(value: i64) -> Wide => Wide.buy\n",
         "const fn returned<T>(value: T) -> i64 {\n",
         "    let chosen = side(value)\n",
-        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2\n    }\n",
+        "    switch chosen {\n        case .buy: return 1\n        case .sell: return 2@\n    }\n",
         "}\n",
         "const fn a() -> i64 => returned(\"s\")\n",
         "const fn b() -> i64 => returned(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:15:24 type/return.missing FN-7"],
-        "{}",
-        checked.report
     );
+    // CTRL-6, GEN-7 I3: a written empty default changes neither
+    // the narrow instance's completeness nor the wide instance's error.
+    for suffix in ["", " default: {}"] {
+        let checked = module(&source.replace('@', suffix));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:15:24 type/return.missing FN-7"],
+            "{}",
+            checked.report
+        );
+    }
 }
 
 /// CTRL-6, FN-17c: the same holds in an anonymous function of the body.

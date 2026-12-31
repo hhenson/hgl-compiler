@@ -86,6 +86,20 @@ fn live_flag(b: bool, a: i64, c: i64) -> i64 {
         case false: return c
     }
 }
+# FN-3, CTRL-6. Every temporal arm is wired before the first tick.
+fn wired_default(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return x
+        default: switch choice { case 1: return x }
+    }
+}
+
+test a_covered_default_is_wired {
+    assert eval wired_default(b: [true], x: [7], choice: 1) == [7]
+    assert raises("switch.unmatched") { eval wired_default(b: [true], x: [7], choice: 2) }
+}
+
 fn routed(side: Side, a: i64, b: i64) -> i64 {
     switch side {
         case .buy: { return a }

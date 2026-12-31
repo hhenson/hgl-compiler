@@ -3528,3 +3528,23 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
         ],
     );
 }
+
+/// CTRL-6, FN-14, TYPE-10: a covered default cannot make a width live.
+#[test]
+fn an_unreachable_connection_return_leaves_the_width_ordinary() {
+    expect(
+        "fn measured(input: i64, const fixed: i64) -> i64 {
+    let width = (fn(k: i64) -> i64 {
+        switch fixed > 0 {
+            case true: return 3
+            case false: return 4
+            default: return input
+        }
+    })(2)
+    var held: list<i64, width>
+    return input
+}
+",
+        &[],
+    );
+}
