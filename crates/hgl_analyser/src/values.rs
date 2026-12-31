@@ -230,7 +230,7 @@ pub(crate) mod part_orders;
 mod slots;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
 mod position_selection;
-pub(crate) use position_selection::{collection_callback, map_bindings};
+pub(crate) use position_selection::{collection_callback, fixed_map_bindings, map_bindings};
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;

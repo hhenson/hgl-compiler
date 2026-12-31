@@ -1748,7 +1748,7 @@ hgraph: done
 
 analyser: done
 
-- Fixed-size calls preserve ordinary arguments for the callback's `const` parameters and reject connections there (MAP-2, FN-1, FN-3, #4712). Tests: `position_selection`.
+- Fixed-size calls preserve ordinary arguments for the callback's `const` parameters and reject connections there. Known values reach the child instance when specialization needs them (MAP-2, FN-1, FN-3, #4712). Tests: `position_selection`.
 
 hgraph: partial
 

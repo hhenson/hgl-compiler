@@ -73,6 +73,37 @@ fn whole_constant_inputs_keep_their_category() {
     );
 }
 
+/// MAP-7, FN-1: distinct known patterns make distinct callback instances
+/// even when the types of the arguments passed to map are the same.
+#[test]
+fn whole_constants_supply_child_specialization() {
+    let checked = module(concat!(
+        "fn render(value: i64, const pattern: str) -> str { when { return format(pattern, value) } }\n",
+        "fn bracketed(values: list<i64, 2>) -> list<str, 2> => map(render, values, \"[{}]\")\n",
+        "fn labelled(values: list<i64, 2>) -> list<str, 2> => map(render, values, \"value {}\")\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    let mut patterns: Vec<_> = made
+        .instances()
+        .iter()
+        .filter(|instance| {
+            let (module, declaration) = instance.key.declaration;
+            checked.program.modules[module].declarations[declaration].name == "render"
+        })
+        .flat_map(|instance| &instance.key.constants)
+        .map(|input| input.key.as_str())
+        .collect();
+    patterns.sort_unstable();
+    assert_eq!(
+        patterns,
+        ["fixed-store:str:4:[{}]", "fixed-store:str:8:value {}"]
+    );
+}
+
 /// MAP-2 and FN-17 (hgl_spec#406): a function given for the child's own
 /// function parameter is given whole. The selection passes on the
 /// function the call fixed, by position or by name, and the result is

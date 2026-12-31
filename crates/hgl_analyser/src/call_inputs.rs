@@ -323,20 +323,13 @@ pub(crate) fn fixed_map_splits<'a>(program: &Program, expr: &'a Expr) -> Option<
     else {
         return None;
     };
-    let (module, index) = callee.declaration()?;
-    if !matches!(
-        program.modules[module].declarations[index].kind,
-        DeclarationKind::Implementation(Role::Temporal, _)
-    ) {
-        return None;
-    }
-    let (signature, _, Callee::Anonymous(function)) =
-        collection_callback(program, (module, index), arguments, "map")?
+    let (Callee::Anonymous(function), bindings) =
+        crate::values::fixed_map_bindings(program, callee, arguments)?
     else {
         return None;
     };
     let mut inputs = Vec::new();
-    for binding in map_bindings(signature, &function.template.parameters, arguments)? {
+    for binding in bindings {
         let item = binding.item;
         if let Some((_, arg)) = binding.given
             && let Type::List {

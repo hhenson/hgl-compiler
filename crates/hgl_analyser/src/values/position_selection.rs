@@ -292,3 +292,26 @@ pub(crate) fn map_bindings<'p, 'a>(
             .collect(),
     )
 }
+
+/// MAP-7: the callback and its argument bindings for a fixed-size core map.
+pub(crate) fn fixed_map_bindings<'a>(
+    program: &Program,
+    callee: &Callee,
+    arguments: &'a [CallArgument],
+) -> Option<(&'a Callee, Vec<MapBinding<'a, 'a>>)> {
+    let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::Implementation(crate::Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let (signature, callback, target) =
+        collection_callback(program, (module, declaration), arguments, "map")?;
+    let parameters = match (target, &callback.ty) {
+        (Callee::Anonymous(function), _) => &function.template.parameters,
+        (_, Type::Function(function)) => &function.parameters,
+        _ => return None,
+    };
+    Some((target, map_bindings(signature, parameters, arguments)?))
+}

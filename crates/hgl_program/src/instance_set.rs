@@ -380,7 +380,7 @@ pub enum TypeKey {
     /// text of its type, and which function it is.
     Function(String, Box<FunctionKey>),
     /// MAP-7, FN-1: a pack entry passed as an ordinary callback input.
-    Ordinary(Box<TypeKey>),
+    Ordinary(Box<TypeKey>, Option<String>),
 }
 
 impl TypeKey {
@@ -408,7 +408,10 @@ impl TypeKey {
             (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
                 TypeKey::Open(text)
             }
-            (key, _) if entry.ordinary => TypeKey::Ordinary(Box::new(key)),
+            (key, _) if entry.ordinary => TypeKey::Ordinary(
+                Box::new(key),
+                entry.constant.as_ref().map(|constant| constant.0.clone()),
+            ),
             (key, _) => key,
         }
     }
@@ -418,7 +421,7 @@ impl TypeKey {
         match self {
             TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
-            TypeKey::Ordinary(key) => key.whole(),
+            TypeKey::Ordinary(key, _) => key.whole(),
         }
     }
 
@@ -428,7 +431,7 @@ impl TypeKey {
             TypeKey::Whole(_) => true,
             TypeKey::Open(_) => false,
             TypeKey::Function(_, function) => function.is_whole(),
-            TypeKey::Ordinary(key) => key.is_whole(),
+            TypeKey::Ordinary(key, _) => key.is_whole(),
         }
     }
 }
@@ -1109,6 +1112,7 @@ fn anonymous_key(
                     &entry.key,
                     canonical(program, &entry.ty)?,
                     entry.ordinary,
+                    entry.constant.as_ref().map(|constant| &constant.0),
                 ))
             })
             .collect::<Option<Vec<_>>>()?;
