@@ -552,8 +552,8 @@ its own: no program, manifest or core is needed.
   them.
 - `--stdin` reads one file from standard input and writes the result to
   standard output. `--name` is its name in diagnostics.
-- `--width` is the only setting: 40 to 400 columns, 120 by default. It has no
-  effect yet, as lines are kept as written.
+- `--width` is the only setting: 40 to 400 columns, 120 by default. Lines are
+  broken and joined to it. The item below a line `# format: off` stays as it is.
 
 The exit status is 1 where a file has a syntax error, or with `--check` would
 change. It is 2 where a file cannot be read, formatted or written. A file with
@@ -564,14 +564,13 @@ links keep the old text, and access control lists and extended attributes are
 not carried over. Just before the replacement the file is read again, and left
 as it is if it has changed. A save after that is lost.
 
-[Formatter](../design/formatter.md) is the design. So far `hgl_format` sets the
-indentation, the spaces between tokens, blank lines, comments and the ends of
-lines; [SDOC-5](../rules/source-documentation.md#sdoc-5) lists what is left.
-Before a file is replaced, the result
-is parsed and compared with the source. A lost or changed token, comment or
-line break, another tree, or an `# expect-error` that names another line
-(TST-12) is a fault of the formatter: the file is left as
-it is.
+[Formatter](../design/formatter.md) is the design;
+[SDOC-5](../rules/source-documentation.md#sdoc-5) lists what is left.
+Before a file is replaced, the result is parsed and compared with the source.
+A comma may be added after the last item of a list. Any other change of a
+token, a changed or moved comment, a line break in another form, another tree,
+or an `# expect-error` that names other tokens (TST-12) is a fault of the
+formatter: the file is left as it is.
 
 ## Fetching libraries
 

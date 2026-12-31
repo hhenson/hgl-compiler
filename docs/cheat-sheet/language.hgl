@@ -373,3 +373,10 @@ test calendars {
     assert day_of_week(day) == DayOfWeek.friday
     assert never < earliest_start && latest_end < forever
 }
+
+# SDOC-5: `hgl format` leaves the rows of this one as they are.
+# format: off
+const unit_matrix: list<list<i64>> = [
+    [1, 0],
+    [0, 1]
+]
