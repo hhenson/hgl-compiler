@@ -1201,3 +1201,31 @@ fn nested_count<T>(const input: T, x: i64) -> i64 {
 fn ordinary_count(x: i64) -> i64 => nested_count("fixed", x)
 # expect-error(name, "binding.unassigned")
 fn live_count(x: i64) -> i64 => nested_count(1, x)
+
+# EXPR-21, COLL-6, GEN-5
+const fn on_list(n: i64) -> bool => n in [1, 2]
+const fn in_set(n: i64) -> bool => n in {1, 2}
+const fn known(limits: dict<str, i64>, key: str) -> bool => key in limits
+const fn exact_limit(limits: dict<str, i64>, key: str, n: i64) -> bool => (key, n) in limits
+
+test collection_membership {
+    assert on_list(1)
+    assert !on_list(3)
+    assert in_set(2)
+    assert !in_set(0)
+    let limits: dict<str, i64> = {"bid": 10}
+    assert known(limits, "bid")
+    assert !known(limits, "ask")
+    assert exact_limit(limits, "bid", 10)
+    assert !exact_limit(limits, "bid", 11)
+}
+
+# EXPR-21, FN-6: the date changes first, then the calendar.
+fn open_today(day: date, closed: set<date>) -> bool => !(day in closed)
+
+test membership_on_either_tick {
+    assert eval open_today(
+        day: [@2026-12-25, @2026-12-28, _],
+        closed: [{@2026-12-25,}, _, delta<set<date>>(added: {@2026-12-28,})],
+    ) == [false, true, false]
+}

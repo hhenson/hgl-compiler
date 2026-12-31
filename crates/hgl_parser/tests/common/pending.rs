@@ -58,19 +58,9 @@ pub const PENDING: &[Pending] = &[
         reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
     },
     Pending {
-        file: EXPRESSIONS,
-        opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
         file: COLLECTION_OPS,
         opening: "export operator len<C>(values: C) -> i64",
         reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
-    },
-    Pending {
-        file: COLLECTION_OPS,
-        opening: "module examples.collections",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
     },
     Pending {
         file: MAPPING,
