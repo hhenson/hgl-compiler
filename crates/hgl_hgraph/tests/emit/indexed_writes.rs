@@ -92,7 +92,10 @@ fn a_field_assignment_rebinds_the_var() {
     // GEN-21e.2: copy[i] and next[key] in inserted use bracket readers.
     let unit = emitted.module_cpp("demo-rebind_place");
     for cpp in [&growing, &unit] {
-        assert!(cpp.contains("::hglrt::indexed_child<selected_"), "{cpp}");
+        assert!(
+            cpp.contains("::hglrt::indexed_child<::hglrt::Selected"),
+            "{cpp}"
+        );
     }
     for written in [
         "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::rebind_place_hgl::m_::Point_hgl>> alias_hgl = chosen_hgl;",

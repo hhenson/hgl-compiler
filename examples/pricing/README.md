@@ -17,6 +17,8 @@ grows.
 - A struct, `Quote` ([TYPE-3][types]).
 - Value functions, `const fn` ([FN-1][functions]), lifted onto connections
   in a graph ([FN-6][functions]).
+- A constant that a value function gives ([UNIT-13][units]), and two structs
+  compared whole ([OPS-2][core-scalar]).
 - A graph that composes them ([FN-2][functions]).
 - A node that remembers: `state` kept from one evaluation to the next
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
@@ -60,6 +62,23 @@ const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(
 
 ```hgl
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
+```
+
+A value function can give a struct too, and a constant can be what one
+gives ([UNIT-13][units]). It is worked out once:
+
+```hgl
+const fn around(mid: f64, half_spread: f64) -> Quote => Quote(bid: mid - half_spread, ask: mid + half_spread)
+```
+
+```hgl
+const OPENING: Quote = around(100.0, half_spread: 1.0)
+```
+
+Two quotes are equal where both prices are ([OPS-2][core-scalar]):
+
+```hgl
+const fn has_moved(quote: Quote) -> bool => quote != OPENING
 ```
 
 `fair` is a graph: its body has no node-only construct, so it describes

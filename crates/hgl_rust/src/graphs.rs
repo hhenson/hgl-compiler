@@ -63,6 +63,9 @@ pub(crate) struct Piece {
     pub(crate) rules: bool,
     /// Whether it calls the crate's `failed`, which names that crate too.
     pub(crate) fails: bool,
+    /// The modules that its value calls are of and its own does not import, each with the
+    /// place of the call.
+    pub(crate) unimported: Vec<(usize, Location)>,
 }
 
 impl Piece {
@@ -72,6 +75,7 @@ impl Piece {
         self.rules |= value.rules;
         self.fails |= value.fails;
         self.reach.uses.extend(value.reach.uses);
+        self.unimported.extend(value.unimported);
         if self.reach.broken.is_none() {
             self.reach.broken = value.reach.broken;
         }

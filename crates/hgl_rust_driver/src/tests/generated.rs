@@ -16,6 +16,7 @@ mod format;
 mod keyed;
 mod maps;
 mod nodes;
+mod ordinary;
 mod shapes;
 mod sinks;
 mod windows;
