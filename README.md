@@ -200,7 +200,8 @@ functions are implemented against, and a build compiles and links them
 `hgl run` builds an application of the program and runs it on
 hgraph, the one `--application PATH` names or the only one, and prints
 its output when the run has stopped: a line for each publication of its
-entry's result. An `eval` application is a simulation; a `run` one is in
+entry's result. What the program itself writes to standard output or
+standard error comes out on the same stream, as the run goes. An `eval` application is a simulation; a `run` one is in
 real time, and an interrupt stops it. `--arg NAME=VALUE` replaces an
 argument of the application's entry, and `--config FIELD=VALUE` supplies
 a field of its run's configuration, `start`, `end` or `length`, over the

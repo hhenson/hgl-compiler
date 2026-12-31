@@ -561,6 +561,7 @@ dependencies = [
  "hgl_source",
  "nix",
  "object 0.41.0",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",

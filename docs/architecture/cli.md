@@ -398,10 +398,15 @@ ran demo.ticks.backtest on hgraph: 2 publications
 
 The run's output goes to standard output, a line for each publication:
 its instant and what was published, written as HGL writes a value where
-it has a way to. What the program logs and hgraph prints goes to standard
-error, as the run goes.
+it has a way to.
 
-The target executable writes `debug_print` lines to its own stream.
+What the program writes with `write` and `debug_print` goes to standard
+output, or with `.err` to standard error, as the run goes (OUT-1, DBG-1).
+The lines of the run's output follow it. Where the program left its last
+line unfinished, that line is ended first. A run that failed prints no
+publication, and what the program wrote before the failure stays. What the
+program logs goes to standard error.
+
 `hgl run` and `hgl test` read publications and test outcomes from separate records.
 
 `eval` is a simulation, and `run` is in real time (RUN-3). An interrupt
