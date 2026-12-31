@@ -41,6 +41,9 @@ hgraph: partial
   #2065), and a position known when it runs (#2608). A `CheckedChild` that `all_valid` of its
   parent does not admit, a position past a growing list's end and a dictionary's own entry,
   also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
+- A field `rolling_window<T, N>?` or `atomic<V>?` that was left out is null too where `all_valid`
+  of its struct admits it (TYPE-14, #2871). A window that has a value is read once it holds its
+  minimum. At `rows[i].field` the read is of a nullable, and fails where the field has no value.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
@@ -88,8 +91,9 @@ hgl-rust: partial
 
 - The engine follows a reference within its producer's rank, before its
   readers (TIME-10, ERR-17, #3796).
-- A dictionary map counts even unread arguments for rank before dropping
-  unused ports (item 3, FN-3, #3796). Feedback is left.
+- A dictionary map depends on every argument, also one that no node of a
+  member reads: it counts for rank and keeps its producer (item 3, FN-3,
+  #3796, #4736). Feedback is left.
 
 ## TIME-3
 
@@ -148,12 +152,13 @@ hgraph: partial
 
 hgl-rust: partial
 
+- `when modified(p)` observes the loss of a part when the composite stays valid (END-3, END-4).
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
 - A node with only `modified([])` and no timer has no active input or runnable
   handler. A resultless node with this selector still retains its inputs.
-- Left: timer wakes, switched inputs and reference and composite endpoint views.
+- Left: timer wakes, switched inputs, reference views and other composite endpoint views.
 
 ## TIME-4
 
@@ -245,6 +250,8 @@ hgl-rust: partial
 
 analyser: partial
 
+- After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
+  A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
 - A nonempty fixed list with no valid position is itself unset, so removing it from its parent list preserves the sizes it holds (TIME-9, TYPE-16h).
 - The declared type determines whether a nullable input, child or homogeneous pack entry can pass on (GEN-7q.5, FN-19). An instance supplies list sizes and element types for comparison with the destination and settles which tuple positions overlap (TYPE-10, GEN-10, EXPR-7). An atomic result takes a whole list even when the element type is generic (TYPE-9).
@@ -592,7 +599,7 @@ hgraph: done
 
 ## TIME-12
 
-analyser: done
+analyser: partial
 
 - A known global store key, including one resolved from a `const` parameter or
   generic value, is used with one exact ordinary type in a program. A
@@ -603,6 +610,11 @@ analyser: done
   conditions of `expect` lines are read as the body is (FN-20). The check
   includes anonymous functions, including those in an application's
   `run` or `eval` arguments (FN-14, RUN-1).
+- A key read from a `str?` is as known as its value (ERR-12), and a constant
+  that `map` hands to a named callback fixes that callback's `const` parameter
+  (MAP-2). Left: a callback with a pack of its own, and a `const` of the
+  enclosing function that a `let`-bound anonymous function hands on (#2305
+  is to reject that `let`).
 - The run's own key `"run.output"` rejects with `store.reserved_key` where the
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the
