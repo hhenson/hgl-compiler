@@ -230,7 +230,8 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/children.rs", [4, 0, 0, 0]),
     ("values/constants.rs", [2, 0, 0, 0]),
     ("values/format_calls.rs", [0, 1, 0, 0]),
-    ("values/graph_instance.rs", [1, 0, 0, 0]),
+    // TYPE-7 replays a case label. EXPR-18 locates the read of a compound place.
+    ("values/graph_instance.rs", [2, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/members.rs", [1, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.

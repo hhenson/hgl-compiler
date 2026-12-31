@@ -97,6 +97,8 @@ pub(super) struct Typer<'a> {
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
     pub(super) solver: Solver,
+    /// GEN-44: active order tests and candidates that failed only that test.
+    pub(super) order_tests: super::candidates::OrderTests,
     /// The callee whose `requires` is being judged, and which of its generic
     /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
     pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,
@@ -302,6 +304,7 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            order_tests: Default::default(),
             defaulted: None,
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
@@ -465,6 +468,7 @@ impl<'a> Typer<'a> {
                 .map_or(0, |scope| scope.immediate_calls.len()),
             selection: self.selection.mark(),
             solver: self.solver.mark(),
+            order_tests: self.order_tests.mark(),
             #[cfg(debug_assertions)]
             rollback: Box::new(RollbackState::of(self)),
         }
@@ -481,6 +485,7 @@ impl<'a> Typer<'a> {
     /// one reading's worth of each.
     pub(super) fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
+        self.order_tests.restore(mark.order_tests);
         self.env.program.restore_patterns(mark.patterns);
         // GEN-16i: only the chosen reading states uses of requirements.
         if let Some(owner) = self.env.declaration.owner {
@@ -743,6 +748,8 @@ pub(super) struct Mark {
     pub(super) selection: SelectionMark,
     /// Requirement observations that a tentative read can change.
     pub(super) solver: SolverMark,
+    /// Order refusal evidence available before a tentative read.
+    order_tests: usize,
     /// All other non-cache state, retained only where debug assertions run.
     #[cfg(debug_assertions)]
     rollback: Box<RollbackState>,

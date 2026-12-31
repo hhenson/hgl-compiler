@@ -85,6 +85,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 `generic_stats.hgl` is the module `examples.generic_stats`. It declares
 `Money`, which `amount_audit.hgl` and `priced_trades.hgl` import.
 
+`SourceId` identifies data sources by label. Its `compare_{ordered: false}` supplies equality and inequality. A generic call that requires `lt_`, such as `larger`, cannot take `SourceId`.
+
 ### The running summary
 
 `Money` is a nominal struct with public fields ([TYPE-3][types]):
@@ -141,6 +143,20 @@ const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} =
 const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
     let pending = pending_for(pair)
     return pending
+}
+```
+
+A desk can also start a money-only batch from a single sample. The candidate
+infers the element type from the sample, and the operator checks that it
+is `Money` ([GEN-3][generics], [GEN-5][generics]).
+
+```hgl
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
 }
 ```
 
@@ -252,10 +268,14 @@ impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
 `assert eval` runs `summary` over dense traces, with `_` marking a
 silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,
 `atomic<T>` normalizes to `T` and `T` is inferred from the trace
-([TYPE-9][types], [GEN-2][generics]):
+([TYPE-9][types], [GEN-2][generics]). A whole reading also seeds a
+nullable summary delta ([GEN-2][generics], [TYPE-16][types]).
 
 ```hgl
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
     assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
@@ -719,6 +739,8 @@ test a_null_report_is_valid {
 
 A feed that always reports every bid can send an empty list to clear the
 book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
+The two opening bids also tell `opening_depth` the fixed length of its
+input when the graph wires the list as one constant ([TYPE-10][types]).
 
 ```hgl
 struct Bids<T> { levels: atomic<list<T>> }
@@ -726,7 +748,13 @@ fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
 
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+fn opening_book() -> i64 => opening_depth([102, 101])
+
 test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
     let full = Bids<i64>(levels: [102, 101])
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]
