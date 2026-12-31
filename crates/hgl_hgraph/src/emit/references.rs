@@ -23,7 +23,7 @@
 //! | `return items[idx]`, `pair.left`, `book[key]` of a `ref` parameter | as of an input that is no `ref` parameter: the connection given to the node again, the child followed through it. Returning the whole parameter is the sample above |
 //! | `out = ...` of a `ref` result | as the `return`, and the evaluation goes on |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
-//! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | a node of its own, `selected_00_`, written in the graph's struct as a lifted call's is, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
+//! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | the library's node `::hglrt::SelectedEntry`, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
 //! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_lower::references::preserved_inputs`) |
 //!
 //! Not written yet, and reported: a designation of any other child; an input
@@ -514,11 +514,12 @@ impl Emitter<'_> {
             .collect()
     }
 
-    /// EXPR-7, TIME-10: emit the node following a dictionary entry.
-    /// Keep the key active and unchecked so losing it wakes the selector
+    /// EXPR-7, TIME-10: the library's node following a dictionary entry.
+    /// It keeps the key active and unchecked so losing it wakes the selector
     /// to publish the empty designation (IDX-6). `key` is the type of the
     /// connection the key is given as: the dictionary's key, or an atomic of it.
-    /// Return its name and the schema a reader sees (FN-16).
+    /// Return the node and the schema a reader sees (FN-16). Equal selections
+    /// name one node type (FN-3).
     pub(super) fn selected_entry(
         &mut self,
         at: Location,
@@ -531,33 +532,11 @@ impl Emitter<'_> {
         let dictionary = self.temporal_schema_of(parent)?;
         let entry = self.temporal_schema(value, at)?;
         let keyed = self.temporal_schema(key, key_at)?;
-        let namespace = runtime::NAMESPACE;
-        // A node of an eval's entry is written ahead of the test, at the
-        // scope of the test's namespace, and named by where it is, as a
-        // lifted call's is (`lifting`).
-        let name = if self.kind() == Some(Kind::Entry) {
-            self.entry_name("selected", at)
-        } else {
-            names::temporary("selected", self.temporary())
-        };
-        let line = self.line_of(at);
-        let graph = &self.program.modules[self.module].path;
-        let text = format!(
-            "// The entry of a dictionary its key selects, on line {line}: a\n\
-             // designation of it (EXPR-7, TIME-10).\n\
-             struct {name}\n{{\n\
-             {INDENT}static constexpr auto name = {};\n\
-             {INDENT}static void start(::hgraph::State<::{namespace}::EntryWatch> {STATE}) {{ {STATE}.set(::{namespace}::EntryWatch{{}}); }}\n\
-             {INDENT}static void eval(::hgraph::In<\"dictionary\", {dictionary}, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<\"key\", {keyed}, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::{namespace}::EntryWatch> {STATE}, ::hgraph::Out<::hgraph::REF<{entry}>> {OUT})\n\
-             {INDENT}{{\n\
-             {INDENT}{INDENT}::{namespace}::select_entry(dictionary_, key_, {STATE}.modify(), {OUT});\n\
-             {INDENT}}}\n}};\n",
-            names::string(&format!("{graph}:entry"))
+        let node = format!(
+            "::{}::SelectedEntry<{dictionary}, {keyed}, {entry}>",
+            runtime::NAMESPACE
         );
-        if let Some(context) = self.temporal.as_mut() {
-            context.lifted.push(text);
-        }
-        Some((name, entry))
+        Some((node, entry))
     }
 
     /// `called`, what a wiring function gives of the node of `signature`,
