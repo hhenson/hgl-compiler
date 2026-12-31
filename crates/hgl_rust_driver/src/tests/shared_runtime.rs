@@ -13,6 +13,8 @@
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
+use hgl_test_paths::copy::{self, Contents, Entry};
+
 use super::*;
 
 /// A file of the built workspace, by its path there.
@@ -29,9 +31,7 @@ pub(super) fn write_to(directory: &Path) {
     for file in BUILT.get_or_init(build) {
         let path = directory.join(&file.path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, &file.bytes).unwrap();
-        let written = fs::File::options().write(true).open(&path).unwrap();
-        written.set_modified(file.modified).unwrap();
+        copy::copy_file(Contents::Memory(&file.bytes, file.modified), &path).unwrap();
     }
 }
 
@@ -52,15 +52,19 @@ fn build() -> Vec<Built> {
     for command in [cargo::command(root, None), by_hand(root, "build")] {
         assert_eq!(said_by(command), "");
     }
-    ["runtime", "target"]
-        .into_iter()
-        .flat_map(|part| walkdir::WalkDir::new(root.join(part)))
-        .map(Result::unwrap)
-        .filter(|entry| entry.file_type().is_file())
-        .map(|entry| Built {
-            path: entry.path().strip_prefix(root).unwrap().to_path_buf(),
-            bytes: fs::read(entry.path()).unwrap(),
-            modified: entry.metadata().unwrap().modified().unwrap(),
+    let mut files = Vec::new();
+    for part in ["runtime", "target"] {
+        copy::copy_tree(&root.join(part), Path::new(part), &mut |from, to, entry| {
+            if let Entry::File = entry {
+                files.push(Built {
+                    path: to.to_path_buf(),
+                    bytes: fs::read(from)?,
+                    modified: fs::metadata(from)?.modified()?,
+                });
+            }
+            Ok(())
         })
-        .collect()
+        .unwrap();
+    }
+    files
 }

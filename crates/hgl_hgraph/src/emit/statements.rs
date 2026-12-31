@@ -24,7 +24,6 @@ use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::switch_cases_cover;
 use hgl_lower::optimise::{BytesAppend, Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
@@ -556,6 +555,7 @@ impl Emitter<'_> {
             Stmt::Switch {
                 selector,
                 cases,
+                covered,
                 default,
                 at,
             } => {
@@ -575,10 +575,8 @@ impl Emitter<'_> {
                     self.statement(scope, &declared, depth, text);
                 }
                 let otherwise = match default {
+                    _ if *covered => Otherwise::Covered,
                     Some(default) => Otherwise::Default(default.as_slice()),
-                    None if switch_cases_cover(self.program, &selector.ty, cases) => {
-                        Otherwise::Covered
-                    }
                     None => Otherwise::Unmatched,
                 };
                 self.switch_text(

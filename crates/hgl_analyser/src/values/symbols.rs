@@ -314,7 +314,8 @@ impl<'a> Typer<'a> {
     }
 
     /// True when the expression at `node` is one that gives a trace:
-    /// an `eval`, a local one is bound to, or a block producing one.
+    /// an `eval`, a local one is bound to, or a block or an `if` producing
+    /// one (CTRL-10).
     fn gives_trace(&mut self, node: &SourceUse) -> bool {
         let node = &ungrouped(node.clone());
         match node.term() {
@@ -326,25 +327,30 @@ impl<'a> Typer<'a> {
                 let Some(tail) = node.tail() else {
                     return false;
                 };
-                if self.gives_trace(&tail) {
-                    return true;
-                }
-                if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new())
-                    || !self.may_reread()
-                {
-                    return false;
-                }
                 // The block may declare the local that its tail reads.
-                let mark = self.mark();
-                let value = self.read_source(node, None);
-                self.take_back(mark, false);
-                matches!(value.ty, Type::Trace { .. })
+                self.gives_trace(&tail) || self.reads_as_trace(node)
             }
+            // CTRL-16: a condition on a type leaves one branch, so the `if`
+            // is read whole and not each branch alone.
+            _ if node.conditional() => self.reads_as_trace(node),
             _ if node.is_name() => self
                 .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
             _ => false,
         }
+    }
+
+    /// TST-4: whether `node`, read here and taken back, is a trace. It is
+    /// read only where one of its values can be one (EXPR-5).
+    fn reads_as_trace(&mut self, node: &SourceUse) -> bool {
+        if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new()) || !self.may_reread()
+        {
+            return false;
+        }
+        let mark = self.mark();
+        let value = self.read_source(node, None);
+        self.take_back(mark, false);
+        matches!(value.ty, Type::Trace { .. })
     }
 
     /// TST-4, EXPR-5: follow block-local aliases to their initializers

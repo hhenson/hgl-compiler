@@ -1,7 +1,9 @@
-//! Cargo paths for workspace tests and the build tool that runs them.
+//! Paths and file copies for workspace tests and the build tool that runs them.
 //! A packed command and all its descendants inherit the unpacked tree root.
 
 use std::path::{Path, PathBuf};
+
+pub mod copy;
 
 /// Read a Cargo path at the call site, where Cargo supplies the fallback.
 /// Each invocation keeps its path so callers can borrow it like a literal.
