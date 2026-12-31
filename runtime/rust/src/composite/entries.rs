@@ -75,6 +75,40 @@ pub trait Described: 'static {
     const NAMES: &'static Names;
 }
 
+/// TIME-7, CTRL-13. Net effects of editing an entry, gathered as its leaves
+/// are visited. Only a later walk needs a baseline apart from the stamps.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Edits {
+    pub(crate) valid: bool,
+    pub(crate) written: bool,
+    pub(crate) walk_written: bool,
+    // One slot per leaf on a rewalk. None means untouched in this walk.
+    pub(crate) before: Vec<Option<Stamp>>,
+    index: usize,
+}
+
+impl Edits {
+    /// CTRL-13. Save every leaf before a replacement, retaining any
+    /// stamps saved by earlier writes on this walk.
+    pub(crate) fn replacing<V: Stored>(old: Option<&V>, before: Vec<Option<Stamp>>) -> Self {
+        let mut edits = Self {
+            before,
+            ..Self::default()
+        };
+        V::remember_parts(old, &mut edits);
+        // A following partial write visits the leaves from the start.
+        edits.index = 0;
+        edits
+    }
+
+    // A whole write visits every leaf, including any already edited by part.
+    pub(super) fn remember(&mut self, stamp: Stamp) {
+        self.before[self.index].get_or_insert(stamp);
+        self.index += 1;
+    }
+}
+
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
 pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
@@ -96,10 +130,7 @@ pub trait EntryParts: Placed<Value: Clone + PartialEq + Send + Sync + 'static> {
     /// Applies a change at `now`. Gives whether it did anything: a part with no value
     /// has none to lose (TYPE-16h).
     #[doc(hidden)]
-    fn change(&mut self, change: Self::Change, now: Time) -> bool;
-    /// Whether any part has a value (TIME-9).
-    #[doc(hidden)]
-    fn holds(&self) -> bool;
+    fn change(&mut self, change: Self::Change, now: Time, edits: &mut Edits) -> bool;
     /// Whether a change gives any part a value (TIME-7).
     #[doc(hidden)]
     fn gives(change: &Self::Change) -> bool;
@@ -162,21 +193,48 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         Stamped::with(after, T::default())
     }
 
-    fn change(&mut self, change: Moved<T>, now: Time) -> bool {
+    fn change(&mut self, change: Moved<T>, now: Time, edits: &mut Edits) -> bool {
+        let held = self.stamp() > NEVER;
         let time = match change {
             Moved::Given(value) => {
                 *self.inside_mut() = value;
-                now
+                Some(now)
             }
-            Moved::Lost if self.stamp() > NEVER => -now,
-            Moved::Lost | Moved::Kept => return false,
+            Moved::Lost if held => Some(-now),
+            Moved::Lost | Moved::Kept => None,
         };
-        *self.history_mut() = self.history().changed(time);
-        true
-    }
-
-    fn holds(&self) -> bool {
-        self.stamp() > NEVER
+        // CTRL-13. A later walk may lose a value given earlier in this
+        // cycle, or start with a loss that a cancelled write must preserve.
+        let previous = *self.history();
+        let mut baseline = None;
+        if let Some(before) = edits.before.get_mut(edits.index) {
+            if time.is_some() {
+                before.get_or_insert(previous);
+            }
+            baseline = *before;
+            edits.index += 1;
+        }
+        if let Some(time) = time {
+            // END-5, CTRL-13. A recreated key starts the walk empty, but
+            // its leaves still carry the cycle history. Only cancel a loss
+            // when neither the cycle nor this walk started with the field.
+            let cancelled = time < NEVER
+                && !previous.held_before(now)
+                && baseline.is_none_or(|start| start.time() <= NEVER);
+            *self.history_mut() = if cancelled {
+                baseline.unwrap_or_default()
+            } else {
+                previous.changed(time)
+            };
+        }
+        // END-5. Include surviving edits of earlier writes, even on a Kept
+        // leaf. A loss counts only if there was a value to lose at the start.
+        let valid = self.stamp() > NEVER;
+        edits.valid |= valid;
+        edits.written |=
+            self.stamp() == now || (self.stamp() == -now && self.history().held_before(now));
+        edits.walk_written |= baseline.is_some_and(|start| valid || start.time() > NEVER);
+        time.is_some()
     }
 
     fn gives(change: &Moved<T>) -> bool {
@@ -233,11 +291,7 @@ impl EntryParts for () {
 
     fn emptied(_: Option<&Self>, _: Time) -> Self {}
 
-    fn change(&mut self, (): (), _: Time) -> bool {
-        false
-    }
-
-    fn holds(&self) -> bool {
+    fn change(&mut self, (): (), _: Time, _: &mut Edits) -> bool {
         false
     }
 
@@ -298,15 +352,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         }
     }
 
-    fn change(&mut self, change: Self::Change, now: Time) -> bool {
+    fn change(&mut self, change: Self::Change, now: Time, edits: &mut Edits) -> bool {
         // Each is applied, whatever the other did.
-        let first = self.first.change(change.first, now);
-        let rest = self.rest.change(change.rest, now);
+        let first = self.first.change(change.first, now, edits);
+        let rest = self.rest.change(change.rest, now, edits);
         first || rest
-    }
-
-    fn holds(&self) -> bool {
-        self.first.holds() || self.rest.holds()
     }
 
     fn gives(change: &Self::Change) -> bool {
@@ -430,16 +480,12 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         }))
     }
 
-    fn change(&mut self, change: Self::Change, now: Time) -> bool {
+    fn change(&mut self, change: Self::Change, now: Time, edits: &mut Edits) -> bool {
         let mut changed = false;
         for (part, change) in self.0.iter_mut().zip(change.0) {
-            changed |= part.change(change, now);
+            changed |= part.change(change, now, edits);
         }
         changed
-    }
-
-    fn holds(&self) -> bool {
-        self.0.iter().any(P::holds)
     }
 
     fn gives(change: &Self::Change) -> bool {
