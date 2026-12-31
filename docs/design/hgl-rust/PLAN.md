@@ -146,8 +146,9 @@ The generated program still has to match hgraph.
 The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
 and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
 `Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var` and loop beside its typed
-statement. The second part has writes and `invalidate` of one part, a list of readers for each part, deltas,
-the facts on writes, and stamps at the end of an evaluation above 8.
+statement. A node now writes and invalidates one part, reads back its result and passes on an input.
+Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
+the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed

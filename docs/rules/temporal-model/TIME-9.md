@@ -74,6 +74,7 @@ hgl-rust: partial
 - The engine confines `is_active` to the node's input positions (TIME-5).
 - `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
   node is given, and of a part of one at a position that is written out (#4543).
+  On fixed outputs, `valid` and `all_valid` see writes so far (#4547).
 - Left: switched activity, timers and other endpoint operations.
 - A graph carries a struct connection with its leaf and a wire for each field, through calls, bindings, field writes and an `if` over an ordinary value. An `eval`'s trace has the declared type. A child of a null struct or a silent graph result never ticks, even inside a node input. Replacing a field supplies its wire and leaves the other fields unchanged (CTRL-14, GEN-21c, #4830). An open test or cast fails with `struct.unknown` before the first cycle (TIME-9a.1–2, #3968).
 - Left: fields other than `i64`, `f64`, `bool`, `str` and structs of them, and generic structs. Struct constants, lifted calls, lists and dictionaries of structs, and a choice made as the program runs (#4056).

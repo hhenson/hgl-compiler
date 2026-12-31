@@ -16,7 +16,9 @@ use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
 /// Print each node, optionally restricted to one module. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
 pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
-    node_dump(lowered, only, true, true)
+    super::by_view(lowered, only, |view, module| {
+        node_dump(view, module, true, true)
+    })
 }
 
 /// The interface-only projection keeps the N1 goldens independent of
@@ -52,6 +54,10 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
 /// Print each value function, optionally restricted to one module, after a
 /// count of the typed statements and values that remain in them (#3782).
 pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
+    super::by_view(lowered, only, function_dump)
+}
+
+fn function_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let functions: Vec<_> = lowered
         .functions
         .iter()

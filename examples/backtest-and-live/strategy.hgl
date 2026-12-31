@@ -19,8 +19,14 @@ fn line(price: f64) -> str {
     when { return format("{} {} {}", venue, clock.evaluation_time, price) }
 }
 
+/** The time between quotes for a given price type. */
+export operator cadence<T>(price: T) -> duration
+impl const fn cadence<T>(price: T) -> duration => 1s
+
+const interval: duration = cadence(100.0)
+
 /** The entry: the prices we would quote, stamped as blotter lines. */
-export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const every: duration = 1s) -> str {
+export fn session(const prices: list<f64>, const skew_bps: f64 = 0.0, const every: duration = interval) -> str {
     return line(shifted(ticks(prices, every), skew_bps))
 }
 
@@ -50,7 +56,7 @@ test a_run_length_cuts_off_ticks_at_the_end {
     fn bounded(const prices: list<f64>) -> str {
         inject global_state
         put(global_state, "venue", "SIM")
-        return session(prices)
+        return session(prices, every: 1s)
     }
     assert eval{length: 3s} bounded(prices: [100.0, 101.0, 102.0]) == [
         1s: "SIM 1970-01-01T00:00:01.000001Z 100.0",
