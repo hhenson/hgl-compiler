@@ -315,7 +315,7 @@ impl Writer<'_> {
         let shape = Shape::of(self.lowered.program, whole).ok_or(PART)?;
         // Rust follows references for field access and indexing (EXPR-7).
         let mut base = || match of {
-            Ok(operand) if let Some(name) = self.borrowed_local(operand) => name.to_owned(),
+            Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
             _ => self.taken(of, at),
         };
         match by {

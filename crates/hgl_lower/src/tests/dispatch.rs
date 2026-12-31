@@ -108,6 +108,27 @@ fn selector(dispatched: &Dispatched, arm: &Arm) -> String {
     arm.inputs[dispatched.selector].ty.to_string()
 }
 
+/// GEN-39a.4, GEN-39d: no implementation is needed to type this call.
+#[test]
+fn an_empty_plan_keeps_the_public_inputs() {
+    with_lowered(
+        r#"
+abstract struct Item { id: str }
+dispatch amount(x: atomic<Item>, tick: i64) -> i64
+fn read(tick: i64, x: atomic<Item>) -> i64 => amount(tick: tick, x: x)
+test quiet { assert eval read(tick: [1], x: [_]) == [] }
+"#,
+        |lowered| {
+            let call = dispatched(lowered, graph(lowered, "read"));
+            assert_eq!(call.inputs[0].to_string(), "atomic<Item>");
+            assert_eq!(call.inputs[1].to_string(), "i64");
+            let plan = call.plan((unit(lowered.program), Some(0))).expect("a plan");
+            assert!(plan.arms.is_empty());
+            assert_eq!(plan.otherwise, None);
+        },
+    );
+}
+
 const RUNS: &str = r#"
 dispatch runs(what: atomic<Instrument>, spot: f64) -> i64 {
     state count: i64 = 0

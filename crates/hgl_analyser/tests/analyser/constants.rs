@@ -900,7 +900,7 @@ fn a_field_label_reads_no_constant() {
         "struct T { s: S = {a: 1} }\nconst a: i64 = T().s.a\n",
         "const a: list<S> = [{a: 1}]\n",
         "const a: tuple<S, i64> = ({a: 1}, 2)\n",
-        "const a: dict<str, S> = [\"k\": {a: 1}]\n",
+        "const a: dict<str, S> = {\"k\": {a: 1}}\n",
         "const a: S = if true { {a: 1} } else { S(a: 2) }\n",
         "const a: bool = S(a: 1) == ({a: 1})\n",
         "const a: i64 = h(fn() => f({a: 1}))\nconst fn h(g: const fn() -> i64) -> i64 => g()\n",

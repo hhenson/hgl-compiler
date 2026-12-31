@@ -247,6 +247,9 @@ pub(in crate::values) struct TakenDefault {
     slots: Vec<usize>,
     /// Public slots supplying inherited or public-only defaults (GEN-6g).
     operator_slots: Box<[usize]>,
+    /// What the call gives the operator's generic parameters, where it leaves
+    /// one that the candidate does not have to its default. Else empty.
+    operator_arguments: Vec<Argument>,
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
@@ -342,24 +345,27 @@ impl<'a> Typer<'a> {
         // GEN-6g: keep public-only omissions from the same lazy reading
         // that judges the operator's defaults. A candidate's own option
         // takes precedence over the public option of the same name.
-        let public_slots = std::cell::Cell::new(Vec::new());
+        let public = std::cell::Cell::new((Vec::new(), Vec::new()));
         let judged = self.judged_defaults(
             tried.implementation(reading),
             (&taken.generics, &taken.defaulted),
             &|| {
                 let (arguments, slots) =
                     reading.asked_arguments(self, &taken.signature, &tried.given);
-                public_slots.set(slots);
+                public.set((arguments.clone(), slots));
                 arguments
             },
         );
-        let mut operator_slots = public_slots.into_inner();
+        let (mut operator_arguments, mut operator_slots) = public.into_inner();
         operator_slots.retain(|&slot| {
             signature
                 .generics
                 .iter()
                 .all(|own| own.name != reading.public.generics[slot].name)
         });
+        if operator_slots.is_empty() {
+            operator_arguments = Vec::new();
+        }
         for &slot in &taken.defaulted {
             if let Some((Some(index), _)) = self
                 .candidate_default_source(tried.implementation(reading), &signature.generics[slot])
@@ -393,7 +399,7 @@ impl<'a> Typer<'a> {
                     .unwrap_or(Read::No)
             },
         )
-        .of(&taken.defaulted, operator_slots)
+        .of(&taken.defaulted, operator_slots, operator_arguments)
     }
 }
 
@@ -1448,14 +1454,26 @@ impl Chosen<'_> {
     pub(in crate::values) fn operator_defaulted(&self) -> Box<[usize]> {
         self.default.operator_slots.clone()
     }
+
+    /// GEN-6g: what each generic parameter of the operator stands for where
+    /// the call takes a default that the operator alone has. Else empty.
+    pub(in crate::values) fn operator_arguments(&self) -> &[Argument] {
+        &self.default.operator_arguments
+    }
 }
 
 impl TakenDefault {
-    /// With the parameters it is of, `slots`.
-    fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
+    /// With the parameters it is of, `slots`, and the operator's.
+    fn of(
+        self,
+        slots: &[usize],
+        operator_slots: Vec<usize>,
+        operator_arguments: Vec<Argument>,
+    ) -> Self {
         TakenDefault {
             slots: slots.to_vec(),
             operator_slots: operator_slots.into_boxed_slice(),
+            operator_arguments,
             ..self
         }
     }

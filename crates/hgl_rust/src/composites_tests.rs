@@ -182,6 +182,7 @@ fn graphs_borrow_composite_arguments() {
         "module m
 fn pick(a: list<i64, 1024>, b: list<i64, 1024>) -> i64 => a[0]
 fn forward(xs: list<i64, 1024>) -> i64 => pick(xs, xs)
+fn selected(rows: list<list<i64, 1024>, 1>) -> i64 => pick(rows[0], rows[0])
 fn identity(pair: tuple<i64, bool>) -> tuple<i64, bool> => pair
 fn make(x: i64, flag: bool) -> tuple<i64, bool> => identity((x, flag))
 ",
@@ -194,7 +195,11 @@ fn make(x: i64, flag: bool) -> tuple<i64, bool> => identity((x, flag))
             "crate::pick(wiring, xs, xs)",
             "pair: &::hgl_engine::composite::Both<",
             "    *pair\n",
-            "crate::identity(wiring, &temp",
+            "let temp0 = &rows[0];",
+            "let temp1 = &rows[0];",
+            "crate::pick(wiring, temp0, temp1)",
+            "::hgl_engine::composite::stored(",
+            "crate::identity(wiring, temp",
         ],
     );
 }

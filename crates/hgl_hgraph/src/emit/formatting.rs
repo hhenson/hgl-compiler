@@ -58,6 +58,7 @@ impl Emitter<'_> {
         let Some(TextCall {
             pattern: text,
             conversions,
+            ..
         }) = text
         else {
             return self.missing_reason(pattern.value.at, &reasons::UNRESOLVED_FORMAT_PATTERN);

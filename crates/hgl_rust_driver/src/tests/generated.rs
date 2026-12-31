@@ -826,7 +826,7 @@ export fn again(x: i64{parameters}) -> i64 {{
 test linked {{ assert true }}
 "
     );
-    check_large_graph(&source, 32);
+    check_large_graph(&source, &", &row".repeat(32));
 }
 
 /// FN-3, RUN-4. At opt-level zero, copying one array for each outgoing
@@ -837,24 +837,30 @@ fn one_call_can_forward_a_large_input_many_times() {
     let parameters = (0..2100)
         .map(|i| format!(", row{i}: list<i64, 1024>"))
         .collect::<String>();
-    let arguments = ", row".repeat(2100);
-    let source = format!(
-        "module wide
+    // EXPR-7. Each index produces its own temporary in the lowered call.
+    for (ty, argument, input) in [
+        ("list<i64, 1024>", "rows", "&row"),
+        ("list<list<i64, 1024>, 1>", "rows[0]", "&[row]"),
+    ] {
+        let arguments = format!(", {argument}").repeat(2100);
+        let source = format!(
+            "module wide
 fn consume_rows(x: i64{parameters}) -> i64 => x
-export fn again(x: i64, row: list<i64, 1024>) -> i64 {{
+export fn again(x: i64, rows: {ty}) -> i64 {{
     var last = x
-    for i in 0..<1 {{ last = again(last, row) }}
+    for i in 0..<1 {{ last = again(last, rows) }}
     return consume_rows(last{arguments})
 }}
 test linked {{ assert true }}
 "
-    );
-    check_large_graph(&source, 1);
+        );
+        check_large_graph(&source, &format!(", {input}"));
+    }
 }
 
 /// Supply the rows from Rust so the probe measures the generated graph
 /// independently of the code for replaying a large trace.
-fn check_large_graph(source: &str, count: usize) {
+fn check_large_graph(source: &str, rows: &str) {
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), source).output;
     let line = source
@@ -862,7 +868,6 @@ fn check_large_graph(source: &str, count: usize) {
         .position(|line| line.contains("last = again("))
         .unwrap()
         + 1;
-    let rows = ", &row".repeat(count);
     let probe = format!(
         r#"
 fn main() {{
