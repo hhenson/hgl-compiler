@@ -9,7 +9,7 @@ if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs 
     exit 2
 fi
 unset MAKEFLAGS
-export CMAKE_BUILD_PARALLEL_LEVEL=$((jobs / cases))
+export CMAKE_BUILD_PARALLEL_LEVEL=$jobs
 
 mode=--gate
 sanitized=false
@@ -18,6 +18,16 @@ case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full-parallel
 if [[ $mode = --full-parallel && $sanitized = true ]]; then
     echo 'SDK --full-parallel needs a plain build' >&2
     exit 2
+fi
+# The packed pool lists a batch once, then launches one exact case per grant.
+inventory=
+if [[ ${1:-} = --inventory ]]; then
+    inventory=${2:?expected inventory path}
+    shift 2
+elif [[ ${1:-} = --case ]]; then
+    mode=--case
+    selected=${2:?expected case name}
+    shift 2
 fi
 part=
 if [[ ${1:-} = --part ]]; then
@@ -124,7 +134,10 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --integration ]]; then
+if [[ $mode = --case ]]; then
+    printf '%s\n' "$selected" > "$results/expected"
+    check_run "$results/log" 1 --exact -- "$selected"
+elif [[ $mode = --integration ]]; then
     [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
     LC_ALL=C sort "$integration" > "$results/expected"
     LC_ALL=C sort -cu "$results/expected"
@@ -162,6 +175,10 @@ elif [[ $mode != --full && $mode != --full-parallel ]]; then
     esac
     if [[ $mode != --gate ]]; then
         cp "$results/${batches[0]}" "$results/expected"
+    fi
+    if [[ -n $inventory ]]; then
+        cp "$results/expected" "$inventory"
+        exit 0
     fi
     for batch in "${batches[@]}"; do
         [[ -s $results/$batch ]] || continue
@@ -217,8 +234,13 @@ else
         awk -v part="${part%/*}" -v parts="${part#*/}" 'NR % parts == part % parts' "$results/expected" > "$results/part"
         mv "$results/part" "$results/expected"
     fi
+    # Serial and pooled runs must use the same filtered inventory (#5109).
+    [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
+    if [[ -n $inventory ]]; then
+        cp "$results/expected" "$inventory"
+        exit 0
+    fi
     if [[ -n $part || -f $results/excluded ]]; then
-        [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
         names=()
         while IFS= read -r name; do names+=("$name"); done < "$results/expected"
         check_run "$results/log" "$cases" --exact -- "${names[@]}"
