@@ -145,9 +145,9 @@ Tree shape, bytes and time a change: `scale.md` 3.5 and engine-core 5. Added her
 - **Running total:** stays with OPEN ("later, on a measurement"): core has no `inverse` law (RED-7); over `f64` a subtraction is no regrouping.
 
 ## 5. `mesh` and recursion
-**`mesh` will come (the owner, 25 December; OPEN.md C12). It is not in version 1 and has no rule text yet.** This part says how
-the design leaves room for it. The architect has agreed it (25 December). The study, with a trial by hand, is `mesh.md`; nothing of it
-is in the engine.
+**`mesh` was left out of version 1 (the owner, 25 December; OPEN.md C12). It has rules now (MESH-1 to MESH-10), and the
+engine has it wired by hand (README.md, decision 21).** This part was written before that. It says how
+the design leaves room for it. The architect has agreed it (25 December). The study, with a trial by hand, is `mesh.md`.
 
 What it needs beyond `map`: a member reads another member's result in the same cycle, so members have ranks among themselves,
 and these change while the program runs. In hgraph (mesh_node.cpp (read)) a member that asks for a key that is absent makes

@@ -1,0 +1,43 @@
+module layout.as_written
+
+const MILLION: i64 = 1_000_000
+
+const fn usage() -> str {
+        return """
+            Usage: run
+              -v  verbose
+            """
+}
+
+const fn identity() -> list<i64> {
+    # format: off
+    let rows = [ 1,  0,
+                 0,  1 ]
+    let next = [ 1,  0,
+                 0,  1 ]
+    return rows
+}
+
+struct Pins {
+    # format: off
+    first:   i64
+    second:   i64
+}
+
+const fn continued(a: i64) -> i64 {
+    return a \
+        + 1
+}
+
+test refused {
+  # expect-error(name, "name.unknown")
+  let a = [ missing,
+      1 ]
+  assert a==[1]
+}
+
+# expect-error(name, "name.unknown")
+const fn header( a: missing,
+        b: i64 ) -> i64 {
+  return   a
+}
