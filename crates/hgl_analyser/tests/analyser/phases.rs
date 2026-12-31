@@ -780,6 +780,8 @@ fn a_test_is_a_composition_block_with_assertions() {
             "    assert raises(\"value.banana\") { }\n",
             "    assert raises(code) { }\n",
             "    assert raises(1) { }\n",
+            // TST-10: a block in the code position is no string literal.
+            "    assert raises({ \"value.missing_key\" }) { assert true }\n",
             "    assert raises(\"value\\u{2e}missing_key\") { }\n",
             "}\n",
             // Each of these is an execution code of the catalogue, a
@@ -809,6 +811,7 @@ fn a_test_is_a_composition_block_with_assertions() {
             "m.hgl:29:19 type/test.raises_code TST-10",
             "m.hgl:30:19 type/test.raises_code TST-10",
             "m.hgl:31:19 type/test.raises_code TST-10",
+            "m.hgl:32:19 type/test.raises_code TST-10",
         ]
     );
 }
