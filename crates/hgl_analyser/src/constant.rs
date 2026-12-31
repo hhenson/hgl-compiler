@@ -293,6 +293,9 @@ pub(crate) struct Typed {
     /// in an element of a list or a tuple too: EXPR-6 skips an evaluation, and
     /// no check of a type.
     mistyped: bool,
+    /// GEN-8: the constant this is read from where its value goes by the name
+    /// of another: `M` of `const M: Box<i64>? = F`, which is held as `F`.
+    alias: Option<(usize, usize)>,
 }
 
 /// How a constant read with no type expected may still take its
@@ -459,7 +462,18 @@ impl Typed {
             failed: false,
             invalid_operands: false,
             mistyped: false,
+            alias: None,
         }
+    }
+
+    /// GEN-8, EXPR-5: record on the name that this value goes by the constant
+    /// it was written as, for the check against that one's declared type once
+    /// the types are read.
+    pub(crate) fn keeping_alias(mut self) -> Self {
+        if let ConstantValue::Named { alias, .. } = &mut self.value {
+            *alias = self.alias.map(Box::new);
+        }
+        self
     }
 
     fn scalar(value: ConstantValue, scalar: Scalar) -> Typed {
@@ -2182,6 +2196,7 @@ fn constant_expression(
                 declaration,
                 offset_left_out,
                 nullable: matches!(ty, Some(Type::Nullable(_))),
+                alias: None,
             },
             ty,
         )
@@ -2247,7 +2262,13 @@ fn constant_expression(
                 read.value = parts::with_octets(read.value, octets);
                 Ok(read)
             }
-            Ok(value) => Ok(Typed::of(value, ty)),
+            // GEN-8: this one may be declared with a wider type than the
+            // constant it names, `const M: Base<i64>? = CHILD`.
+            Ok(value) => Ok(Typed {
+                alias: matches!(value, ConstantValue::Named { .. })
+                    .then_some((module, declaration)),
+                ..Typed::of(value, ty)
+            }),
             Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
@@ -3217,6 +3238,7 @@ fn unary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         failed: read.failed || fails,
         invalid_operands,
         mistyped: read.mistyped || of_no_bool,
+        alias: None,
     })
 }
 
@@ -3585,6 +3607,7 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
         failed,
         invalid_operands,
         mistyped: left.mistyped || right.mistyped,
+        alias: None,
     }
 }
 
