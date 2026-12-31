@@ -20,7 +20,7 @@ hgraph: done
 
 analyser: done
 
-- Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
+- Imports precede declarations, including a test context or named test, and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
 hgraph: done
 
@@ -123,8 +123,8 @@ analyser: partial
 
 - Names resolve to their nearest binding. Signature types see generic parameters and the enclosing scope. An unbound name is `name.unknown`. A lexical binding that hides an import alias is reported at a qualified use as `alias.unknown`.
 - Clock properties resolve on the capability. Unbound `types` in an `each` or `any` view call and unbound `schemas` in a runtime call are checked as language forms (GEN-10). Bare uses of either name require a binding.
-- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form (CTRL-12, GEN-17).
-- An unqualified `scheduled()` keeps its wake selector meaning (TIME-9).
+- A bare `arg_keys` call in a statement loop domain uses ordinary lookup, including through parentheses around the domain. An import alias reports `alias.unqualified` (UNIT-2). An absent name selects the pack-key form even before a later local named `arg_keys` (LEX-10, GEN-17b).
+- An unqualified `scheduled()` keeps its wake selector meaning (TIME-9). Bare `scheduled` needs a value binding.
 - A function named `scheduled` reports `name.reserved` at the declaration. Reserving the name for other declaration kinds remains proposed (`UNIT-15`).
 - Functions and operators named `type` report `name.reserved` at the declaration. Constants, structs, enums and members may use the name (TYPE-18).
 
@@ -143,7 +143,7 @@ analyser: done
 - An `impl fn` naming a dispatch or mesh binds no name of its own (GEN-4a).
 - Locals, iteration bindings, parameters and generic parameters can hide a module declaration, a file import or a prelude name for the duration of their scope. Duplicate lexical bindings still report `name.duplicate`.
 - A function-typed binding that hides a function or operator reports `name.hides_function` at the binding. Calls use the binding. `@suppress_warning("name.hides_function")` suppresses the warning on its declaration (ERR-10).
-- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters, iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
+- A `let`, `var`, `state`, `cache` or `inject` that hides a module declaration, a file import or a prelude name reports `name.hides_declaration` at the binding, unless `name.hides_function` is its warning. Parameters (including `var` parameters, FN-15), iteration bindings and generic parameters are not warned of. `@suppress_warning("name.hides_declaration")` acknowledges it (ERR-10).
 - Lexical bindings named `scheduled`, `modified` or `valid` reject. ERR-13's contextual names also reject. A function-typed parameter named `type` reports `name.duplicate`.
 - A named-test helper cannot take a name selectively imported or used as an import alias in any file of its module (TST-2).
 - Members, call labels, option names at a call and pack keys introduce no lexical binding.
@@ -182,7 +182,7 @@ analyser: partial
 - One that a value function or an `if` computes has the value that gives, wherever it is read, where the reader follows the function (GEN-8, `constant/computed.rs`, #2414): a size or an instance given it is one given that value, and a failure is `constant.failure` where it is declared. Any other, a struct a call gives among them, is held by its name, the same as itself and known beside no other
 - Two are one where their values are the same, however each is written (`ConstantValue::same`): `1`, `1.0` and `1.00` of an `f64`, `60s` and `1m`, two `datetime`s at one instant; `-0.0` and `0.0` are two, though `-0.0 == 0.0`, and any two NaNs one, `0.0 / 0.0` among them. That sameness is a type's identity (TYPE-3) and a call's instance (GEN-13); an equality the program writes, in a `requires` as elsewhere, is the language's `==` (`ConstantValue::equals`, GEN-3): `Flag<(-0.0 == 0.0)>` is `Flag<true>`
 - How one is written is kept beside its value (`Constant::text`) and is never compared. A message shows it, except a constant argument inside a type's text, which a message writes by its canonical value, and by the text where no value is known (TYPE-18, FMT-5, #909)
-- A zoned datetime without an offset inside a list keeps the call and dependent operations, including division and string repetition, at run time even in an unused argument, default or local binding (LEX-12, EXPR-2). Each index in a chain contributes its own lookup (EXPR-7). An unselected arm of an `if` contributes none, even when the reader holds the selected result by name (CTRL-10). An uncomputed string in the list still allows the reader to detect an independent failure in the body.
+- A zoned datetime without an offset inside a list keeps the call and dependent operations, including division and string repetition, at run time even in an unused argument, default or local binding (LEX-12, EXPR-2). Each index in a chain contributes its own lookup (EXPR-7). An unselected arm of an `if` contributes none, even when the reader holds the selected result by name (CTRL-10). An uncomputed argument or default still allows the reader to detect later offset lookups and independent failures in the selected body (UNIT-8, ERR-9).
 - Configured `&&` and `||` evaluate both operands. A plain connective can skip a failing right operand (EXPR-6, EXPR-20).
 - Negative string repetition in either order, checked floor division overflow, division by zero under `.fail` and invalid numeric tolerances fail at the constant declaration (OPS-1, NUM-3, NUM-4, ERR-9).
 - One whose evaluation fails, an `i64` out of range, a division of two `i64` by zero, or a read of a constant list outside it or of a constant dictionary at a key it lacks, is `constant.failure` where it is declared ("a failure in evaluating it is a required-constant failure (ERR-9)"), and says nothing more where it is read

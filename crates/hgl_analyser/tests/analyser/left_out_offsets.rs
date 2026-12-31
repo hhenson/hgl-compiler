@@ -1445,3 +1445,51 @@ const B: str = -1 * T
         read.report
     );
 }
+
+/// EXPR-2, UNIT-8, LEX-12, OPS-1. An uncomputed string does not
+/// prevent a later argument or default from reading its zone.
+#[test]
+fn uncomputed_arguments_keep_later_zone_dependencies() {
+    let source = r#"const fn text(s: str, z: zoned_datetime) -> str => s
+const fn defaults(s: str = "x" * 2, z: zoned_datetime = @2026-09-03T09:30[Europe/London]) -> str => s
+const S: str = text("x" * 2, @2026-09-03T09:30[Europe/London])
+const T: str = defaults()
+const U: str = defaults("x" * 2)
+const A: str = S * -1
+const B: str = T * -1
+const C: str = U * -1
+"#;
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        [
+            "m.hgl:7:16 type/constant.failure UNIT-13",
+            "m.hgl:8:16 type/constant.failure UNIT-13",
+            "m.hgl:9:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        with.report
+    );
+}
+
+/// CTRL-10, EXPR-2, ERR-9. A call with an uncomputed argument still
+/// follows only the selected arm of the body.
+#[test]
+fn uncomputed_arguments_keep_the_selected_body_dependency() {
+    let source = r#"const fn label(z: zoned_datetime) -> str => "y"
+const fn text(s: str, keep: bool) -> str => if keep { s } else { label(@2026-09-03T09:30[Europe/London]) }
+const S: str = text("x" * 2, true)
+const T: str = text("x" * 2, false)
+const A: str = S * -1
+const B: str = T * -1
+"#;
+    let read = checked(source);
+    assert_eq!(
+        read.summary(),
+        ["m.hgl:6:16 type/constant.failure UNIT-13"],
+        "{}",
+        read.report
+    );
+}

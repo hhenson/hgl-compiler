@@ -636,7 +636,7 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         match given {
             Some(used) => {
                 let read = held(at.to(used), Some(&ty), scope)?;
-                if read.failed || unavailable(&read) {
+                if read.failed || read.needs_offset {
                     return Ok(passed_on(&read, &result));
                 }
                 locals.push((declared, read));
@@ -668,15 +668,9 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     read
 }
 
-/// EXPR-2, LEX-12: stop at an unavailable value or a nested run-time
-/// offset lookup. Other uncomputed elements can stay in their container
-/// while the body evaluates an independent expression (ERR-9).
-fn unavailable(read: &Typed) -> bool {
-    // CTRL-10: the source may also mention an offset in a skipped arm.
-    read.needs_offset || matches!(read.value, ConstantValue::Unevaluated)
-}
-
-/// What a call gives where an argument of it, `read`, fails or has no value.
+/// EXPR-2, LEX-12: a call can propagate a failure or an offset lookup
+/// immediately. An uncomputed argument alone tells us neither, so read
+/// the remaining arguments, defaults and selected body before using this.
 fn passed_on(read: &Typed, result: &Type) -> Typed {
     Typed {
         needs_offset: read.needs_offset,
@@ -704,7 +698,7 @@ fn evaluated(
     // UNIT-8: a default is read where the function is declared.
     for (declared, ty, default) in left_out {
         let read = defaulted(root.to(default), &ty, &inside)?;
-        if read.failed || unavailable(&read) {
+        if read.failed || read.needs_offset {
             return Ok(passed_on(&read, result));
         }
         locals.push((declared, read));
@@ -727,10 +721,15 @@ fn evaluated(
     };
     let types = (Some(result), Some(result));
     let mut end = region(root, types.0, types.1, &scope)?;
+    let mut uncomputed = false;
     for (_, given) in &locals {
+        uncomputed |= matches!(given.value, ConstantValue::Unevaluated);
         end = after(&given.value, end, types, &scope)?;
     }
     match end {
+        // Preserve the unknown result but keep the selected body's
+        // failure and offset dependency (CTRL-10, LEX-12).
+        End::Return(read) | End::Tail(read) if uncomputed => Ok(passed_on(&read, result)),
         End::Return(read) | End::Tail(read) => fitted(read, Some(result), &scope),
         End::Done(_) => Err(Fault::NotConstant),
         End::Fails => Ok(failure(Some(result))),
@@ -937,7 +936,7 @@ fn statements(
                 if read.failed {
                     return Ok(End::Fails);
                 }
-                if unavailable(&read) {
+                if read.needs_offset || matches!(read.value, ConstantValue::Unevaluated) {
                     return Err(Fault::NotConstant);
                 }
                 let declared = Location::new(scope.file, name.span);
