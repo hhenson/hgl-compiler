@@ -258,7 +258,12 @@ const fn total_weight<T, ...Ps>(price: T, entries: ...{Ps}) -> f64 requires T in
     return sum
 }
 
+# FN-19, CTRL-16, TYPE-18: each cell contributes one flag.
+const fn text_cells<...Ts{2}>(cells: ...Ts) -> i64 =>
+    add_counts(...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }})
+
 test forwarded_rows {
+    assert text_cells(4, "west") == 1
     assert fixed_row((4, "west")) == 2
     assert text_after_id(1, "east")
     assert total_weight(3, bid: 1, ask: 2) == 1.0

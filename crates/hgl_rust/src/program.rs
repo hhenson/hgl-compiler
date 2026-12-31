@@ -11,7 +11,7 @@
 //! [`blocked`](crate::Test::blocked) by the first form that it needs
 //! ([`hgl_lower::pieces::blocked`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -115,7 +115,16 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         written[*module].function(*declaration, suffix.as_deref())
     };
     let mut found = Found::new();
-    let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
+    // UNIT-11, GEN-2: a user piece can be blocked only through core,
+    // which has no reporting pass of its own. Report a shared cause once.
+    let mut reported = HashSet::new();
+    let mut blocked = |piece: &Piece, diagnostics: &mut Diagnostics| {
+        let reason = blocked_by(&written, &mut found, &piece.reach)?;
+        if reported.insert((reason.primary, reason.message.clone())) {
+            diagnostics.emit(reason.clone());
+        }
+        Some(reason)
+    };
 
     let mut output = Output::default();
     let mut runs = Vec::new();
@@ -125,20 +134,19 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
         if core == Some(index) {
             continue;
         }
-        let own = made.functions();
-        let own = own.chain(made.tests.iter().map(|test| &test.piece));
-        for broken in own.filter_map(|piece| piece.reach.broken.as_ref()) {
-            diagnostics.emit(broken.clone());
-        }
         // UNIT-14: its functions are written as a module's are.
         if let Some(run) = &module.run_body {
             diagnostics.emit(unsupported(run.at, "an application's run statement"));
         }
         let clear: Vec<&Piece> = made
             .functions()
-            .filter(|piece| !piece.text.is_empty() && blocked(piece).is_none())
+            .filter(|piece| blocked(piece, diagnostics).is_none() && !piece.text.is_empty())
             .collect();
-        let reasons: Vec<_> = made.tests.iter().map(|test| blocked(&test.piece)).collect();
+        let reasons: Vec<_> = made
+            .tests
+            .iter()
+            .map(|test| blocked(&test.piece, diagnostics))
+            .collect();
         let runnable: Vec<&TestPiece> = made
             .tests
             .iter()

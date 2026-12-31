@@ -353,7 +353,7 @@ impl Typer<'_> {
                 // A pending view can still bind this slot before a default.
                 if any.iter().any(|term| {
                     self.witness_can_supply_value(term, generics, index)
-                        && !witnesses.membership_rules_out_binding(term, state, index)
+                        && !witnesses.membership_rules_out_binding(term, found, index)
                 }) {
                     return None;
                 }

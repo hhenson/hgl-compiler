@@ -2350,3 +2350,23 @@ fn written_any_requires_an_operator_candidate() {
         checked.report
     );
 }
+
+/// FN-19, CTRL-16, TYPE-18: a concrete spread must check the selected arguments.
+#[test]
+fn a_direct_type_guard_does_not_hide_an_argument_mismatch() {
+    let checked = module(
+        r#"const fn pair(number: i64, text: str) -> i64 => number
+const fn through<...Ts>(items: ...Ts) -> i64 =>
+    pair(...{for k in arg_keys(Ts): if type(items[k]) == type("") { "ok" } else { "wrong" }})
+const fn run_bad() -> i64 => through(1, "x")
+"#,
+    );
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|line| line.contains("type/type.mismatch")),
+        "{}",
+        checked.report
+    );
+}

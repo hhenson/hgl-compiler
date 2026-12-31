@@ -300,8 +300,32 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            match self.selected_pack_entry(entry.ungrouped(), (binding, &argument)) {
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
+            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+                let mut queries = Vec::new();
+                super::type_queries::outermost_type_queries(condition, &mut queries);
+                if queries.is_empty() {
+                    return self.read_pack_condition(condition, Some((binding, &argument)));
+                }
+                // TYPE-18: probe in the same lexical pass as the eventual read.
+                // A readiness check must leave no queries or diagnostics behind.
+                self.report_probe(|reader| {
+                    reader.flow.enter_pack_pass(
+                        (binding, argument.clone()),
+                        name.text.as_ref().to_string(),
+                        key.clone(),
+                    );
+                    for query in &queries {
+                        reader.type_query_operand(query);
+                    }
+                    reader.read_pack_condition(condition, None)
+                })
+            });
+            match selected {
+                Ok(_)
+                | Err((
+                    _,
+                    Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum | Fault::Reported,
+                )) => true,
                 Err((condition, Fault::NotConstant)) => {
                     self.reads_runtime_binding(&condition, Some((binding, &argument)))
                 }
@@ -312,18 +336,14 @@ impl<'a> Typer<'a> {
 
     /// Find the selected expression of an `if` chain, or omit this key.
     fn selected_pack_entry(
-        &self,
         mut entry: SourceUse,
-        key: (Location, &Argument),
+        mut select: impl FnMut(&SourceUse) -> Result<bool, Fault>,
     ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
         while entry.conditional() {
             let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
                 return Ok(None);
             };
-            if self
-                .pack_condition(&condition, key)
-                .map_err(|fault| (condition, fault))?
-            {
+            if select(&condition).map_err(|fault| (condition, fault))? {
                 return Ok(Some(then));
             }
             let Some(otherwise) = entry.branch(false) else {
@@ -332,14 +352,6 @@ impl<'a> Typer<'a> {
             entry = ungrouped(otherwise);
         }
         Ok(Some(entry))
-    }
-
-    fn pack_condition(
-        &self,
-        condition: &SourceUse,
-        key: (Location, &Argument),
-    ) -> Result<bool, Fault> {
-        self.read_pack_condition(condition, Some(key))
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
@@ -534,13 +546,17 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(&key) else {
                 continue;
             };
-            match self.selected_pack_entry(entry.ungrouped(), (key_binding, &argument)) {
+            let outer = self.flow.enter_pack_pass(
+                (key_binding, argument),
+                name.text.as_ref().to_string(),
+                key.clone(),
+            );
+            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+                self.remember_type_queries_in(condition);
+                self.read_pack_condition(condition, None)
+            });
+            match selected {
                 Ok(Some(source)) => {
-                    let outer = self.flow.enter_pack_pass(
-                        (key_binding, argument),
-                        name.text.as_ref().to_string(),
-                        key.clone(),
-                    );
                     self.report_pack_branch(&source);
                     let value = given_whole(self.read_source(&source, None));
                     forwarded.push(ForwardedArgument {
@@ -549,11 +565,8 @@ impl<'a> Typer<'a> {
                         source,
                         value,
                     });
-                    self.flow.leave_pack_pass(outer);
-                    // TYPE-18: the next entry may give the same query a different type.
-                    self.restore_type_queries(type_queries);
                 }
-                Ok(None) => {}
+                Ok(None) | Err((_, Fault::Reported)) => {}
                 Err((condition, _)) => self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
@@ -562,6 +575,9 @@ impl<'a> Typer<'a> {
                     "FN-19",
                 )),
             }
+            // TYPE-18: even an omitted entry can have queried this key.
+            self.flow.leave_pack_pass(outer);
+            self.restore_type_queries(type_queries);
         }
     }
 

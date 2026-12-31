@@ -135,6 +135,10 @@ analyser: done
 - `hgl` supplies the pinned core's module to a program whose source roots hold none. An incomplete path such as `module core .` leaves the bundled core available.
 - A name neither the program nor core binds is UNIT-10's to reject
 
+hgl-rust: partial
+
+- Reports unsupported core dependencies reached by user code before writing a workspace. Unused core declarations stay out. The target still lacks some core operations, including `debug_print` (DBG-2).
+
 ## UNIT-12
 
 analyser: done
