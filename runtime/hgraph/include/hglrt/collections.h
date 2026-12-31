@@ -107,6 +107,15 @@ void check_stable_key(const K& key, std::source_location where) {
     }
 }
 
+/// The same of a key with parts that selects an entry of a temporal dictionary,
+/// before it is looked up: hgraph hashes a key and does not check it (TYPE-25.3).
+template <class K>
+void check_selected_key([[maybe_unused]] const K& key) {
+    if constexpr (is_keyed<K>::value) {
+        check_stable_key(key, std::source_location::current());
+    }
+}
+
 } // namespace detail
 
 /// The hash of a key, alike for keys that are `==` (`hash_of`, values.h).

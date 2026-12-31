@@ -162,6 +162,57 @@ TEST_CASE("a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
     CHECK(changed.updated.begin()->second == 2);
 }
 
+/// The strike of the one member that `change` removes.
+f64 removed_strike(const hglrt::set_delta<Key>& change) {
+    REQUIRE(change.removed.size() == 1);
+    return change.removed.begin()->value.strike;
+}
+
+TEST_CASE("a change inside a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
+    namespace testing = hglrt::testing;
+    using Members = hglrt::set<Key>;
+    using Change = hglrt::set_delta<Key>;
+    const Change without{{}, {high}};
+    const auto start = hglrt::datetime{};
+
+    using Book = hglrt::dict<str, Members>;
+    hglrt::dict_delta<str, Members> entry;
+    entry.updated.insert_or_assign(str{"x"}, without);
+    const auto book = testing::replay_items(
+        testing::Dense<Book>{testing::Cell<Book>{testing::Whole<Book>{Book{{"x", Members{low}}}}},
+                             testing::Cell<Book>{entry}},
+        start);
+    REQUIRE(book.size() == 2);
+    CHECK(removed_strike(std::get<1>(book[1]).updated.find(str{"x"})->second) == 1.0);
+
+    using Rows = hglrt::list<Members>;
+    hglrt::list_delta<Rows> position;
+    position.updated.emplace(0, without);
+    const auto rows = testing::replay_items(
+        testing::Dense<Rows>{testing::Cell<Rows>{testing::Whole<Rows>{Rows{Members{low}}}},
+                             testing::Cell<Rows>{position}},
+        start);
+    REQUIRE(rows.size() == 2);
+    CHECK(removed_strike(std::get<1>(rows[1]).updated.at(0)) == 1.0);
+
+    // Through a dictionary, a list and a tuple.
+    using Pair = std::tuple<i64, Members>;
+    using Shelf = hglrt::dict<str, hglrt::list<Pair>>;
+    hglrt::delta_t<Pair> pair;
+    std::get<1>(pair.updated) = without;
+    hglrt::list_delta<hglrt::list<Pair>> pairs;
+    pairs.updated.emplace(0, pair);
+    hglrt::delta_t<Shelf> shelf;
+    shelf.updated.insert_or_assign(str{"x"}, pairs);
+    const Shelf held{{"x", hglrt::list<Pair>{Pair{1, Members{low}}}}};
+    const auto shelves = testing::replay_items(
+        testing::Dense<Shelf>{testing::Cell<Shelf>{testing::Whole<Shelf>{held}}, testing::Cell<Shelf>{shelf}},
+        start);
+    REQUIRE(shelves.size() == 2);
+    const auto& inner = std::get<1>(shelves[1]).updated.find(str{"x"})->second.updated.at(0);
+    CHECK(removed_strike(*std::get<1>(inner.updated)) == 1.0);
+}
+
 // ---- A dictionary written straight to hgraph, more than once in an evaluation ----
 
 /// The forms of a dictionary keyed by parts: `value` holds one entry under `key`, and

@@ -483,6 +483,9 @@ struct IndexedWrite {
         if constexpr (list_schema<S>::value) {
             write_position(out.base(), original.base(), current, previous, part.base(), site.value());
         } else {
+            if (current) {
+                check_selected_key(*current);
+            }
             const auto wanted = current ? hgraph::Value{*current} : hgraph::Value{};
             const auto left = previous ? hgraph::Value{*previous} : hgraph::Value{};
             write_entry(out.base(), original.base(), wanted.view(), left.view(), part.base());

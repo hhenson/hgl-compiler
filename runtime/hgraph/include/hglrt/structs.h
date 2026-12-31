@@ -1639,8 +1639,7 @@ class StructWriter {
   public:
     D operator()(const Cell<T, D>& cell) {
         if (cell.index() == 0) {
-            changed(std::get<0>(cell));
-            return std::get<0>(cell);
+            return changed(std::get<0>(cell));
         }
         return whole(std::get<1>(cell).value);
     }
@@ -1666,9 +1665,11 @@ class StructWriter {
         return change;
     }
 
-    /// Keeps what publishing `change` here leaves held.
-    void changed([[maybe_unused]] const D& change) {
+    /// Keeps what publishing `change` here leaves held, and gives it as
+    /// published (`changed_part`).
+    D changed(const D& change) {
         given_ = true;
+        D made = change;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -1681,12 +1682,14 @@ class StructWriter {
                         if constexpr (whole_property<I>) {
                             std::get<I>(parts_).given = true;
                         } else {
-                            std::get<I>(parts_).changed(*property);
+                            made.*std::get<I>(hglrt::detail::members_of<D>) =
+                                std::get<I>(parts_).changed(*property);
                         }
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<count>{});
+        return made;
     }
 
     /// Whether a field has a value, or, of a struct with none, whether it is given.
@@ -1740,8 +1743,7 @@ class AbstractStructWriter {
   public:
     D operator()(const Cell<T, D>& cell) {
         if (cell.index() == 0) {
-            changed(std::get<0>(cell));
-            return std::get<0>(cell);
+            return changed(std::get<0>(cell));
         }
         return whole(std::get<1>(cell).value);
     }
@@ -1768,8 +1770,9 @@ class AbstractStructWriter {
         return change;
     }
 
-    void changed([[maybe_unused]] const D& change) {
+    D changed(const D& change) {
         given_ = true;
+        D made = change;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
@@ -1782,12 +1785,14 @@ class AbstractStructWriter {
                         if constexpr (whole_property<I>) {
                             std::get<I>(parts_).given = true;
                         } else {
-                            std::get<I>(parts_).changed(*property);
+                            made.*std::get<I>(hglrt::detail::members_of<D>) =
+                                std::get<I>(parts_).changed(*property);
                         }
                     }
                 }(),
                 ...);
         }(std::make_index_sequence<count>{});
+        return made;
     }
 
     /// Whether a field has a value, or, of a struct with none, whether it is given.

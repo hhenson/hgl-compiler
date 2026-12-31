@@ -338,7 +338,9 @@ void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, c
         // TYPE-25.4: any value of a key with parts finds its entry.
         hgraph::Value wanted;
         if (auto held = whole<S>::read(key); held.has_value()) {
-            wanted = hgraph::Value{K{*std::move(held)}};
+            const K selected{*std::move(held)};
+            detail::check_selected_key(selected);
+            wanted = hgraph::Value{selected};
         }
         detail::select_entry<K>(dictionary, wanted.view(), pending, out);
     } else if constexpr (detail::leaf_schema<S>::value) {
@@ -374,6 +376,7 @@ void refresh_key_designation(Dictionary& dictionary, KeyDesignation& held, const
 template <class Dictionary, class Out>
 void designate_key(Dictionary& dictionary, const typename Dictionary::key_type& key,
                    KeyDesignation& held, const Out& out) {
+    detail::check_selected_key(key);
     held.key = hgraph::Value{key};
     refresh_key_designation(dictionary, held, out);
 }

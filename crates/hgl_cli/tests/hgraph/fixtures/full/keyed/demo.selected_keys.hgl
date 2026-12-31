@@ -172,6 +172,33 @@ test an_entry_is_selected_by_its_key {
     assert eval priced(book: [{low: 7}], what: [high]) == [7]
 }
 
+# TYPE-25.3, TYPE-1: a key that selects an entry is asked for an `f64` in the
+# parts it goes by, also where the dictionary is empty.
+struct Quoted {
+    size: i64
+    what: Instrument
+}
+fn by_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>) -> i64 => book[leg]
+fn by_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>) -> i64 => book[leg]
+fn has_what(book: dict<Quoted with key {.what}, i64>, leg: atomic<Quoted>) -> bool {
+    when modified(leg) && valid(leg) { return valid(book[leg]) }
+}
+fn has_id(book: dict<Quoted with key {.what.id}, i64>, leg: atomic<Quoted>) -> bool {
+    when modified(leg) && valid(leg) { return valid(book[leg]) }
+}
+
+test an_unstable_part_fails_where_it_selects {
+    let share = Quoted(size: 1, what: Share(id: "a"))
+    let bond = Quoted(size: 1, what: Bond(id: "a", rate: 1.0))
+    assert eval by_what(book: [{share: 7}], leg: [share]) == [7]
+    assert eval has_what(book: [{:}], leg: [share]) == [false]
+    assert raises("key.unstable") { let got = eval by_what(book: [{:}], leg: [bond]) }
+    assert raises("key.unstable") { let got = eval by_what(book: [{share: 7}], leg: [bond]) }
+    assert raises("key.unstable") { let got = eval has_what(book: [{:}], leg: [bond]) }
+    assert eval by_id(book: [{share: 7}], leg: [bond]) == [7]
+    assert eval has_id(book: [{:}], leg: [bond]) == [false]
+}
+
 # MAP-5: the key of a child is the one that the first split argument to have it
 # holds as the child starts. A switch can have given that argument another value.
 fn pick(flag: bool, ref a: dict<Option with key {.id}, i64>, ref b: dict<Option with key {.id}, i64>) -> ref dict<Option with key {.id}, i64> {
@@ -343,4 +370,4 @@ test entries_published_by_parts_keep_the_same_keys {
     assert eval relisted_strikes(step: [0, 1, 2, 3]) == [1.0, 1.0, 0.0, 3.0]
 }
 
-# eval-run: compiler, 15 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 16 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)

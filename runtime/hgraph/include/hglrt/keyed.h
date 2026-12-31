@@ -1511,6 +1511,7 @@ using entry_schema_t = typename std::remove_cvref_t<E>::value_schema;
 /// the child, read and never made (an output's `at` would add the key).
 template <class E>
 auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype(book.at_slot(0))> {
+    detail::check_selected_key(key);
     if (!book.contains(key)) {
         return std::nullopt;
     }
@@ -1522,7 +1523,13 @@ auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype
 /// (TIME-1). A read of a bound entry looks it up when used.
 template <class E, class K>
 auto keyed_child(const E& book, const K& key) {
+    using View = std::remove_cvref_t<decltype(detail::viewed(book))>;
     using V = decltype(detail::viewed(book).at_slot(0));
+    if constexpr (is_keyed<keyed_detail::key_of_t<View>>::value) {
+        // Also where there is no dictionary to look in.
+        const keyed_detail::key_of_t<View>& selected = key;
+        detail::check_selected_key(selected);
+    }
     if (detail::present(book)) {
         auto entry = keyed_detail::entry_view(detail::viewed(book), key);
         if (entry.has_value()) {
@@ -1727,11 +1734,8 @@ class Publisher<dict<K, V>> {
                 if constexpr (hglrt::detail::is_optional<V>::value) {
                     static_cast<void>(at->second(change.value));
                     delta.updated.insert_or_assign(at->first, change);
-                } else if constexpr (hglrt::detail::is_set<V>::value || hglrt::detail::is_dict<V>::value) {
-                    delta.updated.insert_or_assign(at->first, at->second(change));
                 } else {
-                    static_cast<void>(at->second(change));
-                    delta.updated.insert_or_assign(at->first, change);
+                    delta.updated.insert_or_assign(at->first, at->second(change));
                 }
             }
             return delta;
