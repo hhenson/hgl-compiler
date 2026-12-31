@@ -31,20 +31,20 @@ parser: done
 - A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
 - An outdented fence that ends `Examples:` emits the local warning `doc.example_indent` at its `hgl` opener and at each later one, until a heading or prose at the margin (#2233, #2373, #3701).
 
-analyser: partial
+analyser: done
 
 - A mesh accepts its key and written options in `Args:`.
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation and an application's (SDOC-1)
-- Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
+- A struct has no `Args:` keys. Fields have their own comments. `Requires:` matches the written requirement and `Properties:` matches operator property names (GEN-9).
 
-docs: partial
+docs: done
 
 - Recognized headings, including `Options:`, `Rules:` and `Status:`, in JSON and HTML
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
 - Fenced Markdown preserves literal text in headings and entries
-- Left: key spelling of Requires, Properties and a struct’s Args
+- JSON includes requirement and property entries. HTML keeps those sections in full.
 
 ## SDOC-4
 

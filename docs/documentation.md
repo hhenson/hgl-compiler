@@ -143,10 +143,11 @@ version 2, and changes nothing else.
 - A comment with HGL fences includes an `examples` array in source order.
   Each entry has its `code`, its one-based `position` under `Examples:`
   (null outside those headings), and a `runnable` flag.
-- Only recognized `Args:` and `Type Args:` sections carry `entries` with
-  keys and descriptions. A missing description is an empty string.
-  `Requires:`, `Properties:` and a struct's `Args:` retain their text
-  while the specification settles how their keys are written.
+- `Args:`, `Type Args:`, `Requires:` and `Properties:` carry `entries`.
+  Use the requirement as written after `requires` (for example `N == 3:`)
+  and the operator property name (for example `associative:`). A missing
+  description is an empty string. Document each struct field directly
+  above it. A field name in the struct's `Args:` reports `doc.unknown_key` (SDOC-3).
 
 The JSON is indented with two spaces and ends with one LF. Source
 fragments and comments use LF for each LEX-15 line break. Generated

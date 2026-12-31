@@ -131,10 +131,15 @@ impl Parser<'_> {
             let errors = parser.errors;
             let ends_argument = |parser: &Self| parser.at(Comma) || parser.at(Gt);
 
+            // LEX-10, GEN-3d, GEN-14a: outside requires, prefer a complete
+            // call over the contextual type reading of strip_null(name).
+            let prefer_call = !parser.context.in_requires
+                && parser.at_word("strip_null")
+                && parser.nth(1) == LParen;
             parser.key_type();
             let type_clean = parser.errors == errors;
             let type_end = parser.position;
-            if type_clean && ends_argument(parser) {
+            if type_clean && ends_argument(parser) && !prefer_call {
                 return Verdict::Yes;
             }
             parser.rollback(&snapshot);
@@ -146,7 +151,7 @@ impl Parser<'_> {
                 // type that the list does not end after.
                 return Verdict::No;
             }
-            // Neither reading ends the argument. A clean type goes first:
+            // No complete expression. Fall back to a clean type:
             // in `x: list<i64>= value` it leaves the `>=` to be reported
             // as what it is (LEX-17).
             if type_clean {
@@ -186,7 +191,11 @@ impl Parser<'_> {
         self.start(RequiresClause);
         self.bump();
         if self.goes_on("a constraint") {
-            self.constraint();
+            let context = Context {
+                in_requires: true,
+                ..self.context
+            };
+            self.nested(context, Self::constraint);
         }
         self.finish();
     }

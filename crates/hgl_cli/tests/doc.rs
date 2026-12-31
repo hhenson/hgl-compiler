@@ -269,7 +269,7 @@ fn declaration_fixture_preserves_interfaces_and_comment_structure() {
             },
             {"heading": "Unknown:", "recognized": false, "text": "A heading that stays prose.", "entries": []},
             {"heading": "Returns:", "recognized": true, "text": "The same value, `input`.", "entries": []},
-            {"heading": "Requires:", "recognized": true, "text": "N: The constraint is prose until key spelling is specified.", "entries": []},
+            {"heading": "Requires:", "recognized": true, "text": "N == 3: Exactly three.", "entries": [{"key": "N == 3", "text": "Exactly three."}]},
             {"heading": "Notes:", "recognized": true, "text": "|x|     |y|\n| ----- | - |\n| café  | \\\\ |", "entries": []},
             {"heading": "Examples:", "recognized": true, "text": "~~~hgl\nassert false\n~~~", "entries": []}
         ])

@@ -115,7 +115,7 @@ pub(crate) struct Fence {
     pub runnable: bool,
 }
 
-pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentation {
+pub(super) fn read(text: &str, start: u32) -> CommentDocumentation {
     let comment = Comment::of_text(text, start);
     let mut summary = Markdown::default();
     let mut sections = Vec::new();
@@ -134,8 +134,6 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
         };
         let entries: Vec<_> = section
             .entries()
-            // SDOC-3 does not give a spelling for struct field keys.
-            .filter(|_| !is_struct || heading != "Args:")
             .map(|entry| Entry {
                 key: entry.name.to_string(),
                 text: Markdown::read(entry.text(), false),
@@ -155,11 +153,15 @@ pub(super) fn read(text: &str, start: u32, is_struct: bool) -> CommentDocumentat
                 position: example.position,
                 runnable: example.runnable,
             }));
-            // The table renders the entry and prose fragments. The full
-            // text is kept for the JSON section.
-            Markdown {
-                text,
-                fences: Vec::new(),
+            // SDOC-3: HTML renders contract sections in full. Only the
+            // parameter tables render separate entry and prose fragments.
+            if matches!(heading, "Requires:" | "Properties:") {
+                Markdown::read(text, false)
+            } else {
+                Markdown {
+                    text,
+                    fences: Vec::new(),
+                }
             }
         };
         sections.push(Section {
@@ -345,13 +347,37 @@ mod tests {
     use super::{READS, read};
 
     #[test]
+    fn contract_entries_preserve_the_written_key_and_fenced_prose() {
+        // SDOC-3, GEN-16h: only the final colon starts the description.
+        let comment = read(
+            r#"/** A contract.
+Requires:
+    pc::accept{label: "a:b"}(T): Check: required.
+Properties:
+    associative:
+    ~~~hgl
+    absent: literal
+    ~~~
+*/"#,
+            0,
+        );
+        let requirements = &comment.sections[0].entries;
+        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements[0].key, r#"pc::accept{label: "a:b"}(T)"#);
+        assert_eq!(requirements[0].text.text, "Check: required.");
+        let properties = &comment.sections[1];
+        assert_eq!(properties.entries.len(), 1);
+        assert_eq!(properties.entries[0].key, "associative");
+        assert_eq!(properties.text.fences.len(), 1);
+    }
+
+    #[test]
     fn examples_fragment_is_read_once() {
         // SDOC-7, SDOC-9: one summary and one runnable section.
         READS.take();
         let comment = read(
             "/** Summary.\nExamples:\n    ~~~hgl\n    assert true\n    ~~~\n*/",
             0,
-            false,
         );
         assert_eq!(READS.take(), 2);
         assert!(comment.sections[0].text.fences[0].runnable);

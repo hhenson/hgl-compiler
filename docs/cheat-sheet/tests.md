@@ -38,6 +38,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | Get | Rule |
 | --- | --- | --- |
 | `/** Evaluates an entry that takes a function. */` before `application sheet.chosen` | Documents the application file. | [SDOC-1][sdoc] |
+| `Requires:` with `T == i64:`, `Properties:` with `associative:` | Use the requirement as written and a declared operator property name. Descriptions are optional. Give a field its own comment, such as `/** Best bid. */`, outside the struct’s `Args:` | [SDOC-3][sdoc] |
 | `Notes for display:` followed by an indented body | A standalone paragraph can introduce an authored heading. A continuation such as `follows:`, a list item such as `- modes:`, and a quote such as `> quote:` keep their Markdown structure. | [SDOC-3][sdoc], [SDOC-7][sdoc] |
 | `Examples:`, `~~~hgl` | Indent the whole fence four spaces under `Examples:` to make it a test. An outdented fence ends the section: it and the `hgl` fences after it are display-only, and each `hgl` opener warns. Start a prose paragraph at the margin first to show a fence without a warning. | [SDOC-3][sdoc], [SDOC-9][sdoc] |
 | `` /** Checks `whole_lots`. */ `` before `test documented_lots {` | In private HTML documentation, the code span links to `whole_lots` in that named test. | [SDOC-8][sdoc], [SDOC-10][sdoc] |

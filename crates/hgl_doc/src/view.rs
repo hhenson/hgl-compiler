@@ -8,7 +8,7 @@ mod signature;
 use std::collections::HashMap;
 
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{Declaration, DeclarationKind, ModuleFile, Program, Test, written};
+use hgl_analyser::{Declaration, ModuleFile, Program, Test, written};
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
@@ -75,7 +75,6 @@ impl ItemDocumentation {
     fn read<'a>(
         item: &written::Item,
         slice: impl Fn(Span) -> &'a str + Copy,
-        is_struct: bool,
         signatures: Signatures,
         resolve: impl Fn(&str) -> Option<Location>,
     ) -> Self {
@@ -89,7 +88,7 @@ impl ItemDocumentation {
             },
             comment: item
                 .comment
-                .map(|span| comment::read(slice(span), span.start, is_struct)),
+                .map(|span| comment::read(slice(span), span.start)),
             initializer: item
                 .initializer
                 .map(|span| line_endings(slice(span).trim())),
@@ -143,18 +142,12 @@ pub(crate) fn declaration(
         .map(|member| {
             (
                 member.at,
-                ItemDocumentation::read(&member.item, slice, false, signatures, resolve(member.at)),
+                ItemDocumentation::read(&member.item, slice, signatures, resolve(member.at)),
             )
         })
         .collect();
     DeclarationDocumentation {
-        item: ItemDocumentation::read(
-            &view.item,
-            slice,
-            matches!(declaration.kind, DeclarationKind::Struct),
-            signatures,
-            resolve(declaration.at),
-        ),
+        item: ItemDocumentation::read(&view.item, slice, signatures, resolve(declaration.at)),
         parameters,
         result: view.result.map(text),
         requires: view.requires.map(text),
@@ -175,7 +168,6 @@ pub(crate) fn test(
     ItemDocumentation::read(
         &signatures.view(program, test).item,
         |span| test.written_slice(program, span).expect("test span"),
-        false,
         signatures,
         |name| {
             links::signature(
@@ -194,7 +186,7 @@ fn file_comment(program: &Program, part: &ModuleFile, span: Span) -> CommentDocu
     let text = program
         .slice(Location::new(part.file, span))
         .expect("file comment");
-    comment::read(text, span.start, false)
+    comment::read(text, span.start)
 }
 
 /// Reads the part and its ERR-16 comments from one SDOC-4 file view.

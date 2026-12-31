@@ -31,6 +31,7 @@ parser: done
 parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
+- One line break may precede a keyword field’s separator after a default, or the options of a file-level `bind` (LEX-9, SVC-20).
 - An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
 - A statement beginning with `switch` and an `assert raises(...)` both take their opening brace on the header's line or the next.

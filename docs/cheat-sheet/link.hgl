@@ -36,7 +36,8 @@ fn prices() -> f64 => latest()
 @timeout(5s)
 integration_test live {
     bind quoted{symbols: {"VOD.L", "BT.L"}}
-    bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}
+    bind{max_pending: 500, max_status_pending: 50}
+        socket{host: "venue.example"}
     let seen = run{length: 500ms} prices()
 }
 

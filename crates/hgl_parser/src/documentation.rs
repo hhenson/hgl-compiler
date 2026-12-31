@@ -416,7 +416,6 @@ impl<'a> Section<'a> {
     }
 
     /// Keys whose spelling SDOC-3 defines, with their original source spans.
-    /// The spelling of requirements and property keys is still unspecified.
     pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
         self.entry_lines().map(|(_, entry)| entry)
     }
@@ -446,7 +445,10 @@ impl<'a> Section<'a> {
 
     fn entry_lines(&self) -> impl Iterator<Item = (usize, Entry<'_>)> {
         let mut literal = Vec::new();
-        if matches!(self.heading, Some("Args:" | "Type Args:")) {
+        if matches!(
+            self.heading,
+            Some("Args:" | "Type Args:" | "Requires:" | "Properties:")
+        ) {
             // The four spaces that delimit the section are outside its
             // Markdown. Use their original lines to recover key spans.
             let normalized = joined(&self.lines, |line| without_margin(line.text));
@@ -461,15 +463,17 @@ impl<'a> Section<'a> {
                     return None;
                 }
                 let content = &line.text[4..];
-                let length = content
-                    .find(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
-                    .unwrap_or(content.len());
-                let named = content
-                    .chars()
-                    .next()
-                    .is_some_and(|first| first.is_alphabetic() || first == '_');
+                let length = if self.heading == Some("Requires:") {
+                    requirement_separator(content)?
+                } else {
+                    let first = content.chars().next()?;
+                    if !(first.is_alphabetic() || first == '_') {
+                        return None;
+                    }
+                    content.find(|letter: char| !(letter.is_alphanumeric() || letter == '_'))?
+                };
                 let value = content[length..].strip_prefix(':')?;
-                named.then_some((
+                Some((
                     index,
                     Entry {
                         name: &content[..length],
@@ -480,6 +484,29 @@ impl<'a> Section<'a> {
                 ))
             })
     }
+}
+
+/// SDOC-3: skip colons in qualified names, literals and nested operands
+/// such as the options of a constraint call (GEN-16h).
+fn requirement_separator(content: &str) -> Option<usize> {
+    let mut chars = content.char_indices().peekable();
+    let mut quoted = false;
+    let mut depth = 0_usize;
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '(' | '[' | '{' if !quoted => depth += 1,
+            ')' | ']' | '}' if !quoted => depth = depth.saturating_sub(1),
+            ':' if !quoted && depth == 0 && chars.next_if(|&(_, next)| next == ':').is_none() => {
+                return (index > 0).then_some(index);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// An HGL code fence in a documentation comment (SDOC-7, SDOC-9).
@@ -540,9 +567,9 @@ fn code_source<'a>(
     synthetic.into_iter().chain(written)
 }
 
-/// A named entry of `Args:` or `Type Args:`, with its description.
+/// A structured key (SDOC-3) and its description.
 pub struct Entry<'a> {
-    /// The name before the colon (LEX-9).
+    /// The name or written requirement before the colon.
     pub name: &'a str,
     /// The original byte span of the name in the source file.
     pub span: Span,
