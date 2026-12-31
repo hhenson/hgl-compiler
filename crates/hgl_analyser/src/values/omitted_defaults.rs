@@ -6,7 +6,7 @@
 //! an operator's default is and how it fits its place is in
 //! [`super::operator_defaults`].
 
-use crate::instance::InstanceDefaults;
+use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::constants::FieldDefaults;
@@ -152,6 +152,8 @@ struct DefaultUse {
     owner: (usize, usize),
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
+    /// The tests' view it is read in (TST-1).
+    tests: Option<crate::TestCandidateScope>,
     expected: Type,
 }
 
@@ -330,6 +332,11 @@ fn check_declared_defaults<'a>(
         return;
     };
     let generics = callee.generics();
+    let given = DefaultInputs {
+        generics,
+        type_packs: callee.type_packs(),
+        test_candidates: callee.test_candidates(),
+    };
     let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
     let map: Vec<_> = signature
         .generics
@@ -342,7 +349,9 @@ fn check_declared_defaults<'a>(
         let Some(default) = default else {
             continue;
         };
-        if !default.depends_on_generics(&parameter.ty, &own)
+        // TST-1: a default that names no generic parameter is judged where it
+        // is written, and again with the candidates of the tests that use it.
+        if !default.depends_on_generics(&parameter.ty, &own) && given.tests_view(default).is_none()
             || supplied(slot)
             || parameter.configuration
                 && program
@@ -357,7 +366,7 @@ fn check_declared_defaults<'a>(
         }
         checking.specialize(
             program,
-            (owner, generics, callee.type_packs()),
+            (owner, given),
             (
                 default,
                 written_default_at(program, &unit.declarations[owner.1], parameter),
@@ -439,7 +448,14 @@ fn check_inherited_defaults<'a>(
             applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);
         checking.specialize(
             program,
-            (*operator, operator_generics, &packs),
+            (
+                *operator,
+                DefaultInputs {
+                    generics: operator_generics,
+                    type_packs: &packs,
+                    test_candidates: callee.test_candidates(),
+                },
+            ),
             (default, written, &concrete, at, carry_path),
             matches!(candidate.parameters[slot].ty, Type::Nullable(_)),
             diagnostics,
@@ -565,6 +581,7 @@ impl<'a> Defaults<'a> {
                 owner: (field.module, field.declaration),
                 generics: slotted.into_owned(),
                 type_packs: packs,
+                tests: None,
                 expected: expected.clone(),
             };
             if !self.first_use(default.value.at, used) {
@@ -692,7 +709,7 @@ impl<'a> Defaults<'a> {
     fn specialize(
         &mut self,
         program: &'a Program,
-        (owner, generics, type_packs): ((usize, usize), &[Argument], &[hir::TypePackArgument]),
+        (owner, given): ((usize, usize), DefaultInputs<'_>),
         (default, written, parameter, at, carry_path): (
             &'a hir::DefaultExpr,
             Option<Written<'_>>,
@@ -703,6 +720,12 @@ impl<'a> Defaults<'a> {
         implicit_null: bool,
         diagnostics: &mut Diagnostics,
     ) {
+        let DefaultInputs {
+            generics,
+            type_packs,
+            ..
+        } = given;
+        let tests = given.tests_view(default);
         let pack_condition = default.needs_pack_specialization();
         if self.pack_conditions_only && !pack_condition {
             return;
@@ -719,20 +742,15 @@ impl<'a> Defaults<'a> {
             owner,
             generics: generics.to_vec(),
             type_packs: type_packs.to_vec(),
+            tests,
             expected: parameter.ty.clone(),
         };
         if !self.first_use(default.value.at, used) {
             return;
         }
         let mut reports = Diagnostics::new();
-        let specialized = program.specialize_parameter_default(
-            default,
-            owner,
-            generics,
-            type_packs,
-            parameter,
-            &mut reports,
-        );
+        let specialized =
+            program.specialize_parameter_default(default, owner, given, parameter, &mut reports);
         // GEN-6g.4: use the same fallback as inherited_default, without
         // specializing this expression a second time just to check its type.
         if implicit_null
@@ -745,7 +763,7 @@ impl<'a> Defaults<'a> {
             return;
         }
         if !reports.has_errors() && default.names_generic_parameter(&own) {
-            with_configuration_typer(program, owner, &mut reports, |typer| {
+            with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
@@ -774,7 +792,7 @@ impl<'a> Defaults<'a> {
         if !reports.has_errors() {
             // ERR-10, FN-7: a callback in an arm this call selects is typed
             // only here, not where the default is declared (CTRL-16).
-            with_configuration_typer(program, owner, &mut reports, |typer| {
+            with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
                 let locals = &specialized.locals;
                 typer.results.record_warning_reads(locals, |visit| {
                     specialized.value.walk(visit);

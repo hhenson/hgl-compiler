@@ -1337,13 +1337,7 @@ impl<'a> Typer<'a> {
             );
             return unread;
         };
-        (
-            ExprKind::PackEntry {
-                pack,
-                key: entry.key.clone(),
-            },
-            entry.ty.clone(),
-        )
+        (entry.read(pack), entry.ty.clone())
     }
 
     /// FN-19d, condition 1: the entry of `slice`, written `named`, at a
@@ -1375,11 +1369,7 @@ impl<'a> Typer<'a> {
             self.pack_member_fault(index.at(), &MemberFault::Missing { pack, key });
             return (ExprKind::Unread, Type::Unknown);
         };
-        let kind = ExprKind::PackEntry {
-            pack: slice.origin,
-            key: entry.key.clone(),
-        };
-        (kind, entry.ty.clone())
+        (entry.read(slice.origin), entry.ty.clone())
     }
 
     /// An entry of a slice of `pack` that only an instance selects. In a hook

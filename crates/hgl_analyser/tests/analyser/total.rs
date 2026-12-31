@@ -53,7 +53,7 @@ const FILES: [(&str, &str); 3] = [
             "    when modified(value) {\n",
             "        let local = l::shared()\n",
             "        for index, item in items { kept = index }\n",
-            "        let pick = fn(x) => x + local\n",
+            "        let pick = (fn(x) => x + local)(1)\n",
             "        switch kept {\n",
             "            case 1:\n",
             "                return value\n",

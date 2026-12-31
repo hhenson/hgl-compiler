@@ -1028,6 +1028,24 @@ fn an_inherited_default_has_the_type_of_the_parameter_it_names() {
     );
 }
 
+/// GEN-13a, GEN-3, UNIT-8: the tested type can be an abstract one, beside a
+/// `requires` of its parent, and a call can still give the argument.
+#[test]
+fn a_default_tests_for_an_abstract_kind_of_its_argument() {
+    let checked = module(concat!(
+        "abstract struct Trade { book: str }\n",
+        "struct Spot : Trade {}\n",
+        "abstract struct Deferred : Trade {}\n",
+        "struct Forward : Deferred { months: i64 }\n",
+        "const fn label<T>(trade: T, later: bool = T is Deferred) -> str requires T is Trade =>\n",
+        "    if later { trade.book + \" later\" } else { trade.book + \" now\" }\n",
+        "const fn spot() -> str => label(Spot(book: \"a\"))\n",
+        "const fn forward() -> str => label(Forward(book: \"b\", months: 1))\n",
+        "const fn given() -> str => label(Forward(book: \"b\", months: 1), false)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
 /// GEN-13a, EXPR-34: `T is S` asks of a type or of a value, so a default that
 /// tests `T` does not make it a value. `T == 1` still does.
 #[test]

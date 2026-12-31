@@ -262,11 +262,11 @@ analyser: partial
 - A dependent call matches the supplied arguments to the selected callback, excluding the parameters named by `without`. A defaulted parameter is reflected and contributes no argument unless supplied. An argument that matches no parameter left, or a generic value rejected in the call's braces (an exclusion given twice), is reported at the call alone; no instance is made, so its body reports nothing that follows (#1628). A mistyped exclusion also leaves a callback's bounded reflected pack unchecked: its cardinality (GEN-10) is checked once the exclusion is known (#1745). A callback argument that fails to read suppresses its reflected pack's `pack.cardinality`; an empty reflection from a callback that reads is still checked (#1762). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
 - An entry of the enclosing declaration's pack given on to another pack, `inner(n: args["n"])`, has its type in the instance, which resolves that pack (GEN-7, #686).
-- An operator call gives each entry of a pack declared for its callback as the callback's call would. A named or anonymous function entry is read against the callback parameter its key reaches. An anonymous entry takes its input types and kind there, and its body can resolve an open result (FN-17c, #3106). A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
+- An operator call gives each entry of a pack declared for its callback as the callback's call would. A named or anonymous function entry is read against the callback parameter its key reaches. An anonymous entry takes its input types and kind there, and its body can resolve an open result (FN-17c, #3106). A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). A plain generic function's call reads its entries alike (FN-17e condition 2, #1624). In an instance, a call that passes a function parameter on to an operator beside the pack selects by the inputs of the function given, also for each key of a loop over the pack (GEN-7, CTRL-16, #2721). Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
 
 lowering: partial
 
-- Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys (`hgl_lower::instances`).
+- Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys, and by the function where an entry is one given whole (FN-17, #2720). Such an entry takes no slot, and what it captures follows the declaration's parameters (`hgl_lower::instances`).
 - Left: a lifted call that leaves out a pack is reported (`LIFT_PACK`).
 
 hgraph: partial
@@ -314,6 +314,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
 
@@ -540,7 +541,7 @@ analyser: partial
 - A named callback's `requires` is tested once its own input and result types are whole, though the template's result is still open, as `R` in `const fn(...{Ps}) -> R` (GEN-3).
 - A call through a function parameter gives arguments by position or by a name written in its template (FN-17).
 - A function's or an operator's name read as an ordinary value, anywhere but as a callee or the argument of a parameter that takes a function, reports `function.value` where it is written. Explicit generic references follow the same rule, including in parentheses and through dependent packs (EXPR-1, FN-8). An operand of a call not read, or of a parameter whose type was rejected, is left unread (FN-17).
-- An anonymous function read as an ordinary value reports `function.value` where it is written, a result, an entry, an operand and a branch among them. The direct call and the argument of a parameter that takes a function accept one (FN-7, #2305). Left: a `let` or a `var` with no written type still takes one, and its uses are unchecked (#2445).
+- An anonymous function read as an ordinary value reports `function.value` where it is written, a result, an entry, an operand and a branch among them. The direct call and the argument of a parameter that takes a function accept one (FN-7, #2305). A `let`, a `var`, a `state` and a `cache` with no written type give it no context, so each rejects one too; its body is still checked, and a later use of the local adds no report (ERR-9, #2445).
 - A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports `function.value`.
 - A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`, an `i64`. A whole argument reads no entry, so its `at` is held only to the type core declares, with the call's generic arguments in place: a key of any known type where that is generic, not a `null`, a `[]` or a function (#2719). A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. FN-17 pinned carries the sentence (hgl_spec#406).
 

@@ -946,6 +946,7 @@
                         const_inputs: [],
                         pack_pass_keys: [],
                       },
+                      given: false,
                     },
                   )
               graph inputs [acc#0, member#1, scale#2] configured [bias#3] stores [] gives [return: i64]

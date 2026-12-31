@@ -1612,6 +1612,12 @@ fn plain(xs: atomic<tuple<i64, str>>) -> tuple<str> => xs[1:]
 fn node(xs: atomic<tuple<i64, str>?>) -> tuple<str> {
     when valid(xs) { return xs[1:] }
 }
+fn proved(xs: atomic<tuple<i64, str>?>) -> str {
+    when {
+        if xs == null { return "none" }
+        return xs[1:][0]
+    }
+}
 "#,
     );
     assert_eq!(
