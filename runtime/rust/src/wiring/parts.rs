@@ -97,7 +97,13 @@ impl Wiring {
     /// Follows a part of an output whose parts change apart. The plan has one list of
     /// readers for the whole output, so another part would wake those of this one.
     pub(crate) fn follow_part<T: Stored + Default + Clone>(&mut self, part: Wire<T>) -> Wire<T> {
-        self.node::<PartLeaf<T>>((), (part,))
+        let leaf = self.node::<PartLeaf<T>>((), (part,));
+        // TIME-2. It is no step of the program: its readers are one above the node that
+        // gives the part, as those of `part` are. It was wired after that one, so it runs
+        // later inside the rank.
+        let rank = self.graph.nodes[part.node.index as usize].rank;
+        self.graph.nodes[leaf.node.index as usize].rank = rank;
+        leaf
     }
 
     /// Adds the leaf `nth` of what `giver` gives.

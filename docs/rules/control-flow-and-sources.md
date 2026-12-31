@@ -117,7 +117,7 @@ hgl-rust: partial
 - Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
   selector value, or its loss, stops it, and the next starts fresh. The host depends on each
   connection that a branch takes, read or not.
-- Left: a branch that takes a connection other than a scalar.
+- Left: a branch that takes a window or a reference.
 
 ## CTRL-3
 
@@ -501,10 +501,10 @@ hgl-rust: partial
 - A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
-- Whole struct and list references remain open. So does a branch that gives a dictionary of
-  structs, an `atomic` or a window.
+- Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a struct, a collection, a window or a reference.
+- Left: a result that is a dictionary of structs, a growing list, an `atomic`, a window or a
+  reference.
 
 ## CTRL-14
 

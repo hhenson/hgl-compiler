@@ -186,6 +186,27 @@ fn paired(on: bool, a: tuple<i64, i64>) -> tuple<i64, i64> => if on { a }
     holds(&text, &parts);
 }
 
+/// TIME-2, EXPR-34: a `var` that is asked for its type alone is read, before either arm.
+#[test]
+fn a_question_of_a_var_is_a_read_of_it() {
+    let (text, said) = written(
+        "abstract struct Base { id: i64 }
+struct Named: Base { size: i64 }
+fn kind(on: bool, b: Base) -> i64 {
+    var last = b
+    if on {
+        if last is Named { return 1 } else { return 2 }
+    }
+    return 3
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let read = "        wiring.reads_whole(&last);\n        if last.holds(wiring, ";
+    holds(&text, &[read]);
+    assert_eq!(text.matches("reads_whole(").count(), 1, "{text}");
+}
+
 /// CTRL-6, TYPE-7: a label of an enum is its member, by its place and its name.
 #[test]
 fn an_enum_selects() {

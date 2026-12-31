@@ -111,6 +111,14 @@ fn side_of(on: bool, a: Side, b: Side, x: i64) -> i64 {
         case .hold: { return 0 }
     }
 }
+fn kind(on: bool, b: Base) -> i64 {
+    var last = b
+    if on {
+        if last is Named { return 1 } else { return 2 }
+    }
+    return 3
+}
+fn kind_of(on: bool, x: i64, name: str) -> i64 => kind(on, Named(id: 7 // x, name: name))
 const fn zero() -> i64 => 0
 const fn bad() -> i64 => 1 // zero()
 fn shifted(x: i64, const by: i64 = bad()) -> Quote => split(x + by)
@@ -138,6 +146,11 @@ test results {
 }
 test casts { assert eval cast_one([true, false], [3, _], ["a", _]) == [4, 3] }
 test fails { assert raises("numeric.division_by_zero") { eval broken([false], [1]) } }
+# TIME-2, FN-3. A question of the type alone keeps the producer.
+test asked {
+    assert eval kind_of([true, false], [7, _], ["a", _]) == [1, 3]
+    assert raises("numeric.division_by_zero") { eval kind_of([true], [0], ["a"]) }
+}
 "#;
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);

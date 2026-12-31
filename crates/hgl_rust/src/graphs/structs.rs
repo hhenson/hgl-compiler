@@ -557,6 +557,13 @@ impl Writer<'_> {
             return String::new();
         };
         let tab = indent(depth);
+        let condition = match &condition {
+            Condition::And(both) => self.both(both, "&&"),
+            Condition::Or(both) => self.both(both, "||"),
+            condition => self.condition(condition),
+        };
+        // TIME-2. What the condition asks is read whichever arm is composed.
+        let read = self.noted(depth);
         let mut arms = [String::new(), String::new()];
         // Rust takes the arms' values as the function's only where both have one.
         let ends = ends && choice.arms.len() == 2;
@@ -572,11 +579,6 @@ impl Writer<'_> {
             }
             arms[usize::from(!holds)] = body;
         }
-        let condition = match &condition {
-            Condition::And(both) => self.both(both, "&&"),
-            Condition::Or(both) => self.both(both, "||"),
-            condition => self.condition(condition),
-        };
         let [then, other] = arms;
         let mut text = format!("if {condition} {{\n{then}{tab}}}");
         if !other.is_empty() {
@@ -586,8 +588,8 @@ impl Writer<'_> {
             hgl_lower::selection::Output::Value { name, .. } => Some(name.0),
             _ => None,
         }) {
-            Some(name) => format!("{tab}let {} = {text};\n", names::temporary(name)),
-            None => format!("{tab}{text}\n"),
+            Some(name) => format!("{read}{tab}let {} = {text};\n", names::temporary(name)),
+            None => format!("{read}{tab}{text}\n"),
         }
     }
 

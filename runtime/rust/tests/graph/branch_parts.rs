@@ -3,13 +3,16 @@
 use crate::common::branch_parts::{self, tell, two};
 use crate::common::branches::{IF, SWITCH};
 use crate::common::members::Act::{Remove, Set};
-use crate::common::members::{Hooked, INNER, MAP, Silent, dict, drive, said};
+use crate::common::members::{Hooked, INNER, MAP, Silent, desc, dict, drive, said};
 use crate::nodes::{
     Act::{Lose, Write},
     Pass, Play, Run,
 };
 use hgl_engine::types::Member;
-use hgl_engine::{In, Join, StructPart, StructType, StructWire, Wire, Wiring};
+use hgl_engine::{
+    Cx, Fault, In, Join, NodeDesc, Out, Piece, StructPart, StructType, StructWire, Wire, Wiring,
+    stored,
+};
 
 /// CTRL-2, CTRL-13, TIME-3. Parts from anywhere, against a model.
 #[test]
@@ -27,6 +30,45 @@ fn random_dicts() {
 #[test]
 fn lists_and_nodes() {
     branch_parts::lists_and_nodes();
+}
+
+/// CTRL-13. A tick without a change passes through an enclosing selection.
+#[test]
+fn equal_samples() {
+    branch_parts::equal_samples();
+}
+
+node! {
+    /// Fails as it runs.
+    Fails, 40, {}, (x: i64) -> i64,
+    |_own, _out, _cx| {
+        if x.modified() {
+            return Err(Fault::new("test.fails", Self::DESC.at));
+        }
+    }
+}
+
+/// TIME-2, ERR-5. The reader of a part is one rank above the selection: it runs before a
+/// node one rank higher fails, though that was wired first.
+#[test]
+fn the_reader_of_a_part_is_one_rank_above() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 5)]);
+    // At ranks 1, 2 and 3.
+    let first = w.node::<Pass>(1, (x,));
+    let second = w.node::<Pass>(2, (first,));
+    let failed = w.node::<Fails>((), (second,));
+    w.result(failed);
+    let on = w.replay(vec![(0, true)]);
+    let given = w.if_then(IF, on, |b| {
+        let x = b.outer(x);
+        two(x, x)
+    });
+    tell(&mut w, 0, given.first);
+    said();
+    let ended = drive(w, |_| {}, |_, _: In<'_, i64>| {});
+    assert_eq!(ended.unwrap_err().first.code, "test.fails");
+    assert_eq!(said(), ["0 5"]);
 }
 
 /// CTRL-2, TIME-2, TIME-3. A second walk at one time wakes the readers of the part that

@@ -84,9 +84,9 @@ impl<K: Key> Out<'_, Set<K>> {
 }
 
 impl<K: Key> Out<'_, Set<K>> {
-    /// CTRL-13. Copies the set of another output: whole where that is new to the
-    /// readers, which then is a tick even with the same members, and otherwise by what
-    /// its latest evaluation changed.
+    /// CTRL-13. Copies the set of another output that ticked or lost its value: whole
+    /// where that is new to the readers, and otherwise by what its latest evaluation
+    /// changed. A tick is one even with the same members.
     pub(crate) fn retain_set(&mut self, input: In<'_, Set<K>>, whole: bool) {
         const FRESH: &str = "nothing invalidated the copy in this evaluation";
         let Some(source) = input.value() else {
@@ -106,7 +106,7 @@ impl<K: Key> Out<'_, Set<K>> {
             KeyChange::Added(_) => None,
         });
         self.edit().apply(added, removed).expect(FRESH);
-        self.settle();
+        self.publish();
     }
 }
 

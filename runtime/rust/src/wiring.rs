@@ -873,12 +873,11 @@ impl Wiring {
 
     /// The same for a branch, whose result is that of one node or has parts.
     fn branch_result<W: BranchWires>(&mut self, wires: W) {
-        let mut nodes = Vec::new();
-        wires.nodes(&mut nodes);
         assert!(self.result.is_none(), "a branch has one result");
-        let nodes = nodes.into_iter().map(|node| node.of(self.layout.id()));
+        let mut nodes = Vec::new();
+        wires.nodes(&mut |node| nodes.push(node.of(self.layout.id())));
         self.result = Some(RunResult {
-            nodes: nodes.collect(),
+            nodes,
             ty: TypeId::of::<W::Out>(),
             link: |from| Box::new(W::Out::link(from)),
             keys: W::Out::KEYS,

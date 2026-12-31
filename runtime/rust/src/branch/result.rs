@@ -17,8 +17,8 @@ use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::types::{Member, Str};
 use crate::whole::Gave;
-use crate::wiring::Sources;
-use crate::{Dict, NodeId};
+use crate::wiring::{Connection, Sources};
+use crate::{Dict, In};
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as TimeOfDay};
 
@@ -80,41 +80,75 @@ pub trait BranchResult: Stored + Default {
     );
     /// Takes the value away, as no branch is selected (CTRL-2).
     #[doc(hidden)]
-    fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
+    fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told);
+}
+
+/// A result that is one output of the branch, and that one node outside it gives.
+pub trait Single: Stored + Default {
+    /// See [`BranchResult::KEYS`].
+    #[doc(hidden)]
+    const HAS_KEYS: bool = false;
+    /// Copies what `input` published or lost, or all of it where the branch is `entering`.
+    /// Gives whether only keys changed.
+    #[doc(hidden)]
+    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool;
+    /// Takes the value away, and gives the same.
+    #[doc(hidden)]
+    fn lose(out: &mut Out<'_, Self>) -> bool {
         out.invalidate();
-        if out.changed() {
-            told.news = News::Value;
+        false
+    }
+}
+
+/// What the readers of a [`Single`] hear, which changed only its keys if `keyed`.
+fn heard<V: Single>(out: &Out<'_, V>, keyed: bool) -> News {
+    if out.changed() {
+        News::Value
+    } else if keyed {
+        News::Keys
+    } else {
+        News::None
+    }
+}
+
+impl<V: Single> BranchResult for V {
+    type Links = Link<Self>;
+    const KEYS: bool = V::HAS_KEYS;
+
+    fn link(from: &mut Sources<'_>) -> Link<Self> {
+        from.next()
+    }
+
+    fn retain(
+        link: &Link<Self>,
+        gave: &Gave<'_>,
+        _: Link<Self>,
+        out: &mut Out<'_, Self>,
+        told: &mut Told,
+    ) {
+        let (input, news) = gave.of(*link);
+        // Entry and a simultaneous publication are one tick.
+        if gave.first || news != News::None {
+            let keyed = V::copy(input, news == News::Value, gave.first, out);
+            told.news = heard(out, keyed);
         }
+    }
+
+    fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
+        let keyed = V::lose(out);
+        told.news = heard(out, keyed);
     }
 }
 
 macro_rules! scalars {
     ($($ty:ty),*) => {$(
-        impl BranchResult for $ty {
-            type Links = Link<Self>;
-
-            fn link(from: &mut Sources<'_>) -> Link<Self> {
-                from.next()
-            }
-
-            fn retain(
-                link: &Link<Self>,
-                gave: &Gave<'_>,
-                _: Link<Self>,
-                out: &mut Out<'_, Self>,
-                told: &mut Told,
-            ) {
-                let (input, news) = gave.of(*link);
-                // Entry and a simultaneous publication are one tick.
-                if gave.first || news == News::Value {
-                    match input.value() {
-                        Some(value) => out.write(value.clone()),
-                        None => out.invalidate(),
-                    }
+        impl Single for $ty {
+            fn copy(input: In<'_, Self>, _: bool, _: bool, out: &mut Out<'_, Self>) -> bool {
+                match input.value() {
+                    Some(value) => out.write(value.clone()),
+                    None => out.invalidate(),
                 }
-                if out.changed() {
-                    told.news = News::Value;
-                }
+                false
             }
         }
     )*};
@@ -134,53 +168,22 @@ scalars!(
     Duration
 );
 
-impl<K: Key, V: Stored + Clone> BranchResult for Dict<K, V> {
-    type Links = Link<Self>;
-    const KEYS: bool = true;
+impl<K: Key, V: Stored + Clone> Single for Dict<K, V> {
+    const HAS_KEYS: bool = true;
 
-    fn link(from: &mut Sources<'_>) -> Link<Self> {
-        from.next()
+    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
+        out.retain_dict(input, ticked, entering) == News::Keys
     }
 
-    fn retain(
-        link: &Link<Self>,
-        gave: &Gave<'_>,
-        _: Link<Self>,
-        out: &mut Out<'_, Self>,
-        told: &mut Told,
-    ) {
-        let (input, news) = gave.of(*link);
-        if gave.first || news != News::None {
-            told.news = out.retain_dict(input, gave.first);
-        }
-    }
-
-    fn vacate(_: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
-        told.news = out.lose_dict();
+    fn lose(out: &mut Out<'_, Self>) -> bool {
+        out.lose_dict() == News::Keys
     }
 }
 
-impl<K: Key> BranchResult for Set<K> {
-    type Links = Link<Self>;
-
-    fn link(from: &mut Sources<'_>) -> Link<Self> {
-        from.next()
-    }
-
-    fn retain(
-        link: &Link<Self>,
-        gave: &Gave<'_>,
-        _: Link<Self>,
-        out: &mut Out<'_, Self>,
-        told: &mut Told,
-    ) {
-        let (input, news) = gave.of(*link);
-        if gave.first || news == News::Value {
-            out.retain_set(input, gave.first);
-        }
-        if out.changed() {
-            told.news = News::Value;
-        }
+impl<K: Key> Single for Set<K> {
+    fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
+        out.retain_set(input, entering);
+        false
     }
 }
 
@@ -309,61 +312,51 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
 /// The connection or connections that a branch gives as one result (CTRL-13): a
 /// [`Wire`](crate::Wire), or that of each part of a composite. The selection gives
 /// the same to the graph around it.
-pub trait BranchWires: Copy {
+///
+/// The output of a node that gives a composite is taken apart first, with
+/// [`Wiring::parts`]. Its one wire is no result:
+///
+/// ```compile_fail,E0277
+/// use hgl_engine::composite::{Both, InPlace, Leaf};
+/// fn gives<W: hgl_engine::BranchWires>() {}
+/// gives::<hgl_engine::Wire<InPlace<Both<Leaf<i64>, ()>>>>();
+/// ```
+pub trait BranchWires: Connection + Copy {
     /// What the host has for them.
     #[doc(hidden)]
     type Out: BranchResult;
-    /// The node that gives each.
-    #[doc(hidden)]
-    fn nodes(self, to: &mut Vec<NodeId>);
     /// Those of the host.
     #[doc(hidden)]
     fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
 }
 
-impl<V: BranchResult> BranchWires for Wire<V> {
+impl<V: Single> BranchWires for Wire<V> {
     type Out = V;
-
-    fn nodes(self, to: &mut Vec<NodeId>) {
-        to.push(self.node());
-    }
 
     fn of(whole: Self, _: &mut Wiring) -> Self {
         whole
     }
 }
 
-impl<A: Apart, B: Apart> BranchWires for Both<A, B> {
-    type Out = InPlace<<Self as Apart>::Places>;
+/// The wires of a composite are those of its parts, whichever form they have.
+macro_rules! composites {
+    ($([$($of:tt)*] $ty:ty),*) => {$(
+        impl<$($of)*> BranchWires for $ty {
+            type Out = InPlace<<Self as Apart>::Places>;
 
-    fn nodes(self, to: &mut Vec<NodeId>) {
-        self.each(to);
-    }
-
-    fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
-        wiring.parts(whole).follow(wiring)
-    }
+            fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
+                wiring.parts(whole).follow(wiring)
+            }
+        }
+    )*};
 }
-
-impl<W: Apart, const N: usize> BranchWires for [W; N] {
-    type Out = InPlace<<Self as Apart>::Places>;
-
-    fn nodes(self, to: &mut Vec<NodeId>) {
-        self.each(to);
-    }
-
-    fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
-        wiring.parts(whole).follow(wiring)
-    }
-}
+composites!([A: Apart, B: Apart] Both<A, B>, [W: Apart, const N: usize] [W; N]);
 
 /// The connections of a composite's parts. The type of an output with those parts
 /// follows from theirs.
-pub trait Apart: Copy {
+pub trait Apart: Connection + Copy {
     #[doc(hidden)]
     type Places: Retained + Placed<Wires = Self>;
-    #[doc(hidden)]
-    fn each(self, to: &mut Vec<NodeId>);
     /// The same parts, each by a node that ticks as that part does.
     #[doc(hidden)]
     fn follow(self, wiring: &mut Wiring) -> Self;
@@ -371,10 +364,6 @@ pub trait Apart: Copy {
 
 impl<T: Stored + Default + Clone> Apart for Wire<T> {
     type Places = Stamped<T>;
-
-    fn each(self, to: &mut Vec<NodeId>) {
-        to.push(self.node());
-    }
 
     fn follow(self, wiring: &mut Wiring) -> Self {
         wiring.follow_part(self)
@@ -384,18 +373,11 @@ impl<T: Stored + Default + Clone> Apart for Wire<T> {
 impl Apart for () {
     type Places = ();
 
-    fn each(self, _: &mut Vec<NodeId>) {}
-
     fn follow(self, _: &mut Wiring) -> Self {}
 }
 
 impl<A: Apart, B: Apart> Apart for Both<A, B> {
     type Places = Both<A::Places, B::Places>;
-
-    fn each(self, to: &mut Vec<NodeId>) {
-        self.first.each(to);
-        self.rest.each(to);
-    }
 
     fn follow(self, wiring: &mut Wiring) -> Self {
         Both {
@@ -407,12 +389,6 @@ impl<A: Apart, B: Apart> Apart for Both<A, B> {
 
 impl<W: Apart, const N: usize> Apart for [W; N] {
     type Places = Row<W::Places, N>;
-
-    fn each(self, to: &mut Vec<NodeId>) {
-        for wires in self {
-            wires.each(to);
-        }
-    }
 
     fn follow(self, wiring: &mut Wiring) -> Self {
         self.map(|wires| wires.follow(wiring))

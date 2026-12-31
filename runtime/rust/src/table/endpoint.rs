@@ -277,7 +277,14 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// ERR-8. Copy the first result of a part as one replacement. Later
     /// turns visit only the slots edited in this walk. Vacant members
     /// still have keys, including when the last valid member lost its value.
-    pub(crate) fn retain_dict(&mut self, input: In<'_, Dict<K, V>>, replace: bool) -> News
+    ///
+    /// `ticked` tells a publication from a change of keys alone.
+    pub(crate) fn retain_dict(
+        &mut self,
+        input: In<'_, Dict<K, V>>,
+        ticked: bool,
+        replace: bool,
+    ) -> News
     where
         V: Clone,
     {
@@ -287,8 +294,9 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         let now = self.now();
         source.copy_entries(self.edit(), now, replace, V::clone);
         // ERR-8.5, CTRL-13. Entry into the new part publishes even
-        // when both dictionaries are empty and the delta is empty.
-        if replace && input.valid() {
+        // when both dictionaries are empty and the delta is empty. So does
+        // a source that ticks without a change, as a selection in it can.
+        if (replace || ticked) && input.valid() {
             self.publish();
             News::Value
         } else if input.valid() {

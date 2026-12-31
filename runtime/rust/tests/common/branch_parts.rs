@@ -6,12 +6,13 @@
 
 use std::collections::BTreeMap;
 
+use hgl_engine::collections::SetEdit;
 use hgl_engine::composite::Both;
-use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Wire, Wiring, stored};
+use hgl_engine::{Cx, Dict, Fault, In, Join, NodeDesc, Out, Piece, Set, Wire, Wiring, stored};
 
 use super::branches::{IF, SWITCH};
 use super::composites::{Quote, Split};
-use super::members::Act::{self, Clear, Remove, Set};
+use super::members::Act::{self, Clear, Remove};
 use super::members::{MAP, Random, desc, dict, drive, maybe, said, say};
 
 /// The connections of a `Quote` or of a tuple of two.
@@ -89,6 +90,19 @@ tells! {
         "lost".to_owned()
     } else {
         "woken for nothing".to_owned()
+    }
+}
+
+tells! {
+    /// The same of a set.
+    TellsSet, Set<i64>, |set| match set.delta() {
+        Some(mut delta) => {
+            delta.added.sort_unstable();
+            delta.removed.sort_unstable();
+            format!("{:?} without {:?}", delta.added, delta.removed)
+        }
+        None if set.lost() => "lost".to_owned(),
+        None => "woken for nothing".to_owned(),
     }
 }
 
@@ -214,7 +228,7 @@ pub fn random_dicts(seed: u64, steps: i64) {
             1..=4 => {
                 let first = random.below(3);
                 Some(vec![
-                    Set(first, random.below(4)),
+                    Act::Set(first, random.below(4)),
                     Remove(first + 1 + random.below(2)),
                 ])
             }
@@ -239,6 +253,10 @@ pub fn random_dicts(seed: u64, steps: i64) {
         });
     });
     w.node::<TellsDict>(0, (given,));
+    // CTRL-13. In a branch that stays selected its samples are ticks of that branch.
+    let on = w.replay(vec![(0, true)]);
+    let within = w.if_then(IF, on, |i| i.outer(given));
+    w.node::<TellsDict>(1, (within,));
 
     let lead = |key: i64| match key {
         0 => Some(0),
@@ -263,7 +281,7 @@ pub fn random_dicts(seed: u64, steps: i64) {
             let (mut book, mut updated) = (was.clone().unwrap_or_default(), BTreeMap::new());
             for act in acts {
                 match *act {
-                    Set(key, value) => {
+                    Act::Set(key, value) => {
                         book.insert(key, value);
                         updated.insert(key, value);
                     }
@@ -298,7 +316,11 @@ pub fn random_dicts(seed: u64, steps: i64) {
         }
         had = now;
     }
-    assert_eq!(told(w), expected, "seed {seed}");
+    let both = expected.iter().flat_map(|line| {
+        let within = line.replacen(": 0 ", ": 1 ", 1);
+        [line.clone(), within]
+    });
+    assert_eq!(told(w), both.collect::<Vec<_>>(), "seed {seed}");
 }
 
 /// TYPE-5, CTRL-13. A list, and a composite that one node of the branch gives whole.
@@ -326,5 +348,36 @@ pub fn lists_and_nodes() {
     assert_eq!(
         told(w),
         ["0: 0 5", "1: 0 6", "2: 0 5", "2: 1 7", "4: 0 6", "4: 1 9"]
+    );
+}
+
+/// CTRL-13. A selection between two sets with the same members, or between two empty
+/// dictionaries, ticks and names no change. So does one around it that stays as it is.
+pub fn equal_samples() {
+    let mut w = Wiring::new();
+    let outer = w.replay(vec![(0, true)]);
+    let inner = w.replay(vec![(0, true), (1, false)]);
+    let set = |w: &mut Wiring| w.replay_edits::<Set<i64>>(vec![(0, SetEdit::Whole(vec![1, 2]))]);
+    let (a, b) = (set(&mut w), set(&mut w));
+    let empty = |w: &mut Wiring| dict(w, vec![(0, vec![Clear])]);
+    let (c, d) = (empty(&mut w), empty(&mut w));
+    let sets = w.if_then(IF, outer, |i| {
+        let (inner, a, b) = (i.outer(inner), i.outer(a), i.outer(b));
+        i.if_else(IF, inner, |j| j.outer(a), |j| j.outer(b))
+    });
+    let dicts = w.if_then(IF, outer, |i| {
+        let (inner, c, d) = (i.outer(inner), i.outer(c), i.outer(d));
+        i.if_else(IF, inner, |j| j.outer(c), |j| j.outer(d))
+    });
+    w.node::<TellsSet>(0, (sets,));
+    w.node::<TellsDict>(1, (dicts,));
+    assert_eq!(
+        told(w),
+        [
+            "0: 0 [1, 2] without []",
+            "0: 1 {} without []",
+            "1: 0 [] without []",
+            "1: 1 {} without []"
+        ]
     );
 }
