@@ -18,8 +18,10 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked. A default can test one too, `round: bool = T is Round` | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
-| `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>`. On hgraph a plain cast that is returned or given on fails while only some of its fields are valid ([4746][i4746]); one held by a `let` and tested against `null` does not | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
+| `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
+| `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one | [GEN-8][gen], [GEN-2][gen] |
@@ -54,6 +56,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `struct Entry { part: tuple<i64, Boxed<atomic<Order>>> }` | `entry.part[1].value` is a whole order | [TYPE-9][types] |
 | `sizes: atomic<list<i64>?>?`, `Depth<i64>(bid: bid, sizes: null)` | A generic struct field with no value if left out or written `null`. A connected null is a value | [TYPE-5][types], [TYPE-14][types] |
 | `next: atomic<Chain>? = null`, `fn echo(c: Chain) -> Chain => c` | The next link is invalid by default. A supplied link carries the whole remaining chain | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
+| `book: dict<str, atomic<Chain>>` | Each updated key carries a whole chain. An omitted link defaults to `null` | [TYPE-6][types], [TYPE-9][types], [TYPE-16][types] |
 | `next: atomic<Step?> = null`, `struct Desks { parts: atomic<list<Desks>> = [] }` | A struct that holds its own kind; `null` or `[]` by default | [TYPE-6][types], [TYPE-9][types] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
@@ -147,4 +150,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
+[i4746]: https://github.com/hhenson/hgl-compiler/issues/4746
 [i4747]: https://github.com/hhenson/hgl-compiler/issues/4747

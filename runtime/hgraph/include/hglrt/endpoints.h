@@ -87,6 +87,39 @@ inline hgraph::WiringPortRef projected_child(const hgraph::WiringPortRef& whole,
 
 } // namespace detail
 
+/// The HGL value a temporal value of the hgraph schema `S` holds whole: T for
+/// a scalar `TS<T>`, `std::optional<T>` for a nullable one, and each other
+/// form's as its header says.
+template <class S>
+struct schema_value;
+
+/// `schema_value`'s type.
+template <class S>
+using schema_value_t = typename schema_value<S>::type;
+
+template <class T>
+struct schema_value<hgraph::TS<T>> {
+    using type = T;
+
+    static const T& pack(const T& value) { return value; }
+    static const T& unpack(const T& stored) { return stored; }
+};
+
+/// TYPE-6, TYPE-9: an atomic chain uses opaque storage so its next link
+/// does not need the schema being defined. Its HGL value and delta are T.
+template <class T>
+struct schema_value<hgraph::TS<configured<T>>> {
+    using type = T;
+
+    static configured<T> pack(const T& value) { return {value}; }
+    static const T& unpack(const configured<T>& stored) { return stored.held; }
+};
+
+template <class T>
+struct schema_value<hgraph::TS<hgraph::Optional<T>>> {
+    using type = std::optional<T>;
+};
+
 /// How an endpoint of the hgraph schema `Schema` is read where hgraph's own
 /// view does not say it as HGL has it: the extension point of the temporal
 /// forms. A construct lane gives its form a specialization of this, beside
@@ -120,16 +153,17 @@ struct endpoint_read;
 /// is its value: `delta<i64>` is `i64`.
 template <class T>
 struct endpoint_read<hgraph::TS<T>> {
-    using delta_type = T;
+    using scalar = schema_value<hgraph::TS<T>>;
+    using delta_type = schema_value_t<hgraph::TS<T>>;
 
     /// The value the endpoint holds: an input's typed value, and an output's
     /// as its erased value gives it.
     template <class E>
-    static T delta(const E& endpoint) {
+    static delta_type delta(const E& endpoint) {
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, T>) {
-            return endpoint.value();
+            return scalar::unpack(endpoint.value());
         } else {
-            return endpoint.value().template checked_as<T>();
+            return scalar::unpack(endpoint.value().template checked_as<T>());
         }
     }
 };
@@ -205,26 +239,6 @@ concept whole_optional = whole_optional_schema<hgraph::TS<N>>::value;
 template <class Schema>
 struct omitted_value {};
 
-/// The HGL value a temporal value of the hgraph schema `S` holds whole: T for
-/// a scalar `TS<T>`, `std::optional<T>` for a nullable one, and each other
-/// form's as its header says.
-template <class S>
-struct schema_value;
-
-/// `schema_value`'s type.
-template <class S>
-using schema_value_t = typename schema_value<S>::type;
-
-template <class T>
-struct schema_value<hgraph::TS<T>> {
-    using type = T;
-};
-
-template <class T>
-struct schema_value<hgraph::TS<hgraph::Optional<T>>> {
-    using type = std::optional<T>;
-};
-
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
 /// may not be read whole (TIME-1): a scalar's needs it valid, and a struct, a
@@ -238,7 +252,7 @@ struct whole<hgraph::TS<T>> {
     static constexpr const char* read_error(const auto&) { return "the child read is not valid"; }
 
     template <class E>
-    static std::optional<T> read(const E& endpoint) {
+    static std::optional<schema_value_t<hgraph::TS<T>>> read(const E& endpoint) {
         if (!endpoint.valid()) {
             return std::nullopt;
         }
@@ -269,12 +283,14 @@ struct publisher;
 
 template <class T>
 struct publisher<hgraph::TS<T>> {
+    using type = schema_value_t<hgraph::TS<T>>;
+
     template <class O>
-    static void whole(const O& out, const T& value, std::source_location) {
-        out.set(value);
+    static void whole(const O& out, const type& value, std::source_location) {
+        out.set(schema_value<hgraph::TS<T>>::pack(value));
     }
     template <class O>
-    static void change(const O& out, const T& value, std::source_location where) {
+    static void change(const O& out, const type& value, std::source_location where) {
         whole(out, value, where);
     }
 };

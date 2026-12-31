@@ -157,10 +157,14 @@ struct keyed_form<S> {
 /// struct's: a value published whole, whose delta is itself (TYPE-16).
 template <class T>
 struct keyed_form<hgraph::TS<T>> {
-    using type = T;
+    // TYPE-6, TYPE-9: keep the HGL value in dictionaries and their deltas.
+    // Only hgraph's map builder needs the scalar's storage representation.
+    using type = schema_value_t<hgraph::TS<T>>;
 
-    static hgraph::Value whole(const T& value) { return hgraph::Value{value}; }
-    static hgraph::Value change(const T& value) { return hgraph::Value{value}; }
+    static hgraph::Value whole(const type& value) {
+        return hgraph::Value{schema_value<hgraph::TS<T>>::pack(value)};
+    }
+    static hgraph::Value change(const type& value) { return whole(value); }
 };
 
 /// An atomic of a nullable composite's form, `TS<std::optional<T>>`

@@ -24,7 +24,7 @@ own manifest's tree. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. [Libraries that use libraries](architecture/cli.md#fetching-libraries)
-(LIB-3, LIB-9, LIB-10), a locked tree that is missing (LIB-11),
+(LIB-3, LIB-9, LIB-10), a missing or damaged locked tree (LIB-11),
 [`hgl libraries`](architecture/cli.md#listing-libraries) (LIB-12), the
 [libraries a `use` may name](architecture/cli.md#project-roots) (LIB-12) and the
 module names of a library (LIB-16) are implemented. LIB-15 is partial: `hgl prepare`
@@ -104,7 +104,8 @@ supported forms and [Core](rules/core.md) for simulation bounds.
 The Rust target tests sharing of lifted scalar natives and the first call's
 failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar
 nodes exercise ordered handlers, passive inputs, validity and whole
-publication (TIME-3, TIME-4, TIME-7).
+publication (TIME-3, TIME-4, TIME-7). Generated dictionary tests check that
+a forwarded loss can cancel a temporary field without waking a reader (END-5, TIME-7).
 The [experimental Rust engine](design/hgl-rust/DESIGN.md) also tests hand-wired
 graphs. Its coverage here is partial. Sections 8, 10 and 13 record the run
 bounds and lifecycle (TYPE-2, CRUN-1 to CRUN-3, CRUN-6), scalar and dictionary

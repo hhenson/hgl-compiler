@@ -1,6 +1,6 @@
 module demo.recursive_atomics
 
-# eval-run: compiler, 9 tests: the layout and endpoints of a struct that holds itself in an atomic, alone and as another struct's field, and of an atomic tuple with a recursive nullable (TYPE-6, TYPE-9, #1357)
+# eval-run: compiler, 10 tests: the layout and endpoints of a struct that holds itself in an atomic, alone and as another struct's field, and of an atomic tuple with a recursive nullable (TYPE-6, TYPE-9, #1357)
 
 struct Node {
     value: i64
@@ -194,4 +194,25 @@ test chain_connections {
     assert eval echo([end, start, end]) == [end, start, end]
     assert eval has_link([end, start, end]) == [false, true, false]
     assert eval next_link([end, start]) == [_, middle]
+}
+
+# TYPE-6, TYPE-9, TYPE-16: an external dictionary holds each chain whole.
+# Its updates and whole reads both carry Chain, including all supplied links.
+fn by_instrument(instrument: str, chain: atomic<Chain>) -> dict<str, atomic<Chain>> {
+    when { return delta<dict<str, atomic<Chain>>>(updated: {instrument: chain}) }
+}
+fn copy_book(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+test chains_by_instrument {
+    let last = Chain(value: 3)
+    let first = Chain(value: 1, next: Chain(value: 2, next: last))
+    assert eval by_instrument(instrument: ["a", "b"], chain: [first, last]) == [
+        delta<dict<str, atomic<Chain>>>(updated: {"a": first}),
+        {"a": first, "b": last},
+    ]
+    assert eval copy_book(book: [
+        {"a": first},
+        delta<dict<str, atomic<Chain>>>(updated: {"b": last}, removed: {"a",}),
+    ]) == [{"a": first}, {"b": last}]
 }

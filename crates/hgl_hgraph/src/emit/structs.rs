@@ -1109,6 +1109,14 @@ impl Family for Structs {
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         // TIME-9a.1: the connection has the struct of the value, which the
         // type of a place that holds an abstract one does not say.
+        if emitter.plain_abstract(ty) {
+            let schema = emitter.temporal_schema_of(ty)?;
+            emitter.note_constant_parent(ty);
+            return Some(format!(
+                "::{}::given_constant<{schema}>({WIRING}, {value})",
+                runtime::NAMESPACE
+            ));
+        }
         if emitter.keeps_given(ty) {
             return None;
         }
