@@ -1457,7 +1457,9 @@ impl<'a> Typer<'a> {
             form: Form::Binary(operator),
             text: operator.symbol(),
             at,
-            rule: if comparison || matches!(operator, Op::Compare) {
+            rule: if operator == Op::Membership {
+                "EXPR-21"
+            } else if comparison || matches!(operator, Op::Compare) {
                 "OPS-2"
             } else if logic {
                 "OPS-5"
@@ -1467,7 +1469,7 @@ impl<'a> Typer<'a> {
             // What the symbol gives when no candidate is selected: a
             // comparison is a bool whichever candidate it is, and so is a
             // Boolean form.
-            unjudged: if comparison || logic {
+            unjudged: if comparison || logic || operator == Op::Membership {
                 BOOL
             } else {
                 Type::Unknown

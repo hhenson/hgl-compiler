@@ -138,6 +138,64 @@ fn a_type_bound_to_its_own_wrapper_makes_no_part_known() {
     );
 }
 
+/// GEN-3b.5, GEN-7b.2, GEN-19: denying both exclusions lists two receivers.
+/// A missing member rejects only if its receiver survives the whole requirement.
+#[test]
+fn a_member_must_exist_on_both_remaining_types() {
+    let checked = module(concat!(
+        "struct Depot { code: str }\n",
+        "struct Port { code: str }\n",
+        "struct Other { size: i64 }\n",
+        "const fn route<T>(x: T) -> str requires !(T != Depot && T != Port) => x.code\n",
+        "const fn bad<T>(x: T) -> str requires !(T != Depot && T != Other) => x.code\n",
+        "const fn depot<T>(x: T) -> str requires !(T != Depot && T != Other) && T != Other => x.code\n",
+        "const fn port<T>(x: T) -> str requires T != Other && !(T != Other && T != Port) => x.code\n",
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:6:"),
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+}
+
+/// GEN-19: a struct category cannot hide a missing field on a type
+/// established by a denied inequality, directly or through U.
+#[test]
+fn a_struct_bound_does_not_hide_a_missing_member() {
+    for bound in ["!(T != Other)", "T == U && !(U != Other)"] {
+        let checked = module(&format!(
+            "struct Other {{ size: i64 }}\n\
+             const fn read<T, U>(x: T, other: U) -> str requires T in struct && {bound} => x.code\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{bound}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+    }
+}
+
+/// GEN-7b.2, GEN-16: each side can establish the read in a different way.
+#[test]
+fn a_named_getter_can_cover_the_other_alternative() {
+    let checked = module(concat!(
+        "const fn direct<T>(x: T) -> i64 requires !(T != list<i64>) || getitem_(T, i64) -> i64 => x[0]\n",
+        "const fn linked<T, U>(x: T, other: U) -> i64 requires (T == U && !(U != list<i64>)) || getitem_(T, i64) -> i64 => x[0]\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-10, GEN-19: the quantified subject names the element under either
+/// spelling of the equality.
+#[test]
+fn a_denied_inequality_can_establish_a_pack_elements_brackets() {
+    for bound in ["A == list<i64>", "!(A != list<i64>)"] {
+        let checked = module(&format!(
+            "const fn first<...As{{1:*}}>(xs: tuple<...As>) -> i64 requires each A in types(As) {{ {bound} }} => xs[0][0]\n"
+        ));
+        assert!(checked.findings.is_empty(), "{bound}: {}", checked.report);
+    }
+}
+
 /// GEN-7b, condition 2: each side of `||` is asked in turn, so many sides that
 /// each hold for several reasons are read in the time of their number.
 #[test]
@@ -160,6 +218,35 @@ fn many_alternatives_are_read_one_by_one() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-7b.2, GEN-19: dropping alternatives at the expansion limit must
+/// not hide Other behind the general struct bound. Check both a product
+/// of 128 and 64 arms and a nested disjunction of 4096 arms plus one.
+#[test]
+fn incomplete_alternatives_cannot_hide_a_missing_member() {
+    let structs = ["(T in struct || T in struct)"; 7].join(" && ");
+    let choices = ["(T == Depot || T == Other)"; 6].join(" && ");
+    let nested = format!("T in struct && (({choices} && {choices}) || T == Depot)");
+    // GEN-7b.2: the outer equalities still fix T. With choices on U
+    // alone, the direct check of T sees only the struct bound.
+    let linked = "T == U && !(U != Other)";
+    let through_u = nested.replace("T == ", "U == ");
+    for (inputs, condition) in [
+        ("<T>(x: T)", format!("({structs}) && ({choices})")),
+        ("<T>(x: T)", nested.clone()),
+        ("<T, U>(x: T, other: U)", format!("{linked} && {nested}")),
+        ("<T, U>(x: T, other: U)", format!("{linked} && {through_u}")),
+    ] {
+        let checked = module(&format!(
+            "struct Depot {{ code: str }}\n\
+             struct Other {{ size: i64 }}\n\
+             const fn read{inputs} -> str requires {condition} => x.code\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{condition}: {}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+        assert_eq!(checked.findings[0].rule, "GEN-7, GEN-19");
+    }
 }
 
 /// GEN-7b, GEN-19: the key of an element is read once for each type that the
