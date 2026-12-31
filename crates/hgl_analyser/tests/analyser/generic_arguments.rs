@@ -933,3 +933,16 @@ fn an_internally_typed_sequence_supplies_an_outer_empty_sibling() {
     );
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// EXPR-9, GEN-2, CTRL-10: neither empty arm supplies an element type.
+/// A complete sibling can supply it in either order, as can one full arm.
+#[test]
+fn nested_empty_arms_take_the_outer_sibling_type() {
+    let checked = module(
+        "const fn deep<T>(xs: list<list<list<T>>>) -> i64 => 1
+const fn first(c: bool) -> i64 => deep([[[], if c { [] } else { [] }], [[1]]])
+const fn last(c: bool) -> i64 => deep([[[1]], [[], if c { [] } else { [] }]])
+const fn inside(c: bool) -> i64 => deep([[], [[], if c { [] } else { [1] }]])",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

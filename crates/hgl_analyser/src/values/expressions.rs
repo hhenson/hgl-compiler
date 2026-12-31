@@ -1812,11 +1812,7 @@ impl<'a> Typer<'a> {
         // EXPR-9: defer an empty collection when another entry can supply a
         // type. Otherwise read it now so the missing type is reported
         // at the empty collection, including in `[[]]`.
-        let needs_context = |item: &ListEntry| {
-            item.null
-                || branch_needs_context(&item.tail)
-                || item.tail.view().needs_collection_context()
-        };
+        let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
         let has_typed_sibling = items.iter().any(|item| !needs_context(item));
         let mut read: Vec<Option<Expr>> = items
             .iter()

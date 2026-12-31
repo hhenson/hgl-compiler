@@ -183,19 +183,6 @@ impl<'a> Written<'a> {
         ) && self.inputs().is_empty()
     }
 
-    /// EXPR-9, GEN-2: each tuple or pair position needs its own type.
-    /// A sequence or set can get its element type from any complete entry.
-    pub(super) fn needs_collection_context(self) -> bool {
-        let value = self.ungrouped();
-        match value.aggregate() {
-            Some(Aggregate::Product) => value.entries().any(Self::needs_collection_context),
-            Some(Aggregate::Sequence | Aggregate::Braces) => value
-                .entries()
-                .all(|entry| entry.null() || entry.implied() || entry.needs_collection_context()),
-            None => false,
-        }
-    }
-
     /// EXPR-17 and CTRL-10: only these values inherit a collection context.
     pub(super) fn contextual_values(self) -> impl Iterator<Item = Self> {
         let mut one = None;
