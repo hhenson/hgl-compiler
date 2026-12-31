@@ -1,8 +1,9 @@
 # The specification's and Core's examples that are not simply accepted or
 # rejected as annotated. `tests/analyser/corpus.rs` reads both lists.
 #
-# One entry a line, each list in byte order (`LC_ALL=C sort`), so line 11 stands
-# before line 8. An entry out of order or repeated fails.
+# One entry a line. The lines of each list, as written, are in byte order
+# (`LC_ALL=C sort`), so line 11 stands before line 8. An entry out of order or
+# repeated fails.
 
 # The examples whose rejection the specification states in its prose and not with
 # an `expect-error` annotation. Each entry is `module | line | category/code`, the

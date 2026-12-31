@@ -8,7 +8,7 @@
 
 use crate::common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::{
     check_broken, check_broken_isolated, example_modules, expected_rejections, hgl_files, spec_hgl,
@@ -128,20 +128,27 @@ fn example_list(text: &str, arrays: &mut Arrays, name: &str) -> Result<Vec<[Stri
         .ok_or_else(|| format!("no array {name}"))?;
     let mut entries: Vec<[String; 3]> = Vec::new();
     let mut previous = None;
+    let mut seen = BTreeSet::new();
     for value in &values {
         let entry = value.get_ref().as_str();
         // The place holds the quotes. Judge what is written there and around
         // it, not the value, in which an escape is already read.
         let place = value.span();
+        let written = &text[place.clone()];
         let before = text[..place.start].rsplit('\n').next().unwrap_or("");
         let after = text[place.end..].lines().next().unwrap_or("");
-        if !before.trim().is_empty() || after.trim() != "," || text[place].contains('\n') {
+        if !before.trim().is_empty() || after.trim() != "," || written.contains('\n') {
             return Err(format!("{name}: not on a line of its own: {entry}"));
         }
-        if previous >= Some(entry) {
-            return Err(format!("{name}: out of order or repeated: {entry}"));
+        // `sort` orders the lines as written. An entry written in two ways, one with
+        // an escape, is still a repeat.
+        if previous > Some(written) {
+            return Err(format!("{name}: out of order: {entry}"));
         }
-        previous = Some(entry);
+        if !seen.insert(entry) {
+            return Err(format!("{name}: repeated: {entry}"));
+        }
+        previous = Some(written);
         let fields: Vec<String> = entry.splitn(3, " | ").map(str::to_string).collect();
         entries.push(
             fields
@@ -175,6 +182,9 @@ fn a_fault_in_the_example_lists_is_an_error() {
     assert_eq!(read.pending_modules, [["d", "m", "x || y | z"]]);
     let escaped = lists("", "\"d | m | says \\\"no\\\"\",\n]").unwrap();
     assert_eq!(escaped.pending_modules, [["d", "m", "says \"no\""]]);
+    // The order is that of the written lines, where `\` stands before `a`.
+    let written = lists("", "\"d | m | \\u007a\",\n\"d | m | a\",\n]").unwrap();
+    assert_eq!(written.pending_modules[0], ["d", "m", "z"]);
     let empty = ExampleLists::parse("stated_in_prose = []\npending_modules = []\n").unwrap();
     assert!(empty.stated_in_prose.is_empty() && empty.pending_modules.is_empty());
     for (stated, pending, fault) in [
@@ -183,6 +193,11 @@ fn a_fault_in_the_example_lists_is_an_error() {
         ("", "]\nothers = []", "an unknown list"),
         ("", "\"d | m | b\",\n\"d | m | a\",\n]", "out of order"),
         ("", "\"d | m | a\",\n\"d | m | a\",\n]", "repeated"),
+        (
+            "",
+            "\"d | m | \\u0061\",\n\"d | m | a\",\n]",
+            "repeated with an escape",
+        ),
         ("", "\"d | m | a\", \"d | m | b\",\n]", "two on a line"),
         ("", "\"d | m | a\"\n]", "no comma"),
         ("", "\"\"\"d | m | a\n b\"\"\",\n]", "an entry of two lines"),
