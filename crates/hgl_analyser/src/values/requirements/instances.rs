@@ -1269,7 +1269,7 @@ impl InstanceWalk<'_> {
         let mut body_reports = Diagnostics::new();
         let mut instance_calls = Vec::new();
         let made_instance = if self.reached.bodies.configured.contains(&made.callee) {
-            values::operator_defaults::check_instance(
+            values::omitted_defaults::check_instance(
                 program,
                 made.callee,
                 (&made.generics, &made.answers),
