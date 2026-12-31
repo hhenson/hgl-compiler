@@ -1,6 +1,7 @@
 module sheet.tests
 
 use sheet.nodes::{costed}
+use curves.points::{basis_points}
 
 fn doubled(value: i64) -> i64 => value * 2
 fn positive(value: i64) -> i64 {
@@ -133,3 +134,6 @@ test trace_storage {
     # expect-error(type, "trace.escape")
     let stored = [seen]
 }
+
+# LIB-7, LIB-16: from the library `curves`, which hgl.toml names.
+test of_a_library { assert basis_points(2) == 200 }

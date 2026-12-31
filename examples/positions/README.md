@@ -539,6 +539,20 @@ export fn quantity_at(snapshot: atomic<PositionSnapshot>, const instrument: str)
     snapshot_quantity(snapshot, instrument)
 ```
 
+The same struct can stay live. Its dictionary is then a connection, and a
+read of one instrument ticks only when that instrument's entry changes
+([TYPE-9][types]).
+
+```hgl
+/** Follow one instrument of a live snapshot, which ticks as its own entry does. */
+export fn live_quantity(snapshot: PositionSnapshot, const instrument: str) -> i64 =>
+    snapshot.quantities[instrument]
+```
+
+The test `one_instrument_of_a_live_snapshot` in `positions.hgl` starts from a
+whole snapshot, changes another instrument, which gives no tick, and then this
+one.
+
 A value function can turn a snapshot into reporting rows. A loop form
 with two names, `[for instrument, quantity in snapshot.quantities: ...]`,
 binds each instrument and its quantity as a `for` statement does
@@ -698,10 +712,10 @@ and each feed yields its first value a second later:
 
 ```console
 $ hgl run .
-1970-01-01T00:00:01.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 1000.0], removed: [])
-1970-01-01T00:00:02.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 1050.0, "MSFT": 1000.0], removed: [])
-1970-01-01T00:00:03.000001Z  delta<dict<str, f64>>(updated: ["AAPL": 630.0], removed: ["MSFT"])
-1970-01-01T00:00:04.000001Z  delta<dict<str, f64>>(updated: ["MSFT": 1050.0], removed: [])
+1970-01-01T00:00:01.000001Z  delta<dict<str, f64>>(updated: {"AAPL": 1000.0})
+1970-01-01T00:00:02.000001Z  delta<dict<str, f64>>(updated: {"AAPL": 1050.0, "MSFT": 1000.0})
+1970-01-01T00:00:03.000001Z  delta<dict<str, f64>>(updated: {"AAPL": 630.0}, removed: {"MSFT",})
+1970-01-01T00:00:04.000001Z  delta<dict<str, f64>>(updated: {"MSFT": 1050.0})
 ran examples.positions.trading_day on hgraph: 4 publications
 ```
 

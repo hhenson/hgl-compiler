@@ -23,8 +23,11 @@ each selected `source` and `tests` root resolves to a directory within its
 own manifest's tree. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
-of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
-checks (#1936) and `hgl libraries` (#1926). LIB-15 is partial: `hgl prepare`
+of LIB-12 and LIB-13. [Libraries that use libraries](architecture/cli.md#fetching-libraries)
+(LIB-3, LIB-9, LIB-10), a locked tree that is missing (LIB-11),
+[`hgl libraries`](architecture/cli.md#listing-libraries) (LIB-12) and the
+module names of a library (LIB-16) are implemented. LIB-12 remains partial
+pending import visibility checks (#1936). LIB-15 is partial: `hgl prepare`
 writes [a provider's header](architecture/cli.md#preparing-providers)
 (LIB-15e), and a build validates, compiles and links
 [the provider](hgraph-target.md#providers) (LIB-15a, LIB-15b, LIB-15f,
@@ -281,7 +284,7 @@ the runtime case counts.
 | A keyed child clearing its window discards the published history and pending exits while siblings still deliver their exits and arrivals | END-4, END-5, END-9, TYPE-11 | `keyed.h` | `demo.mapped_windows.hgl` |
 | A set split by a map reads as the dictionary that has each member under its own key, whose entry ticks as the member enters | MAP-2, MAP-5, MAP-7, MAP-8 | `keyed.h` | `keyed_tests.cpp`, `demo.map_over_sets.hgl` |
 | A map's key enters as its child starts and leaves as it stops, with a value only while the child has one, through nested maps, second maps, references and switches | MAP-7, MAP-10, SET-1, END-4, TIME-3, TIME-7, TIME-9, CTRL-2 | `key_sets.h`, `key_ticks.h`, `key_forwards.h`, `keyed.h`, `map_entries.cpp` | `map_entries_tests.cpp`, `demo.key_wakes.hgl`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl`, `demo.map_child_clear.hgl`, `demo.map_child_clear_routes.hgl` |
-| A dictionary's delta names as removed the keys that lost a value, whether or not the key stays, and none that had no value, also as a reader switches to another dictionary. A copy of a map's result that changes its source keeps neither a value nor a key of the one before, nor a value in a position or a member of a set | TIME-7, END-5, MAP-8, MAP-10, SET-1, TIME-10, CTRL-2 | `keyed.h`, `map_entries.cpp`, `key_sets.cpp` | `demo.map_child_changes.hgl`, `demo.map_switches.hgl` |
+| A dictionary's delta names as removed the keys that lost a value, whether or not the key stays, and none that had no value, also as a reader switches to another dictionary or an entry keeps only the size of a list. A copy of a map's result that changes its source keeps neither a value nor a key of the one before, nor a value in a position or a member of a set | TIME-7, END-5, MAP-8, MAP-10, SET-1, TIME-10, CTRL-2 | `keyed.h`, `map_entries.cpp`, `timing.cpp`, `key_sets.cpp` | `demo.map_child_changes.hgl`, `demo.map_switches.hgl`, `demo.sized_entries.hgl` |
 | A live map key switching to a fresh window publishes its first arrival without the previous window's samples or exit | CTRL-2, TYPE-11, END-9, MAP-10 | `map_entries.cpp` | `demo.mapped_windows.hgl` |
 | Invalidating a composite output or removing a list position discards descendant window samples and cancels their expiry | END-4, END-9, TYPE-11 | `endpoints.h`, `list_endpoints.h`, `windows.cpp` | `demo.window_invalidation.hgl` |
 | An execution failure: hgraph's `ExecutionFailure` carrying the error, its code or none, and the place it was raised at; `?` raising a retained error with its provenance | ERR-1, ERR-4, ERR-5, ERR-8 | `failure.h` | `failure_tests.cpp` |

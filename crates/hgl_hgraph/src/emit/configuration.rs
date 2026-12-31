@@ -163,7 +163,7 @@ pub(super) fn bundle(program: &Program, ty: &Type) -> bool {
 /// True where a value of `ty`, a struct hgraph holds as a bundle or a part of
 /// one, holds a result at any depth. `seen` has the structs already walked,
 /// so each is walked once.
-fn holds_result(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+pub(super) fn holds_result(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
     match ty {
         Type::Result { .. } => true,
         Type::Tuple(positions) => positions.iter().any(|ty| holds_result(program, ty, seen)),

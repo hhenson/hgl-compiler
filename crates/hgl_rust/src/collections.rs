@@ -1,0 +1,79 @@
+//! The Rust types of sets and dictionaries of scalars. Part of the hgl-rust
+//! transpiler: `composites` names the type of a connection by it, `nodes` what a
+//! node reads and writes, and `graphs` the traces and the records of a test.
+//!
+//! ```text
+//! type              a connection          a plain value       a change
+//! set<str>          Wire<Set<Str>>        Vec<Str>            SetDelta<Str>
+//! dict<str, f64>    Wire<Dict<Str, f64>>  Vec<(Str, f64)>     DictDelta<Str, f64>
+//! ```
+//!
+//! A dictionary is one output, whose entries are read and written by key. A set or a
+//! dictionary of anything but scalars has no form here yet.
+
+use hgl_analyser::Type;
+
+use crate::graphs::{CMP, scalar_type};
+
+/// Where the engine has the ordinary values.
+pub(crate) const PATH: &str = "::hgl_engine::collections";
+
+/// A set or a dictionary of scalars, by the Rust types of those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keyed {
+    /// A set, by its members.
+    Set(&'static str),
+    /// A dictionary, by its keys and its values.
+    Dict(&'static str, &'static str),
+}
+
+impl Keyed {
+    /// The one that `ty` is. `None` for any other type, and for one of a type that
+    /// the engine does not keep in one.
+    pub(crate) fn of(ty: &Type) -> Option<Self> {
+        let held = |ty: &Type| scalar_type(ty).filter(|&held| held != CMP);
+        match ty {
+            Type::Set(member) => held(member).map(Self::Set),
+            Type::Dict { key, value } => Some(Self::Dict(held(key)?, held(value)?)),
+            _ => None,
+        }
+    }
+
+    /// The Rust type of what a connection carries.
+    pub(crate) fn endpoint(self) -> String {
+        self.named("::hgl_engine::", "")
+    }
+
+    /// The Rust type of a change, or of another ordinary value that the engine names
+    /// after what it is of: `Delta`, `Edit` or `Record`.
+    pub(crate) fn value(self, what: &str) -> String {
+        self.named(&format!("{PATH}::"), what)
+    }
+
+    fn named(self, path: &str, what: &str) -> String {
+        match self {
+            Self::Set(member) => format!("{path}Set{what}<{member}>"),
+            Self::Dict(key, value) => format!("{path}Dict{what}<{key}, {value}>"),
+        }
+    }
+
+    /// The Rust that names what makes such a value, `Edit::Whole` say. What it is of
+    /// follows from its place.
+    pub(crate) fn made(self, what: &str) -> String {
+        let name = match self {
+            Self::Set(_) => "Set",
+            Self::Dict(..) => "Dict",
+        };
+        format!("{PATH}::{name}{what}")
+    }
+
+    /// The Rust of a change, whose two parts are `given` and `removed`.
+    pub(crate) fn delta(self, given: &str, removed: &str) -> String {
+        let property = match self {
+            Self::Set(_) => "added",
+            Self::Dict(..) => "updated",
+        };
+        let made = self.made("Delta");
+        format!("{made} {{ {property}: {given}, removed: {removed} }}")
+    }
+}
