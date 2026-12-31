@@ -98,7 +98,7 @@ no compiler stage implements them.
 
 The Rust test host compares literal scalar traces and checks escaping
 execution failures. See [Tests and eval](rules/tests-and-eval.md) for the
-supported forms and [Core](rules/core.md) for simulation bounds.
+supported forms and [CRUN-2](rules/core/CRUN.md#crun-2) for simulation bounds.
 
 The Rust target tests sharing of lifted scalar natives and the first call's
 failure location in generated graphs (FN-3, FN-6, ERR-17). Generated scalar

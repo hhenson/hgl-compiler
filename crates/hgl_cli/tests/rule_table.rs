@@ -3,8 +3,9 @@
 //! `docs/rules.md` lists the chapters under `docs/rules/`, which hold
 //! every rule of the pinned specification and core with the stage that
 //! implements it: in the chapter's file, or in the folder of its name, with
-//! a file for each rule or, for core, each family. A list kept by hand drifts, so these tests read it
-//! and check what can be checked mechanically:
+//! a file for each rule or, for core, each family. A list kept by hand
+//! drifts, so these tests read it and check what can be checked
+//! mechanically:
 //!
 //! * every rule the pinned documents define has an entry, and no entry
 //!   names a rule they do not define, so raising the pin shows which
@@ -13,7 +14,7 @@
 //! * an entry marked `done` or `partial` names a rule that its stage's
 //!   code cites in its crates or runtime library;
 //! * a rule has one heading in all the files, and where its chapter has a
-//!   folder it is in the file of its name or family there;
+//!   folder it is in the file of its name there or, in core, its family;
 //! * the entries of one rule are together and a family's rules are in
 //!   order;
 //! * the pins share the same rule-head scripts.
@@ -267,19 +268,43 @@ fn every_row_names_a_known_stage_and_state_once() {
     }
 }
 
+/// Whether `file` is the place of `rule`: in a folder, the file of its family
+/// for core and of its full ID for any other chapter. The page of a chapter
+/// is the place only where the chapter has no folder.
+fn in_its_file(file: &str, rule: &str, has_folder: bool) -> bool {
+    let (family, _) = rule_parts(rule).expect("an entry holds a rule ID");
+    // `rules/x.md` or `rules/x/NAME.md`.
+    match folder(file).split('/').collect::<Vec<_>>()[..] {
+        ["rules", _] => !has_folder,
+        ["rules", "core", name] => name == family,
+        ["rules", _, name] => name == rule,
+        _ => false,
+    }
+}
+
 #[test]
 fn a_rule_of_a_chapter_with_a_folder_is_in_the_file_of_its_name() {
     let docs = workspace().join("docs");
     for row in rows() {
-        // `rules/x.md` or `rules/x/NAME.md`.
-        let place = folder(&row.file);
-        let (family, _) = rule_parts(&row.rule).expect("an entry holds a rule ID");
-        let right = match place.splitn(3, '/').nth(2) {
-            Some(name) => name == row.rule || name == family,
-            None => !docs.join(place).is_dir(),
-        };
-        assert!(right, "{}: {} is in the wrong file", row.at, row.rule);
+        let has_folder = docs.join(folder(&row.file)).is_dir();
+        assert!(
+            in_its_file(&row.file, &row.rule, has_folder),
+            "{}: {} is in the wrong file",
+            row.at,
+            row.rule
+        );
     }
+}
+
+#[test]
+fn only_core_names_a_file_by_its_family() {
+    assert!(in_its_file("rules/core/NUM.md", "NUM-1", false));
+    assert!(!in_its_file("rules/core/NUM-1.md", "NUM-1", false));
+    assert!(in_its_file("rules/x/NEW-1.md", "NEW-1", false));
+    assert!(!in_its_file("rules/x/NEW.md", "NEW-1", false));
+    assert!(!in_its_file("rules/x/NEW-2.md", "NEW-1", false));
+    assert!(in_its_file("rules/x.md", "NEW-1", false));
+    assert!(!in_its_file("rules/x.md", "NEW-1", true));
 }
 
 #[test]
