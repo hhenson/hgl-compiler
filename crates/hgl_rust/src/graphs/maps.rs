@@ -210,6 +210,9 @@ fn written(
         return Err("a `map` over more than two dictionaries".into());
     }
     let join = match map.known_join() {
+        // MAP-5: all literal joins take the only split's keys. An expression
+        // that needs evaluation at wiring time still needs its own support.
+        Some(_) if splits == 1 => "Inner",
         Some(Join::Inner) => "Inner",
         // MAP-8: a member has an invalid input where a dictionary lacks its key.
         Some(Join::Outer) => "Outer",

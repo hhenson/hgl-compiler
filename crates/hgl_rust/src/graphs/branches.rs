@@ -205,7 +205,22 @@ impl Writer<'_> {
             }
         }
         let returns = matches!(branch.body.gives.as_slice(), [Output::Returned(_)]);
-        text.push_str(&self.statements(&branch.body.body, depth + 1, returns));
+        let (wiring, body) = branch.split_wiring();
+        if let Some(discarded) = &branch.discarded {
+            // FN-3, CTRL-6: keep the default's wiring failure, while
+            // confining its return to the closure that wires it.
+            let left = match &discarded.result {
+                Some(ty) => format!("return {};", self.silent(ty, selection.at)),
+                None => "return;".to_owned(),
+            };
+            let abort = std::mem::replace(&mut self.abort, left);
+            let _ = writeln!(text, "{tab}let _ = (|| {{");
+            text.push_str(&self.statements(wiring, depth + 2, discarded.result.is_some()));
+            let _ = writeln!(text, "{tab}}})();");
+            self.abort = abort;
+            text.push_str(&self.checked(depth + 1));
+        }
+        text.push_str(&self.statements(body, depth + 1, returns));
         if !returns {
             let given = match branch.sources.as_slice() {
                 [source] => self.operand(source, selection.at),

@@ -1,4 +1,4 @@
-// Written by hgl prepare, format 2: the provider of module examples.venue_book for hgraph. Do not edit.
+// Written by hgl prepare, format 6: the provider of module examples.venue_book for hgraph. Do not edit.
 #pragma once
 
 #include <hglrt/collections.h>
@@ -22,6 +22,6 @@ struct simulated_book_hgl
     virtual ~simulated_book_hgl() = default;
     virtual void start() = 0;
     virtual void stop() = 0;
-    virtual void on_input(const ::hglrt::set<::hgraph::Str>& value) = 0;
+    virtual void on_input(const ::hglrt::set_delta<::hgraph::Str>& value) = 0;
 };
 }

@@ -89,13 +89,20 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let numbered = [TEMPORARY, INPUT, MEMBER, ANONYMOUS, "default_arg_"]
-        .iter()
-        .any(|prefix| {
-            name.strip_prefix(*prefix).is_some_and(|suffix| {
-                !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        });
+    let numbered = [
+        TEMPORARY,
+        INPUT,
+        MEMBER,
+        ANONYMOUS,
+        "default_arg_",
+        "positions_",
+    ]
+    .iter()
+    .any(|prefix| {
+        name.strip_prefix(*prefix).is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    });
     numbered || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
 }
 
@@ -165,6 +172,8 @@ pub(crate) fn type_name(name: &str) -> String {
 /// The names that one crate has and another may use.
 #[derive(Debug)]
 pub(crate) struct ProgramNames {
+    /// UNIT-11. Resolve core once for every dependency of this program.
+    pub(crate) core: Option<usize>,
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
     /// The function of each function and of each constant, by its module and its
@@ -212,6 +221,7 @@ impl ProgramNames {
             })
             .collect();
         Self {
+            core: program.core(),
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,
