@@ -1676,6 +1676,132 @@ export const control: i64 = {
     assert!(types.contains("let value = <a href=\"#decl-value\">value</a>\n    value"));
 }
 
+/// SDOC-4, UNIT-10: a parameter is not in scope in the signature's types,
+/// and is in an `expect` (FN-20) and in the law a default asks (GEN-18). A
+/// generic parameter is in scope in all of them.
+#[test]
+fn a_type_links_a_constant_that_a_parameter_shares_its_name_with() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("sample.hgl");
+    fs::write(
+        &source,
+        r#"module sample
+
+errors {
+    "sample.bad"
+}
+export const width: i64 = 4
+export const fn copy_row(width: i64, row: list<i64, width>) -> list<i64, width>
+    expect width > 0 raises "sample.bad"
+    => row
+export const fn configured{const width: i64 = 1}(row: list<i64, width>) -> list<i64, width> => row
+export const fn twice(row: list<i64, width>) -> list<i64, width> => row
+export const fn generic<const width: i64>(row: list<i64, width>) -> list<i64, width> => row
+export const fn f(a: i64, b: i64) -> i64 => a + b
+export const fn law<const known: bool = associative(f)>(f: const fn(i64, i64) -> i64) -> bool => known
+"#,
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let page = fs::read_to_string(site.join("modules/mod-sample.html")).unwrap();
+    let signature = |name: &str| {
+        page.split_once(&format!("id=\"decl-{name}\""))
+            .unwrap()
+            .1
+            .split_once("</pre>")
+            .unwrap()
+            .0
+    };
+    for (name, count) in [
+        ("copy_row", 2),
+        ("configured", 2),
+        ("twice", 2),
+        ("generic", 0),
+    ] {
+        let signature = signature(name);
+        assert_eq!(
+            signature.matches("href=\"#decl-width\"").count(),
+            count,
+            "{signature}"
+        );
+    }
+    assert!(signature("copy_row").contains("copy_row(width: i64"));
+    assert!(signature("copy_row").contains("expect width &gt; 0"));
+    assert!(!signature("law").contains("href=\"#decl-f\""));
+}
+
+/// SDOC-3, SDOC-7: an entry that no table row shows keeps its text, its
+/// links and its fence, in a service, whose `path` no declaration writes
+/// (SVC-3), and in an application's comment.
+#[test]
+fn an_entry_without_a_table_row_keeps_its_example() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    let args = r#"Args:
+    path: The `feed_path`.
+
+        ~~~hgl no-run
+        let x: i64 = 1
+        ~~~
+"#;
+    fs::write(
+        source.join("sample.hgl"),
+        format!(
+            "module sample\n\nexport const feed_path: str = \"a\"\n\n\
+             /** Streams ticks.\n\n{args}    Prose after.\n*/\nexport feed tick() -> i64\n\n\
+             /** Streams one.\n\n{args}    key: The key.\n*/\nexport subscribe one(key: i64) -> i64\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        source.join("app.hgl"),
+        format!(
+            "/** Runs.\n\n{args}*/\napplication sample.app\n\nuse sample::{{feed_path}}\n\n\
+             fn idle() {{ when {{}} }}\n\nrun idle()\n"
+        ),
+    )
+    .unwrap();
+    let site = write_site(root.path(), &source, &[]);
+    let read = |name: &str| fs::read_to_string(site.join("modules").join(name)).unwrap();
+    let page = read("mod-sample.html");
+    let article = |name: &str| {
+        page.split_once(&format!("id=\"decl-{name}\""))
+            .unwrap()
+            .1
+            .split_once("</article>")
+            .unwrap()
+            .0
+    };
+    let application = read("mod-sample.app.html");
+    for text in [article("tick"), article("one"), &application] {
+        assert_eq!(
+            text.matches("<dt><code>path</code></dt>").count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            text.contains("decl-feed_path\"><code>feed_path</code></a>"),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("<figure data-example=\"shown\">").count(),
+            1,
+            "{text}"
+        );
+        assert!(
+            text.contains("<span class=\"keyword\">let</span>"),
+            "{text}"
+        );
+        assert!(!text.contains("~~~"), "{text}");
+    }
+    let tick = article("tick");
+    assert!(tick.find("</dl>").unwrap() < tick.find("Prose after.").unwrap());
+    // A key with a row stays in the table alone.
+    assert!(!article("one").contains("<dt><code>key</code>"));
+    assert_eq!(article("one").matches("The key.").count(), 1);
+}
+
 /// SDOC-3, SDOC-7: a continuation, list item or quote stays Markdown prose.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
