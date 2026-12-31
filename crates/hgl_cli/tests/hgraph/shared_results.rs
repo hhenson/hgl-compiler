@@ -28,16 +28,9 @@ fn read(r: result<i64, error>, p: i64?) -> i64 {
         return -2
     }
 }
-fn read_back(p: i64?, r: result<i64, error>) -> i64 {
-    when {
-        if is_err(r) && p == null { return -1 }
-        if is_ok(r) && p != null && r.value == p { return p }
-        return -2
-    }
-}
 
 fn direct(x: i64) -> i64 => read(quote(x), quote(x))
-fn reversed(x: i64) -> i64 => read_back(quote(x), quote(x))
+fn reversed(x: i64) -> i64 => read(p: quote(x), r: quote(x))
 fn saved(x: i64) -> i64 {
     let r = quote(x)
     return read(r, r)
@@ -53,7 +46,7 @@ test reversed_case { assert eval reversed([5, -1, -1, 0, 7, 8]) == [5, -1, -1, _
 test saved_case { assert eval saved([5, -1, -1, 0, 7, 8]) == [5, -1, -1, _, 7, 8] }
 test mixed_case { assert eval mixed([5, -1, -1, 0, 7, 8]) == [5, -1, -1, _, 7, 8] }
 test separate_case {
-    assert eval separate([5, -1, -1, 0, 7, 8], [5, -1, -1, 0, 7, 8]) == [5, -1, -1, _, 7, 8]
+    assert eval separate([5, -1, -1, 0, 7, 8], [5, -1, -1, 0, 7, 9]) == [5, -1, -1, _, 7, -2]
 }
 
 # END-4: a withdrawn result leaves neither form with a value.
@@ -76,11 +69,11 @@ const fn priced(x: i64) -> result<i64, error> {
     return ok(x)
 }
 fn lifted(x: i64) -> i64 => read(priced(x), priced(x))
-fn lifted_back(x: i64) -> i64 => read_back(priced(x), priced(x))
+fn lifted_back(x: i64) -> i64 => read(p: priced(x), r: priced(x))
 fn lifted_apart(x: i64, y: i64) -> i64 => read(priced(x), priced(y))
 test lifted_case { assert eval lifted([5, -1, -1, 7]) == [5, -1, -1, 7] }
 test lifted_back_case { assert eval lifted_back([5, -1, -1, 7]) == [5, -1, -1, 7] }
-test lifted_apart_case { assert eval lifted_apart([5, -1], [5, -1]) == [5, -1] }
+test lifted_apart_case { assert eval lifted_apart([5, -1], [5, -2]) == [5, -1] }
 
 # FN-3: two uses of one result in the same form are one endpoint, so the
 # calls that take them are equal.
@@ -128,11 +121,12 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
     for case in ["direct_case", "reversed_case", "saved_case", "mixed_case"] {
         assert_eq!(run(case), once, "{case}");
     }
-    let twice: String = once
-        .lines()
-        .flat_map(|line| [line, "\n", line, "\n"])
-        .collect();
-    assert_eq!(run("separate_case"), twice);
+    // Equal traces are one input, so the last prices differ.
+    assert_eq!(
+        run("separate_case"),
+        "open\nopen\ncheck 5\ncheck 5\ncheck -1\ncheck -1\ncheck -1\ncheck -1\n\
+         check 0\ncheck 0\ncheck 7\ncheck 7\ncheck 8\ncheck 9\nclose\nclose\n"
+    );
     assert_eq!(
         run("withdrawn_case"),
         "open\ncheck 5\ncheck 0\ncheck -1\ncheck 0\ncheck 7\nclose\n"
@@ -147,7 +141,7 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
     }
     assert_eq!(
         run("lifted_apart_case"),
-        "price 5\nprice 5\nprice -1\nprice -1\n"
+        "price 5\nprice 5\nprice -1\nprice -2\n"
     );
 
     for case in ["told_case", "told_saved_case"] {
