@@ -1034,16 +1034,26 @@ impl Typer<'_> {
         if !reported {
             let place = format!("the generic value parameter `{name}`");
             let refusal = |why: Refused| why.report(node.at(), &format!("`{name}`"));
-            let report = match &read {
-                Err(Fault::NotConstant) => Some(refusal(Refused::NoConstant(
-                    "the compiler does not know its value here",
-                ))),
-                Ok(value) if value.evaluation_failed() => Some(refusal(Refused::Fails)),
-                Ok(value) => self
-                    .symbolic_value_fault(value, expected)
-                    .and_then(|(fault, target)| fault.report(node.at(), &place, &target)),
-                Err(fault) => fault.report(node.at(), &place, expected),
-            };
+            let report =
+                match &read {
+                    Err(Fault::NotConstant) => Some(refusal(Refused::NoConstant(
+                        "the compiler does not know its value here",
+                    ))),
+                    Ok(value) if value.evaluation_failed() => Some(refusal(Refused::Fails)),
+                    Ok(value) => {
+                        self.symbolic_value_fault(value, expected)
+                            .and_then(|(fault, target)| {
+                                // EXPR-5: the location and parameter name refer to
+                                // the whole argument, even if one entry failed.
+                                if matches!(fault, Fault::Mismatch(_)) && target != *expected {
+                                    return Fault::Mismatch(value.ty().cloned().map(Box::new))
+                                        .report(node.at(), &place, expected);
+                                }
+                                fault.report(node.at(), &place, &target)
+                            })
+                    }
+                    Err(fault) => fault.report(node.at(), &place, expected),
+                };
             if let Some(report) = report {
                 self.report_branch_admission(report);
             } else {
@@ -1122,20 +1132,44 @@ impl Typer<'_> {
             (Type::Set(_), Type::Set(element)) if !parts.is_empty() => parts
                 .iter()
                 .find_map(|part| self.symbolic_value_fault(part, element)),
-            (Type::Dict { .. }, Type::Dict { key, value }) if !parts.is_empty() => {
-                let entry = Type::Tuple(vec![(**key).clone(), (**value).clone()]);
+            (Type::Dict { .. }, Type::Dict { key, value: item }) if !parts.is_empty() => {
+                // EXPR-9: fit settled keys together so refitted checks
+                // duplicates after conversion. Leave the values open here.
+                if whole(key) && !crate::declared::names_parameter(key) && !self.symbolic_type(key)
+                {
+                    let keys = Type::Dict {
+                        key: key.clone(),
+                        value: Box::new(Type::Unknown),
+                    };
+                    if let Err(fault) =
+                        crate::constant::fit(value.clone(), Some(&keys), self.env.program)
+                    {
+                        return Some((fault, (**key).clone()));
+                    }
+                    return parts
+                        .iter()
+                        .find_map(|entry| self.symbolic_value_fault(entry.parts.get(1)?, item));
+                }
+                let entry = Type::Tuple(vec![(**key).clone(), (**item).clone()]);
                 parts
                     .iter()
                     .find_map(|part| self.symbolic_value_fault(part, &entry))
             }
-            _ => self.symbolic_part_differs(given, target).then(mismatch),
+            _ => self
+                .symbolic_part_differs(given, target, false)
+                .then(mismatch),
         }
     }
 
     /// TYPE-3, GEN-10: an existing compound element occupies one fixed
     /// position even if a sequence inside it has a variable width.
-    fn symbolic_part_differs(&self, actual: &Type, expected: &Type) -> bool {
+    /// TYPE-10: once a container requires identity, its descendants
+    /// cannot drop a list extent, even through an intervening tuple.
+    fn symbolic_part_differs(&self, actual: &Type, expected: &Type, invariant: bool) -> bool {
         if !self.symbolic_type(actual) && !self.symbolic_type(expected) {
+            if invariant {
+                return crate::declared::same_type(actual, expected) == Some(false);
+            }
             return !crate::declared::forward_part(
                 actual,
                 expected,
@@ -1143,10 +1177,10 @@ impl Typer<'_> {
                 true,
             );
         }
-        let differs = |left: &Type, right: &Type| self.symbolic_part_differs(left, right);
+        let differs = |left: &Type, right: &Type| self.symbolic_part_differs(left, right, true);
         match (actual, expected) {
             (Type::Tuple(given), Type::Tuple(wanted)) => {
-                self.symbolic_sequence_differs(given, wanted)
+                self.symbolic_sequence_differs(given, wanted, invariant)
             }
             (
                 Type::Named {
@@ -1186,7 +1220,7 @@ impl Typer<'_> {
                         })
                         .collect::<Vec<_>>()
                 };
-                self.symbolic_sequence_differs(&types(arguments), &types(wanted))
+                self.symbolic_sequence_differs(&types(arguments), &types(wanted), true)
             }
             (
                 Type::List { element, size },
@@ -1195,15 +1229,23 @@ impl Typer<'_> {
                     size: extent,
                 },
             ) => {
-                !crate::declared::forward_extent(
-                    size.as_ref(),
-                    extent.as_ref(),
-                    &self.env.generic_locations(),
-                    true,
-                ) || differs(element, wanted)
+                let sizes_differ = if invariant {
+                    crate::declared::same_type(
+                        &Type::list(Type::Unknown, size.clone()),
+                        &Type::list(Type::Unknown, extent.clone()),
+                    ) == Some(false)
+                } else {
+                    !crate::declared::forward_extent(
+                        size.as_ref(),
+                        extent.as_ref(),
+                        &self.env.generic_locations(),
+                        true,
+                    )
+                };
+                sizes_differ || self.symbolic_part_differs(element, wanted, invariant)
             }
-            (Type::Nullable(a), Type::Nullable(b))
-            | (Type::Set(a), Type::Set(b))
+            (Type::Nullable(a), Type::Nullable(b)) => self.symbolic_part_differs(a, b, invariant),
+            (Type::Set(a), Type::Set(b))
             | (Type::Atomic(a), Type::Atomic(b))
             | (Type::Endpoint(a), Type::Endpoint(b))
             | (Type::Delta(a), Type::Delta(b)) => differs(a, b),
@@ -1245,7 +1287,7 @@ impl Typer<'_> {
 
     /// GEN-10: compare fixed sequences once, without visiting the same
     /// nested element from both ends of each shape.
-    fn symbolic_sequence_differs(&self, given: &[Type], wanted: &[Type]) -> bool {
+    fn symbolic_sequence_differs(&self, given: &[Type], wanted: &[Type], invariant: bool) -> bool {
         let enclosing = &self.env.signature.generics;
         if !given
             .iter()
@@ -1256,12 +1298,14 @@ impl Typer<'_> {
                 || given
                     .iter()
                     .zip(wanted)
-                    .any(|(a, b)| self.symbolic_part_differs(a, b));
+                    .any(|(a, b)| self.symbolic_part_differs(a, b, invariant));
         }
         let shape =
             |types: &[Type]| self.tuple_shape(&TypePackArgument::positional(0, types.to_vec()));
         self.symbolic_widths_differ(given, wanted)
-            || !shape(given).meets(&shape(wanted), |a, b| !self.symbolic_part_differs(a, b))
+            || !shape(given).meets(&shape(wanted), |a, b| {
+                !self.symbolic_part_differs(a, b, invariant)
+            })
     }
 
     /// GEN-10: cancel shared splice occurrences before comparing widths.

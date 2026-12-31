@@ -716,6 +716,16 @@ fn forwarded_pack_values_keep_fixed_aggregate_parts() {
         ("list<tuple<...Us>, 2>", "list<tuple<...Ps>, 3>"),
         ("list<tuple<...Us>>", "list<tuple<...Ps>, 3>"),
         ("set<tuple<str, ...Us>>", "set<tuple<i64, ...Ps>>"),
+        ("set<list<tuple<...Us>, 2>>", "set<list<tuple<...Ps>>>"),
+        (
+            "dict<str, list<tuple<...Us>, 2>>",
+            "dict<str, list<tuple<...Ps>>>",
+        ),
+        ("Many<list<i64, 2>, ...Us>", "Many<list<i64>, ...Ps>"),
+        (
+            "set<tuple<list<i64, 2>, ...Us>>",
+            "set<tuple<list<i64>, ...Ps>>",
+        ),
         (
             "dict<str, tuple<str, ...Us>>",
             "dict<str, tuple<i64, ...Ps>>",
@@ -734,6 +744,51 @@ const fn relay<const N: {given}, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...
             "{given}: {checked:?}"
         );
     }
+}
+
+/// TYPE-10, GEN-10: a whole fixed list can fill a growing list slot
+/// even when the elements contain an open pack.
+#[test]
+fn a_forwarded_whole_list_can_drop_its_extent() {
+    let checked = module(
+        "const fn take<const M: list<tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<const N: list<tuple<...Us>, 2>, ...Us>(xs: tuple<...Us>) -> bool => take<N, ...Us>(xs)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// EXPR-5: a mismatch at the whole tuple describes both whole types.
+#[test]
+fn a_pack_literal_mismatch_describes_the_whole_argument() {
+    let checked = module(
+        r#"const fn take<const M: tuple<i64, ...Ps>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>) -> bool => take<("wrong", "x"), ...Us>(xs)
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let message = &checked.findings[0].message;
+    assert!(
+        message.contains("`tuple<str, str>`") && message.contains("parameter `M` is `tuple<i64,"),
+        "{message}"
+    );
+}
+
+/// EXPR-5, EXPR-9, GEN-10: fitting the keys can reveal a duplicate
+/// while the caller's pack still determines the dictionary values.
+#[test]
+fn dictionary_keys_are_compared_after_fitting_beside_an_open_pack() {
+    let checked = module(
+        r#"const fn take<const M: dict<f64, tuple<...Ps>>, ...Ps>(xs: tuple<...Ps>) -> bool => true
+const fn good<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 2.0: ("y",)})
+const fn bad<...Us{1}>(xs: tuple<...Us>) -> bool => take(xs, M: {1: ("x",), 1.0: ("y",)})
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let duplicate = &checked.findings[0];
+    assert_eq!(duplicate.code, "type/dict.duplicate_key");
+    assert_eq!(duplicate.primary, "1.0");
+    assert!(duplicate.at.starts_with("m.hgl:4:"), "{}", checked.report);
 }
 
 /// GEN-10, EXPR-5, TYPE-7, TYPE-10, TYPE-14: keep each literal entry
