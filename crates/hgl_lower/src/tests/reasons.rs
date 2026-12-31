@@ -66,13 +66,6 @@ fn g(x: i64) -> i64 => capture(applied, same, x).value",
         "WIRE_CHILD",
         "fn g(xs: atomic<list<i64>>, i: i64) -> i64 => xs[i]",
     ),
-    // MAP-2, FN-17.
-    (
-        "MAP_FUNCTION",
-        "fn same(x: i64) -> i64 => x
-fn g(xs: dict<str, i64>) -> dict<str, i64> =>
-    map(fn(x: i64, f: fn(i64) -> i64) => f(x), xs, same)",
-    ),
     // MAP-5.
     (
         "MAP_KEYS",

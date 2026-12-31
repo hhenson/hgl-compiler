@@ -240,16 +240,6 @@ pub const WIRE_FIELD_DEFAULT: Reason = Reason {
     untracked: None,
 };
 
-/// MAP-2, FN-17: a keyed map that gives a function to a child written in place,
-/// or one that the analyser still defers. A named child takes it (#2720).
-pub const MAP_FUNCTION: Reason = Reason {
-    name: "MAP_FUNCTION",
-    text: "a keyed map passing a function argument to its child",
-    rule: Some("MAP-2"),
-    issue: None,
-    untracked: Some("no issue known: a child written in place has no instance to hold a function"),
-};
-
 /// MAP-5: a keyed map with a nullable keys connection.
 pub const MAP_KEYS: Reason = Reason {
     name: "MAP_KEYS",
@@ -394,7 +384,6 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_PLACE,
     &WIRE_CHILD,
     &WIRE_FIELD_DEFAULT,
-    &MAP_FUNCTION,
     &MAP_KEYS,
     &WIRE_CONNECTION,
     &WIRE_WIDEN,

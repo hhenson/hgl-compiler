@@ -108,7 +108,9 @@ pub struct Reduction {
 pub(super) fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
         KeyedMapProblem::ConstantKey(at) => Unwritten::ruled_out(at, "MAP-9"),
-        KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
+        // FN-17a, item 4: a child written in place can declare no parameter that
+        // takes a function, and a call that is checked is no longer deferred.
+        KeyedMapProblem::FunctionArgument(at) => Unwritten::ruled_out(at, "FN-17"),
     }
 }
 
