@@ -379,6 +379,14 @@ fn socket_failures_before_admission() {
         io::ErrorKind::TimedOut.into(),
         io::ErrorKind::NetworkDown.into(),
         rustix::io::Errno::PROTO.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::NOPROTOOPT.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::HOSTDOWN.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::NONET.into(),
+        #[cfg(target_os = "linux")]
+        rustix::io::Errno::OPNOTSUPP.into(),
     ] {
         let failed = Done::Accepted(peer.listener.take().unwrap(), Err(error));
         peer.complete(at(1), completion(0, failed), reset).unwrap();
@@ -386,6 +394,13 @@ fn socket_failures_before_admission() {
     let listener = peer.listener.take().unwrap();
     let client = TcpStream::connect(address).unwrap();
     let (server, _) = listener.accept().unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        // The same errno from setsockopt must still stop the run.
+        let setup = rustix::io::Errno::NOPROTOOPT;
+        let error = crate::peer::configured(&server, |_| Err(setup.into())).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(setup.raw_os_error()));
+    }
     let accepted = Done::Accepted(listener, Ok(server));
     peer.complete(at(1), completion(0, accepted), reset)
         .unwrap();

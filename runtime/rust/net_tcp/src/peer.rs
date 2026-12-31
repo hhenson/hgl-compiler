@@ -65,6 +65,27 @@ fn connection_failure(error: &io::Error) -> bool {
     ) || error.raw_os_error() == Some(rustix::io::Errno::PROTO.raw_os_error())
 }
 
+// Linux accept(2) can also return these pending errors from the
+// incoming connection. During socket configuration they are setup errors.
+fn failed_arrival(error: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::io::Errno;
+        if [
+            Errno::NOPROTOOPT,
+            Errno::HOSTDOWN,
+            Errno::NONET,
+            Errno::OPNOTSUPP,
+        ]
+        .iter()
+        .any(|code| error.raw_os_error() == Some(code.raw_os_error()))
+        {
+            return true;
+        }
+    }
+    connection_failure(error)
+}
+
 // #4135: on a stream that just completed its handshake, setting
 // TCP_NODELAY can also return EINVAL after a reset. Keep setup errors
 // such as exceeding the writer budget fatal.
@@ -170,7 +191,7 @@ impl Peer {
                     return Err(error);
                 }
                 let stream = match result {
-                    Err(e) if connection_failure(&e) => return Ok(()),
+                    Err(e) if failed_arrival(&e) => return Ok(()),
                     other => other?,
                 };
                 if configured(&stream, configure)?

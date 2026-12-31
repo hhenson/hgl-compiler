@@ -1622,6 +1622,25 @@ impl const fn add_(lhs: i64, rhs: i64, offset: i64) -> i64 => lhs + rhs + offset
     }
 }
 
+/// UNIT-8, CTRL-6: reading the label reaches the same field default
+/// through the implementation. The ordinary cycle check owns the error.
+#[test]
+fn configured_label_in_a_cyclic_field_default() {
+    channels(
+        r#"struct Cfg {
+    step: bool = { #! name/default.cycle UNIT-8
+        switch true {
+            case 0 =={forced: true} 0: {}
+            default: {}
+        }
+        true
+    }
+}
+impl const fn eq_(lhs: i64, rhs: i64, forced: bool) -> bool => Cfg().step
+"#,
+    );
+}
+
 /// CTRL-6, GEN-7 I8: a builtin consumes a configured result on reread
 /// (coverage) and when placing a body that has a returning default.
 #[test]

@@ -418,6 +418,28 @@ pub(crate) fn configured_label(
     (reader.configured_label == Some(true)).then_some(result)
 }
 
+/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
+/// label with a fresh reader. Leave nested speculative reads to the
+/// ordinary defaults pass and its cycle check. Once typing returns, the
+/// original reader follows further defaults with its own dependency stack.
+fn early_label_default(
+    program: &Program,
+    field: crate::types::FieldRef,
+    ty: &Type,
+) -> Option<crate::hir::DefaultExpr> {
+    use crate::FieldDefaultInstances;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
+    }
+    SPECIALIZING.with(|active| {
+        // The borrow spans specialization and is released even on unwinding.
+        let _guard = active.try_borrow_mut().ok()?;
+        program.specialize_field_default(field, &[], ty)
+    })
+}
+
 fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
     let ExprKind::Call {
         callee,
@@ -791,16 +813,13 @@ impl<'a> Reader<'a> {
                         } else {
                             // CTRL-6, TYPE-5: the module publishes defaults after
                             // its bodies. Read a fixed field in its defining scope.
-                            use crate::FieldDefaultInstances;
                             if self.configured_label.is_none()
                                 || !matches!(owner.details.get(default.declaration),
                                     Some(Detail::Struct(read)) if read.generics.is_empty())
                             {
                                 return Err(Unread);
                             }
-                            early = self
-                                .program
-                                .specialize_field_default(default, &[], &member.ty)
+                            early = early_label_default(self.program, default, &member.ty)
                                 .ok_or(Unread)?;
                             &early
                         };
