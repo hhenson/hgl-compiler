@@ -6,6 +6,8 @@ test runner and hgraph transpiler are partial. [rules.md](rules.md) says
 what each leaves. Everything marked *planned* is
 a plan, not a contract; it changes as stages are built. The target is
 designed in [hgraph-target.md](hgraph-target.md): C++ on hgraph's own layers.
+The [gate result survey](architecture/gate-results.md) inventories the C++
+checks and proposes when a landing could reuse a passing result.
 
 ## Pipeline
 
