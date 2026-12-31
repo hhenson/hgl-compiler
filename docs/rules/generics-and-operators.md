@@ -103,6 +103,7 @@ parser: done
 
 analyser: partial
 
+- GEN-3c binds either side of `N == M` from the other parameter's resolved constant, including one supplied by a default. Tests in `omitted_arguments` (#5105).
 - GEN-3c.1 treats caller parameters as known types in equality and positive `any` inference. Given `list<V>`, `S == list<U>` binds `U` to `V`. Tests in `requirements::memberships` and `strip_null`.
 - An equality can decide the guard of a constant `if` in a generic argument. Tests in `constant_parts`.
 - In `requires`, equality and inequality can compare a concrete value parameter with a boxed constant or compare an integer with a float (GEN-3c, GEN-13, TYPE-8, OPS-2). The parameter keeps its declared type. Defaults and binding offers still have to fit that type.
@@ -423,6 +424,7 @@ analyser: partial
 - A set or a dictionary in braces is a constant for a generic value parameter: after the name of a function, a graph or a struct, and by name (GEN-8c, EXPR-9, #2266). Each entry is read in the parameter's type (EXPR-5, `type.mismatch`), and a repeated member or key is `set.duplicate_member` or `dict.duplicate_key`. One that repeats another only with what the caller gives is reported so at that call, with where both are written, even in an argument the called function ignores (GEN-7l, EXPR-2). So is a default that does, of a struct, a function or an operator's candidate, whichever parameter it names, and one whose entries become one in the type the call gives, `{1, 1.0}` for a `set<T>` with `T` an `f64` (GEN-2d, EXPR-5). A value function or an `if` can give the braces or an entry of them (UNIT-13); where a function followed for it repeats a member or a key, that is `constant.failure` at the argument (ERR-9). Two that hold the same are one constant in any order (UNIT-13). What the `requires` equates is one in them too: under `N == M` a `Bag<{N, 9}>` is a `Bag<{M, 9}>` (GEN-7 D1). Tests: `constant_values`. Boxed members, keys and values keep their payload type, including a whole nullable (TYPE-8). A generic default can box entries written in braces. A named set or dictionary must already have compatible member, key and value types (TYPE-3, GEN-13). Instance names order members and whole dictionary entries after qualifying any declarations they contain (UNIT-13). Left: a dictionary in brackets inside braces has no value (#4064).
 - An instance materializes a nullable value parameter from a payload literal, null, or a named payload constant (TYPE-14). A graph comparing a nullable connection with a generic null uses a presence test. Covered by `demo.struct_arguments` on hgraph.
 - An operator's generics are resolved from what the call writes, then its place, then its arguments, then a default, and the output so requested is matched as far as it is known
+- Operator options accept value calls on constants during admission and candidate selection (GEN-8c, EXPR-10, #5085).
 - A value written after an operator's name is given to the candidate's parameter of that name, before the candidate's default, as one given by name is (GEN-8c, GEN-8d, #1362), with the type the operator declares for it. The integer literal in both `score<1>(true)` and `score(true, rate: 1)` ranks as an `f64` when the operator declares `rate: f64` (EXPR-5).
 - Where the operator declares the value by a type parameter that the call leaves out, the place and then the arguments give its type before the candidates are ranked: with `operator typed<const v: T, T>(x: T)`, the `1` of `typed<1>(2.5)` and of `typed(2.5, v: 1)` is an `f64`, in a tuple or a list too, and in each instance of a generic body. The entries of a homogeneous pack, `xs: ...T`, say what `T` is as other arguments do, those a spread gives too. An integer literal is an `f64` for a candidate only where `T` is one there: `typed<1>(2)` is no call of a candidate with `v: f64` and `x: i64`, and one with an `f64` for both takes both literals so. Nor is `typed<1>("a")` one of a candidate with `v: f64` and `x: str` (GEN-2b, GEN-5h, GEN-8c, FN-8, FN-19, EXPR-5, #2924). A value that is none of that type keeps its own, and a candidate that takes it there is not admitted. Tests: `written_selection`.
 - A known `set<str>` supplies a generic value from a declaration default, a call's configuration, or a named constant (FN-8). Its members give it one canonical identity in any written order (UNIT-13).
@@ -981,3 +983,37 @@ analyser: done
 diagnostics: partial
 
 - The catalogue lists the dispatch codes. ERR-16 reserves both execution codes. The analyser reports `dispatch.selector`, `impl.default` and `impl.role` at declaration. It reports `impl.missing` and `operator.ambiguous` at program entries. On a round it reports `dispatch.recursive` at the call name. A mesh has these reports too, but for `dispatch.selector` and `dispatch.recursive` (GEN-40). Lowering's plans name the two execution codes. HGraph emits `impl.unmatched`, and `graph.instance_limit` past the bound on layouts. A mesh does not run yet (#3905).
+
+## GEN-44
+
+analyser: partial
+
+- At candidate admission, the four ordering operators check whether the most specific visible comparisons declare an order for the operands. The shared admission pass checks symbols, named calls, named requirements, callbacks and concrete generic instances. Checks a generic declaration's singleton type bounds before accepting an ordering operation. Covers direct written tuple and collection entries before widening. Ordering evidence for unresolved generic domains beyond singleton bounds and contextual types behind spread or deferred aggregate entries remains incomplete. Tests: `analyser_calls` (`requirements`).
+
+## GEN-45
+
+parser: done
+
+- Reads `ordered: false` and `ordered: requires …` as separate entries in the declaration's braces. The entry declares no call option.
+
+analyser: partial
+
+- Checks the candidate kind, repeated entries, option defaults and references to options. Evaluates the order condition using inferred generic arguments when testing ordering, and checks native signatures for a matching entry. Upstream conformance cases follow the direct specification pin (#5051).
+
+## GEN-46
+
+analyser: partial
+
+- Reports `parameter.configuration` at a misplaced or repeated order entry and `operator.unordered` for an ordering call refused by a comparison declaration. GEN-43 and `impl.closed` belong to the second change in #4735.
+
+## GEN-47
+
+analyser: partial
+
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. Upstream conformance coverage follows #5051.
+
+## GEN-48
+
+analyser: partial
+
+- Order tests rank the visible comparisons using their plain parameter forms. A less specific comparison's order statement does not decide order. Upstream conformance cases follow #5051.

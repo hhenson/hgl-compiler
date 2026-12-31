@@ -562,10 +562,11 @@ pub enum PartEquality {
     /// By a candidate of core's whose own requirements core answers too:
     /// what the target writes for `==` of the type is OPS-2's.
     Plain,
-    /// By core's structural `==` again: part by part.
+    /// Part by part, including core's dictionary value equality (OPS-14).
     Structural,
     /// By a candidate a program declares, or by core's default `==` over
-    /// a `compare_` a program declares (OPS-12): this answer.
+    /// a `compare_` a program declares (OPS-12). A collection comparison
+    /// reaching an abstract struct also keeps its call for the held fields (OPS-14).
     Declared(Answer),
     /// By no one candidate: none takes the type, two tie (GEN-5), or no
     /// selection was recorded for it.
@@ -583,6 +584,9 @@ pub struct Equality {
     /// The candidate selected, as a requirement `eq_(T, T) -> bool` is
     /// answered (GEN-16); [`Answer::Unread`] where none is one.
     pub answer: Answer,
+    /// OPS-14. The collection comparison reaches a selected call through
+    /// its requirements, including those of individual tuple members.
+    pub comparison_call: bool,
     /// True where answering it met the weight bound on the types it
     /// substitutes: no candidate was told for it, because it was past what
     /// this compiler follows, not because none takes it (GEN-13d).

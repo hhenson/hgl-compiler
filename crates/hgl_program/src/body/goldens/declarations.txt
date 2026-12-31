@@ -1,8 +1,8 @@
-file 0 SourceFile@0..1853/250 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
+file 0 SourceFile@0..1967/254 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
   use shapes.core UseDecl@35..67/3 names=["Point"@53..58, "origin"@60..66]
   use shapes.units UseDecl@68..89/2 alias="u"@88..89
-  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o17, o19, o20] examples=[]
-  #0 SourceFile@0..1853/250 order=0
+  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o17, o19, o20, o21] examples=[]
+  #0 SourceFile@0..1967/254 order=0
   #1 ModuleDecl@0..34/2 order=1 keyword="module"@0..6 keyword="part"@23..27 name="solids"@28..34
   #2 ModulePath@7..22/1 order=2 name="shapes"@7..13 dot="."@13..14 name="geometry"@14..22
   #3 UseDecl@35..67/3 order=3 keyword="use"@35..38 qualifier="::"@50..52
@@ -500,3 +500,8 @@ n14 Ref lexical(value) Name@1742..1747/1
   #18 Block@1729..1749/3 order=247 scope=#0 open="{"@1729..1730 close="}"@1748..1749
   #19 Return@1735..1747/2 order=248 scope=#19 keyword="return"@1735..1741
   #20 Name@1742..1747/1 order=249 scope=#19 name="value"@1742..1747
+owner o21 shapes.geometry.order_marker native_function file=0 NativeFnDecl@1926..1966/4 name="order_marker"@1936..1948 modifier="native"@1926..1932
+  #0 NativeFnDecl@1926..1966/4 order=250 scope=#0 modifier="native"@1926..1932 keyword="fn"@1933..1935 name="order_marker"@1936..1948
+  #1 ConfigParamList@1948..1964/2 order=251 scope=#0 open="{"@1948..1949 close="}"@1963..1964
+  #2 OrderStatement@1949..1963/1 order=252 scope=#0 name="ordered"@1949..1956 colon=":"@1956..1957 keyword="false"@1958..1963
+  #3 ParamList@1964..1966/1 order=253 scope=#0 open="("@1964..1965 close=")"@1965..1966
