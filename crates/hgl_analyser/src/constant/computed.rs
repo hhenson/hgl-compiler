@@ -30,7 +30,7 @@ use crate::body::terms::{
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
 use crate::hir::{BinaryOperator, UnaryOperator};
-use crate::program::{Binding, DeclarationKind, LocalKind, Role as FunctionRole};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
 use crate::type_facts::{contains_query, symbolic};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use hgl_source::FileId;
