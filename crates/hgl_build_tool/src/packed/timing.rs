@@ -13,7 +13,8 @@ const KINDS: [(&str, &str); 4] = [
     ("link", "Link"),
 ];
 
-pub(super) fn now() -> u128 {
+/// The start of a step, as [`report`] takes it.
+pub(crate) fn now() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -113,7 +114,8 @@ fn distribute(ms: u128, active: [i32; 4], wall: &mut [f64; 5]) {
     }
 }
 
-pub(super) fn report(
+/// Print what the driver built and how long each kind of build took.
+pub(crate) fn report(
     directory: &Path,
     start: u128,
     elapsed: Duration,

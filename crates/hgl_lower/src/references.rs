@@ -2088,7 +2088,7 @@ impl<'a> RefUseAnalysis<'a> {
                             demand,
                         );
                     }
-                    wire::Selector::Followed { key, .. } => {
+                    wire::Selector::Followed { key, .. } | wire::Selector::Entry { key, .. } => {
                         self.read_result(key, run, locals, demand);
                     }
                     wire::Selector::Member { .. } => {}

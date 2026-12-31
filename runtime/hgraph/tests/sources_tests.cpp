@@ -206,7 +206,7 @@ TEST_CASE("hgraph tells the four zero-sign combinations of a native pair and arr
     CHECK(signs_after<std::optional<pair>>({pair{0.0, 0.0}}, std::nullopt) == "_");
 }
 
-TEST_CASE("a native pair and array constant is interned and keeps its zero signs (NUM-2, FN-3)") {
+TEST_CASE("native and opaque constants share by value and keep zero signs (NUM-2, FN-3)") {
     using pair = std::tuple<hglrt::f64, hglrt::f64>;
     using fixed = std::array<hglrt::f64, 2>;
     static_assert(hglrt::detail::native_constant<pair>);
@@ -214,7 +214,7 @@ TEST_CASE("a native pair and array constant is interned and keeps its zero signs
     static_assert(hglrt::detail::native_constant<std::tuple<i64, std::optional<pair>>>);
     static_assert(std::is_same_v<hglrt::Constant<pair>::Storage, pair>);
     static_assert(std::is_same_v<hglrt::Constant<fixed, hgraph::TSL<hgraph::TS<hglrt::f64>, 2>>::Storage, fixed>);
-    // Opaque parts and empty values stay held whole, and wired on their own.
+    // Opaque parts and empty values stay held whole.
     static_assert(!hglrt::detail::native_constant<std::tuple<>>);
     static_assert(!hglrt::detail::native_constant<std::array<i64, 0>>);
     static_assert(!hglrt::detail::native_constant<std::tuple<hglrt::list<hglrt::f64>>>);
@@ -236,10 +236,13 @@ TEST_CASE("a native pair and array constant is interned and keeps its zero signs
                 CHECK(list.erased().peered_node() != hglrt::constant<fixed>(wiring, earlier).erased().peered_node());
             }
         }
-        // A list can hide a zero's sign, so its constants are two nodes.
+        // FN-3 compares list elements even when the SDK holds the list whole.
         using opaque = hglrt::list<hglrt::f64>;
-        CHECK(hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node() !=
-              hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node());
+        const auto positive = hglrt::constant<opaque>(wiring, opaque{0.0});
+        const auto repeated = hglrt::constant<opaque>(wiring, opaque{0.0});
+        const auto negative = hglrt::constant<opaque>(wiring, opaque{-0.0});
+        CHECK(positive.erased().peered_node() == repeated.erased().peered_node());
+        CHECK(positive.erased().peered_node() != negative.erased().peered_node());
     });
 }
 
@@ -426,8 +429,10 @@ void tells_provenance(Make make) {
     elsewhere.context->node = "m::g@1";
     hglrt::error raised = plain;
     raised.place.where = std::source_location::current();
+    hglrt::error guarded = raised;
+    guarded.place.expectation = std::source_location::current();
     using Held = hglrt::identified<decltype(make(plain))>;
-    const std::array<hglrt::error, 4> errors{plain, placed, elsewhere, raised};
+    const std::array<hglrt::error, 5> errors{plain, placed, elsewhere, raised, guarded};
     for (std::size_t a = 0; a < errors.size(); ++a) {
         for (std::size_t b = 0; b < errors.size(); ++b) {
             const Held one{make(errors.at(a))};
@@ -435,6 +440,7 @@ void tells_provenance(Make make) {
             CHECK((one.held == other.held));
             CHECK(std::hash<Held>{}(one) == std::hash<Held>{}(other));
             CHECK((one == other) == (a == b));
+            CHECK((hglrt::detail::Binding(one) == hglrt::detail::Binding(other)) == (a == b));
         }
     }
 }
@@ -472,6 +478,13 @@ TEST_CASE("an error's provenance is part of a configuration at any depth (FN-3, 
     nans_match([](hglrt::f64 of) { return hglrt::set<Part>{Part{std::nullopt, of}}; });
     nans_match([](hglrt::f64 of) { return hglrt::dict<Part, i64>{{Part{std::nullopt, of}, 1}}; });
     nans_match([](hglrt::f64 of) { return hglrt_sources_bundle::Report{std::nullopt, of}; });
+}
+
+TEST_CASE("the caller site alone does not distinguish equal calls (FN-3, ERR-17)") {
+    const hglrt::detail::Binding first{hglrt::Caller{std::source_location::current()}};
+    const hglrt::detail::Binding second{hglrt::Caller{std::source_location::current()}};
+    CHECK(first == second);
+    CHECK(first.hash == second.hash);
 }
 
 TEST_CASE("calls share a node where their errors have one provenance (FN-3, ERR-4)") {
