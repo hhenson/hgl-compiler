@@ -619,9 +619,13 @@ impl Builder<'_, '_> {
                 Type::Nullable(payload) if matches!(**payload, Type::Atomic(_)) => payload,
                 _ => ty,
             };
+            // TYPE-4, TYPE-5: a field that a null is a default of is optional,
+            // an `atomic<V?>` among them, and is then never valid.
+            let silent_null = matches!(default.ty, Type::Nullable(_));
             let constant = Wired::Constant {
                 value: default_operand(index, default),
                 ty: taken.clone(),
+                silent_null,
             };
             let of = self.push(at, constant, taken, false);
             if taken == ty {
