@@ -638,11 +638,17 @@ fn tested_radius(shape: Shape) -> f64 => if shape is Round { shape.radius } else
 fn round_radius(circle: Round) -> f64 => radius(circle)
 fn round_tested(circle: Round) -> f64 => tested_radius(circle)
 fn square_radius(square: Square) -> f64 => radius(square)
+fn round_or_null(shape: Shape) -> Round? => shape as Round
+fn cast_round(circle: Round) -> Round? => round_or_null(circle)
+fn cast_square(square: Square) -> Round? => round_or_null(square)
 
 test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
+    let circle = Round(area: 12.5, radius: 2.0)
+    assert eval cast_round(circle: [circle]) == [circle]
+    assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
 }
 
 const BID: str = "bid"

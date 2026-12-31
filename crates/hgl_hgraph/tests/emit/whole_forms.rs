@@ -531,7 +531,6 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
             "    if round == null { return 0.0 }\n",
             "    return round.radius\n",
             "}\n",
-            "fn returned(shape: Shape) -> Round? => shape as Round\n",
             "fn step(total: f64, shape: Shape) -> f64 => radius(shape)\n",
             "fn summed(shapes: list<Shape>) -> f64 => reduce(step, shapes, 0.0)\n",
             "test independent { assert true }\n",
@@ -540,12 +539,9 @@ fn unwritten_forms_of_a_plain_abstract_connection_are_reported() {
     let form = "this use of a connection that has a plain abstract struct in it yet";
     assert_eq!(
         emitted.reported,
-        [
-            "m.hgl:9:40 the hgraph target does not write a cast of a plain connection anywhere \
-             but in a `let` or a null test yet"
-                .to_string(),
-            format!("m.hgl:11:42 the hgraph target does not write {form}"),
-        ]
+        [format!(
+            "m.hgl:10:42 the hgraph target does not write {form}"
+        )]
     );
     assert_eq!(emitted.blocked("independent"), None);
 }

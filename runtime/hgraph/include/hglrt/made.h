@@ -200,6 +200,38 @@ hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_s
     return *std::move(made);
 }
 
+/// The node of `cast_port`: the struct `S` as its nullable, `Form`, which one
+/// endpoint holds whole (nullables.h). TYPE-9 has a `Round?` valid with some of
+/// its fields alone, which that endpoint cannot hold: such a struct fails here,
+/// as a delta that gives some parts of an absent nullable does (structs.h).
+template <class S, class Form>
+struct NullableStruct {
+    static constexpr auto name = "hgl.nullable_struct";
+
+    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields,
+                     hgraph::Scalar<"hgl.caller", Caller> caller, hgraph::Out<Form> out) {
+        if (detail::admits_whole(fields)) {
+            hglrt::publish(out, std::optional<detail::struct_of_schema_t<S>>{detail::value_of(fields)});
+        } else if (fn_valid(fields)) {
+            fail_uncoded("a cast connection of a struct that is valid and not all valid is not written yet",
+                         caller.value().where);
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
+/// The cast `cast` as a connection of `S?`, `Form` (EXPR-34, condition 9): "`x`
+/// itself where its struct is an S, and else one that holds a null".
+template <class Form, class R>
+hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
+                             std::source_location where = std::source_location::current()) {
+    if (!cast.present()) {
+        return constant<std::optional<detail::struct_of_schema_t<R>>, Form>(wiring, std::nullopt);
+    }
+    return ::hglrt::shared_node<NullableStruct<R, Form>>(wiring, cast.value(), Caller{where});
+}
+
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
 /// a new connection"), as `replaced_field` is of a struct. An index below zero
 /// counts from the end, and one outside the list fails as the graph is built,

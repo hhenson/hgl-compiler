@@ -97,7 +97,7 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 | `limits == Limits(sizes: {"a": 1})`, `newer(limits, Limits(sizes: {"a": 1}))` | A constructor that writes no types takes those of the struct before it, as an operand or as the argument that decided the `T`: for a `limits: Limits<str, f64>` the `1` is an `f64`. Written first, `Limits(sizes: {"a": 1})` is a `Limits<str, i64>` and `==` takes no such pair | [GEN-2][gen] |
 | `if T is Round { shape.radius } else { 0.0 }` | A test of a type: each type a `T` is given has one branch, and only that branch is checked | [CTRL-16][ctrl] |
 | `if shape is Round { shape.radius } else { 0.0 }` | A test of the struct a value holds, which `shape` then is. In a graph it asks a connection. hgl-rust runs that one alone so far ([4056][i4056]) | [EXPR-34][expr] |
-| `shape as Round` | The value as a `Round?`, null for another shape | [EXPR-34][expr] |
+| `shape as Round` | The value as a `Round?`, null for another shape. In a graph a connection of `Round?`, which hgraph fails while only some of its fields are valid ([4055][i4055]) | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
@@ -548,6 +548,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i2417]: https://github.com/hhenson/hgl-compiler/issues/2417
+[i4055]: https://github.com/hhenson/hgl-compiler/issues/4055
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i3905]: https://github.com/hhenson/hgl-compiler/issues/3905
 [i4586]: https://github.com/hhenson/hgl-compiler/issues/4586

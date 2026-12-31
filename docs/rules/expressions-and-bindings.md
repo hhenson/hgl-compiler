@@ -631,7 +631,8 @@ hgraph: partial
 
 - Tests, casts and proved reads of a value, in a value function and a hook, a nullable and an unrelated abstract struct among them (#2779). Tests: `fixtures/struct_connections`, `examples.is_test`.
 - A lifted test and cast, and a test, a cast and a proof of a plain connection as the graph is built.
-- Left: a cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (#4055). It waits for a connection of a struct S to be one of `S?` (TYPE-14), which the target declines for every struct.
+- A cast of a plain connection used as a connection of `S?`, returned, given on or held by a `var` (`cast_port`, condition 9). Tests: `given.casts` (#4055).
+- Left (#4055): the target holds an `S?` whole at one endpoint, so such a cast fails its node while the struct is valid and not all valid (TYPE-9); a `let` that holds a cast and is read in a branch of a temporal `if` or `switch`; a cast to an abstract struct.
 
 hgl-rust: partial
 

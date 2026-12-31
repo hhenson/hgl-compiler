@@ -1101,10 +1101,13 @@ impl<'a> Printer<'a> {
         let value = match operand {
             Operand::Local { local, .. } => {
                 if scope.casts.contains(local) {
-                    let at = scope.body.locals[*local].at;
-                    return Some(Ports::single(
-                        emitter.missing_reason(at, &reasons::CAST_CONNECTION),
-                    ));
+                    // EXPR-34.9: a `let` that holds a cast, given on whole.
+                    let declared = &scope.body.locals[*local];
+                    let Type::Nullable(ty) = declared.ty.omission_removed() else {
+                        unreachable!("a cast gives a nullable")
+                    };
+                    let cast = scope.local(*local);
+                    return Some(Ports::single(emitter.cast_port(&cast, ty, declared.at)));
                 }
                 let value = emitter.read_capture(*local, scope.local(*local));
                 let reference = scope
