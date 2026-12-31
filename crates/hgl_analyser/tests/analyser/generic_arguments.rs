@@ -792,3 +792,63 @@ const fn concrete() -> bool => literal((1.0,))
 "#,
     )]);
 }
+
+/// GEN-1a, TYPE-14, TYPE-16a, FN-17: the `?` of a temporal callback's input
+/// marks omission as that of a declaration's own does, and a `delta<V?>` of a
+/// V that is no ordinary value type is a `delta<V>`. A `?` deeper in either
+/// asks an ordinary value type.
+#[test]
+fn a_nullable_callback_input_or_delta_may_be_of_a_temporal_type() {
+    let declared = "struct Quote { bid: f64 }
+fn relay<T>(f: fn(T?) -> i64, x: T) -> i64 => f(x)
+fn watch<T>(x: T, d: delta<T?>) -> i64 { when { return 1 } }
+fn sink(w: rolling_window<f64, 3>? = null) -> i64 { when { return 1 } }
+fn listed<T>(x: T, d: delta<list<T?>>? = null) -> i64 { when { return 1 } }
+fn inner<T>(x: T, d: delta<atomic<T>>? = null) -> i64 { when { return 1 } }
+";
+    let accepted = module(&format!(
+        "{declared}fn caller(w: rolling_window<f64, 3>) -> i64 => relay(sink, w) + watch(w, 1.0)
+fn whole(q: atomic<Quote>) -> i64 => watch(q, Quote(bid: 1.0))"
+    ));
+    assert!(accepted.summary().is_empty(), "{}", accepted.report);
+    let refused = module(&format!(
+        "{declared}fn caller(w: rolling_window<f64, 3>) -> i64 => listed(w) + inner(w)"
+    ));
+    let rules: Vec<_> = (refused.judging())
+        .map(|finding| (finding.code.as_str(), finding.rule))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("type/type.not_ordinary", "GEN-1a, TYPE-14"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+        ],
+        "{}",
+        refused.report
+    );
+}
+
+/// GEN-1a, TYPE-12: a struct with a window in a field is no ordinary value
+/// type, though the type a call binds names no window itself.
+#[test]
+fn a_struct_with_a_window_is_refused_in_ordinary_positions() {
+    let checked = module(
+        "struct Win { w: rolling_window<f64, 3> }
+fn configured<T>(x: T, const y: T? = null) -> i64 { when { return 1 } }
+fn wrapped<T>(x: T, y: atomic<T>? = null) -> i64 { when { return 1 } }
+fn passed<T>(x: T, y: T? = null) -> i64 { when { return 1 } }
+fn caller(x: Win) -> i64 => configured(x) + wrapped(x) + passed(x)",
+    );
+    let rules: Vec<_> = (checked.judging())
+        .map(|finding| (finding.code.as_str(), finding.rule))
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            ("type/type.not_ordinary", "GEN-1a, FN-1"),
+            ("type/type.not_ordinary", "GEN-1a, TYPE-9"),
+        ],
+        "{}",
+        checked.report
+    );
+}

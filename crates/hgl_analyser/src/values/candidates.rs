@@ -36,7 +36,8 @@ pub(crate) use at_instance::in_instance;
 mod binding;
 mod defaults;
 pub(super) use defaults::{
-    FailedDefault, Implementation, Read, TakenDefault, reads_open_value, settled_operator_error,
+    FailedDefault, Implementation, Read, TakenDefault, declared_arguments, reads_open_value,
+    reads_type, settled_operator_error,
 };
 mod exact;
 use exact::callback_input_from_arguments;
@@ -137,7 +138,7 @@ use super::inference::{
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;
 use super::read_results::Event;
-use super::requests::{Requested, from_place};
+use super::requests::{Requested, each_public_input, from_place};
 use super::requirement_solver::{AdmissionFrame, Testing, Unjudged};
 use super::requirements::{Condition, GuardFacts, Unvalued, holds, intersect_results};
 pub(super) use super::selection::Settled;

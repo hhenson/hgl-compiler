@@ -129,14 +129,9 @@ fn nullable_layout_checks_storage_instead_of_argument_names() {
         "struct Link { tag: Tag<Link>? = null }\n",
     ));
     assert!(header.contains("::std::optional<::hgl::m_hgl::m_::Tag_hgl<"));
-    let emitted = emit(&[(
-        "m.hgl",
-        "module m\nstruct Link { tail: atomic<Link>? = null }\n",
-    )]);
-    assert_eq!(
-        emitted.reported,
-        ["m.hgl:2:8 the hgraph target does not write a struct that holds itself yet"]
-    );
+    // An `atomic<Link>?` stores a `Link?`, and so a `Link` indirectly.
+    let header = types("module m\nstruct Link { tail: atomic<Link>? = null }\n");
+    assert!(header.contains("::hglrt::recursive<::hgl::m_hgl::m_::Link_hgl> tail_hgl"));
 }
 
 /// TYPE-6, TYPE-9: hgraph cannot hold a dictionary or a list that leads back to
