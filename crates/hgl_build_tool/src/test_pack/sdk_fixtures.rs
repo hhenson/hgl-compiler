@@ -161,7 +161,7 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
 
 /// Unpack the SDK and start again with it, only where [`selected`] names a
 /// file. Whether that file has a case is found out later.
-pub(super) fn start(root: &Path, sdk: &Path, landing: bool) -> Result<u8> {
+pub(super) fn start(root: &Path, sdk: &Path, landing: bool, pull_request: bool) -> Result<u8> {
     if selected(&root.join("tree"), landing)?.is_empty() {
         return Ok(0);
     }
@@ -169,7 +169,9 @@ pub(super) fn start(root: &Path, sdk: &Path, landing: bool) -> Result<u8> {
     checked(Command::new("tar").current_dir(root).arg("-xf").arg(sdk))?;
     Err(Command::new(root.join("with-sdk"))
         .arg(env::current_exe()?)
-        .args(["packed", "sdk-fixtures"])
+        .arg("packed")
+        .args(pull_request.then_some("--pull-request"))
+        .arg("sdk-fixtures")
         .args(landing.then_some("--landing"))
         .exec()
         .into())
