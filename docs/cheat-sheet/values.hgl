@@ -124,6 +124,19 @@ test window_arrival {
     assert arrival<rolling_window<f64, 3>>(1.5) == 1.5
 }
 
+# GEN-1a, GEN-17, TYPE-16: only the window position is under delta.
+const FIRST: i64 = 0
+const SECOND: i64 = 1
+struct Changes<...Ts> {
+    first: Ts[FIRST]
+    change: delta<Ts[SECOND]>
+}
+const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
+
+test a_window_in_a_delta_position {
+    assert !has_change<rolling_window<f64, 3>>(null)
+}
+
 # TYPE-16a: a generic field takes the delta type of its argument.
 struct Slot<T> { value: delta<T> }
 
@@ -339,6 +352,28 @@ test an_entry_of_an_atomic {
     let lots = {"a": Order(lots: 1), "b": Order(lots: 2)}
     assert eval named_lots(lots: [lots, _, lots], name: ["a", "b", _]) == [1, 2, 2]
     assert raises("value.missing_key") { eval named_lots(lots: [lots], name: ["c"]) }
+}
+
+# GEN-3, GEN-7, GEN-19. Each listed type has an element at the index.
+const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]
+
+struct Depot { code: str }
+const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code
+
+# GEN-7, GEN-20. Each listed type has a place at the index.
+const fn with_first<T>(xs: T, lot: i64) -> T requires T in {list<i64>, tuple<i64, str>} {
+    var next = xs
+    next[0] = lot
+    return next
+}
+
+test a_part_of_a_generic_value {
+    assert with_first([4, 5], 7) == [7, 5]
+    assert with_first((6, "a"), 7) == (7, "a")
+    assert first_lot([4, 5]) == 4
+    assert first_lot((6, "a")) == 6
+    assert code_of(Exchange(code: "X")) == "X"
+    assert code_of(Depot(code: "V")) == "V"
 }
 
 test a_position_of_an_atomic {
@@ -620,6 +655,11 @@ test value_code {
 }
 
 enum Side { buy, sell }
+
+# TYPE-7, NUM-12, OPS-1. A named policy must fit integer division.
+const policy: ZeroPolicy = .nan
+# expect-error(operator, "operator.no_candidate")
+enum Code { first = 6 //{zero: policy} 2 }
 
 test a_program_member {
     impl const fn getattr_(value: Side, const name: str) -> bool => value == Side.buy && name == "is_buy"

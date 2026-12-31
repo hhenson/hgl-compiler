@@ -2056,7 +2056,7 @@ impl KeyWalk {
                 // from a parameter. A permutation of whole parameters is legal.
                 let id = (*module, *declaration);
                 if self.path.iter().any(|(parent, _)| *parent == id)
-                    && crate::declared::grown(declared, own, &|next| next == id).is_some()
+                    && crate::declared::grown(program, declared, own, &|next| next == id).is_some()
                 {
                     return None;
                 }

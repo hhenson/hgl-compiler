@@ -231,7 +231,8 @@ impl Key {
             return None;
         };
         signature.generics.iter().position(|generic| {
-            matches!(generic.kind, GenericKind::Value(_)) && generic.name == *name
+            matches!(generic.kind, GenericKind::Value(_) | GenericKind::Plain)
+                && generic.name == *name
         })
     }
 

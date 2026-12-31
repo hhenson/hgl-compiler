@@ -177,7 +177,7 @@ hgl-rust: partial
 
 analyser: done
 
-- Inherited pack selections retain recursive field edges and checks for growing arguments. Their type arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
+- Cycle and growth checks follow the pack entries that can reach the selected index. Repeated expansions share one length (GEN-10d). A selected nullable field can end recursion inside `atomic` (TYPE-6). Pack arguments also undergo key, extent and arity checks (TYPE-1, TYPE-10, TYPE-11, GEN-10c, #4148).
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant
 - A collection on the path is inside an `atomic<...>`, or is an unsized list or a dictionary whose elements are each an `atomic<...>`: `dict<str, atomic<Folder>>`.
 - A recursive field names a struct of another module, by which it holds its own, inside an `atomic<...>` at every place. Such a field makes no field of another module recursive: each module's fields are judged without those of the others.
@@ -239,6 +239,7 @@ parser: done
 analyser: done
 
 - Numbering starts at zero or the written number. No two members share a number. A non-integer, including `null`, a bare member or an ill-typed operation, gets `enum.value`. A failed evaluation gets `constant.failure` (ERR-9). An unnumbered member after the largest `i64` gets `enum.overflow`.
+- A named Core zero policy participates in numbering, including implicit successors, duplicates and overflow (NUM-12). After call selection the analyser checks deferred numbers for invalid operands, unknown options, non-integer results and evaluation failures (OPS-1, ERR-9).
 - The constant reader checks the operand of `!` (EXPR-6). Integer `//` and `%` fold with `.fail` or `ZeroPolicy.fail` as with the default policy. A floating-only policy gives `operator.no_candidate` at the symbol (NUM-12). Only an operator can await operator selection. A set literal gets `enum.value`.
 - A member is of its enum, and `.member` is given its enum by the type its place expects
 - A call of the enum's name constructs a member from an `i64` or a `str`, one argument by position; a constant that is no member's number or name is `member.unknown`

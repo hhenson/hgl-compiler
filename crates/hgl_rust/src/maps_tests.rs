@@ -62,6 +62,24 @@ fn a_function_written_in_place_takes_what_it_captures() {
     holds(&text, &["let result = anonymous0(wiring, member0, member"]);
 }
 
+/// MAP-5: all literal joins take the same keys from one split dictionary.
+#[test]
+fn one_split_uses_its_own_keys_for_every_literal_join() {
+    let (text, said) = written(
+        "fn echo(x: i64) -> i64 => x
+fn pick(d: dict<str, i64>) -> dict<str, i64> => map{join: .left}(echo, d)
+fn either(d: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(echo, d)
+fn common(d: dict<str, i64>) -> dict<str, i64> => map{join: .inner}(echo, d)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(
+        text.matches("Join::Inner, (member0, )").count(),
+        3,
+        "{text}"
+    );
+}
+
 /// MAP-5: the join that the source says, of two dictionaries.
 #[test]
 fn a_join_is_that_of_the_source() {

@@ -909,6 +909,27 @@ fn an_empty_collection_inside_an_entry_can_take_a_sibling_type() {
 const A: i64 = deep([{empty}, {full}])
 const B: i64 = deep([{full}, {empty}])"
         ));
-        assert!(checked.summary().is_empty(), "{}", checked.report);
+        // EXPR-9: brackets used for a set or dictionary can warn.
+        assert!(!checked.rejected, "{}", checked.report);
+        assert!(
+            checked
+                .judging()
+                .all(|finding| finding.code == "local:warning/sequence.braces_expected"),
+            "{}",
+            checked.report
+        );
     }
+}
+
+/// EXPR-9: an inner entry can settle its own empty sibling before the
+/// resulting list supplies the outer element type.
+#[test]
+fn an_internally_typed_sequence_supplies_an_outer_empty_sibling() {
+    let checked = module(
+        "const fn nested() -> list<list<list<i64>>> {
+    let xs = [[], [[], [1]]]
+    return xs
+}",
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
 }

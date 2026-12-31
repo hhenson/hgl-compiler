@@ -1815,7 +1815,7 @@ impl<'a> Typer<'a> {
         let needs_context = |item: &ListEntry| {
             item.null
                 || branch_needs_context(&item.tail)
-                || item.tail.view().contains_empty_collection()
+                || item.tail.view().needs_collection_context()
         };
         let has_typed_sibling = items.iter().any(|item| !needs_context(item));
         let mut read: Vec<Option<Expr>> = items

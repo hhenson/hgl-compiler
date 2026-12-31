@@ -183,12 +183,17 @@ impl<'a> Written<'a> {
         ) && self.inputs().is_empty()
     }
 
-    /// EXPR-9, GEN-2: an empty part of a tuple, pair or collection
-    /// can take its type from the corresponding part of another entry.
-    pub(super) fn contains_empty_collection(self) -> bool {
+    /// EXPR-9, GEN-2: each tuple or pair position needs its own type.
+    /// A sequence or set can get its element type from any complete entry.
+    pub(super) fn needs_collection_context(self) -> bool {
         let value = self.ungrouped();
-        value.empty_collection()
-            || value.aggregate().is_some() && value.entries().any(Self::contains_empty_collection)
+        match value.aggregate() {
+            Some(Aggregate::Product) => value.entries().any(Self::needs_collection_context),
+            Some(Aggregate::Sequence | Aggregate::Braces) => value
+                .entries()
+                .all(|entry| entry.null() || entry.implied() || entry.needs_collection_context()),
+            None => false,
+        }
     }
 
     /// EXPR-17 and CTRL-10: only these values inherit a collection context.
