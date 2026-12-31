@@ -88,6 +88,20 @@ export fn tickets(order: atomic<Order>) -> str => ticket(order)
 # expect-error(constraint, "order.minimum")
 const fn trial_size() -> i64 => at_least(50, 100)
 
+const fn valid_sizes(book: dict<str, i64>) -> bool {
+    for instrument, size in book {
+        if size <= 0 { return false }
+    }
+    return true
+}
+
+const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
+    expect valid_sizes(book) raises "order.lot"
+=> book[instrument]
+
+# expect-error(constraint, "order.lot")
+const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
+
 /** Both checks must pass, or one is enough where `lenient` is set. */
 impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
     if lenient { lhs || rhs } else { lhs && rhs }

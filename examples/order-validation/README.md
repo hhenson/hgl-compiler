@@ -363,6 +363,26 @@ order of 50 is below the minimum of 100:
 const fn trial_size() -> i64 => at_least(50, 100)
 ```
 
+A trial lot table with a zero size also fails at compile time. The
+condition calls a function that visits the dictionary entries
+([FN-20][functions], [CTRL-12][sources]).
+
+```hgl
+const fn valid_sizes(book: dict<str, i64>) -> bool {
+    for instrument, size in book {
+        if size <= 0 { return false }
+    }
+    return true
+}
+
+const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
+    expect valid_sizes(book) raises "order.lot"
+=> book[instrument]
+
+# expect-error(constraint, "order.lot")
+const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
+```
+
 How two checks combine can be a policy of the desk. The module declares its
 own candidate of `and_`, the operator of `&&`, with an option `lenient`, and
 gives the option in braces after the symbol ([EXPR-10][expressions]):

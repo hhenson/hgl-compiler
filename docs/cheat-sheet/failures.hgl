@@ -245,6 +245,20 @@ const fn split(cost: i64, lots: i64) -> i64 => per_lot(cost, lots)
 # expect-error(constraint, "lots.negative")
 const fn no_lots() -> i64 => per_lot(10, -5)
 
+# FN-20, CTRL-12: the loop runs when the argument is constant.
+const fn all_positive(sizes: set<i64>) -> bool {
+    for size in sizes {
+        if size <= 0 { return false }
+    }
+    return true
+}
+const fn check_sizes(sizes: set<i64>) -> bool
+    expect all_positive(sizes) raises "lots.negative"
+=> true
+
+# expect-error(constraint, "lots.negative")
+const fn bad_sizes() -> bool => check_sizes({0, 2})
+
 test raised {
     assert raises("lots\u{0}zero") { eval nonzero(lots: [0]) }
     assert is_err(checked(-1, 0))

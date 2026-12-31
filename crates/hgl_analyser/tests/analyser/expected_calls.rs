@@ -1147,3 +1147,72 @@ const fn calls() -> i64 => measured(len, 3) + measured(len, 3.0)
 "#;
     assert_eq!(found(source), ["4 constraint/order.lot measured(len, 3.0)"]);
 }
+
+/// FN-20, UNIT-13, CTRL-12: bind both names and stop at the first false line.
+/// CTRL-17: rebinding the dictionary leaves the remaining passes intact.
+#[test]
+fn a_condition_loops_over_dictionary_entries() {
+    let source = r#"const fn total(var book: dict<str, i64>) -> i64 {
+    var sum = 0
+    for name, size in book {
+        book = {"other": 99}
+        if name == "a" { sum += size }
+        sum += size
+    }
+    return sum
+}
+const fn first(n: i64, book: dict<str, i64>) -> i64
+    expect total(book) >= n raises "order.lot"
+    expect n < 0 raises "order.price"
+=> n
+const fn a() -> i64 => first(1, {"a": 0})
+const fn b() -> i64 => first(5, {"a": 2, "b": 1})
+const fn c() -> i64 => first(1, {:})
+const fn d(book: dict<str, i64>) -> i64 => first(1, book)
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            r#"14 constraint/order.lot first(1, {"a": 0})"#,
+            r#"15 constraint/order.price first(5, {"a": 2, "b": 1})"#,
+            "16 constraint/order.lot first(1, {:})",
+            "17 constraint/order.price first(1, book)",
+        ]
+    );
+}
+
+/// FN-20, EXPR-9, CTRL-12, COLL-1: keys that coincide only at the call
+/// give one pass and count once. The last dictionary value wins.
+#[test]
+fn a_condition_counts_distinct_members_and_keys() {
+    let source = r#"const fn sum(items: set<i64>) -> i64 {
+    var value = 0
+    for item in items { value += item }
+    return value
+}
+const fn last(book: dict<i64, i64>) -> i64 {
+    for key, value in book { return key + value }
+    return 0
+}
+const fn sized_book(n: i64) -> i64
+    expect len({n, 2}) == 1 raises "order.floor"
+    expect sum({n, 2}) == 2 raises "order.floor"
+    expect len({n: 3, 2: 4}) == 1 raises "order.floor"
+    expect last({n: 3, 2: 4}) != 6 raises "order.lot"
+=> n
+const fn positive(items: set<i64>) -> i64
+    expect sum(items) > 0 raises "order.price"
+=> 0
+const fn a() -> i64 => sized_book(2) + sized_book(3)
+const fn b() -> i64 => positive({-2, 1}) + positive({,}) + positive({1,})
+"#;
+    assert_eq!(
+        found_deep(source),
+        [
+            "19 constraint/order.lot sized_book(2)",
+            "19 constraint/order.floor sized_book(3)",
+            "20 constraint/order.price positive({-2, 1})",
+            "20 constraint/order.price positive({,})",
+        ]
+    );
+}

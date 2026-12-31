@@ -7,7 +7,7 @@
 use crate::constant::{ConstantLiterals, ConstantSubstitution};
 use easy_ext::ext;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -718,7 +718,8 @@ impl<'a> Reader<'a> {
                 return self.read_declaration((module, declaration), None, returned, next, &[]);
             }
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts)
-                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. }) =>
+                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. })
+                    || (self.frame.is_some() && matches!(expression.ty, Type::Set(_))) =>
             {
                 let parts = parts
                     .iter()
@@ -1868,7 +1869,8 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// CTRL-12, EXPR-16: a loop over a range, or over the entries of a list.
+    /// CTRL-12, CTRL-17, EXPR-16: read the iterable once before the body
+    /// can rebind it. A dictionary supplies both locals on every pass.
     fn run_for(
         &mut self,
         names: &[LocalId],
@@ -1879,10 +1881,10 @@ impl<'a> Reader<'a> {
     ) -> Result<Option<Expr>, ConstInputFault> {
         use ConstInputFault::Unread;
 
-        let &[name] = names else {
-            return Err(Unread);
-        };
         if let ExprKind::Range { lower, upper } = &sequence.kind {
+            let &[name] = names else {
+                return Err(Unread);
+            };
             let (ConstantValue::Int(from), ConstantValue::Int(to)) = (
                 self.scalar(lower, depth, generics)?,
                 self.scalar(upper, depth, generics)?,
@@ -1904,20 +1906,32 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let read = self.read(sequence, depth, generics)?;
-        let (ExprKind::Sequence(entries), Type::List { .. }) = (read.kind, &read.ty) else {
-            return Err(Unread);
-        };
-        for entry in entries {
-            self.step()?;
-            self.bind(name, Some(entry));
-            if let Some(returned) = self.run(body, depth, generics)? {
-                return Ok(Some(returned));
+        match (names, collection_entries(read)?) {
+            (&[name], ExprKind::Sequence(entries)) => {
+                for entry in entries {
+                    self.step()?;
+                    self.bind(name, Some(entry));
+                    if let Some(returned) = self.run(body, depth, generics)? {
+                        return Ok(Some(returned));
+                    }
+                }
             }
+            (&[key, value], ExprKind::Pairs(entries)) => {
+                for (k, v) in entries {
+                    self.step()?;
+                    self.bind(key, Some(k));
+                    self.bind(value, Some(v));
+                    if let Some(returned) = self.run(body, depth, generics)? {
+                        return Ok(Some(returned));
+                    }
+                }
+            }
+            _ => return Err(Unread),
         }
         Ok(None)
     }
 
-    /// COLL-1: core's `len` of a list, and of a `str` by its characters.
+    /// COLL-1: count the entries a loop would visit, or characters of a string.
     fn length(
         &mut self,
         expression: &Expr,
@@ -1931,10 +1945,14 @@ impl<'a> Reader<'a> {
             return Err(Unread);
         };
         let read = self.read(&argument.value, depth, generics)?;
-        let count = match (&read.kind, &read.ty) {
-            (ExprKind::Literal(Value::Str(text)), _) => text.chars().count(),
-            (ExprKind::Sequence(entries), Type::List { .. }) => entries.len(),
-            _ => return Err(Unread),
+        let count = if let ExprKind::Literal(Value::Str(text)) = &read.kind {
+            text.chars().count()
+        } else {
+            match collection_entries(read)? {
+                ExprKind::Sequence(entries) => entries.len(),
+                ExprKind::Pairs(entries) => entries.len(),
+                _ => return Err(Unread),
+            }
         };
         let count = i64::try_from(count).map_err(|_| Unread)?;
         Ok(Expr::unsettled(
@@ -1942,6 +1960,37 @@ impl<'a> Reader<'a> {
             expression.ty.clone(),
             expression.at,
         ))
+    }
+}
+
+/// EXPR-9, CTRL-12: evaluate every entry before merging keys that coincide
+/// only at the call. A set or dictionary promises no iteration order.
+fn collection_entries(read: Expr) -> Result<ExprKind, ConstInputFault> {
+    use ConstInputFault::Unread;
+
+    // TYPE-25: a whole value cannot stand in for a projected key.
+    let whole_key = |key: &Type| !key.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false);
+    match (read.kind, &read.ty) {
+        (sequence @ ExprKind::Sequence(_), Type::List { .. }) => Ok(sequence),
+        (ExprKind::Sequence(entries), Type::Set(member)) if whole_key(member) => {
+            let mut held = BTreeMap::new();
+            for entry in entries {
+                let mut key = String::new();
+                key_value(&entry, &mut key)?;
+                held.entry(key).or_insert(entry);
+            }
+            Ok(ExprKind::Sequence(held.into_values().collect()))
+        }
+        (ExprKind::Pairs(entries), Type::Dict { key, .. }) if whole_key(key) => {
+            let mut held = BTreeMap::new();
+            for (key, value) in entries {
+                let mut text = String::new();
+                key_value(&key, &mut text)?;
+                held.insert(text, (key, value));
+            }
+            Ok(ExprKind::Pairs(held.into_values().collect()))
+        }
+        _ => Err(Unread),
     }
 }
 
@@ -2719,6 +2768,22 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
             output.push_str("tuple[");
             parts
         }
+        // EXPR-9: a set used as a key has the same members regardless
+        // of the order or multiplicity of the entries that supplied it.
+        ExprKind::Sequence(parts) if matches!(value.ty, Type::Set(_)) => {
+            let mut members = BTreeSet::new();
+            for part in parts {
+                let mut member = String::new();
+                key_value(part, &mut member)?;
+                members.insert(member);
+            }
+            output.push_str("set[");
+            for member in members {
+                let _ = write!(output, "{}:{member}", member.len());
+            }
+            output.push(']');
+            return Ok(());
+        }
         ExprKind::Sequence(parts) => {
             output.push_str("list[");
             parts
@@ -2920,6 +2985,19 @@ const D: dict<i64, i64> = {3: 4, 1: 2}
             category: ValueCategory::Value,
             widened: false,
         };
+        // EXPR-9: a set that is itself a key compares by membership.
+        let set_key = |items: &[i64]| {
+            let set = Expr::unsettled(
+                ExprKind::Sequence(items.iter().map(|&item| integer(item)).collect()),
+                Type::Set(Box::new(Type::Scalar(Scalar::I64))),
+                at,
+            );
+            let mut text = String::new();
+            key_value(&set, &mut text).unwrap();
+            text
+        };
+        assert_eq!(set_key(&[2, 1, 2]), set_key(&[1, 2]));
+        assert_ne!(set_key(&[2, 1]), set_key(&[1]));
         let dictionary_type = Type::Dict {
             key: Box::new(Type::Scalar(Scalar::I64)),
             value: Box::new(Type::Scalar(Scalar::I64)),
