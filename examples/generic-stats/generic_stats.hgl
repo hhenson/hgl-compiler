@@ -501,6 +501,20 @@ test a_forward_trade_alone_has_months {
     assert months_to_settle(ForwardTrade(book: "metals", quantity: 5, months: 6)) == 6
 }
 
+/** A trade's book, and whether the trade settles now or later. */
+const fn settlement_label<T>(
+    trade: T, later: bool = T is DeferredTrade
+) -> str requires T is Trade =>
+    if later { trade.book + " later" } else { trade.book + " now" }
+
+test the_kind_of_a_trade_says_when_it_settles {
+    let spot = SpotTrade(book: "rates", quantity: 10, price: Money(currency: "GBP", minor: 150))
+    let forward = ForwardTrade(book: "metals", quantity: 5, months: 6)
+    assert settlement_label(spot) == "rates now"
+    assert settlement_label(forward) == "metals later"
+    assert settlement_label(forward, false) == "metals now"
+}
+
 # GEN-6d, FN-17: the integer candidate always supplies the promised value.
 operator signed_lots<T>(fills: T) -> i64?
 impl const fn signed_lots(fills: i64) -> i64 => -fills

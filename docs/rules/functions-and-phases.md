@@ -315,6 +315,7 @@ hgraph: partial
 parser: done
 
 - Where an arrow body ends
+- An operator around a bare lambda, `[!fn(x) => a<b, c>(d)]`, is refused, and the entry has no comparison fork (`Comparisons::entry_fork`, GEN-14, #4413). Test: `an_operator_around_a_lambda_is_no_argument`.
 
 ## FN-11
 
