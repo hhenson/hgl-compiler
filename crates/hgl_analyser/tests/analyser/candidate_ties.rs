@@ -3935,6 +3935,22 @@ fn two_required_generic_options_can_tie() {
     }
 }
 
+/// GEN-3c, GEN-6h.2. The candidates infer opposite values of h.
+/// Supplying all eight options explicitly cannot expose the tie.
+#[test]
+fn equality_bound_options_leave_only_one_required_input() {
+    let options = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
+    let common =
+        " requires b == true && c == true && d == true && e == true && f == true && g == true";
+    let yes = format!("{common} && h == true");
+    let no = format!("{common} && h == false");
+    let left = (options, yes.as_str());
+    let right = (options, no.as_str());
+    for (one, two) in [(left, right), (right, left)] {
+        check_guarded_tie(one, two, "a: false");
+    }
+}
+
 /// GEN-6h.2. All eight Booleans must be true. The complete set
 /// of 256 assignments fits if incomplete calls wait their turn.
 #[test]

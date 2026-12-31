@@ -1278,6 +1278,7 @@ fn check_filtered_zero(extra: &str, offers: &str) {
 fn zero_offers_share_a_pending_input() {
     for (source, alias) in [
         ("j", ""),
+        ("j", "m == j && m == j + 0.0"),
         ("j + 0.0", ""),
         ("j + 0.0", "m == j"),
         ("j + 0.0", "m == j && m == j + 0.0"),
@@ -1285,6 +1286,16 @@ fn zero_offers_share_a_pending_input() {
     ] {
         check_shared_zero_input(source, alias);
     }
+}
+
+/// GEN-3c.3, GEN-15a.1. Only the bare leaf k can supply negative
+/// zero to j in this cycle. Its offer must remain a starting choice.
+#[test]
+fn a_bare_leaf_can_supply_a_missing_sign_to_a_cycle() {
+    check_zero_guard(
+        ", const j: f64, const m: f64",
+        "k == -0.0 && k == j && j == 0.0 && m == j && m == j + 0.0 && !(Z<j> == Z<0.0>) && !(Z<m> == Z<-0.0>)",
+    );
 }
 
 fn check_shared_zero_input(source: &str, alias: &str) {

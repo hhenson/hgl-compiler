@@ -996,22 +996,49 @@ impl Witnesses<'_, '_> {
         let mut links = petgraph::unionfind::UnionFind::<usize>::new(state.len());
         let mut waits = vec![false; state.len()];
         let mut computed = vec![false; state.len()];
+        let mut needed = vec![false; state.len()];
         for edge in graph.raw_edges() {
             let from = group[edge.source().index()];
             let to = group[edge.target().index()];
             links.union(from, to);
             waits[to] |= from != to;
-            computed[to] |= edge.weight;
+            if edge.weight && from == to {
+                computed[to] = true;
+                needed[edge.source().index()] = true;
+                needed[edge.target().index()] = true;
+            }
         }
-        // Independent components need no permutations. A cycle within
-        // the selected source can still supply a new sign, so preserve
-        // every starting offer there.
+        // Independent components need no permutations. Start in one
+        // component that has no incoming offers.
         offers.retain(|(slot, _)| links.find(group[*slot]) == links.find(group[first]));
         let Some(&(source, _)) = offers.iter().find(|(slot, _)| !waits[group[*slot]]) else {
             return;
         };
         offers.retain(|(slot, _)| group[*slot] == group[source]);
-        if computed[group[source]] || offers.iter().all(|(slot, _)| *slot == source) {
+        if offers.iter().all(|(slot, _)| *slot == source) {
+            return;
+        }
+        if computed[group[source]] {
+            // GEN-3c.3: preserve both ends of every computation. A
+            // bare leaf can only copy its offer to its one neighbour.
+            // If that neighbour already offers the same identity, the
+            // leaf can wait until after the cycle makes its choice.
+            for (slot, value) in offers.iter() {
+                if needed[*slot] {
+                    continue;
+                }
+                let mut peers = graph
+                    .neighbors(nodes[*slot])
+                    .filter(|peer| group[peer.index()] == group[source]);
+                let redundant = peers.next().is_some_and(|peer| {
+                    peers.all(|other| other == peer)
+                        && offers
+                            .iter()
+                            .any(|(i, offered)| *i == peer.index() && offered == value)
+                });
+                needed[*slot] = !redundant;
+            }
+            offers.retain(|(slot, _)| needed[*slot]);
             return;
         }
         // GEN-3c.3: bare links only copy identities. If a

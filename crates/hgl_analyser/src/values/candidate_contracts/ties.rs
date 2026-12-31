@@ -1489,7 +1489,22 @@ fn record_tied_call<'t>(
         // Keep sets separate so another overload's keys cannot spoil a call.
         let mut optional = Vec::new();
         let mut required = Vec::new();
-        for generic in &signature.generics {
+        // GEN-3c, GEN-6h.2: omitting an equality-bound option lets
+        // each candidate infer its own value. Seed only the remaining
+        // inputs, keeping the inferred ones available as overrides.
+        let inferred = std::cell::LazyCell::new(|| {
+            let mut found = vec![None; signature.generics.len()];
+            typer.close_equalities(
+                candidate,
+                &signature.generics,
+                &[],
+                &[],
+                &mut found,
+                &mut |_, _| {},
+            );
+            found
+        });
+        for (slot, generic) in signature.generics.iter().enumerate() {
             let GenericKind::Value(ty) = &generic.kind else {
                 continue;
             };
@@ -1506,7 +1521,10 @@ fn record_tied_call<'t>(
                 continue;
             }
             let values = witness_constants(typer, candidates, &key, ty);
-            if !values.is_empty() && generic_default(program, candidate, generic).is_none() {
+            if !values.is_empty()
+                && generic_default(program, candidate, generic).is_none()
+                && inferred[slot].is_none()
+            {
                 required.push((key, ty, values));
             } else {
                 optional.push((key, ty, values));

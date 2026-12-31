@@ -203,7 +203,7 @@ impl Typer<'_> {
 
     /// A type equality may supply a value and vice versa. Close both before
     /// choosing a witness and after each offer (GEN-3c).
-    pub(super) fn close_equalities(
+    pub(in crate::values) fn close_equalities(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
