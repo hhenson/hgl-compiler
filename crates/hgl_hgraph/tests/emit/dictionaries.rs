@@ -77,8 +77,6 @@ fn a_dictionary_of_atomic_structs_is_written() {
         .find(|file| file.path == "modules/mod-demo-atomic_struct_dict.cpp")
         .unwrap()
         .text;
-    // TIME-7: netted writes only deltas. Retain staging for the whole
-    // atomic dictionary shape until all write orders are safe (#1812).
     assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{unit}");
     let fill = "::hgl::demo_hgl::atomic_struct_dict_hgl::m_::Fill_hgl";
     for written in [
@@ -90,12 +88,18 @@ fn a_dictionary_of_atomic_structs_is_written() {
     }
 }
 
-/// TIME-7, END-4, SET-1: nested dictionaries need staging for withdraw
-/// and restore (#1070). Top-level atomic dictionaries need it across
-/// handlers for invalidation and mixed writes (hgraph#2198, hgraph#2199).
+/// TIME-7, END-4, END-5: a dictionary that handlers can write more than once
+/// in one evaluation holds the writes, whatever its entries are.
 #[test]
-fn nested_and_atomic_dictionary_writes_stay_staged() {
+fn dictionary_writes_are_held() {
     for (entry, first, last) in [
+        ("i64", "invalidate(out)", "{:}"),
+        ("i64", "out[1] = step", "{2: step}"),
+        (
+            "i64?",
+            "out = {1: step}",
+            "delta<dict<i64, i64?>>(removed: {1,})",
+        ),
         ("dict<i64, i64>", "out = {1: {:}}", "{2: {:}}"),
         ("dict<i64, atomic<Fill>>", "out = {1: {:}}", "{2: {:}}"),
         ("atomic<Fill>", "invalidate(out)", "{:}"),
@@ -133,16 +137,16 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
 
 /// TIME-7 (hgl-compiler#1822): staging counts the potential writes along one
 /// path through the selected handlers, mutually exclusive ones included. A
-/// whole read of a dictionary `out` in a condition or a body writes
-/// directly; one confined to `stop` leaves staging in place. Each read is
-/// written as `::hglrt::checked_whole(out_)`, the `stop` one too.
+/// whole read of a dictionary `out` leaves staging in place, and reads the
+/// evaluation's own writes (#4702). Each read is written as
+/// `::hglrt::checked_whole(out_)`, the one in `stop` too.
 #[test]
-fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
-    for (read, staged) in [
-        ("", true),
-        ("when valid(out) && seen(out) { return {4: {:}} }\n", false),
-        ("when step > 1 { let seen = out }\n", false),
-        ("stop { let seen = out }\n", true),
+fn a_whole_dictionary_read_leaves_the_writes_held() {
+    for read in [
+        "",
+        "when valid(out) && seen(out) { return {4: {:}} }\n",
+        "when step > 1 { let seen = out }\n",
+        "stop { let seen = out }\n",
     ] {
         let source = format!(
             r#"module m
@@ -155,11 +159,7 @@ export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
 "#
         );
         let unit = keyed_unit(&source, read);
-        assert_eq!(
-            unit.contains("::hglrt::KeyedEvaluation<"),
-            staged,
-            "{read}\n{unit}"
-        );
+        assert!(unit.contains("::hglrt::KeyedEvaluation<"), "{read}\n{unit}");
         assert_eq!(
             unit.contains("::hglrt::checked_whole(out_)"),
             !read.is_empty(),
@@ -213,10 +213,39 @@ fn dictionary_wake_checks_follow_growing_lists() {
     }
 }
 
-/// TIME-7 (hgl-compiler#1822): a set `out` read whole is not yet written on
-/// hgraph, in a condition, a body or `stop`; analysis accepts each.
+/// TIME-7 (#4702): a node with one write to its set or dictionary publishes at
+/// the write, a read of `out` whole or not.
 #[test]
-fn a_whole_set_read_of_out_is_reported() {
+fn a_node_with_one_write_publishes_at_the_write() {
+    let mut source = "module m\n".to_string();
+    for (at, (result, body)) in [
+        ("dict<i64, i64>", "return {1: step}"),
+        ("dict<i64, i64>", "out[1] = step"),
+        (
+            "dict<i64, i64>",
+            "if valid(out) && len(out) > 3 { return {1: step} } else { out = {2: step} }",
+        ),
+        ("set<i64>", "return {step,}"),
+        (
+            "set<i64>",
+            "if valid(out) && len(out) > 3 { return {step,} }",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.push_str(&format!(
+            "export fn once_{at}(step: i64) -> {result} {{\n    inject out\n    when {{ {body} }}\n}}\n"
+        ));
+    }
+    let unit = keyed_unit(&source, "one write");
+    assert!(!unit.contains("KeyedEvaluation"), "{unit}");
+}
+
+/// TIME-1, TIME-7 (#4702): a set `out` is read whole in a condition, a body or
+/// `stop`, as a dictionary is.
+#[test]
+fn a_whole_set_read_of_out_is_written() {
     for read in [
         "when valid(out) && seen(out) { return {2,} }\n",
         "when step > 1 { let seen = out }\n",
@@ -231,14 +260,98 @@ export fn grow(step: i64) -> set<i64> {{
     {read}}}
 "#
         );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        let unit = keyed_unit(&source, read);
         assert!(
-            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
-            "{read}: {:?}",
-            emitted.reported
+            unit.contains("::hglrt::checked_whole(out_)"),
+            "{read}\n{unit}"
         );
     }
+}
+
+/// TIME-1, TIME-7 (#4702): an entry of a dictionary `out`, at any depth, is read
+/// checked, of what the evaluation holds or of the output of a node with one
+/// write. An atomic entry's field is read of the whole it holds.
+#[test]
+fn a_read_of_an_entry_of_out_is_written() {
+    let mut source = "module m\nstruct Fill {\n    quantity: i64\n}\n".to_string();
+    let cases = [
+        ("dict<i64, i64>", "out[8] = step\nout[9] = out[8]", true),
+        (
+            "dict<i64, i64>",
+            "out[8] = step\nif has(out, 8) { out[9] = out[8] }",
+            true,
+        ),
+        (
+            "dict<i64, dict<i64, i64>>",
+            "out[8][1] = step\nout[8][2] = out[8][1]",
+            true,
+        ),
+        (
+            "dict<i64, atomic<Fill>>",
+            "out[8] = Fill(quantity: step)\nout[9] = Fill(quantity: out[8].quantity + 1)",
+            true,
+        ),
+        (
+            "dict<i64, i64>",
+            "if valid(out) { return {9: out[8]} }",
+            false,
+        ),
+    ];
+    for (at, (result, body, _)) in cases.iter().enumerate() {
+        source.push_str(&format!(
+            "export fn read_{at}(step: i64) -> {result} {{\n    inject out\n    when {{ {body} }}\n}}\n"
+        ));
+    }
+    let unit = keyed_unit(&source, "entry reads");
+    assert_eq!(
+        unit.matches("::hglrt::KeyedEvaluation<").count(),
+        cases.iter().filter(|case| case.2).count(),
+        "{unit}"
+    );
+    for (view, reads) in [
+        ("::hglrt::keyed_child(out_, 8), ::std", 4),
+        (
+            "::hglrt::keyed_child(::hglrt::keyed_child(out_, 8), 1), ::std",
+            1,
+        ),
+    ] {
+        let read = format!("::hglrt::checked_whole({view}");
+        assert_eq!(unit.matches(&read).count(), reads, "{read}\n{unit}");
+    }
+}
+
+/// TIME-7, TIME-9 (#4702): a native that borrows `out` to read it leaves the
+/// writes held, and is given what holds them.
+#[test]
+fn a_native_that_reads_out_leaves_the_writes_held() {
+    let emitted = emit_with(
+        &[
+            (
+                "peek.hgl",
+                "module core part peeking\n\
+                 export native const fn peek<T>(input: endpoint<T>) -> bool\n",
+            ),
+            (
+                "m.hgl",
+                "module m\n\
+                 export fn read(step: i64) -> dict<i64, dict<i64, i64>> {\n    inject out\n    when {\n        \
+                 out = delta<dict<i64, dict<i64, i64>>>(removed: {1,})\n        \
+                 if peek(out) { out[1] = {:} }\n    }\n}\n",
+            ),
+        ],
+        &|name| name == "fn_peek" || hgl_hgraph::runtime::provides(name),
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let held = unit.find("keyed_evaluation_.run(").expect(unit);
+    let read = unit.find("::hglrt::fn_peek(out_)").unwrap();
+    assert!(held < read, "{unit}");
 }
 
 /// TST-5, hgl-compiler#1429: a trace of a dictionary of atomic structs, an
@@ -383,11 +496,14 @@ fn a_keyed_form_not_written_yet_is_reported() {
     assert_eq!(emitted.blocked("a_child_in_a_graph"), None);
 }
 
-/// Nested output reads are not input children: both a named key and a key
-/// selected at runtime retain the unsupported output-read report (ERR-6).
+/// TIME-1, TIME-7 (#4702): an entry of an entry of `out` is read by a named key
+/// and by one selected at runtime, of the output where the node writes once.
 #[test]
-fn nested_dictionary_reads_of_out_are_reported() {
-    for read in ["out[\"A\"][\"B\"]", "out[\"A\"][key]"] {
+fn nested_dictionary_reads_of_out_are_written() {
+    for (read, key) in [
+        ("out[\"A\"][\"B\"]", "::hgraph::Str{\"B\"}"),
+        ("out[\"A\"][key]", "::hglrt::checked_whole(key_hgl)"),
+    ] {
         let source = format!(
             concat!(
                 "module m\n",
@@ -404,13 +520,13 @@ fn nested_dictionary_reads_of_out_are_reported() {
             ),
             read = read,
         );
-        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
-        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
-        assert!(
-            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
-            "{read}: {:?}",
-            emitted.reported
-        );
+        let unit = keyed_unit(&source, read);
+        assert!(!unit.contains("KeyedEvaluation"), "{read}\n{unit}");
+        let line = unit
+            .lines()
+            .find(|line| line.contains("::hglrt::keyed_child(::hglrt::keyed_child(out_, "))
+            .unwrap_or_else(|| panic!("{read}\n{unit}"));
+        assert!(line.contains(key), "{read}: {line}");
     }
 }
 
@@ -467,14 +583,14 @@ fn a_dictionary_or_list_out_is_read_whole() {
     );
 }
 
-/// TIME-1: an entry or an element of `out` is a child endpoint, read
-/// under its own admission. It is not written as an index of `out` read
-/// whole, and stays reported.
+/// TIME-1: an element of a list `out`, and a part of a dictionary's entry, is a
+/// child endpoint, read under its own admission. It is not written as an index
+/// of `out` read whole, and stays reported (#2026).
 #[test]
-fn an_entry_or_element_of_a_collection_out_is_reported() {
+fn an_element_or_entry_with_parts_of_out_is_reported() {
     for (result, read, value) in [
-        ("dict<str, i64>", "out[\"A\"]", "{\"A\": 1}"),
         ("list<i64>", "out[0]", "[1]"),
+        ("dict<str, list<i64>>", "out[\"A\"][0]", "{\"A\": [1]}"),
     ] {
         let source = format!(
             concat!(
