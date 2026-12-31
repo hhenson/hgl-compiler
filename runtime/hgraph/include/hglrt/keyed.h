@@ -1223,6 +1223,19 @@ struct entry_form<hgraph::TSD<K, V>> {
     using type = V;
 };
 
+/// Give `handlers` the evaluation, then `commit` what it holds. A failure is
+/// passed on once what came before it is committed (ERR-8).
+template <class E, class F, class C>
+void run_and_commit(E& evaluation, F& handlers, const C& commit) {
+    try {
+        handlers(evaluation);
+    } catch (...) {
+        commit();
+        throw;
+    }
+    commit();
+}
+
 } // namespace keyed_detail
 
 /// The one write of a keyed result that its evaluation can write more than
@@ -1331,13 +1344,7 @@ class KeyedEvaluation {
     /// Ordinary early returns leave the lambda and commit at the same boundary.
     template <class F>
     void run(F&& handlers) {
-        try {
-            handlers(*this);
-        } catch (...) {
-            commit();
-            throw;
-        }
-        commit();
+        keyed_detail::run_and_commit(*this, handlers, [this] { commit(); });
     }
 
   private:
@@ -1419,16 +1426,10 @@ class KeyedEvaluation<O> {
     }
 
     /// Each write is already published when the handler returns. An
-    /// invalidation is made then, before a failure is passed on (ERR-8).
+    /// invalidation is made then.
     template <class F>
     void run(F&& handlers) {
-        try {
-            handlers(*this);
-        } catch (...) {
-            commit();
-            throw;
-        }
-        commit();
+        keyed_detail::run_and_commit(*this, handlers, [this] { commit(); });
     }
 
   private:
