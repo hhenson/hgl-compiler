@@ -472,16 +472,13 @@ pub(super) fn candidate_bindings(
                 }
                 _ => actual,
             };
-            // GEN-2: "an abstract struct that the type decided inherits
-            // from widens the parameter to that struct".
-            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, generics)
-                && by_argument[generic]
-                && let Some(Argument::Type(decided)) = &found[generic]
-                && widens(decided, actual)
-            {
-                found[generic] = Some(Argument::Type(actual.clone()));
-                continue;
-            }
+            widen_inputs(
+                &[(&parameter.ty, actual)],
+                generics,
+                &by_argument,
+                &mut found,
+                widens,
+            );
             // GEN-2b, conditions 3 and 5: an argument of another size than the
             // one that decided the parameter is not admitted.
             if !given.by_place
@@ -513,14 +510,17 @@ pub(super) fn candidate_bindings(
                 && found[index].is_some()
             {
                 settle_atomic_result(signature, place, index, &mut found);
+                by_argument[index] = false;
             }
         }
     }
     if let Some((index, place)) = open_atomic {
-        super::super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+        settle_argument_tuples(&tuple_inputs, generics, &mut found, &mut by_argument);
         settle_atomic_result(signature, place, index, &mut found);
+        by_argument[index] = false;
     }
-    super::super::inference::settle_tuple_inputs(&tuple_inputs, generics, &mut found);
+    settle_argument_tuples(&tuple_inputs, generics, &mut found, &mut by_argument);
+    widen_inputs(&tuple_inputs, generics, &by_argument, &mut found, widens);
     // GEN-2b (item 4), GEN-5: a tuple known in part, `(1, null)`, decides no
     // pack. A later input that is whole does, and where there is none the
     // pack is unresolved, so the candidate is not admitted. A callback that

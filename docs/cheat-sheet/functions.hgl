@@ -245,6 +245,33 @@ abstract struct Flat : Shape { sides: i64 }
 struct Square : Flat {}
 struct Round : Shape {}
 
+# GEN-2b.6, TYPE-10. The list supplies the parent of Round.
+const fn pick<T>(one: T, many: list<T>) -> T => one
+const fn picked(x: Round, xs: list<Shape>) -> str => pick(x, xs).name
+
+# GEN-2b.6, GEN-5. The second occurrence in the pair supplies Shape.
+const fn pick_pair<T>(one: T, pair: tuple<T, list<T>>) -> T => one
+const fn paired_name(x: Round, xs: list<Shape>) -> str => pick_pair(x, (x, xs)).name
+operator pick_many<T>(one: T, many: list<T>) -> i64
+impl const fn pick_many<T>(one: T, many: list<T>) -> i64 => 1
+const fn picked_count(x: Round, xs: list<Shape>) -> i64 => pick_many(x, xs)
+
+# EXPR-9, GEN-2b.6. The key decides K while the value widens T.
+const fn pick_keyed<T, K>(one: T, many: dict<K, T>) -> T => one
+const fn keyed_name(x: Round, y: Shape) -> str => pick_keyed(x, {1: y}).name
+
+# GEN-2d, CTRL-10. Only branches giving a row supply its length.
+const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N
+const fn columns(c: bool) -> i64 => cols([if c { [1, 2] } else { [3, 4] }])
+const fn width<const N: i64 = 3>(xs: list<i64, N>) -> i64 => N
+const fn measured_width(c: bool) -> i64 => width(if c { return 0 } else { [1, 2] })
+
+test inferred_dimensions {
+    assert measured_width(true) == 0
+    assert measured_width(false) == 2
+    assert columns(true) == 2 && columns(false) == 2
+}
+
 operator kind<T>(value: T) -> str
 impl const fn kind(value: Shape) -> str => "shape"
 impl const fn kind(value: Flat) -> str => "flat"

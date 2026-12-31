@@ -132,8 +132,8 @@ use super::fit::{
 };
 use super::forms::Taken;
 use super::inference::{
-    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list, unsaid,
-    widening_input,
+    defaulted_argument, infer_from_place, mentions, pack_bounds, resized_list,
+    settle_argument_tuples, unsaid, widen_inputs,
 };
 use super::lifting::preferred_call_role;
 use super::operators::ReflectedCall;

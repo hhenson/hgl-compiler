@@ -23,6 +23,8 @@ parser: done
 
 analyser: partial
 
+- GEN-2b.6–7, TYPE-3, TYPE-10. A later `list<Shape>` can widen T from `Round` to `Shape` in a call taking `T` and `list<T>`, including graph replay and operator selection. Each matching occurrence counts, even when a later argument supplies the pack width needed to locate it (GEN-10). Operator tuple splits can both decide and widen T. Graph replay can widen an intermediate parent again (GEN-7). A dictionary literal can supply an open key type and widen its value type together (EXPR-9). Each argument must fit after widening. Written and expected bindings stay fixed. Tests in `generics`, `atomic_parents` and `late_arguments` (#4815).
+- GEN-2d, CTRL-5, CTRL-10, EXPR-9. Written list counts in value blocks and live conditional branches decide dimensions before defaults, including inside rows. A returning block and an unsized local supply no count. Tests in `generics` (#4815).
 - A bare struct name in a requirement, including the subject of `field_types`, needs defaults for all required arguments (GEN-2a, GEN-10e).
 - A struct type with the wrong argument count or a constructor whose requirement fails supplies no type to later checks (GEN-2a, GEN-3, ERR-9). Tests: `generic_arguments`.
 - A default can index a list with arithmetic on another generic parameter. An out-of-range read rejects the call taking that default (GEN-2d, ERR-9).
