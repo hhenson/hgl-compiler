@@ -2252,3 +2252,79 @@ fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
         rejected.report
     );
 }
+
+/// GEN-7q (I12), TIME-1: "`all_valid(rows)`, one level deep, does not give"
+/// the `all_valid` a whole read of a composite child needs. A generic hook
+/// cannot say what its child is, so each instance is judged as the node
+/// written with that type is, whichever way the child is read.
+#[test]
+fn a_generic_child_read_whole_is_judged_in_each_instance() {
+    let entry = "d: dict<str, T>";
+    for (inputs, guard, read) in [
+        (entry, "all_valid(d)", "return d[\"a\"]"),
+        (entry, "all_valid(d)", "let held = d[\"a\"]\n return held"),
+        (
+            entry,
+            "all_valid(d)",
+            "return (fn() -> T? { return d[\"a\"] })()",
+        ),
+        (entry, "valid(d[\"a\"])", "return d[\"a\"]"),
+        ("d: list<T>", "all_valid(d)", "return d[0]"),
+        ("d: list<T, 2>", "all_valid(d)", "return d[0]"),
+        ("d: tuple<T, i64>", "all_valid(d)", "return d[0]"),
+        ("d: Holder<T>", "all_valid(d)", "return d.item"),
+    ] {
+        let used = |ty: &str| {
+            let given = inputs.replace('T', ty);
+            module(&format!(
+                "struct Quote {{ bid: f64\n ask: f64 }}\n\
+                 struct Holder<T> {{ item: T }}\n\
+                 fn take<T>({inputs}) -> T? {{\n when {guard} {{\n {read}\n }}\n}}\n\
+                 fn used({given}) -> {ty}? => take(d)\n"
+            ))
+        };
+        for ty in ["Quote", "tuple<i64, i64>", "list<i64, 2>"] {
+            let checked = used(ty);
+            let summary = checked.summary();
+            assert!(!summary.is_empty(), "{inputs} {guard} {read} {ty}");
+            for report in summary {
+                assert!(
+                    report.ends_with("phase/payload.unguarded TIME-1"),
+                    "{inputs} {guard} {read} {ty}: {}",
+                    checked.report
+                );
+            }
+        }
+        // A scalar and a dictionary need no more than the guard.
+        for ty in ["i64", "dict<str, i64>"] {
+            let checked = used(ty);
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{inputs} {guard} {read} {ty}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-7q, TIME-9, TIME-1: a hook that only names a generic child reads
+/// none, and a read at an index known when it runs is checked then.
+#[test]
+fn a_generic_child_that_is_named_or_checked_when_it_runs_is_accepted() {
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n ask: f64 }\n",
+        "fn seen<T>(d: dict<str, T>) -> bool {\n",
+        "    when {\n",
+        "        let held = d[\"a\"]\n",
+        "        return valid(held) && modified(d[\"a\"])\n",
+        "    }\n",
+        "}\n",
+        "fn at<T>(xs: list<T>, i: i64) -> T? {\n",
+        "    when all_valid(xs) && valid(i) { return xs[i] }\n",
+        "}\n",
+        "fn seen_quote(d: dict<str, Quote>) -> bool => seen(d)\n",
+        "fn quote_at(xs: list<Quote>, i: i64) -> Quote? => at(xs, i)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

@@ -1254,7 +1254,10 @@ impl InstanceWalk<'_> {
                 Some(Detail::Callable(signature)) if values::node_endpoint_reads(
                     unit,
                     made.callee.1,
-                    Some(&values::candidates::in_instance(signature, map)),
+                    Some((
+                        &values::candidates::in_instance(signature, map),
+                        made.generics.as_slice(),
+                    )),
                 )
             );
         let rechecked = rechecks.graph
