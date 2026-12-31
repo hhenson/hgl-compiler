@@ -1481,6 +1481,35 @@ impl<'a> Typer<'a> {
         .then_some(items.len())
     }
 
+    /// EXPR-9, EXPR-17, GEN-5c.6: structural entries share one connection
+    /// type before lifting. Two different windows can hold the same list.
+    pub(super) fn wired_element<'e>(
+        &mut self,
+        entries: impl Iterator<Item = &'e Expr> + Clone,
+        expected: &Type,
+        fit: ExpressionFit,
+    ) -> Option<Type> {
+        if !fit.lifts() {
+            return None;
+        }
+        let first = entries
+            .clone()
+            .find(|entry| self.lifted_entry(entry, expected))?;
+        for entry in entries {
+            if entry.ty != first.ty && whole(&entry.ty) && !self.wires_constant(&first.ty, entry) {
+                self.with_input_fit_report(fit, |typer| {
+                    typer.conforms(
+                        &entry.ty,
+                        &first.ty,
+                        entry.at,
+                        "the collection's entry type",
+                    );
+                });
+            }
+        }
+        Some(first.ty.clone())
+    }
+
     /// Read and fit the two columns of a dictionary in written order.
     fn pairs(
         &mut self,
@@ -1563,13 +1592,6 @@ impl<'a> Typer<'a> {
             // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
                 let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
-                    if fit.lifts()
-                        && let Some(first) = column.first()
-                        && self.lifted_entry(first, declared)
-                        && column.iter().all(|entry| entry.ty == first.ty)
-                    {
-                        return first.ty.clone();
-                    }
                     if whole(declared) {
                         return declared.clone();
                     }
@@ -1586,9 +1608,19 @@ impl<'a> Typer<'a> {
                 let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
                 let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
                 let waits = self.columns_wait([&keys, &values], [key_null, value_null]);
+                // EXPR-33: make_dict_ reads each connection separately.
+                // Its result holds ordinary values. Only a dictionary with
+                // ordinary keys wires the value connections as children.
+                let wired = if fit.lifts() && !keys.iter().any(|key| self.composes(key)) {
+                    self.wired_element(values.iter().copied(), value, fit)
+                } else {
+                    None
+                };
                 Type::Dict {
                     key: Box::new(side(key, &keys, key_null, waits[0])),
-                    value: Box::new(side(value, &values, value_null, waits[1])),
+                    value: Box::new(
+                        wired.unwrap_or_else(|| side(value, &values, value_null, waits[1])),
+                    ),
                 }
             }
             (Some(expected), Some(_)) => expected.clone(),
@@ -1790,13 +1822,10 @@ impl<'a> Typer<'a> {
                 });
             }
             // FN-12: keep the window or atomic type of the wired entries.
-            if fit.lifts()
-                && let Type::List { size, .. } = expected
-                && let Some(first) = elements.first()
-                && self.lifted_entry(first, element)
-                && elements.iter().all(|entry| entry.ty == first.ty)
+            if let Type::List { size, .. } = expected
+                && let Some(wired) = self.wired_element(elements.iter(), element, fit)
             {
-                let ty = Type::list(first.ty.clone(), size.clone());
+                let ty = Type::list(wired, size.clone());
                 return (ExprKind::Sequence(elements), ty);
             }
             // GEN-7: a list keeps its `null` for the instance too.
@@ -2040,6 +2069,19 @@ impl<'a> Typer<'a> {
         let Some(element) = element else {
             return value;
         };
+        self.fit_list_entry(value, element, fit)
+    }
+
+    /// EXPR-17, FN-12: a pass can give the connection that the list wires.
+    pub(super) fn fit_list_entry(
+        &mut self,
+        value: Expr,
+        element: &Type,
+        fit: ExpressionFit,
+    ) -> Expr {
+        if fit.lifts() {
+            return self.fit_literal_part(value, element, "this list entry", fit);
+        }
         let pattern_type = fit.input_type(&value, element);
         let place = pattern_type.as_ref().unwrap_or(element);
         self.with_input_fit_report(fit, |typer| {

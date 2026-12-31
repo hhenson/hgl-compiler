@@ -64,7 +64,7 @@ impl<'a> Typer<'a> {
                 None => inner.construction().at(),
             });
         // EXPR-1, TYPE-10: a block or conditional passes its own
-        // place through to the tail. GEN-5c.6 also reaches literal entries,
+        // place through to the tail. GEN-5c.6 also reaches literal and EXPR-17 loop entries,
         // but never looks through a delta at its payload.
         let fit = if matches!(
             fit,
@@ -76,7 +76,14 @@ impl<'a> Typer<'a> {
             if inner.block()
                 || inner.conditional()
                 || fit.lifts()
-                    && inner.view().aggregate().is_some()
+                    && (inner.view().aggregate().is_some()
+                        || matches!(
+                            inner.term(),
+                            Term::Iterate {
+                                collect: CollectionMode::List,
+                                ..
+                            }
+                        ))
                     && !matches!(not_null(expected), Some(Type::Delta(_)))
             {
                 fit

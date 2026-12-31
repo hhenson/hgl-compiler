@@ -50,6 +50,7 @@ fn node(prices: list<f64>) -> f64 { when {} }
 const fn settled(outcome: result<i64, error>) -> bool => is_ok(outcome)
 const fn total(prices: list<f64>) -> f64 => prices[0]
 const fn size(prices: list<f64>?) -> i64 => if prices == null { 0 } else { len(prices) }
+const fn batches(xs: list<list<f64>>) -> i64 => len(xs)
 const fn entries(book: dict<str, list<f64>>) -> i64 => len(book)
 const fn words(names: list<str>) -> i64 => len(names)
 const fn sum_of(values: list<i64>) -> i64 => len(values)
@@ -96,7 +97,6 @@ fn a_value_function_takes_the_value_of_an_operators_connection() {
 fn lifted_places_reach_nested_calls() {
     let declarations = r#"
 fn samples(price: f64) -> rolling_window<f64, 3> { when { return price } }
-const fn batches(xs: list<list<f64>>) -> i64 => len(xs)
 const fn pair(xs: tuple<list<f64>, Order>) -> i64 => xs[1].qty
 operator first_price(prices: list<f64>) -> f64
 impl const fn first_price(prices: list<f64>) -> f64 => prices[0]
@@ -111,6 +111,9 @@ const fn same_orders<T>(a: T, b: T) -> i64 => 1
         r#"fn book(p: f64) -> i64 => entries({"a": recent(p)})"#,
         r#"fn plain(p: f64) -> i64 => entries({"a": samples(p)})"#,
         "fn batch(p: f64) -> i64 => batches([recent(p)])",
+        // EXPR-17: a pass wires the same connection as a written entry.
+        "fn repeated(p: f64) -> i64 => batches([for i in 0..<2: recent(p)])",
+        "fn fields(p: f64, o: Order) -> i64 => batches([for name in o: recent(p)])",
         "fn both(p: f64, o: Order) -> i64 => pair((recent(p), whole(o)))",
         r#"fn nested(p: f64) -> i64 => book_size({"a": recent(p)})"#,
         "fn direct(p: f64) -> f64 => first_price(recent(p))",
@@ -120,6 +123,68 @@ const fn same_orders<T>(a: T, b: T) -> i64 => 1
         let checked = module(&format!("{declarations}{caller}"));
         assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
     }
+}
+
+/// EXPR-9, EXPR-17, GEN-5c.6: one child type must serve every entry
+/// before FN-12 reads the windows as lists.
+#[test]
+fn structural_entries_require_compatible_windows() {
+    for argument in [
+        r#"entries({"a": recent(p), "b": w})"#,
+        r#"entries({"a": w, "b": recent(p)})"#,
+        "batches([recent(p), w])",
+        "batches([w, recent(p)])",
+        "batches([for i in 0..<2: if i == 0 { recent(p) } else { w }])",
+    ] {
+        let checked = module(&format!(
+            "fn mixed(p: f64, w: rolling_window<f64, 5>) -> i64 => {argument}"
+        ));
+        assert!(
+            checked
+                .judged()
+                .iter()
+                .any(|report| report.contains("type/type.mismatch")),
+            "{argument}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9, EXPR-33, FN-12: make_dict_ takes each window as a list.
+/// A constant key instead wires the window itself into the dictionary.
+#[test]
+fn a_connected_key_lifts_the_dictionary() {
+    use hgl_analyser::Type;
+    use hgl_analyser::hir::{ExprKind, Node, walk_statement_nodes};
+
+    for (key, connected) in [(r#""a""#, false), ("name", true)] {
+        let checked = module(&format!(
+            "fn book(name: str, p: f64) -> i64 => entries({{{key}: recent(p)}})"
+        ));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let mut found = false;
+        let body = common::body(&checked, "book");
+        walk_statement_nodes(&body.statements, &mut |node| {
+            if let Node::Expression(expr) = node
+                && let ExprKind::Pairs(entries) = &expr.kind
+                && let Type::Dict { value, .. } = &expr.ty
+            {
+                found = true;
+                assert!(matches!(entries[0].1.ty, Type::RollingWindow { .. }));
+                if connected {
+                    assert!(matches!(**value, Type::List { .. }));
+                } else {
+                    assert_eq!(**value, entries[0].1.ty);
+                }
+            }
+        });
+        assert!(found, "{key}");
+    }
+    let mixed = module(
+        r#"fn book(name: str, p: f64, w: rolling_window<f64, 5>) -> i64 =>
+    entries({name: recent(p), "b": w})"#,
+    );
+    assert!(mixed.summary().is_empty(), "{}", mixed.report);
 }
 
 /// GEN-5c.6: nesting neither changes a bound result nor lifts a temporal input.
