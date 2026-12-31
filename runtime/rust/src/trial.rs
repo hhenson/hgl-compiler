@@ -32,6 +32,8 @@ pub(crate) struct Counts {
     pub(crate) filtered: usize,
     /// Nodes that were asked what woke them: see [`was_woken`].
     pub(crate) asked: usize,
+    /// Candidate translation entries retained in the plan (TIME-10).
+    pub(crate) translations: usize,
     /// Runs of the resolver of a reference.
     pub(crate) resolved: usize,
     /// Entries that the schedulers read of their pending wakes.
@@ -51,6 +53,7 @@ thread_local! {
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+            translations: 0,
             member_hints: 0, hint_lookups: 0, touches: 0, walked: 0,
             pending_words: 0, cleared_words: 0, end_accesses: 0,
         })

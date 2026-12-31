@@ -14,6 +14,7 @@ use crate::memory::{Layout, Link, Off, Records, Room, Stored};
 use crate::numbers::ByNumber;
 use crate::refs::{
     self, Entries, FindKey, Follower, KeyedLink, Name, NamedLink, Ref, Resolver, Selected, Source,
+    Translation,
 };
 use crate::table::endpoint::{Dict, Key};
 
@@ -179,6 +180,19 @@ impl References {
         u32::try_from(index).expect("fewer than 2^32 distinct candidates")
     }
 
+    /// TIME-10, FN-16. A pick that adds candidates before or after
+    /// the input's block needs only the block's starting number.
+    fn translation(&self, node: u32, leads: &[Option<Candidate>]) -> Translation {
+        let Some(first) = leads.first() else {
+            return Translation::Shift(0);
+        };
+        let start = self.number(node, first);
+        if self.results[&node][start as usize..].starts_with(leads) {
+            return Translation::Shift(start);
+        }
+        Translation::Table(leads.iter().map(|lead| self.number(node, lead)).collect())
+    }
+
     /// The number of a dictionary that is read by key, if it is one.
     pub(super) fn by_key(&self, node: u32) -> Option<u32> {
         let nth = self.by_key.binary_search(&node).ok()?;
@@ -220,18 +234,11 @@ impl Sources<'_> {
         let node = edge.node();
         let refs = &self.graph.refs;
         if edge.names() {
-            // The input's numbers need not be consecutive in this node.
-            // An extension of the same ordered candidates preserves
-            // their numbers. No translation table is needed in a pick chain.
-            let leads = &refs.leads[&node];
-            let indices = if leads.is_empty() || refs.results[&self.node].starts_with(leads) {
-                Box::default()
-            } else {
-                leads
-                    .iter()
-                    .map(|lead| refs.number(self.node, lead))
-                    .collect()
-            };
+            let indices = refs.translation(self.node, &refs.leads[&node]);
+            #[cfg(test)]
+            if let Translation::Table(numbers) = &indices {
+                crate::trial::count(|counts| counts.translations += numbers.len());
+            }
             NamedLink::Forward {
                 cell: self.link(node),
                 indices,
@@ -440,19 +447,52 @@ mod tests {
     /// first pick changes. Its value ticks need only the final resolver.
     #[test]
     fn a_chain_of_distinct_candidates_only_follows_values_at_the_end() {
+        for descending in [false, true] {
+            crate::trial::counts();
+            shows("1 _ 3", |w| {
+                // Prewire all sources so each new candidate sorts either
+                // before all earlier candidates or after them.
+                let mut sources: Vec<_> = (0..=128)
+                    .map(|i| {
+                        let first = if descending { 128 } else { 0 };
+                        row(w, if i == first { "1 _ 3" } else { "7" })
+                    })
+                    .collect();
+                if descending {
+                    sources.reverse();
+                }
+                let mut x = sources[0];
+                for (i, &other) in sources[1..].iter().enumerate() {
+                    let f = row(w, if i == 0 { "0 1" } else { "0" });
+                    let named = w.node::<Pick>((), (f, x, other));
+                    x = w.follow(named);
+                }
+                x
+            });
+            let counts = crate::trial::counts();
+            assert_eq!(counts.translations, 0, "descending={descending}");
+            // Initial names, one changed designation and one value tick.
+            assert_eq!(counts.resolved, 128 + 1 + 1);
+        }
+    }
+
+    /// TIME-10, FN-16. Inserting a middle candidate leaves the first
+    /// number alone and moves the second. A single shift cannot do both.
+    #[test]
+    fn interleaved_candidates_keep_their_translation() {
         crate::trial::counts();
-        shows("1 _ 3", |w| {
-            let mut x = row(w, "1 _ 3");
-            for i in 0..128 {
-                let f = row(w, if i == 0 { "0 1" } else { "0" });
-                let other = row(w, "7");
-                let named = w.node::<Pick>((), (f, x, other));
-                x = w.follow(named);
-            }
-            x
+        shows("1 3", |w| {
+            let first = row(w, "1");
+            let middle = row(w, "2");
+            let last = row(w, "3");
+            let flag = row(w, "0 1");
+            let named = w.node::<Pick>((), (flag, first, last));
+            let either = w.follow(named);
+            let keep = row(w, "0 0");
+            let named = w.node::<Pick>((), (keep, either, middle));
+            w.follow(named)
         });
-        // Initial names, one changed designation and one value tick.
-        assert_eq!(crate::trial::counts().resolved, 128 + 1 + 1);
+        assert_eq!(crate::trial::counts().translations, 2);
     }
 
     /// TIME-10, FN-16. Check each layer before building the next, so a
