@@ -786,6 +786,47 @@ fn part_assigned(q: list<i64, 2>) -> i64 {
     ]);
 }
 
+/// ERR-14, TIME-5: `start` "reads no temporal input and gives none to an
+/// endpoint operation". A `let` that holds an input does neither, and a use
+/// of its name that does is reported where it stands.
+#[test]
+fn start_holds_an_input_and_neither_reads_nor_asks_it() {
+    common::marked(&[
+        ("core.hgl", CORE),
+        (
+            "m.hgl",
+            r#"module m
+fn unused(a: i64, q: list<i64, 2>) -> i64 {
+    start {
+        let x = a
+        let y = x
+        let row = q
+    }
+    when { return a }
+}
+fn read(a: i64) -> i64 {
+    start {
+        let x = a
+        let y = x
+        var z = y #! phase/input.lifecycle TIME-5
+    }
+    when { return a }
+}
+fn asked(a: i64) -> i64 {
+    start {
+        let x = a
+        let known = valid(x) #! phase/input.lifecycle TIME-5
+    }
+    when { return a }
+}
+fn typed(a: i64) -> i64 {
+    start { let x: i64 = a } #! phase/input.lifecycle TIME-5
+    when { return a }
+}"#,
+        ),
+    ]);
+}
+
 /// ERR-3, ERR-14: the tag of a result is a fact of the name that was tested,
 /// and an input and the `let` that holds it are two names.
 #[test]

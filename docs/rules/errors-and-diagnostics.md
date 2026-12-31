@@ -434,7 +434,8 @@ analyser: partial
   `let held = book`, a read of `held["a"]` needs the guard of `book["a"]`
   (TIME-1), and `held[key]` is the checked read of that child. A null, tag or
   struct test proves its fact of the name it tested alone (ERR-3, ERR-12). A
-  written type or a `var` reads the input there.
+  written type or a `var` reads the input there. `start` may hold an input so
+  too, and a use there that reads or asks it is `input.lifecycle` (TIME-5).
 - Left: a whole `ref` parameter or a `signal` given to an inferred `let`, which
   is still refused at the `let` (FN-16, TYPE-12, #2463).
 - A runtime-checked child read, a constant key or position that only `all_valid` of its dictionary or unsized list admits among them, or an admitted whole read of a dictionary, an unsized list or a window, gives T, `result<T, error>`, or `T?` according to its place. The nullable form discards the error as ERR-15 does.

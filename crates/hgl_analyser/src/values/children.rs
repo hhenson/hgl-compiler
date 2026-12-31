@@ -230,8 +230,9 @@ impl<'a> Typer<'a> {
     /// "holds the endpoint": nothing is read there and nothing fails there.
     /// An input is one endpoint for the whole evaluation, so each use of the
     /// name is a use of the input, which its guards admit and which is read,
-    /// asked or designated there. No statement stands for the `let`. False
-    /// where `declaration` is no such `let`.
+    /// asked or designated there. No statement stands for the `let`. In
+    /// `start` too: TIME-5 bars a read there and an endpoint operation, and
+    /// each is reported at the use. False where `declaration` is no such `let`.
     pub(super) fn bind_let_input(&mut self, declaration: &SourceUse) -> bool {
         let Term::Bind { binder } = declaration.term() else {
             return false;
@@ -244,7 +245,7 @@ impl<'a> Typer<'a> {
         ) else {
             return false;
         };
-        if !self.reads_children() {
+        if self.modes.hook().is_none() || self.modes.initializer().is_some() {
             return false;
         }
         let Some(input) = self.whole_input(&declaration.to(value).ungrouped()) else {

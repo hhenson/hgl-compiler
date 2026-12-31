@@ -87,12 +87,19 @@ fn stopped(a: i64) -> i64 {
     }
 }
 
+# TIME-5: a `let` in `start` holds the input and reads nothing.
+fn started(a: i64) -> i64 {
+    start { let x = a }
+    when { return a }
+}
+
 test whole_values {
     assert eval moved(a: [1, _, 3], b: [1, 2, _]) == [true, false, true]
     assert eval whole(q: [[1, 2], _, [3, 4]]) == [[1, 2], _, [3, 4]]
     assert eval whole_ref(q: [[1, 2], _, [3, 4]]) == [[1, 2], _, [3, 4]]
     assert eval windowed(w: [1, 2]) == [1, 1]
     assert eval stopped(a: [1, 2]) == [1, 2]
+    assert eval started(a: [1, 2]) == [1, 2]
 }
 
 fn portion(q: Quote) -> i64 {
