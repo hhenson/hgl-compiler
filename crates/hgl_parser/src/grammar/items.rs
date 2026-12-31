@@ -1140,7 +1140,7 @@ impl Parser<'_> {
             self.attached(Bracket::Generics);
             self.angle_list("a type", false, false, |parser| {
                 parser.type_();
-                true
+                false
             });
         } else {
             self.expected("`<`");

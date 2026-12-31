@@ -92,6 +92,11 @@ readings for the analyser to resolve by name (GEN-14, #1446).
   operator selects the application (GEN-8). Other ordinary bindings
   select comparisons. An invalid generic application keeps its
   diagnostic without fallback (GEN-14).
+- Inside an angle list, an argument whose application would take the
+  list's own `>` is read again with its `<` comparing (GEN-14c):
+  `flagged<limit<3>()` has the argument `limit<3`. A probe gives up such
+  a list after 16 arguments, which bounds the readings of a long list of
+  attached comparisons.
 - The formatter runs without the analyser, so it keeps the
   author's spacing inside an undecided node.
 

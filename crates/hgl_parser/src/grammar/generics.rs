@@ -104,7 +104,7 @@ impl Parser<'_> {
             // GEN-8 materialization arguments omit this alternative.
             if parser.at(Ellipsis) {
                 parser.type_expansion();
-                true
+                false
             } else {
                 parser.type_or_value_argument()
             }
@@ -115,7 +115,7 @@ impl Parser<'_> {
 
     /// The `type | const_expression` alternatives shared with `instantiate`.
     ///
-    /// True when the argument was parsed as a type. Parses nothing when
+    /// True when its `<` compares by GEN-14c alone. Parses nothing when
     /// neither can start at the cursor.
     fn type_or_value_argument(&mut self) -> bool {
         let kind = self.current();
@@ -141,29 +141,48 @@ impl Parser<'_> {
 
             parser.expression();
             let expression_clean = parser.errors == errors;
+            let expression_end = parser.position;
             if expression_clean && ends_argument(parser) {
                 // `Size<N + 1>`, and `Size<N >= 3>`, where `N` alone is a
                 // type that the list does not end after.
                 return Verdict::No;
             }
-            // Neither reading ends the argument. A clean type goes first:
+            // GEN-14c: both readings of `limit<3` in `flagged<limit<3>()`
+            // take the `>` that closes the outer list. Where the argument
+            // ends once its `<` compares, that is what was written.
+            parser.rollback(&snapshot);
+            parser.argument_that_compares();
+            if parser.errors == errors && ends_argument(parser) {
+                return Verdict::Compares;
+            }
+            // No reading ends the argument. A clean type goes first:
             // in `x: list<i64>= value` it leaves the `>=` to be reported
             // as what it is (LEX-17).
             if type_clean {
                 Verdict::Yes
-            } else if expression_clean || parser.position >= type_end {
+            } else if expression_clean || expression_end >= type_end {
                 Verdict::No
             } else {
                 Verdict::Yes
             }
         });
-        if verdict == Verdict::Yes {
-            self.key_type();
-            true
-        } else {
-            self.expression();
-            false
+        match verdict {
+            Verdict::Yes => self.key_type(),
+            Verdict::Compares => self.argument_that_compares(),
+            Verdict::No | Verdict::Both => self.expression(),
         }
+        verdict == Verdict::Compares
+    }
+
+    /// GEN-14c: an argument read as an expression whose names open no
+    /// generic arguments, so that the next `>` is left to the enclosing
+    /// list. Parentheses and the like inside it read as they always do.
+    fn argument_that_compares(&mut self) {
+        let context = Context {
+            angle_compares: true,
+            ..self.context
+        };
+        self.nested(context, Self::expression);
     }
 
     /// `materialization_argument = type | const_expression | "_" ;`

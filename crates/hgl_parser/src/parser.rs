@@ -61,6 +61,10 @@ pub(crate) struct Context {
     pub(crate) place_slice: bool,
     /// A default can end before a keyword used as the next field's name.
     pub(crate) field_default: bool,
+    /// GEN-14c: directly inside an angle list whose `>` the attached
+    /// applications of an argument would take (`flagged<limit<3>()`), a
+    /// `<` compares.
+    pub(crate) angle_compares: bool,
 }
 
 impl Context {
@@ -73,6 +77,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        angle_compares: false,
     };
     /// Comma-separated expressions: parentheses, sequence brackets,
     /// ordinary call arguments.
@@ -84,6 +89,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        angle_compares: false,
     };
     /// Delimiters whose commas, if any, do not separate expressions:
     /// import sets, constraint sets, property lists, pack types.
@@ -95,6 +101,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        angle_compares: false,
     };
     /// The brackets of an index or a slice. Any delimiter inside them
     /// replaces this context, so what it says of `a::b` holds only
@@ -118,6 +125,7 @@ impl Context {
         slice: false,
         place_slice: false,
         field_default: false,
+        angle_compares: false,
     };
 
     /// This context where what is read must end before the brackets of a
@@ -140,6 +148,7 @@ impl Context {
             | u8::from(self.slice) << 4
             | u8::from(self.place_slice) << 5
             | u8::from(self.field_default) << 6
+            | u8::from(self.angle_compares) << 7
     }
 }
 
@@ -153,6 +162,9 @@ pub(crate) enum Verdict {
     /// It holds and so does the other reading. Only the constructor probe
     /// gives this answer (GEN-14).
     Both,
+    /// It does not, and each `<` directly in the other reading compares.
+    /// Only the generic argument probe gives this answer (GEN-14c).
+    Compares,
 }
 
 /// The questions a probe answers. Each names its "yes" reading.
@@ -249,9 +261,16 @@ pub(crate) struct AngleList {
     pub(crate) commas: Vec<usize>,
     /// True when the closing `>` was found.
     pub(crate) closed: bool,
-    /// True when every entry was parsed as a type.
-    pub(crate) all_types: bool,
+    /// True when an entry's `<` compares only because an application would
+    /// have taken this list's `>` (GEN-14c).
+    pub(crate) compares: bool,
 }
+
+/// The longest list that a probe reads with such an entry. In
+/// `[a<b, c<d, ..., y<z<3>(w)]` every `<` could open a list to the last
+/// `>`, and each such list holds all the later ones: longer ones are read
+/// as the comparisons they look like, which `a < b` with spaces always is.
+const COMPARING_ENTRIES: usize = 16;
 
 /// The state of one parse.
 ///
@@ -1174,7 +1193,8 @@ impl<'a> Parser<'a> {
 
     /// Parses `< entry {, entry} [,] >` with the cursor on the `<`.
     ///
-    /// `entry` parses one entry and says whether it was a type. Nothing is
+    /// `entry` parses one entry and says whether GEN-14c made its `<`
+    /// compare ([`AngleList::compares`]). Nothing is
     /// skipped on an error: the tokens after a `<` that turns out not to
     /// open a list belong to whatever follows.
     ///
@@ -1196,8 +1216,10 @@ impl<'a> Parser<'a> {
             count: 0,
             commas: Vec::new(),
             closed: false,
-            all_types: true,
+            compares: false,
         };
+        // True when the list is given up for its length.
+        let mut cut = false;
         // Where each entry of this list started.
         let mut starts: Vec<usize> = Vec::new();
         self.bump();
@@ -1223,7 +1245,7 @@ impl<'a> Parser<'a> {
                     starts.push(start);
                 }
                 let errors = parser.errors;
-                let is_type = entry(parser);
+                let compares = entry(parser);
                 if parser.position == start {
                     if parser.errors == errors {
                         parser.expected(what);
@@ -1231,7 +1253,15 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 shape.count += 1;
-                shape.all_types &= is_type;
+                shape.compares |= compares;
+                if arguments
+                    && parser.probing > 0
+                    && shape.compares
+                    && shape.count > COMPARING_ENTRIES
+                {
+                    cut = true;
+                    break;
+                }
                 if !parser.at(SyntaxKind::Comma) {
                     break;
                 }
@@ -1245,6 +1275,12 @@ impl<'a> Parser<'a> {
                 }
             }
         });
+        if cut {
+            // Its entries may still belong to a shorter list, so they are
+            // not among those that reach no `>`.
+            self.expected("`>`");
+            return shape;
+        }
         shape.closed = self.close_angle();
         if !shape.closed {
             self.unclosed_from.extend(starts);

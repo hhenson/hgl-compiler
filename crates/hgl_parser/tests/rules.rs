@@ -2701,6 +2701,88 @@ fn a_greater_than_inside_generic_arguments_is_parenthesized() {
     );
 }
 
+#[test]
+fn a_less_than_that_would_take_the_outer_closer_compares() {
+    // GEN-14c: the first `>` closes the argument list. After a constant's
+    // name the attached `<` compares, whether or not it is spaced.
+    for (attached, spaced) in [
+        ("f<n<3>()", "f<n < 3>()"),
+        ("F<n<3>(v: 1)", "F<n < 3>(v: 1)"),
+        ("f<n<3, 4>()", "f<n < 3, 4>()"),
+        ("f<4, n<3>()", "f<4, n < 3>()"),
+        ("f<n<3, n<4>()", "f<n < 3, n < 4>()"),
+        ("f<n<g(m)>()", "f<n < g(m)>()"),
+        ("f<1 + n<3>()", "f<1 + n < 3>()"),
+        ("f<on && n<3>()", "f<on && n < 3>()"),
+        ("f<l::n<3>()", "f<l::n < 3>()"),
+        ("h(f<n<3>())", "h(f<n < 3>())"),
+        ("f<n<3>{by: 2}(1)", "f<n < 3>{by: 2}(1)"),
+    ] {
+        // `F < n<3>(v: 1)` is a comparison too, and the spaced form is none.
+        let tree = statements(attached).replace("Undecided", "Typed");
+        let expected = statements(spaced).replace("Undecided", "Typed");
+        assert_eq!(tree, expected, "{attached}");
+        assert!(tree.contains("Constructor["), "{tree}");
+    }
+    // An application that leaves the outer `>` is still an argument.
+    for source in [
+        "f<g<i64>(3)>()",
+        "f<g<3>(4)>()",
+        "f<g<i64>(3)<4>()",
+        "f<Box<n>>()",
+    ] {
+        let tree = statements(source);
+        assert!(
+            tree.contains("[\"g\" GenericArgs") || tree.contains("NamedType[\"Box\""),
+            "{tree}"
+        );
+        assert!(
+            tree.replace("Undecided", "Typed")
+                .starts_with("ExprStmt[TypedConstructor[\"f\""),
+            "{tree}"
+        );
+    }
+}
+
+#[test]
+fn an_attached_comparison_before_an_attached_run_keeps_both_readings() {
+    // GEN-14: `a<b` stands before `c<d, e>(g)`, which reads both ways
+    // itself and takes a comma of the list.
+    for source in [
+        "f(a<b, c<d, e>(g))",
+        "f(a<b, c<d, e<h>(g))",
+        "[a<b, c<d, e<h<1>(g)]",
+        "[a<b<c, d>(e)]",
+    ] {
+        let outcome = run(Entry::Statements, source);
+        assert_eq!(outcome.findings, [], "{source}");
+        let first = outcome
+            .tree
+            .descendants()
+            .find(|node| node.text().to_string().starts_with("a<"))
+            .expect("the first entry");
+        assert!(
+            first
+                .descendants()
+                .any(|n| n.kind() == SyntaxKind::UndecidedConstructor),
+            "{source}"
+        );
+    }
+    // The readings of a long list stay few: only its end is undecided.
+    let list: Vec<String> = (0..20_000).map(|i| format!("a{i}<b{i}")).collect();
+    let outcome = run(
+        Entry::Statements,
+        &format!("f({}, c<d<1>(g))", list.join(", ")),
+    );
+    assert_eq!(outcome.findings, []);
+    let compared = outcome
+        .tree
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::BinaryExpr)
+        .count();
+    assert!(compared >= 19_980, "{compared}");
+}
+
 // ---- GEN-15, GEN-16 ----
 
 #[test]

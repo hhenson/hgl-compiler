@@ -589,7 +589,7 @@ impl Parser<'_> {
             }
             LBrace => match self.braced_collection_ahead() {
                 Verdict::Yes => self.braced_collection(),
-                Verdict::No => self.block(),
+                Verdict::No | Verdict::Compares => self.block(),
                 // EXPR-9, CTRL-10: a sole expression may expose a
                 // comma only when its guard selects comparisons.
                 Verdict::Both => {
@@ -838,8 +838,10 @@ impl Parser<'_> {
         // Where the name ends: after one token, or three when qualified.
         let qualified = self.qualified_ahead();
         let after = if qualified { 3 } else { 1 };
-        if self.nth(after) == Lt && !self.nl_at(after) && self.no_generic_at != Some(self.position)
-        {
+        // GEN-14c: where an application would take the `>` of the list
+        // around it, the `<` compares.
+        let applies = self.no_generic_at != Some(self.position) && !self.context.angle_compares;
+        if self.nth(after) == Lt && !self.nl_at(after) && applies {
             let verdict = self.choose(Choice::Constructor, |parser| parser.probe_constructor());
             if verdict != Verdict::No {
                 self.constructor(verdict);
@@ -971,14 +973,21 @@ impl Parser<'_> {
         // The name itself is read as a plain name this time.
         self.no_generic_at = Some(start);
         self.comparison_end = Some(end);
-        for comma in &shape.commas {
+        // A later run of the same list can take commas of its own: in
+        // `[a<b, c<d, e>(f)]` the comparison `a<b` stands before
+        // `c<d, e>(f)`, which reads both ways itself.
+        let mut split = false;
+        loop {
             self.expression();
-            if self.position != *comma || self.errors != errors {
+            if shape.commas.binary_search(&self.position).is_err() {
+                break;
+            }
+            if self.errors != errors {
                 return Verdict::Yes;
             }
             self.bump();
+            split = true;
         }
-        self.expression();
         let mut slice_split = false;
         if self.position < end && self.at(ColonColon) && self.context.slice {
             // EXPR-35, condition 9; GEN-14: the constructor took `b::c`
@@ -999,7 +1008,7 @@ impl Parser<'_> {
             // generic index targets still parse as `Place::Local`.
             (true, true) if slice_split && self.context.place_slice => Verdict::No,
             (true, true) => {
-                self.retain_comparison(&snapshot, !shape.commas.is_empty() || slice_split);
+                self.retain_comparison(&snapshot, split || slice_split);
                 Verdict::Both
             }
             (false, true) => Verdict::No,

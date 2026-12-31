@@ -34,7 +34,7 @@ use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
     UnaryOperator, Value, ValueCategory,
 };
-use crate::program::{Binding, OperatorRef};
+use crate::program::{Binding, DeclarationKind, OperatorRef};
 
 use crate::types::{Detail, Scalar, Signature, TraceStyle, Type};
 use crate::{codes, error};
@@ -242,8 +242,31 @@ impl<'a> Typer<'a> {
         }
         // The link inside the one being read, as its left operand.
         let mut inside: Option<Expr> = None;
+        // GEN-14, condition 3: a rejected application is not read again
+        // as a comparison. The run of comparisons that begins at its name
+        // has no type, and nothing more is reported of it.
+        let mut rejected = links
+            .last()
+            .and_then(|link| link.operand(Operand::Left))
+            .is_some_and(|name| self.rejected_application(&name));
         loop {
             let link = links.pop().expect("never empty");
+            rejected = rejected && binary(&link).is_some_and(BinaryOperator::is_comparison);
+            if rejected {
+                self.rejected_link(&link);
+                if links.is_empty() {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
+                self.forget();
+                inside = Some(Expr {
+                    kind: ExprKind::Unread,
+                    ty: Type::Unknown,
+                    at: link.at(),
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                });
+                continue;
+            }
             // The type the place expects is of the whole chain, which
             // is its outermost link: a link inside is an operand, read
             // as an argument is.
@@ -263,6 +286,46 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
                 widened: false,
             });
+        }
+    }
+
+    /// GEN-14: whether `node` is the name of a generic type or callable
+    /// whose `<` the resolver has rejected as a malformed application. A
+    /// callable's `<` touches its name, and a type's need not.
+    pub(super) fn rejected_application(&self, node: &SourceUse) -> bool {
+        if self.source_local(node).is_some() {
+            return false;
+        }
+        let (module, declaration, attached) = match self.named_declarations(node) {
+            Some((module, &[declaration]))
+                if self.env.program.modules[module].declarations[declaration].kind
+                    == DeclarationKind::Struct =>
+            {
+                (module, declaration, false)
+            }
+            _ => match self.function_name(node) {
+                Some((module, first)) => (module, first, true),
+                None => return false,
+            },
+        };
+        let declared = &self.env.program.modules[module].declarations[declaration];
+        self.env
+            .tree()
+            .owner(declared.typing_owner())
+            .declaration
+            .generic_list
+            .is_some()
+            && before_less(node, attached)
+    }
+
+    /// One comparison of a rejected application (GEN-14): what it writes
+    /// after its operator is read for its own errors, with nothing asked
+    /// of its type.
+    fn rejected_link(&mut self, link: &SourceUse) {
+        let entries = link.configuration().map(|(_, value)| value);
+        let operands: Vec<_> = entries.chain(link.operand(Operand::Right)).collect();
+        for operand in operands {
+            self.read_source(&operand, Some(&Type::Unknown));
         }
     }
 
@@ -3042,6 +3105,18 @@ fn symbol(node: &SourceUse) -> Option<(CoreName, Span)> {
         .iter()
         .find(|(role, _)| *role == TokenRole::Operator)?;
     Some((*identity, token.span))
+}
+
+/// GEN-14, LEX-27: whether `node` is what stands before a `<`, which
+/// touches it where `attached` asks that.
+fn before_less(node: &SourceUse, attached: bool) -> bool {
+    node.parent().is_some_and(|parent| {
+        binary(&parent).is_some()
+            && parent.operand(Operand::Left).as_ref() == Some(node)
+            && parent
+                .tokens()
+                .any(|t| t.is_less_than() && (!attached || t.span.start == node.span().end))
+    })
 }
 
 /// EXPR-10: the binary operation denoted by a written symbol.

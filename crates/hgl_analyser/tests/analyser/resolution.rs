@@ -1257,6 +1257,102 @@ fn comparisons_inside_generic_value_arguments() {
     }
 }
 
+/// GEN-14, condition 2, and GEN-14c: an attached `<` after a value's name
+/// compares inside an argument list, and leaves the `>` to the list.
+#[test]
+fn an_attached_comparison_leaves_the_closer_to_the_argument_list() {
+    let checked = module(concat!(
+        "const limit: i64 = 2\n",
+        "struct F<const on: bool> { v: i64 }\n",
+        "const fn flagged<const on: bool>() -> bool => on\n",
+        "const fn left<const on: bool, const n: i64>() -> i64 => n\n",
+        "const fn right<const n: i64, const on: bool>() -> i64 => n\n",
+        "const fn plain() -> bool => flagged<limit<3>()\n",
+        "const fn generic<const n: i64>() -> bool => flagged<n<3>()\n",
+        "const fn made() -> i64 => F<limit<3>(v: 1).v\n",
+        "const fn first() -> i64 => left<limit<3, 4>()\n",
+        "const fn last() -> i64 => right<4, limit<3>()\n",
+        "const fn typed(f: F<limit<3>) -> i64 => f.v\n",
+        "instantiate flagged<limit<3>\n",
+        "const fn used() -> bool => generic<1>()\n",
+        // A name that is no generic one compares, whatever follows it.
+        "const fn value(a: i64, b: i64, c: i64) -> bool => a<b && b<c\n",
+        "const fn call<const k: i64>(n: i64) -> i64 => n + k\n",
+        "const fn beside(a: i64) -> bool => a<call<limit>(3)\n",
+        "const fn listed(a: i64) -> list<bool> => [a<limit, a<call<limit>(3)]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-14: attached comparisons before an attached call in one list keep
+/// their reading, however many there are.
+#[test]
+fn attached_comparisons_stand_before_an_attached_application() {
+    for count in [1, 2, 5, 15, 16, 17, 40] {
+        let compared = "a<limit, ".repeat(count);
+        let made: String = (0..count)
+            .map(|at| format!("make<Key, Val>({at}), "))
+            .collect();
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+             struct Key {{ k: i64 }}\nstruct Val {{ v: i64 }}\n\
+             const fn make<T, U>(n: i64) -> bool => n == 0\n\
+             const fn both<const p: i64, const q: i64>(n: i64) -> i64 => n + p + q\n\
+             const fn e(a: i64) -> list<bool> => [{compared}a<call<limit>(3)]\n\
+             const fn f(a: i64) -> list<bool> => [{compared}a<both<limit, limit>(3)]\n\
+             const fn g(a: i64) -> list<bool> => [a<limit, {made}a<call<limit>(3)]\n\
+             const fn i(a: i64) -> list<bool> => [{compared}{made}a<limit]\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{count}\n{}", checked.report);
+    }
+}
+
+/// GEN-14, condition 3: an invalid application is not read again as a
+/// comparison, so the comparisons after its name report nothing more.
+#[test]
+fn an_invalid_application_reports_no_comparison() {
+    for (result, body) in [
+        ("bool", "flagged<limit > 1>()"),
+        ("i64", "flagged<limit > 1>()"),
+        ("i64", "count<3"),
+        ("i64", "Box < 3"),
+        ("i64", "count<3 == 4"),
+        ("i64", "count<3 > \"a\""),
+    ] {
+        let checked = module(&format!(
+            "const limit: i64 = 2\n\
+             struct Box<T> {{ value: T }}\n\
+             const fn count<T>(n: i64) -> i64 => n\n\
+             const fn flagged<const on: bool>() -> bool => on\n\
+             const fn a() -> {result} => {body}\n\
+             const fn b() -> bool {{\nlet x = {body}\nreturn true\n}}\n\
+             fn c(ts: i64) -> i64 {{\nlet x = {body}\nreturn ts\n}}\n"
+        ));
+        let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(
+            codes, ["type/generic.invalid_application"; 3],
+            "{body}\n{}",
+            checked.report
+        );
+    }
+    // What the operands report themselves is kept.
+    let checked = module(concat!(
+        "const fn count<T>(n: i64) -> i64 => n\n",
+        "const fn a() -> i64 => count<(1 + \"a\")\n",
+    ));
+    let codes: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "type/generic.invalid_application",
+            "operator/operator.no_candidate"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-14: a qualified application uses the resolved callable and the
 /// `<` adjoining its final identifier.
 #[test]
