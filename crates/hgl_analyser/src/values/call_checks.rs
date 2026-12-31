@@ -22,6 +22,19 @@ use crate::types::{Argument, ConstantValue, Detail, NamedKind, Parameter, Scalar
 use crate::{codes, error};
 
 impl<'e> Selected<'e> {
+    /// TIME-12, CAP-6: core's operations on the global store take the
+    /// capability itself. A user's helper taking it is not an operation.
+    pub(super) fn store_signature(&self, program: &Program) -> Option<&'e crate::Signature> {
+        let signature = self.signature?;
+        let store = program.capability_type("global_state")?;
+        (Some(self.module) == program.core()
+            && signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.ty == store))
+        .then_some(signature)
+    }
+
     /// The selected callee and the argument slots the call gives it.
     pub(super) fn of(program: &'e Program, kind: &'e ExprKind) -> Option<Self> {
         let ExprKind::Call {
@@ -626,24 +639,10 @@ impl<'a> Typer<'a> {
     /// store reads and writes it through those, so its own parameters
     /// are no keys. The same check reads keys known in a concrete instance.
     fn store_keys(&mut self, selected: &Selected) {
-        let &Selected {
-            module, arguments, ..
-        } = selected;
-        let Some(signature) = selected.signature else {
+        let Some(signature) = selected.store_signature(self.env.program) else {
             return;
         };
-        let Some(store) = self.env.program.capability_type("global_state") else {
-            return;
-        };
-        // An operation of the store is core's, and takes the store.
-        if Some(module) != self.env.program.core()
-            || !signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.ty == store)
-        {
-            return;
-        }
+        let arguments = selected.arguments;
         let reserved: Vec<Location> = arguments
             .iter()
             .filter(|argument| {

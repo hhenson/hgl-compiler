@@ -1377,9 +1377,15 @@ impl<'a> Typer<'a> {
                     found,
                     &packs.known,
                 );
+                // GEN-18b.5: a later result can settle a parameter that
+                // reads a law only if the law analysis allowed it to wait.
+                // Following result dependencies alone treats an unstated
+                // law default as having no missing generic inputs.
                 waiting.extend(
                     self.waiting_from_sources(call, (&bound, &roots), possible, sources)
-                        .waiting,
+                        .waiting
+                        .into_iter()
+                        .filter(|index| !unstated.left.contains(index)),
                 );
             }
         }

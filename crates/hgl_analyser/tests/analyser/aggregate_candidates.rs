@@ -1808,6 +1808,7 @@ const fn call() -> i64 => pick([1])
     );
 }
 
+/// TIME-1: guard the child read itself.
 /// GEN-5f, GEN-5k, ERR-12, ERR-14, ERR-15: count each implicit
 /// read at its own round, including a nullable success.
 #[test]
@@ -1817,7 +1818,7 @@ fn a_nullable_result_place_and_a_nullable_success_avoid_reads() {
 impl const fn look(x: result<i64, error>?) -> str => "whole"
 impl const fn look(x: i64) -> str => "read"
 fn probe(d: dict<str, i64>) -> str {
-    when valid(d) { return look(d["a"]) }
+    when valid(d["a"]) { return look(d["a"]) }
 }
 operator take<X>(x: X) -> str
 impl const fn take<T>(x: T?) -> str => "whole"

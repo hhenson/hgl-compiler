@@ -361,7 +361,9 @@ fn a_generic_part_is_judged_where_its_types_are_known() {
         "struct Grade {\n",
         "    rank: i64\n",
         "}\n",
-        "const fn both<T>(x: T, y: T) -> bool requires eq_(T, T) -> bool => (x, 1) == (y, 1)\n",
+        // OPS-14: keep the tuple on the structural equality path even
+        // when T has an order. A nullable part has no compare_.
+        "const fn both<T>(x: T, y: T, n: i64? = null) -> bool requires eq_(T, T) -> bool => (x, n) == (y, n)\n",
         "const fn held<T>(x: T, y: T?) -> bool requires eq_(T, T) -> bool => x == y\n",
         "const fn same<T>(a: T, b: T) -> bool requires eq_(T, T) -> bool => a == b\n",
         "const fn used(a: Grade, b: Grade) -> bool => both(a, b) && held(a, b)\n",

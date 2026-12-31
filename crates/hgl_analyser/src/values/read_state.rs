@@ -92,6 +92,8 @@ pub(super) struct Anonymous {
 
 /// The values and calls learned while reading an anonymous body.
 pub(super) struct AnonymousFlow {
+    /// FN-7: a direct call kept only in the module has no instance selection replay.
+    pub(super) direct_only: bool,
     /// Known ordinary values of a direct call's inputs and immutable locals.
     pub(super) immediate_values: Option<ImmediateBindings>,
     /// Direct calls whose category can be revisited along a reached path.

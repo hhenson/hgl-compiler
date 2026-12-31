@@ -2912,6 +2912,21 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     })
 }
 
+/// EXPR-9, UNIT-13: following a call gives an ordinary parameter or
+/// local a value, but does not make a read of it a written constant.
+fn reads_local(at: At, scope: &Scope) -> bool {
+    scope.constants.followed.is_some()
+        && walk::references(at.body, at.used).any(|used| {
+            matches!(
+                scope.program.binding_of(at.owner, used),
+                Some(Binding::Local {
+                    kind: LocalKind::Parameter | LocalKind::Let | LocalKind::Var,
+                    ..
+                })
+            )
+        })
+}
+
 /// EXPR-9: the set `{1, 2}` or the dictionary `{"a": 1}`, as `kind` says,
 /// with each entry read as a value of what `expected` says of it. Every
 /// entry is read: what is wrong with the first that is not right is the
@@ -2925,6 +2940,7 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
         _ => [None, None],
     };
     let mut written = Written::default();
+    let mut local_entry = false;
     let mut fault = None;
     let mut entries = Vec::new();
     let mut mistyped = false;
@@ -2966,7 +2982,9 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                 Ok((contained, side)) => {
                     let span = at.body.origin(at.to(used).own().used.at).span;
                     let again = Location::new(scope.file, span);
-                    if index == 0
+                    if index == 0 && reads_local(at.to(used), scope) {
+                        local_entry = true;
+                    } else if index == 0
                         && let Some(first) = written.repeats(contained, &side.value, again)
                     {
                         fault.get_or_insert(Fault::Duplicate { kind, first, again });
@@ -3001,10 +3019,18 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
             value: of(1),
         },
     });
-    let parts: Vec<Typed> = match kind {
+    let mut parts: Vec<Typed> = match kind {
         Keyed::Member => entries.into_iter().flatten().collect(),
         Keyed::Key => entries.into_iter().map(pair).collect(),
     };
+    if local_entry {
+        // EXPR-9: after evaluating every entry, keep the last value
+        // for each key and a single copy of each set member.
+        let mut seen = Written::default();
+        parts.reverse();
+        parts.retain(|part| seen.repeats(None, kind.of(&part.value), ()).is_none());
+        parts.reverse();
+    }
     let values = parts.iter().map(|part| part.value.clone()).collect();
     let places = parts.iter().filter_map(|part| part.place).collect();
     // EXPR-9, TYPE-8: Written checked the source types as well as the

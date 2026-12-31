@@ -332,11 +332,13 @@ fn a_recursive_candidate_is_requires_keeps_substituted_compound_types() {
 
 /// GEN-2b, GEN-2e, GEN-7b, GEN-7d: a stated parent widens an earlier
 /// argument, but taking T itself is exact at R5.
+/// LEX-5: separate the two fields with a line break.
 #[test]
 fn a_stated_parent_widens_in_either_order() {
     shapes(
         "const fn same<U>(a: U, b: U) -> U => a
-struct Pair<U> { first: U, second: U }
+struct Pair<U> { first: U
+    second: U }
 const fn child<T>(x: T, s: Shape) -> Shape requires T is Shape => same(x, s)
 const fn parent<T>(x: T, s: Shape) -> Shape requires T is Shape => same(s, x)
 const fn pair<T>(x: T, s: Shape) -> Pair<Shape> requires T is Shape {

@@ -3430,6 +3430,27 @@ fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
     }
 }
 
+/// EXPR-9, UNIT-13: a local or parameter can equal a written constant
+/// during evaluation. Check the resulting values by their type identity.
+#[test]
+fn evaluated_entries_keep_one_member_and_the_last_value() {
+    expect(
+        "const fn members(x: i64) -> set<i64> => {x, 1}
+const fn entries(x: i64) -> dict<i64, i64> {
+    let k = x
+    return {k: 7, 1: 9}
+}
+const S: set<i64> = members(1)
+const D: dict<i64, i64> = entries(1)
+struct Bag<const V: set<i64>> { n: i64 }
+struct Book<const V: dict<i64, i64>> { n: i64 }
+const fn single(v: Bag<S>) -> Bag<{1,}> => v
+const fn last(v: Book<D>) -> Book<{1: 9}> => v
+",
+        &[],
+    );
+}
+
 /// UNIT-13, GEN-8c, EXPR-9: braces hold what a value function computes, and a
 /// function or an `if` gives them. An instance in which two members are then
 /// the same is rejected, also where nothing reads the set (EXPR-2), and one
@@ -3443,19 +3464,22 @@ fn computed_braces_are_checked_in_each_instance() {
          const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
          const fn book<const D: dict<i64, i64>>() -> i64 => len(D)\n\
          const fn size<const N: i64>() -> i64 => N\n\
-         const fn called<const M: i64>() -> i64 => bag<pair(M)>()\n\
+         const fn called<const M: i64>() -> i64 => bag<{M, 1}>()\n\
          const fn inside<const M: i64>() -> i64 => bag<{double(M), 2}>()\n\
          const fn keyed<const M: i64>() -> i64 => book<{double(M): 1, 2: 1}>()\n\
          const fn either<const N: i64, const M: i64>() -> i64 => \
-         bag<(if N > 0 { pair(M) } else { trio(M) })>()\n\
+         bag<(if N > 0 { {M, 1} } else { {M, 2, 3} })>()\n\
          const fn half<const N: i64>() -> i64 => either<N, 1>()\n\
          const fn unread<const M: i64>() -> i64 => size<ignore({M, 1})>()\n";
+    // EXPR-9: pair and trio read ordinary parameters. Their repeated
+    // values collapse even when a constant expression calls them. The
+    // braces in called and either read generic constants instead.
     // The cases start on line 15.
     expect(
         &format!(
             "{shared}const fn a() -> i64 => called<2>() + inside<2>() + keyed<2>() + unread<2>()\n\
              const fn b() -> i64 => either<1, 3>() + either<0, 1>() + half<0>()\n\
-             const fn c() -> i64 => bag<pair(2)>() + bag<{{double(1), 1}}>()\n\
+             const fn c() -> i64 => bag<pair(2)>() + bag<trio(3)>() + bag<{{double(1), 1}}>()\n\
              const fn d() -> i64 => bag<(if true {{ {{1, 2}} }} else {{ {{3,}} }})>()\n"
         ),
         &[],
@@ -3483,10 +3507,7 @@ fn computed_braces_are_checked_in_each_instance() {
             "19 set.duplicate_member",
             "20 set.duplicate_member",
             "21 constant.failure",
-            "22 constant.failure",
             "23 set.duplicate_member",
-            "24 constant.failure",
-            "25 constant.failure",
             "26 constant.failure",
         ],
     );
