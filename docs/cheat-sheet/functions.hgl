@@ -166,6 +166,10 @@ const fn check_cell<...Ts>(f: const fn(...{Ts}) -> i64, x: Ts[label_key]) -> i64
 const fn forward_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
     requires tuple<...Us> == tuple<i64, i64> && "label" in arg_keys(Us) => check_cell(f, 1)
 
+# GEN-17a/b. Position zero has an integer key, leaving label at position one.
+const fn forward_mixed_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<i64, bool> && 0 in arg_keys(Us) && "label" in arg_keys(Us) => check_cell(f, true)
+
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1

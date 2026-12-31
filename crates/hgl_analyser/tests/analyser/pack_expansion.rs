@@ -258,14 +258,30 @@ fn arguments_written_out_for_a_callers_pack_take_its_types() {
 fn a_call_keeps_the_pack_it_writes_for_a_callers_pack() {
     // GEN-29a (proposed): the call's pack is the written `...Us`, not one
     // entry for each argument written out for it.
-    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
     let checked = common::module(&format!(
         "{DECLARATIONS}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => count<...Us>(xs[0], xs[1])
 test t {{ assert f((1, \"a\")) == 0 }}"
     ));
     assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(call_packs(&checked, "f"), [["Us"]]);
+}
+
+/// GEN-31.1–2: only the expected result supplies the pattern's element types.
+#[test]
+fn a_result_alone_binds_a_patterned_pack() {
+    let checked = common::module(
+        "const fn rows<...Ts>() -> list<tuple<...list<Ts>>> => []
+const fn use_rows() -> list<tuple<list<i64>, list<str>>> => rows()",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_packs(&checked, "use_rows"), [["i64", "str"]]);
+}
+
+/// The type packs retained on function calls in the given body.
+fn call_packs(checked: &common::Checked, name: &str) -> Vec<Vec<String>> {
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
     let mut packs = Vec::new();
-    walk_statements(&common::body(&checked, "f").statements, &mut |value| {
+    walk_statements(&common::body(checked, name).statements, &mut |value| {
         if let ExprKind::Call {
             callee: Callee::Function { type_packs, .. },
             ..
@@ -281,7 +297,7 @@ test t {{ assert f((1, \"a\")) == 0 }}"
             }
         }
     });
-    assert_eq!(packs, [["Us"]]);
+    packs
 }
 
 #[test]

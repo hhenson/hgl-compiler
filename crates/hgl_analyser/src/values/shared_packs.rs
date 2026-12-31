@@ -671,13 +671,14 @@ impl Typer<'_> {
         // callback's inputs takes its concrete keys in either order.
         if pack.forwarded_from.is_some() {
             if let Some(callback) = callbacks.first()
-                && callback.original.forwarded_from.is_none()
                 && let Some(bound) = callback.bound()
                 && let Some(types) = self.known_tuple_entries(&pack.types)
             {
                 let bound = self.without_nested_splices(bound);
                 if bound.types == types {
-                    return (bound, true, range);
+                    // GEN-10: even an empty forwarded tail leaves the
+                    // width check to the call. Its fixed keys still count.
+                    return (bound, !callback.known_tail, range);
                 }
             }
             return (pack, false, range);
@@ -1591,10 +1592,9 @@ impl Typer<'_> {
             let pack = pack.to_mut();
             // GEN-17a: keep positions for representative passes, but
             // never let those positions prove a callback's actual keys.
-            pack.pending_keys = Some(Box::new(hir::PendingPackKeys {
-                start: pack.types.len(),
-                present: key_source.map_or_else(Vec::new, |source| self.stated_keys(source)),
-            }));
+            pack.pending_keys = Some(Box::new(
+                self.pending_pack_keys(pack.types.len(), key_source),
+            ));
             let end = pack.types.len() + entries.len();
             pack.keys
                 .extend((pack.types.len()..end).map(PackKey::Position));

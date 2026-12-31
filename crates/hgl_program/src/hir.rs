@@ -729,6 +729,9 @@ pub enum Stmt {
         selector: Expr,
         /// The cases, in order.
         cases: Vec<Case>,
+        /// CTRL-6: the named cases cover the selector. A written default
+        /// is still checked, but its exit cannot reach the next statement.
+        covered: bool,
         /// The statements of `default:`, when there is one.
         default: Option<Vec<Stmt>>,
         /// Where the statement is written.
@@ -759,7 +762,7 @@ pub struct Header {
     /// True where the header writes a `modified` selector.
     pub selects: bool,
     /// What the handler requires to be valid: what its `valid`
-    /// selectors name, the temporal inputs and `out`, `valid()` every
+    /// selectors name (including `out` beside an input), `valid()` every
     /// temporal input and `valid([])` none. Where none of them sets the
     /// admission ([`Header::asks_valid`]), every temporal input beside
     /// what they name, but for a header that is `scheduled()` alone,
@@ -772,7 +775,7 @@ pub struct Header {
     /// True where a `valid` selector sets the handler's admission:
     /// `valid(a)`, `valid()` or `valid([])`. With none, "Omitting the
     /// validity selector requires all temporal inputs to be valid"
-    /// (TIME-3). `valid(out)` names no input and sets none.
+    /// (TIME-3). `valid(out)` stays in `conditions` in source order.
     pub asks_valid: bool,
     /// True where `scheduled()` stands alone or as a top-level
     /// conjunct: a wake by the node's scheduler or alarm runs it.
@@ -2299,6 +2302,8 @@ pub struct PendingPackKeys {
     pub start: usize,
     /// Keys proved present by the caller, without assuming their order.
     pub present: Vec<PackKey>,
+    /// Keys the caller proves absent from the tail.
+    pub absent: Vec<PackKey>,
 }
 
 /// The prefix of a function's inputs covered by the fixed part of a template.
@@ -2456,6 +2461,27 @@ impl TypePackArgument {
         self.key_source.is_some() || self.pending_keys.is_some()
     }
 
+    /// GEN-17a/b: what the fixed prefix and the caller prove about a
+    /// key while a reflected tail has known types but unresolved names.
+    pub fn pending_membership(&self, key: &PackKey) -> Option<bool> {
+        let pending = self.pending_keys.as_ref()?;
+        if self.known_keys().contains(key) {
+            return Some(true);
+        }
+        if let PackKey::Position(index) = key
+            && !(pending.start..self.types.len()).contains(index)
+        {
+            return Some(false);
+        }
+        if pending.present.contains(key) {
+            return Some(true);
+        }
+        // Distinct proved keys each occupy one entry (GEN-17c).
+        (pending.absent.contains(key)
+            || pending.present.len() >= self.types.len().saturating_sub(pending.start))
+        .then_some(false)
+    }
+
     /// The type named by a compile-time key (GEN-17).
     pub fn member(&self, key: &crate::types::ConstantValue) -> Option<&Type> {
         use crate::types::ConstantValue;
@@ -2477,8 +2503,16 @@ impl TypePackArgument {
         match entry {
             PackKey::Position(index) => self.types.get(*index),
             PackKey::Name(_) => {
-                let (first, rest) = self.types.get(pending.start..)?.split_first()?;
-                rest.iter().all(|ty| ty == first).then_some(first)
+                // GEN-17a: an entry with an integer key cannot have a name.
+                let mut possible = self
+                    .types
+                    .iter()
+                    .enumerate()
+                    .skip(pending.start)
+                    .filter(|(i, _)| !pending.present.contains(&PackKey::Position(*i)))
+                    .map(|(_, ty)| ty);
+                let first = possible.next()?;
+                possible.all(|ty| ty == first).then_some(first)
             }
         }
     }
@@ -2676,6 +2710,18 @@ pub enum PackKey {
     Position(usize),
     /// The supplied source name in a named pack.
     Name(String),
+}
+
+impl PackKey {
+    /// GEN-17a: a key is a name or a nonnegative position.
+    pub fn from_constant(value: &crate::types::ConstantValue) -> Option<Self> {
+        use crate::types::ConstantValue;
+        match value {
+            ConstantValue::Str(name) => Some(Self::Name(name.clone())),
+            ConstantValue::Int(position) => usize::try_from(*position).ok().map(Self::Position),
+            _ => None,
+        }
+    }
 }
 
 /// The type and key of one input of an instantiated pack parameter (FN-19).

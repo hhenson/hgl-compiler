@@ -1528,6 +1528,7 @@ mod tests {
         bound.pending_keys = Some(Box::new(crate::hir::PendingPackKeys {
             start: 0,
             present: supplied.keys.clone(),
+            absent: Vec::new(),
         }));
         // GEN-17b: a placeholder has no key, even at a known position.
         assert!(bound.member(&ConstantValue::Int(0)).is_none());
@@ -1538,6 +1539,19 @@ mod tests {
         mixed.types.push(Type::Scalar(Scalar::Bool));
         mixed.keys.push(PackKey::Position(1));
         assert!(mixed.member(&named).is_none());
+        // GEN-17a/b: position zero is occupied. Only the bool can be a.
+        mixed
+            .pending_keys
+            .as_mut()
+            .unwrap()
+            .present
+            .push(PackKey::Position(0));
+        assert_eq!(mixed.member(&named), mixed.types.get(1));
+        assert_eq!(
+            mixed.pending_membership(&PackKey::Name("other".into())),
+            Some(false)
+        );
+        assert_eq!(mixed.pending_membership(&PackKey::Position(2)), Some(false));
         let key = ConstantValue::Int(0);
         assert!(crate::constant::known_pack_membership(&bound, &key).is_none());
         PackTypes::new(&signature.generics, std::slice::from_ref(&supplied))

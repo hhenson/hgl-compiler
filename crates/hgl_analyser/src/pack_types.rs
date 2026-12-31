@@ -7,7 +7,7 @@ use hgl_diagnostics::Location;
 
 pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{substitute_storage_members, weight};
-use crate::hir::TypePackArgument;
+use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
     Specialization, TypePart, expand_argument_pattern, for_each_part, place_pack_keys,
@@ -297,11 +297,21 @@ impl<'p> PackTypes<'p> {
                     if let Some(ty) = found {
                         return Some(ty.clone());
                     }
-                    // GEN-17a/b: a type equality says nothing about the
-                    // missing names. Leave an unresolved lookup for the
-                    // instance that supplies those keys.
-                    if pack.forwarded_from.is_some() || (!by_position && pack.keys_pending()) {
+                    if pack.forwarded_from.is_some() {
                         return None;
+                    }
+                    // GEN-17a/b: defer only if the instance could supply
+                    // this key. A stated tuple already fixes the width.
+                    if !by_position && pack.keys_pending() {
+                        let asked = match key.value {
+                            ConstantValue::Int(i) if self.positional[index] => {
+                                resolve_index(i, pack.types.len()).map(PackKey::Position)
+                            }
+                            _ => PackKey::from_constant(&key.value),
+                        };
+                        if asked.is_some_and(|key| pack.pending_membership(&key) != Some(false)) {
+                            return None;
+                        }
                     }
                     MemberFault::Missing {
                         pack: name.to_string(),

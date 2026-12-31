@@ -148,7 +148,8 @@ test rejected {
     );
 }
 
-/// UNIT-12 and TST-2: imports in another part reserve helper names.
+/// UNIT-12 and TST-2: imports in another part reserve helper names. ERR-9:
+/// a helper is reported at its declaration alone, and its uses are of it.
 #[test]
 fn helpers_cannot_share_import_names_from_another_part() {
     let checked = check(&[
@@ -165,9 +166,11 @@ fn helpers_cannot_share_import_names_from_another_part() {
             concat!(
                 "module m part other\n",
                 "test example {\n",
+                "    const fn shared() -> str => \"a\"\n",
                 "    const fn shared() -> i64 => 2\n",
                 "    const fn alias() -> i64 => 2\n",
-                "    assert true\n",
+                "    let text: str = shared()\n",
+                "    assert alias() == 2\n",
                 "}\n",
             ),
         ),
@@ -181,6 +184,7 @@ fn helpers_cannot_share_import_names_from_another_part() {
         [
             "mpart.hgl:3:14 name/name.duplicate TST-2",
             "mpart.hgl:4:14 name/name.duplicate TST-2",
+            "mpart.hgl:5:14 name/name.duplicate TST-2",
             "unnamed.hgl:3:14 name/name.duplicate TST-2",
         ],
         "{}",

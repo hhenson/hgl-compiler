@@ -790,17 +790,22 @@ fn a_forwarded_tuple_keeps_the_types_and_keys_of_the_function_it_follows() {
     // The matching tuple, with the empty packs around it, is accepted, and
     // the function's keys reach the requirement in either order.
     let requires = " requires any k in arg_keys(Ps) { k == \"scale\" }";
-    // GEN-17a: the equality supplies types and scaled supplies names.
-    for source in both_orders(
-        "...Vs{2}",
-        "xs: tuple<...Vs>",
-        ["xs, scaled", "scaled, xs"],
-        requires,
-    ) {
-        accepts(&source.replace(
-            "=> sample",
-            "requires tuple<...Vs> == tuple<f64, i64> => sample",
-        ));
+    // GEN-17a, GEN-10: the equality supplies types and the callback
+    // supplies names, even when it forwards an empty tail (#3011).
+    for (generics, parameters, arguments) in [
+        ("...Vs{2}", "xs: tuple<...Vs>", ["xs, scaled", "scaled, xs"]),
+        (
+            "...Us{0}, ...Vs{2}",
+            "g: const fn(scale: f64, count: i64, ...{Us}) -> f64, xs: tuple<...Vs>",
+            ["xs, g", "g, xs"],
+        ),
+    ] {
+        for source in both_orders(generics, parameters, arguments, requires) {
+            accepts(&source.replace(
+                "=> sample",
+                "requires tuple<...Vs> == tuple<f64, i64> => sample",
+            ));
+        }
     }
     for source in both_orders(
         "...Us{0}, ...Vs{0}",
@@ -3067,6 +3072,29 @@ test named { assert probe(first) }
         )
         .replace("sample(g, first)", "sample(g, first, 1)");
     accepts(&keyed);
+    // GEN-17b: exercise declaration checking without an instance.
+    let declaration = keyed.split_once("test named").unwrap().0;
+    // GEN-17a/b: key zero leaves only the bool input for a.
+    let mixed = declaration
+        .replace("tuple<i64, i64>", "tuple<i64, bool>")
+        .replace("b: i64", "b: bool")
+        .replace("=> sample", "&& 0 in arg_keys(Us) => sample")
+        .replace("sample(g, first, 1)", "sample(g, first, true)");
+    accepts(&mixed);
+    rejects(
+        &mixed.replace("first, true", "first, 1"),
+        "type/type.mismatch",
+    );
+    rejects(
+        &declaration.replace(r#"const key: str = "a""#, "const key: i64 = 2"),
+        "type/pack.name",
+    );
+    rejects(
+        &declaration
+            .replace(r#"const key: str = "a""#, r#"const key: str = "missing""#)
+            .replace("=> sample", r#"&& !("missing" in arg_keys(Us)) => sample"#),
+        "type/pack.name",
+    );
     rejects(
         &source.replace(r#" && "a" in arg_keys(Us)"#, ""),
         "constraint/requires.unmet",
