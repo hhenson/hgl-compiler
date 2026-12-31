@@ -1457,7 +1457,9 @@ impl<'a> Typer<'a> {
             form: Form::Binary(operator),
             text: operator.symbol(),
             at,
-            rule: if comparison || matches!(operator, Op::Compare) {
+            rule: if operator == Op::Membership {
+                "EXPR-21"
+            } else if comparison || matches!(operator, Op::Compare) {
                 "OPS-2"
             } else if logic {
                 "OPS-5"
@@ -1467,7 +1469,7 @@ impl<'a> Typer<'a> {
             // What the symbol gives when no candidate is selected: a
             // comparison is a bool whichever candidate it is, and so is a
             // Boolean form.
-            unjudged: if comparison || logic {
+            unjudged: if comparison || logic || operator == Op::Membership {
                 BOOL
             } else {
                 Type::Unknown
@@ -2447,8 +2449,9 @@ impl<'a> Typer<'a> {
             }
             given.push(self.give(key, value));
         }
-        self.constants_given(&given, public);
-        let faulty = self.results.diagnostics.len() != reported
+        let failed = self.constants_given(&given, public);
+        let faulty = failed
+            || self.results.diagnostics.len() != reported
             || given
                 .iter()
                 .any(|given| !given.by_place && open(&given.value.ty));
@@ -2460,7 +2463,9 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-8: "The value a call gives a generic value parameter is a
     /// compile-time constant ... Any other rejects."
-    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) {
+    /// Return whether an option failed, including one already reported.
+    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) -> bool {
+        let mut failed = false;
         for given in given {
             let Key::Generic(name) = &given.key else {
                 continue;
@@ -2471,12 +2476,28 @@ impl<'a> Typer<'a> {
             // Its type is the candidate's to say (GEN-6): it is read as a
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
-            let value = self.source_constant(given.source(), None);
+            // GEN-8c, EXPR-10: an option can be a call on constants.
+            let value = self.computed_constant(given.source(), None);
             if let Some(why) = self.not_constant(&value, given.source().view(), None) {
-                let report = why.report(given.source().at(), &format!("`{name}`"));
+                failed = true;
+                let at = given.source().at();
+                // ERR-9, UNIT-13: do not repeat the enclosing constant's
+                // evaluation failure at the option that caused it.
+                if matches!(why, crate::constant::Refused::Fails)
+                    && self.results.diagnostics.as_slice().iter().any(|prior| {
+                        prior.code == Code::Catalogued(codes::CONSTANT_FAILURE)
+                            && prior.primary.file == at.file
+                            && prior.primary.span.start <= at.span.start
+                            && prior.primary.span.end >= at.span.end
+                    })
+                {
+                    continue;
+                }
+                let report = why.report(at, &format!("`{name}`"));
                 self.results.diagnostics.emit(report);
             }
         }
+        failed
     }
 
     /// EXPR-20, GEN-10b: give the whole selection the same allowance as
@@ -2798,26 +2819,32 @@ impl<'a> Typer<'a> {
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
         }
-        let missing = if symbol.text == CoreName::GetAttr.identity()
+        let missing = if selected.is_empty()
+            && symbol.text == CoreName::GetAttr.identity()
             && let [base, name] = given.as_slice()
             && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
         {
-            super::places::missing_member(&base.value.ty, name, symbol.at)
+            self.missing_read(&base.value, name, symbol.at)
         } else {
             None
         };
-        if let Some(missing) = missing.filter(|_| selected.is_empty()) {
+        if let Some(missing) = missing {
             self.results.diagnostics.emit(missing);
             return (ExprKind::Unread, Type::Unknown);
         }
         let diagnostic = if selected.is_empty() {
-            error(
-                Category::Operator,
-                codes::OPERATOR_NO_CANDIDATE,
-                symbol.at,
-                format!("`{}` takes no {takes}", symbol.text),
-                symbol.rule,
-            )
+            (!declaration_rejection)
+                .then(|| self.unordered_comparison(symbol.text, symbol.at, &given))
+                .flatten()
+                .unwrap_or_else(|| {
+                    error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        symbol.at,
+                        format!("`{}` takes no {takes}", symbol.text),
+                        symbol.rule,
+                    )
+                })
         } else {
             let name = &program.modules[operator.module].declarations[operator.declaration].name;
             let mut diagnostic = error(

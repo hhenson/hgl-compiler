@@ -2,16 +2,18 @@
 //!
 //! A part has a number among the nodes, so that it is given on, compared and
 //! read as any connection is. It gets no record, no place and no `seq`: the plan
-//! counts its readers as those of the node that gives it, and its link leads
+//! keeps its readers together in the record of its producer, and its link leads
 //! into the output of that node.
 //!
 //! The parts of an entry of a dictionary change apart, so each that is read is
-//! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone.
+//! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone. The
+//! parts of what a branch gives do so too ([`PartLeaf`]).
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 use super::{Edge, NodeId, Wire, Wired, Wiring};
+use crate::activity::Activity;
 use crate::composite::{EntryParts, InPlace, Placed};
 use crate::memory::{In, LayoutId, NEVER, Out, Stamped, Stored};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
@@ -90,6 +92,19 @@ impl Wiring {
         nth: u32,
     ) {
         self.node::<EntryLeaf<K, P, T>>(Nth(nth), on);
+    }
+
+    /// TIME-3. The branch host records changed leaf offsets on later walks but
+    /// leaves `cx.parts` unset, so `notify` wakes every leaf's reader list.
+    /// `PartLeaf` filters those wakes before they reach this leaf's consumers.
+    pub(crate) fn follow_part<T: Stored + Default + Clone>(&mut self, part: Wire<T>) -> Wire<T> {
+        let leaf = self.node::<PartLeaf<T>>((), (part,));
+        // TIME-2. It is no step of the program: its readers are one above the node that
+        // gives the part, as those of `part` are. It was wired after that one, so it runs
+        // later inside the rank.
+        let rank = self.graph.nodes[part.node.index as usize].rank;
+        self.graph.nodes[leaf.node.index as usize].rank = rank;
+        leaf
     }
 
     /// Adds the leaf `nth` of what `giver` gives.
@@ -172,5 +187,56 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, 
             None => {}
         }
         Ok(())
+    }
+}
+
+/// One part of an output whose parts change apart. The engine asks before the body
+/// whether this part woke it, as for a node that switches its input, and drops what
+/// another part did (TIME-3).
+struct PartLeaf<T> {
+    activity: Activity,
+    of: PhantomData<fn(T) -> T>,
+}
+
+registered! {
+    [T: Stored] PartLeaf<T> { Self { activity, of } }
+}
+
+impl<T: Stored + Default + Clone> Piece for PartLeaf<T> {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "part",
+        at: Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    const SWITCHED: u64 = 1;
+    type Consts = ();
+    type In = (T,);
+    type Out = T;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(PartLeaf {
+            activity: Activity::new(),
+            of: PhantomData,
+        })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (part,): (In<'_, T>,),
+        out: &mut Out<'_, T>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        match part.value() {
+            Some(value) => out.write(value.clone()),
+            None => out.invalidate(),
+        }
+        Ok(())
+    }
+
+    fn activity(&mut self) -> Option<&mut Activity> {
+        Some(&mut self.activity)
     }
 }

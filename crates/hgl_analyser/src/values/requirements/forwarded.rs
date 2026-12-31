@@ -166,7 +166,12 @@ impl Typer<'_> {
     /// checker. A dependent place is fitted once inference supplies it.
     fn refused_struct_value(&self, value: &ConstantValue, expected: &Type) -> Option<Fault> {
         let structure = crate::constant::struct_place(expected);
-        if !structure && !matches!(value, ConstantValue::Named { .. }) {
+        if !structure
+            && !matches!(
+                value,
+                ConstantValue::Named { .. } | ConstantValue::Struct(..)
+            )
+        {
             return None;
         }
         if !whole(expected) || names_parameter(expected) {

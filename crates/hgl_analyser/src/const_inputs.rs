@@ -28,12 +28,12 @@ use petgraph::graph::DiGraph;
 
 use crate::formatting;
 use crate::hir::{
-    Answer, Argument, Callee, Expr, ExprKind, Form, LocalId, PackInput, PackKey, Stmt, Value,
-    ValueCategory,
+    Answer, Argument, Callee, Expr, ExprKind, Form, LocalId, PackInput, Stmt, Value, ValueCategory,
 };
 pub use crate::instance_set::ConstInput;
 use crate::known_constants::{
-    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, key_value, known_store_key_in,
+    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, input_key, key_value,
+    known_store_key_in,
 };
 use crate::{
     Argument as GenericArgument, Binding, Detail, Phase, Program, Role, Scalar, Signature, Type,
@@ -392,15 +392,7 @@ impl Program {
                 } else {
                     return Err(Unread);
                 };
-                let mut key = String::new();
-                key_value(&value, &mut key)?;
-                // A string already spent its text budget before key framing.
-                // Keep a separate bound on composite and scalar key metadata.
-                if key.len() > INPUT_BUDGET
-                    && !matches!(value.kind, ExprKind::Literal(Value::Str(_)))
-                {
-                    return Err(ReaderLimit);
-                }
+                let mut key = input_key(&value)?;
                 // TIME-12: an input the call's text fixes keeps its proof
                 // even where no route proof was needed; one at a location
                 // a cycle changes is the run's on this route.
@@ -810,6 +802,18 @@ pub(crate) fn demands(
             if slots.is_empty() && !uses_store && signature.generics.is_empty() {
                 continue;
             }
+            // FN-19a.3: the declaration leaves computed spreads unread.
+            if !slots.is_empty() {
+                crate::values::pack_guard_inputs(
+                    program,
+                    &module.declarations[declaration],
+                    |at| {
+                        if let Some(&slot) = slots.get(&at) {
+                            pending.push_back(((caller, slot), Demand::Always));
+                        }
+                    },
+                );
+            }
             let mut read_compile_time_value = |value: &Expr, demand: Demand| {
                 if crate::values::fixed_expression(value, &|read| {
                     matches!(read.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
@@ -1102,33 +1106,7 @@ pub(crate) fn demands(
             );
         }
     }
-    // A recursive helper can calculate the actual key before using it.
-    // A separate compile-time check can still need the initial input:
-    // an instance made for it is given no key a cycle changes, at an
-    // operation or in the argument that hands it to a helper (TIME-12).
-    //
-    // A helper outside the cycle given such a key is the run's on that
-    // route too: follow the argument supply edges back from the cycle's
-    // slots, so a store read in the helper is left to the run as well.
-    let mut runtime_slots = changing.clone();
-    loop {
-        let mut grew = false;
-        for (&(called, position), callers) in &dependents {
-            if runtime_slots.contains(&(called, position)) {
-                continue;
-            }
-            if callers
-                .iter()
-                .any(|&(caller, _)| runtime_slots.contains(&caller))
-            {
-                runtime_slots.insert((called, position));
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
-        }
-    }
+    let runtime_slots = runtime_store_slots(&changing, &dependents);
     let runtime_slot = |slot: &Slot| runtime_slots.contains(slot);
     let runtime_store_keys = store_reads
         .into_iter()
@@ -1144,102 +1122,42 @@ pub(crate) fn demands(
     )
 }
 
-/// The checked static callback of a core `map` or `reduce` (CTRL-7).
-pub(crate) fn collection_callback<'p, 'a>(
-    program: &'p Program,
-    (module, declaration): (usize, usize),
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    if Some(module) != program.core() {
-        return None;
+/// TIME-12: follow changing store keys from a recursive cycle into its callees.
+fn runtime_store_slots(
+    changing: &ChangingSlots,
+    dependents: &StoreUses<Declaration>,
+) -> ChangingSlots {
+    // A recursive helper can calculate the actual key before using it.
+    // A separate compile-time check can still need the initial input:
+    // an instance made for it is given no key a cycle changes, at an
+    // operation or in the argument that hands it to a helper (TIME-12).
+    //
+    // A helper outside the cycle given such a key is the run's on that
+    // route too: follow the argument supply edges back from the cycle's
+    // slots, so a store read in the helper is left to the run as well.
+    let mut runtime_slots = changing.clone();
+    loop {
+        let mut grew = false;
+        for (&(called, position), callers) in dependents {
+            if runtime_slots.contains(&(called, position)) {
+                continue;
+            }
+            if callers
+                .iter()
+                .any(|&(caller, _)| runtime_slots.contains(&caller))
+            {
+                runtime_slots.insert((called, position));
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
     }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != name {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
-    let slot = signature
-        .parameters
-        .iter()
-        .position(|item| item.name == "f")?;
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(slot))?
-        .value;
-    let ExprKind::StaticCallable(target) = &callback.kind else {
-        return None;
-    };
-    Some((signature, callback, target))
+    runtime_slots
 }
 
-/// One ordinary parameter of a `map`'s callback, and what the call gives it.
-pub(crate) struct MapBinding<'p, 'a> {
-    /// Its position among the callback type's parameters.
-    pub parameter: usize,
-    /// The parameter itself.
-    pub item: &'p crate::FunctionParameter,
-    /// The argument of its pack key, with its place in the written list.
-    pub given: Option<(usize, &'a Argument)>,
-}
-
-impl MapBinding<'_, '_> {
-    /// Whether the parameter is a `const` one (FN-1).
-    pub(crate) fn is_constant(&self) -> bool {
-        self.item
-            .declared()
-            .is_some_and(|declared| declared.constant)
-    }
-
-    /// The child's argument for a `const` parameter that is given one: the
-    /// written value whole, with its place in the written list.
-    pub(crate) fn configuration(&self) -> Option<(usize, Argument)> {
-        let (source, argument) = self.given.filter(|_| self.is_constant())?;
-        Some((
-            source,
-            Argument {
-                parameter: Some(self.parameter),
-                pack: None,
-                value: argument.value.clone(),
-            },
-        ))
-    }
-}
-
-/// MAP-2: bind the dependent pack of a call of `map` to its callback's
-/// ordinary `parameters`. The same keys select fixed and dynamic children.
-pub(crate) fn map_bindings<'p, 'a>(
-    map: &Signature,
-    parameters: &'p [crate::FunctionParameter],
-    arguments: &'a [Argument],
-) -> Option<Vec<MapBinding<'p, 'a>>> {
-    let pack = map.parameters.iter().position(|item| item.name == "args")?;
-    let ordinary = parameters.iter().enumerate().filter(|(_, item)| {
-        item.declared()
-            .is_none_or(|declared| !declared.configuration)
-    });
-    Some(
-        ordinary
-            .enumerate()
-            .map(|(ordinal, (parameter, item))| {
-                let key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                    PackKey::Name(name.to_string())
-                });
-                let given = arguments.iter().enumerate().find(|(_, argument)| {
-                    argument.parameter == Some(pack) && argument.pack.as_ref() == Some(&key)
-                });
-                MapBinding {
-                    parameter,
-                    item,
-                    given,
-                }
-            })
-            .collect(),
-    )
-}
+pub(crate) use crate::values::{collection_callback, map_bindings};
 
 /// FN-1, FN-17, MAP-2: the named callback of a checked core `map`, with what
 /// the call gives its `const` parameters, in the callback's own slots. Its

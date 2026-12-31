@@ -13,6 +13,9 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `batch_close` calls `is_closing` for each named reading. With no closing
+  reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
+  [CTRL-16][control]).
 - A callback, `neg_`, selected when a generic graph supplies the input
   type ([GEN-7][generics], [FN-17][functions]).
 - In `positive_fills`, the callback returns the fill count or null.
@@ -41,6 +44,8 @@ missing or of any length, and are totalled too.
   feeds' reading types one type ([GEN-7d][generics]).
 - Two sizes tied by a formula, `requires Edges == Bins + 1`, which the
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
+- `corrected_batch` applies the same `const` correction to every reading
+  in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`

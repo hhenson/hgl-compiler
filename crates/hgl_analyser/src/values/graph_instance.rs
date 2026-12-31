@@ -216,7 +216,7 @@ impl GraphDestinations {
                     .keys()
                     .any(|(_, role, at)| *role == super::Read::Generics && projections.contains(at))
             });
-        // EXPR-9: so does a value of a dictionary kept for its column's type.
+        // EXPR-9: so does a dictionary key or value kept for its column's type.
         replay_source |= sources.entries.is_some();
         Self {
             sources,
@@ -1622,7 +1622,7 @@ fn check_control(
                     if !reported {
                         typer.results.diagnostics.emit(report);
                     }
-                } else if let Some((what, rule)) = Typer::read_only_inside(place) {
+                } else if let Some((what, rule)) = typer.read_only_inside(place) {
                     // GEN-20, NATIVE-6, TYPE-16: a place that was deferred
                     // when it was read is checked for what it settled to.
                     // One whose root is no `var` was rejected on its root

@@ -784,8 +784,10 @@ fn category_with_facts(
         // (UNIT-7, UNIT-13).
         ExprKind::Local(local)
         | ExprKind::Narrowed(local)
-        | ExprKind::DeferredPresent(local)
-        | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
+        | ExprKind::DeferredPresent(local) => local_category(*local),
+        // MAP-7, FN-1: a fixed map passes an ordinary const input through its pack.
+        ExprKind::PackEntry { ordinary: true, .. } => Value,
+        ExprKind::PackEntry { pack, .. } => local_category(*pack),
         // FMT-6, FMT-9: the cycle clock makes the selected value call
         // temporal even when the user supplied only scalar arguments.
         ExprKind::Call { text: Some(plan), .. } if plan.needs_cycle => Connection,
@@ -1097,13 +1099,18 @@ fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
 }
 
-/// EXPR-9: whether a value of the dictionary `value`, whose type has settled,
-/// has another type than its values share. The values are read before it.
-fn pending_entries(value: &Expr) -> bool {
-    let (ExprKind::Pairs(entries), Type::Dict { value: of, .. }) = (&value.kind, &value.ty) else {
+/// EXPR-9: whether a key or value differs from its settled column type.
+fn pending_entries(dict: &Expr) -> bool {
+    let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&dict.kind, &dict.ty) else {
         return false;
     };
-    whole(&value.ty) && (entries.iter()).any(|(_, entry)| whole(&entry.ty) && entry.ty != **of)
+    if !whole(&dict.ty) {
+        return false;
+    }
+    let key = key.without_key_parts();
+    entries
+        .iter()
+        .any(|(k, v)| (whole(&k.ty) && k.ty != key) || (whole(&v.ty) && v.ty != **value))
 }
 
 /// Settle a concrete graph with source branch and field inference available.
@@ -1222,7 +1229,7 @@ pub(super) fn record_with(
                         && (pending_function_inference(&value.kind)
                             // TYPE-5: so for the fields kept with a type pack.
                             || pending_fields(&value.kind)
-                            // EXPR-9: and for the values kept with a dictionary.
+                            // EXPR-9: and for the keys and values kept with a dictionary.
                             || typer.as_deref().is_some_and(|typer| {
                                 typer.sources.entries.is_some() && pending_entries(value)
                             })) =>
@@ -1451,6 +1458,14 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
         | (Type::Set(current), Type::Set(inferred))
         | (Type::Atomic(current), Type::Atomic(inferred))
         | (Type::Delta(current), Type::Delta(inferred)) => fill_type(current, *inferred),
+        // TYPE-11, GEN-2, FN-17: a temporal callback can supply part of
+        // the window's element type. Keep the bounds from the template.
+        (
+            Type::RollingWindow { value, .. },
+            Type::RollingWindow {
+                value: inferred, ..
+            },
+        ) => fill_type(value, *inferred),
         // TYPE-9: a payload that settles to a whole publication can
         // lose its provisional atomic wrapper.
         (current @ Type::Atomic(_), inferred) => {

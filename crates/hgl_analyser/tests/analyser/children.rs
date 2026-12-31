@@ -2874,6 +2874,135 @@ fn a_generic_child_that_is_named_or_checked_when_it_runs_is_accepted() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-7 D1, TIME-1, FN-16.
+#[test]
+fn dependent_payload_reads_stop_at_the_temporal_child() {
+    let checked = common::module(
+        r#"export struct Share { id: i64 }
+export struct Book {
+    share: atomic<Share>
+    recent: rolling_window<i64, 3>
+}
+export fn unguarded_atomic<T>(book: T) -> i64 requires T == Book {
+    when valid([]) { return book.share.id }
+}
+export fn ref_window<T>(ref book: T) -> i64 requires T == Book {
+    when valid(book) { return book.recent[0] }
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:29 phase/payload.unguarded TIME-1",
+            "m.hgl:11:31 phase/ref.read FN-16"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7b, GEN-19, TIME-9: a struct bound leaves the field to the instance.
+#[test]
+fn dependent_selectors_name_the_guarded_child() {
+    let checked = common::module(
+        r#"export struct Quote { bid: i64 }
+export struct Book {
+    quote: Quote
+    quotes: list<Quote, 1>
+}
+export fn chained_selectors<T>(book: T) -> i64 requires T == Book {
+    when valid(getattr_(book.quote, "bid")) && valid(getitem_(book.quotes, 0)) {
+        return book.quote.bid
+    }
+}
+export fn open_selector<T>(quote: T) -> bool requires T in struct {
+    when { return valid(getattr_(quote, "bid")) }
+}
+fn quote_has_bid(quote: Quote) -> bool => open_selector(quote)
+export fn symmetric_child<T>(book: T) -> i64 requires Book == T {
+    when valid(book.quote.bid) { return book.quote.bid }
+}
+export fn linked_child<T, U>(book: T) -> i64 requires T == U && U == Book {
+    when valid(book.quote.bid) { return book.quote.bid }
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7b, GEN-19, TIME-9: naming an endpoint still requires a known getter.
+#[test]
+fn an_unbounded_selector_rejects_where_declared() {
+    let checked = common::module(
+        r#"export fn open_selector<T>(quote: T) -> bool {
+    when { return valid(getattr_(quote, "bid")) }
+}
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+}
+
+/// GEN-7, GEN-17, TIME-9.
+#[test]
+fn all_valid_defers_a_pack_member_until_specialization() {
+    let checked = common::module(
+        r#"const ZERO: i64 = 0
+export struct Holder<U> { inner: U }
+export fn pack_child<T, ...Ts{1:*}>(x: T, rest: ...Ts) -> bool requires T == Holder<Ts[ZERO]> {
+    when { return all_valid(x.inner) }
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-14, GEN-17, ERR-9.
+#[test]
+fn invalid_pack_key_in_requirement_finishes() {
+    let checked = common::module(
+        r#"export struct Holder<U> { inner: U }
+export fn pack_child<T, ...Ts{1:*}>(x: T, rest: ...Ts) -> bool requires T == Holder<Ts[0]> {
+    when { return all_valid(x.inner) }
+}
+"#,
+    );
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|line| line.contains("type/generic.argument_kind GEN-14")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7 D1, FN-15, TYPE-24.
+#[test]
+fn singleton_bytes_properties_are_read_only() {
+    let checked = common::module(
+        r#"const fn flip(var flag: bool) { flag = !flag }
+export const fn touch_bytes<T>(var data: T) requires T == bytes {
+    flip(data.is_contiguous)
+}
+export struct Buffer { data: bytes }
+export const fn touch_buffer<T>(var b: T) requires T == Buffer {
+    flip(b.data.is_contiguous)
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:10 name/binding.immutable TYPE-24",
+            "m.hgl:8:10 name/binding.immutable TYPE-24"
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-19b, GEN-8c, TIME-9: only the field name awaits the instance.
 #[test]
 fn concrete_generic_field_name() {

@@ -113,6 +113,16 @@ its corresponding backup feed ([CTRL-4][sources], [CTRL-14][sources]).
     }
 ```
 
+Where each venue's feed is a quote already, the switch gives the whole one.
+On a change of venue the selected quote ticks with both the sides it holds
+([CTRL-13][sources]).
+
+```hgl
+/** The quote of the selected venue. Both of its sides change venue in one tick. */
+export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =>
+    if backup { secondary } else { primary }
+```
+
 The venues' prices can also arrive as one dictionary, which holds only the
 venues that show a price. `all_valid(prices)` admits the entries it holds,
 and does not say that a given venue is among them. So the read of one takes
@@ -416,6 +426,10 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 On hgraph, `checked_tick` in the same file withdraws the quote when the
 adjusted price falls to zero or below. A second rejected tick leaves
 readers asleep ([TIME-7][temporal]).
+
+In `market`, a venue can keep quoting a bid while withdrawing the ask.
+Only a change to the ask wakes `offer_available` on either target
+([TIME-3][temporal], [TIME-7][temporal]).
 
 The same price rule works for a single tick and for every tick in a trace
 ([FN-6][functions]). The test checks both forms on a price at the threshold.

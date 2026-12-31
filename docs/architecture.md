@@ -62,7 +62,7 @@ Rules for every stage:
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
 | `hgl_stamp_and_path` | Reads an SDK's `hgl-sdk.txt` and resolves the links of a path. `hgl_hgraph_driver` and `hgl_build_tool` share it. It has no dependency, so that `crates/hgl_build_tool/check-sdk-stamp` can build it with `rustc` alone | implemented |
-| `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo | implemented |
+| `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo. Shares tree traversal and timed file copies between the Rust driver's test fixtures and release packaging | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: tables of `eval` are not aligned. See [Formatting](architecture/cli.md#formatting) |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
@@ -119,13 +119,12 @@ and `import.undeclared_library` (LIB-12), for the
 `generic.choice_limit` (GEN-14),
 `generic.length_limit` (GEN-10), `range.passes` (CTRL-16), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
-(hhenson/hgl_spec#479), `application.value` (UNIT-14), and two warnings of the
+(hhenson/hgl_spec#479), and two warnings of the
 reading of brackets that ends with #4064, `operator.sequence_reading` (GEN-5g)
 and `sequence.braces_expected` (EXPR-9).
 `generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
-for each application. `application.value` marks a module's constant or default that two
-applications of one program would give different values. `range.passes`
+for each application. `range.passes`
 bounds the passes of a graph's constant range that are read one by one, at 4096,
 and those in which a list's index is checked, at 1,048,576. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
@@ -241,6 +240,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver`, `hgl_build_tool` | handles stops during preparation, native builds, application execution and packed tests |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS, `hgl_cli`'s tests on Linux, `hgl_driver`'s tests on Unix | passes the build lock to native jobs and sets the parent-death signal on Linux. Tests observe lock opens with inotify on Linux, block signals, check that a child was reaped, and limit a child’s file size to test a record write error |
+| `nix` | `hgl_build_tool` on Unix | measures the user and system CPU time of each reaped SDK job |
 | `nix` | `hgl_net_shm` | maps the rings, checks file ownership, seals the Linux backing file and shuts down the socket on refusal. Tests poll for wakes and measure processor time |
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
@@ -253,7 +253,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `shlex` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the run paths of CMake's link flags, and a checked document's `$ hgl ...` line, split into arguments as a POSIX shell splits them |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s and `hgl_rust_driver`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard, and the Rust runtime build that tests share |
+| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery and the CLI source guard |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |

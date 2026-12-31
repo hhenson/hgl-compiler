@@ -308,3 +308,73 @@ fn pick(b: bool, c: bool, x: i64) -> i64 {{
         assert!(graph(&lower(1), "pick").unwrap().is_ok());
     }
 }
+
+/// CTRL-6, CTRL-14: only a selectable arm can rebind a variable after the
+/// enclosing selection. The default's assignments still wire (#4988).
+#[test]
+fn nested_covered_default_writes_stay_in_the_default() {
+    for (arm, expected_outputs) in [("{}", 0), ("y = x", 1)] {
+        let source = format!(
+            "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    var y = x
+    var z = x
+    if a {{
+        switch b {{
+            case true: {arm}
+            case false: {{}}
+            default: {{
+                y = -x
+                z = -x
+            }}
+        }}
+    }}
+    return y + z
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let y = body(&program, "m", "pick")
+            .locals
+            .iter()
+            .position(|local| local.name == "y")
+            .unwrap();
+        let expected = vec![Output::Var(y); expected_outputs];
+        let lowered = crate::lower(&program, LIMITS, 0, &mut Diagnostics::new());
+        let body = &graph(&lowered, "pick")
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .graph
+            .body;
+        let Some(Step::Selection(outer)) = body[2].steps.last() else {
+            panic!("expected a temporal if");
+        };
+        assert_eq!(outer.gives, expected);
+        let Some(Step::Selection(inner)) = outer.branches[0].body.body[0].steps.last() else {
+            panic!("expected a temporal switch");
+        };
+        assert_eq!(inner.gives, expected);
+        let default = inner.branches.last().unwrap();
+        assert_eq!(default.body.body.len(), 2 + expected_outputs);
+    }
+}
+
+/// UNIT-14: the source index of q is outside the first view. A filter
+/// must follow q's path into the view that contains it.
+#[test]
+fn graph_filter_uses_the_source_module_index() {
+    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
+    let app = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
+        )
+    };
+    let (p, q) = (app("p", 1), app("q", 7));
+    let source = program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let lowered = crate::lower(&source, LIMITS, PASSES, &mut Diagnostics::new());
+    assert_eq!(lowered.other_applications.len(), 1);
+    let printed = crate::print::graphs(&lowered, source.module_index("q"));
+    assert!(printed.contains("--- q graph `g` @"), "{printed}");
+    assert!(!printed.contains("--- p "), "{printed}");
+}

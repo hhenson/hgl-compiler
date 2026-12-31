@@ -156,3 +156,39 @@ test order { assert eval run_pick([[1, 2]], [[3, 4]]) == [1] }
     let (outcomes, _) = recorded(&file, directory.path());
     assert_eq!(outcomes, [CaseOutcome::Passed]);
 }
+
+/// EXPR-2, TIME-7. Each index writes the same output it selects from.
+/// The second index must see the first one's write, exactly once.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn output_selectors_finish_before_borrowing_the_parts() {
+    let source = "module m
+fn selected(p: i64) -> list<list<i64, 2>, 2> {
+    inject out
+    when {
+        out[0][0] = p
+        out[1][0] = 0
+        out[1][1] = out[{
+            out[1][0] = out[1][0] + 1
+            0
+        }][{
+            out[1][0] = out[1][0] * 2
+            0
+        }] + out[1][0]
+    }
+}
+fn seen(p: i64) -> i64 {
+    let rows = selected(p)
+    return rows[1][1]
+}
+test indices {
+    assert eval seen([3, 5]) == [5, 7]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::indices\neval 21\ncell 0 5\ncell 1 7\nended\npassed\n"
+    );
+}

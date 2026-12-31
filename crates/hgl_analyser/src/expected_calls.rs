@@ -27,7 +27,6 @@
 //! search ([`Line::Unsupported`]): it may be the first false one, and the code
 //! of a later one would then be the wrong one.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,14 +40,11 @@ use crate::hir::{
     Answer, Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
     needs_pack_inputs,
 };
-use crate::instance::InstanceReads;
 use crate::instance_set::{
     Instance, InstanceInputs, InstanceKey, InstanceState, bounded_instance_key,
     called_or_referenced, walk_body_calls, walk_nested_calls, whole_generics,
 };
-use crate::known_constants::{
-    Evaluated, ValueCalls, condition_value, constant_argument, null_value,
-};
+use crate::known_constants::{Evaluated, Reader, ValueCalls, constant_argument, null_value};
 use crate::ordinary::{self, Ask};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Detail, Parameter, Type};
@@ -323,7 +319,17 @@ enum Provider {
 /// UNIT-13: evaluate a constant argument with the selected value functions
 /// and their defaults for FN-20 conditions, CAP-9 pool settings and TST-7 keys.
 pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<Expr> {
-    constant_argument(program, &Calls(program), value)
+    constant_argument(program, &Calls(program), value, None)
+}
+
+/// GEN-2d, UNIT-13: evaluate a generic default with the same resolver for
+/// every call the reader reaches, including those in value function bodies.
+pub(crate) fn evaluated_default(
+    program: &Program,
+    value: &Expr,
+    resolve: &crate::known_constants::ResolveDefaults<'_>,
+) -> Evaluated<Expr> {
+    constant_argument(program, &Calls(program), value, Some(resolve))
 }
 
 /// What the program says of the calls a constant makes.
@@ -349,30 +355,6 @@ impl ValueCalls for Calls<'_> {
             .then(|| instance_of(self.0, call))
             .flatten()
             .map(|(_, instance)| instance)
-    }
-
-    fn callback_arguments<'a>(
-        &self,
-        target: &Callee,
-        arguments: &'a [Argument],
-    ) -> Cow<'a, [Argument]> {
-        // FN-18: reuse instance placement. Borrow the original arguments
-        // when no configuration can shift their slots.
-        if let Some((module, declaration)) = target.declaration()
-            && let Some(Detail::Callable(signature)) =
-                self.0.modules[module].details.get(declaration)
-            && signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.configuration)
-        {
-            let mut placed = arguments.to_vec();
-            self.0
-                .place_callback_slots(&mut target.clone(), &mut placed);
-            Cow::Owned(placed)
-        } else {
-            Cow::Borrowed(arguments)
-        }
     }
 
     fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr> {
@@ -544,10 +526,15 @@ impl Check<'_> {
                     _ => None,
                 });
             let values = values.collect();
-            match condition_value(self.program, &calls, &line.condition, &generics, values) {
+            match Reader::new(self.program).condition_value(
+                &calls,
+                &line.condition,
+                &generics,
+                values,
+            ) {
                 Evaluated::Value(false) => Line::False,
                 Evaluated::Value(true) | Evaluated::None => Line::Passes,
-                Evaluated::Unsupported => Line::Unsupported,
+                Evaluated::ReaderLimit | Evaluated::Unsupported => Line::Unsupported,
             }
         };
         let (broken, _) = stated
@@ -1125,7 +1112,8 @@ impl<'a> Scan<'a> {
                     {
                         // FN-17, UNIT-8: only omitted arguments use defaults.
                         // Forwarded callbacks still refer to the caller's slots.
-                        let placed = Calls(program).callback_arguments(target, arguments);
+                        let placed =
+                            crate::known_constants::callback_arguments(program, target, arguments);
                         self.call(value, target, &placed, slots, fixed);
                     }
                 }
@@ -1282,5 +1270,74 @@ impl<'a> Scan<'a> {
                 None => self.found = Provider::Asked,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::analyse_files;
+    use hgl_source::{FileId, SourceMap};
+
+    /// Analyse the module and keep the source of the typed FLAG initializer.
+    fn flag_initializer(source: &str) -> (Program, Expr, SourceMap, FileId) {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", source).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let flag = unit.constants[unit.scope["FLAG"][0]]
+            .as_ref()
+            .unwrap()
+            .value
+            .clone();
+        (program, flag, sources, file)
+    }
+
+    /// FN-20, UNIT-13: a local read spends a step on its bound value too.
+    #[test]
+    fn condition_exhaustion_is_distinct_from_an_unsupported_expression() {
+        let (program, flag, _, _) = flag_initializer("module m\nconst FLAG: bool = false\n");
+        let local = Expr::unsettled(ExprKind::Local(0), flag.ty.clone(), flag.at);
+        let read = |steps| {
+            let mut reader = Reader::new(&program);
+            reader.steps_left = steps;
+            reader.condition_value(
+                &Calls(&program),
+                &local,
+                &[],
+                vec![(0, Rc::new(flag.clone()))],
+            )
+        };
+        assert!(matches!(read(1), Evaluated::ReaderLimit));
+        assert!(matches!(read(2), Evaluated::Value(false)));
+        assert!(matches!(
+            Reader::new(&program).condition_value(&Calls(&program), &local, &[], vec![]),
+            Evaluated::Unsupported
+        ));
+    }
+
+    /// UNIT-8, UNIT-13, FN-20: compare the former direct read with the
+    /// shared root, including the returned expression's source location.
+    #[test]
+    fn a_default_keeps_its_value_and_place() {
+        let (program, expression, sources, file) = flag_initializer(concat!(
+            "module m\n",
+            "const fn flag(value: bool = false) -> bool => value\n",
+            "const FLAG: bool = flag()\n",
+        ));
+        let previous = Reader::new(&program)
+            .direct_argument(&Calls(&program), &expression)
+            .unwrap();
+        let Evaluated::Value(current) = evaluated_argument(&program, &expression) else {
+            panic!("the default is constant");
+        };
+        assert_eq!(current, previous);
+        assert_eq!(sources.file(file).slice(current.at.span), "false");
+        assert!(matches!(
+            current.kind,
+            ExprKind::Literal(Value::Bool(false))
+        ));
     }
 }

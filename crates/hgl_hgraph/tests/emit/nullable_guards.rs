@@ -2,6 +2,34 @@
 
 use super::emit_with;
 
+/// EXPR-20, EXPR-6, FN-6: a configured link is an eager call. Neither
+/// its operands nor its setting prove a non-null read in a later operand.
+#[test]
+fn configured_links_in_graphs_are_calls() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            r#"module m
+impl const fn and_{flip: bool}(lhs: bool, rhs: bool) -> bool =>
+    if flip { !(lhs && rhs) } else { lhs && rhs }
+const fn positive(n: i64) -> bool => n > 0
+fn by_name(x: i64?) -> bool => and_{flip: true}(x != null, positive(x))
+fn by_link(x: i64?) -> bool => (x != null) &&{flip: true} positive(x)
+fn by_setting(flag: bool, x: i64?) -> bool => flag &&{flip: x != null} positive(x)
+fn grouped(flag: bool, x: i64?) -> bool => ((x != null) &&{flip: true} flag) && positive(x)
+test named { let r = eval by_name(x: [1]) }
+test linked { let r = eval by_link(x: [1]) }
+test setting { let r = eval by_setting(flag: [true], x: [1]) }
+test nested { let r = eval grouped(flag: [true], x: [1]) }
+"#,
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for name in ["named", "linked", "setting", "nested"] {
+        assert_eq!(emitted.blocked(name), None, "{name}");
+    }
+}
+
 /// EXPR-6, ERR-12, CTRL-14: a read under a field can be selected.
 /// A write in that same operand, including through a var parameter (FN-15),
 /// cannot be made conditional.

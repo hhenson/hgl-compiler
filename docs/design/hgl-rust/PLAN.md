@@ -146,8 +146,9 @@ The generated program still has to match hgraph.
 The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
 and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
 `Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var` and loop beside its typed
-statement. The second part has writes and `invalidate` of one part, a list of readers for each part, deltas,
-the facts on writes, and stamps at the end of an evaluation above 8.
+statement. A node now writes and invalidates one part, reads back its result and passes on an input.
+Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
+the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
@@ -164,10 +165,12 @@ result, a lifted call over such a value, and a connection of a nullable or of a 
 Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
 of 4a need one to show that they start fresh. Cells of other types are left.
 
-Of 4a, generated code has `if` and `switch` over a connection with one scalar result or none (#4627): with
-and without `else`, by a `bool`, an integer or a text, with an early `return`, a `var` that a branch assigns and
-ordinary values. A branch takes scalar connections. Reported with their place: a result or a taken connection
-that is a struct, a collection, a window or a reference, more than one result, and an enum as the selector.
+Of 4a, generated code has `if` and `switch` over a connection with one result or none (#4627, #4737): with
+and without `else`, by a `bool`, an integer, a text or an enum, with an early `return`, a `var` that a branch
+assigns and ordinary values. The result is a scalar, an enum, a struct, a tuple, a fixed list, or a set or a
+dictionary of scalars. A branch takes any of these, a dictionary of structs and an `atomic` struct. Reported with
+their place: a result that is a nullable, a dictionary of structs or an `atomic`, a window or a reference as a result or
+taken, more than one result, an enum in a node, and a test's local of an enum in a trace.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
 Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback

@@ -1397,18 +1397,6 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
-    /// CTRL-15, TYPE-14: the layout and whether its fields project
-    /// atomically. Input omission does not change the published fields.
-    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
-        if !self.modes.graph() {
-            return (&sequence.ty, false);
-        }
-        match self.omission_removed(&sequence.ty) {
-            Type::Atomic(payload) => (payload, true),
-            ty => (ty, false),
-        }
-    }
-
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
     /// bindings expands into a pass per field.
     fn iteration_fields(
@@ -3113,6 +3101,28 @@ pub(super) fn configured_symbols(
         })
 }
 
+/// CTRL-6, TYPE-5, UNIT-8: typing a default can itself check a switch
+/// label with a fresh reader. Leave nested speculative reads to the
+/// ordinary defaults pass and its cycle check. Once typing returns, the
+/// original reader follows further defaults with its own dependency stack.
+fn early_label_default(
+    program: &Program,
+    field: crate::types::FieldRef,
+    ty: &Type,
+) -> Option<crate::hir::DefaultExpr> {
+    use super::operator_defaults::FieldDefaultReads;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SPECIALIZING: RefCell<()> = const { RefCell::new(()) };
+    }
+    SPECIALIZING.with(|active| {
+        // The borrow spans specialization and is released even on unwinding.
+        let _guard = active.try_borrow_mut().ok()?;
+        program.read_field_default(field, &[], None, ty, &mut Diagnostics::new())
+    })
+}
+
 /// EXPR-13, CTRL-6: convert the selected implementation's result just
 /// like a literal or enum member supplied by placement.
 fn configured_label(
@@ -3120,7 +3130,8 @@ fn configured_label(
     label: &Expr,
     instance: &[(Location, Argument)],
 ) -> Option<ConstantValue> {
-    let result = crate::known_constants::configured_label(program, label, instance)?;
+    let result =
+        crate::known_constants::configured_label(program, label, instance, early_label_default)?;
     placed_label_constant(program, &result, 0, &mut HashMap::new())
 }
 

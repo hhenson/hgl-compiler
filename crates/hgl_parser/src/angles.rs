@@ -509,7 +509,14 @@ fn precedence(node: &SyntaxNode) -> Option<u8> {
     }
     node.children_with_tokens()
         .filter_map(|element| element.into_token())
-        .find_map(|token| binary_tier(token.kind()))
+        .find_map(|token| {
+            // EXPR-21: the contextual operator has the tier of `<`.
+            if token.kind() == K::Ident && token.text() == "in" {
+                binary_tier(K::Lt)
+            } else {
+                binary_tier(token.kind())
+            }
+        })
 }
 
 /// EXPR-2: only the first comparison inherits a label or spread.

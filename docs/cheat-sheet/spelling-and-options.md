@@ -26,6 +26,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `flag<(@2024-02-29 < @2024-03-01)>()`, `flag<((7.0 // 0.0) == (1.0 / 0.0))>()` | Both pass `true` as a constant argument | Calendar order for dates and `.ieee` for floating division | [GEN-8][gen], [NUM-1][num] |
 | `a /{zero: .error} b` | `.error` a `result`, `.fail` raises; for an `f64` result also `.ieee`, `.nan`. Applies to `//` and `%` too. In a constant, `.error` handles zero divisors but overflow still rejects | `.ieee` for an `f64` result (`/` of two `i64` too), else `.fail` | [NUM-3][num], [NUM-12][num] |
+| `a /{zero: policy()} b`, `div_(a, b, zero: policy())` | With `const fn policy() -> ZeroPolicy => .fail`, a zero divisor raises `numeric.division_by_zero` | `.ieee` for an `f64` result | [GEN-8c][gen], [NUM-3][num] |
 | `a =={abs: 0.5} b`, `a =={rel: 0.01} b` | Equal within a tolerance. Both `==` and `!=` reject negative or nonfinite tolerances in constants | `0.0`: exact | [NUM-4][num] |
 | `impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool`, `live &&{lenient: true} (bid // size > 1)` | Configured `&&` and <code>&#124;&#124;</code> evaluate the left side, the settings, then the right side. The left side guards nothing. Use a plain `&&` or an `if` to guard the division. | a plain `&&` stops at a false left side in value code | [EXPR-20][expr], [EXPR-6][expr], [EXPR-13][expr] |
 | `requires eq_{abs: f64}(T, T) -> bool` | A generic body may use `==` with `abs` | a warning at a use whose options it leaves out | [GEN-16][gen] |
@@ -46,7 +47,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `debug_print{trigger: beat, sample: 10, require_valid: true}("a is {}", a)` | As `format`, but it takes no `not_valid` or `ticked`. `hgl check --deny debug-print` [rejects each call](../architecture/cli.md#checks-a-project-can-switch-on) | the same, but `require_valid: false` | [DBG-4][dbg], [DBG-5][dbg] |
 | `price{path: "venue.b"}(symbol)` | That instance of the service | the unnamed one | [SVC-3][svc] |
 | `approve{timeout: 5s}(cost)` | How long to wait for the reply | the declaration's | [SVC-7][svc] |
-| `burst{max_burst: 2}(wire("go"))` | At most so many arrivals in a cycle | all that wait | [SVC-16][svc] |
+| `burst{max_burst: burst}(wire("go"))` | At most so many arrivals in a cycle | all that wait | [SVC-16][svc] |
 | `venue{reset: again(venue.status)}(symbols)` | A tick restarts a failed native adaptor | never | [SVC-47][svc] |
 | `bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}`<br>`bind`<br>`{max_pending: 500, max_status_pending: 50} link::socket{host: "venue.example"}` | Native adaptor queue limits. The target may follow on the next line. At file scope the options may also start one line after `bind`, as in [venue-link](../../examples/venue-link/live.hgl) | `10_000` ([CSVC-10][csvc]), `100` | [SVC-20][svc], [SVC-44][svc] |
 | `eval{length: 2s}`, `run{length: 500ms}`, `inject run_config{length: 3s}` | The run: `start`, `end` or `length`. An application injects | to the last event; `run` from now, until stopped | [CRUN-2][crun], [RUN-6][run] |

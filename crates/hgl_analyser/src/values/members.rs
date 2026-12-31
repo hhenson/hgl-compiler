@@ -385,6 +385,18 @@ fn member_base_shape(mut ty: &Type) -> &Type {
 }
 
 impl Typer<'_> {
+    /// CTRL-15, TYPE-14: the layout and whether its fields project
+    /// atomically. Input omission does not change the published fields.
+    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
+        if !self.modes.graph() {
+            return (&sequence.ty, false);
+        }
+        match self.omission_removed(&sequence.ty) {
+            Type::Atomic(payload) => (payload, true),
+            ty => (ty, false),
+        }
+    }
+
     /// GEN-7 D1, TIME-1: require whole admission in the declaration
     /// where every type the requirement permits needs it.
     pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
@@ -1046,21 +1058,24 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
             return unread;
         }
+        let missing = |typer: &mut Self| {
+            if let Some(report) = typer.missing_read(&base, name, at) {
+                typer.results.diagnostics.emit(report);
+            }
+            (ExprKind::Unread, Type::Unknown)
+        };
         let Some(operator) = self
             .selection
             .identity(self.env.program, CoreName::GetAttr.identity())
         else {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         };
         let operands = self.member_operands(operator, origin);
         let Some((value_source, name_source, projection_at)) = operands else {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         };
         if self.value_candidates(operator).is_empty() {
-            self.results.diagnostics.emit(report);
-            return unread;
+            return missing(self);
         }
         let name = written_name(name, at);
         let given = vec![
@@ -1585,7 +1600,7 @@ impl<'a> Typer<'a> {
                 ty: read,
                 ..base.clone()
             };
-            if Self::read_only_below(&place, &base).is_some() {
+            if self.read_only_below(&place, &base).is_some() {
                 return only_read();
             }
         }

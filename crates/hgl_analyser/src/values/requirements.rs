@@ -4,6 +4,8 @@
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
 mod applied;
+mod arm_facts;
+pub(super) use arm_facts::ArmFacts;
 pub(super) mod branch_types;
 mod categories;
 mod constants;
@@ -48,6 +50,7 @@ mod type_pass;
 mod type_tests;
 mod unmatched;
 use super::equal_types::combinations;
+pub(super) use super::fit::abstract_struct;
 use crate::body::OwnerId;
 use crate::body::Use;
 pub(super) use crate::substitution::strip_null_where_resolved;
@@ -76,8 +79,7 @@ use pack_predicates::{MemberKey, PackPredicate};
 pub(super) use part_reads::{HasPart, PartUse};
 pub(super) use solving::{PredicateReads, strip_null, trial_arguments, unjudged_candidate};
 pub(super) use stated::{
-    ArmTerm, abstract_struct, condition_arms, declared_condition, matching_condition,
-    matching_requirement,
+    ArmTerm, condition_arms, declared_condition, matching_condition, matching_requirement,
 };
 pub(super) use unmatched::Incomplete;
 use unmatched::first_operand;
@@ -1110,6 +1112,12 @@ impl<'a> Typer<'a> {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
+            // GEN-7a.1, GEN-17a: a tuple equality may leave only the
+            // callback keys unproved. Use the call site's rejection, so
+            // a failed public requirement still reports no candidate.
+            None if type_packs.iter().any(|pack| pack.pending_keys.is_some()) => {
+                rejected(self, unmet(program, callee, at, &condition))
+            }
             None => self
                 .unresolved_reflected_result(at, callee, generics)
                 .unwrap_or_else(|| {
@@ -2076,11 +2084,21 @@ impl<'a> Typer<'a> {
 /// reports the name (UNIT-10): it supplies nothing, so it is no value
 /// either.
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
+    use crate::body::Slot;
     for (unit, module) in program.modules.iter().enumerate() {
-        for (index, declaration) in module.declarations.iter().enumerate() {
-            let Some((generics, clause)) = required(program, (unit, index)) else {
-                continue;
-            };
+        let conditions = module
+            .declarations
+            .iter()
+            .enumerate()
+            .flat_map(|(index, declaration)| {
+                [Slot::Requires, Slot::OrderCondition]
+                    .into_iter()
+                    .filter_map(move |slot| {
+                        let (generics, clause) = holds::required_at(program, (unit, index), slot)?;
+                        Some((declaration, generics, clause))
+                    })
+            });
+        for (declaration, generics, clause) in conditions {
             let file = module.files[declaration.file].file;
             let uncallable = |name: &TokenSite, rule| {
                 crate::local_error(

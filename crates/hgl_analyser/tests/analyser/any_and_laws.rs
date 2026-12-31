@@ -3220,6 +3220,90 @@ const fn used() -> i64 => relay((1,), one_a, add_<i64>)
     );
 }
 
+/// GEN-8, GEN-18b, TYPE-18.
+#[test]
+fn a_type_constant_waits_for_the_callback_law() {
+    let checked = common::module(
+        r#"struct Flagged<const B: bool> { x: i64 }
+operator combine(a: i64, b: i64) -> i64 properties<i64> { associative }
+impl const fn combine(a: i64, b: i64) -> i64 => a + b
+const fn check_type<const law: bool = associative(op), const k: Type>(
+    op: const fn(i64, i64) -> i64,
+) -> i64
+    requires k == type(Flagged<law>(x: 1)) => 1
+test concrete_law_in_type_constant {
+    assert check_type(combine) == 1
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2, GEN-7c, FN-17: only the selected operator tells mapped its result.
+#[test]
+fn singleton_operands_keep_the_inferred_callback_result() {
+    for (declaration, callback) in [
+        ("operator describe(x: i64) -> str", "describe"),
+        ("operator describe<U>(x: U) -> str", "describe<T>"),
+    ] {
+        let checked = common::module(&format!(
+            r#"{declaration}
+impl const fn describe(x: i64) -> str => "integer"
+const fn mapped<A, R>(x: A, f: const fn(A) -> R) -> R => f(x)
+const fn label<T>(x: T) -> str requires T == i64 {{
+    let y = mapped(x, {callback})
+    return y
+}}
+"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{callback}: {}", checked.report);
+    }
+}
+
+/// GEN-2, GEN-7c, FN-17, TYPE-11: restore T in the first tuple position
+/// while the selected temporal operator supplies str for R in the second.
+#[test]
+fn singleton_operands_keep_the_inferred_window_element() {
+    let checked = common::module(
+        r#"operator recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3>
+impl fn recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3> {
+    when { return (x, "integer") }
+}
+fn mapped<A, R>(x: A, f: fn(A) -> rolling_window<tuple<A, R>, 3>) -> bool => true
+fn caller<T>(x: T) -> bool requires T == i64 => mapped(x, recent_pair)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-7c, GEN-18, FN-17.
+#[test]
+fn singleton_operands_supply_direct_and_packed_laws() {
+    let checked = common::module(
+        r#"operator plus<T>(a: T, b: T) -> T properties<i64> { associative }
+impl const fn plus(a: i64, b: i64) -> i64 => a + b
+operator empty_for<T, R>(a: T, b: T) -> list<R> properties<i64> { commutative }
+impl const fn empty_for<R>(a: i64, b: i64) -> list<R> => []
+const fn twice_by<T>(g: const fn(T, T) -> T, a: T) -> T requires associative(g) => g(a, a)
+const fn both<T, R>(g: const fn(T, T) -> list<R>, a: T) -> list<R>
+    requires commutative(g) => g(a, a)
+operator pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+impl const fn pass<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R => f(...args)
+const fn direct_bare<T>(a: T) -> T requires T == i64 => twice_by<T>(plus, a)
+const fn direct_ref<T>(a: T) -> T requires T == i64 => twice_by<T>(plus<T>, a)
+const fn partial_ref<T, R>(a: T) -> list<R> requires T == i64 =>
+    pass(both<T, R>, empty_for<T, R>, a)
+const fn symmetric_pack<T>(a: T) -> T requires i64 == T =>
+    pass(twice_by<T>, plus, a)
+const fn grouped_pack<T>(a: T) -> T requires (T) == i64 => pass(twice_by<T>, plus, a)
+const fn linked_pack<T, U>(a: T) -> T requires T == U && U == i64 => pass(twice_by<T>, plus, a)
+const fn linked_direct<T, U, V>(a: T) -> T requires V in {i64} && V == U && (T) == U =>
+    twice_by<T>(plus<T>, a)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-8b, GEN-7c: a named pack takes no written argument, so the first one
 /// a call writes is the next parameter's.
 #[test]
@@ -3421,7 +3505,7 @@ fn a_twice_negated_law_can_be_forwarded() {
 fn property_domains_use_constant_identity() {
     let checked = common::module(concat!(
         "struct Scaled<const k: f64> { value: f64 }\n",
-        "operator join<T>(a: T, b: T) -> T\n",
+        "operator scaled_join<T>(a: T, b: T) -> T\n",
         "    properties<Scaled<1>, Scaled<1.0>> { associative }\n",
         "    properties<Scaled<-0.0>, Scaled<0.0>> { commutative }\n",
     ));

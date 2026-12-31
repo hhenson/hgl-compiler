@@ -626,7 +626,7 @@ fn a_constant_from_an_omitted_generic_default_is_registered() {
         "struct Round : Shape { radius: f64 }\n",
         "struct Tagged<T> : Shape { tag: T? }\n",
         "const fn chosen<T>(sample: T, value: Shape = Tagged<T>(name: \"x\")) -> Shape => value\n",
-        "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+        "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
         "fn wired(const shape: Shape) -> str => name_of(shape)\n",
     );
     let omitted = written(&format!(
@@ -654,7 +654,7 @@ fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
             concat!(
                 "module lib\n",
                 "export abstract struct Shape { name: str }\n",
-                "fn name_of(shape: Shape) -> str { when { return shape.name } }\n",
+                "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
                 "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
                 "test own {\n",
                 "    struct Local : Shape { size: i64 }\n",

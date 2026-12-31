@@ -23,7 +23,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 use super::call_terms::Place;
 use super::candidates::{Given, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, reflected_bounds};
-use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
+use super::fit::{PackFacts, accepts_float, is_integer_literal, not_null, nullable, whole};
 use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
@@ -1133,7 +1133,7 @@ impl Typer<'_> {
         let index = generics.iter().position(|g| g.at == source)?;
         let mut found = vec![None; generics.len()];
         super::quantifiers::bind_type_equalities(
-            self.env.program,
+            (self.env.program, None),
             self.env.declaration,
             generics,
             &[],
@@ -1150,7 +1150,9 @@ impl Typer<'_> {
             .next()
             .map(|pack| pack.types)
     }
+}
 
+impl PackFacts for Typer<'_> {
     /// GEN-7a.1, GEN-10: expand only entries established in the declaration.
     fn known_tuple_entries(&self, types: &[Type]) -> Option<Vec<Type>> {
         let mut expanded = Vec::new();
@@ -1172,6 +1174,66 @@ impl Typer<'_> {
         Some(expanded)
     }
 
+    /// GEN-7a.1, EXPR-7: a tuple literal rebuilding a fixed tail has
+    /// one place per projection. Never allocate from a declared bound
+    /// alone, since a pack can be much larger than the written tuple.
+    fn projected_places(&self, types: &[Type], count: usize) -> Option<Vec<Type>> {
+        let (tail @ Type::Parameter { at, name }, prefix) = types.split_last()? else {
+            return None;
+        };
+        if !self.is_pack_marker(tail)
+            || prefix
+                .iter()
+                .any(|ty| self.is_pack_marker(ty) || matches!(ty, Type::Expansion { .. }))
+        {
+            return None;
+        }
+        let width = count.checked_sub(prefix.len())? as u64;
+        if self.stated_widths(*at) != (width, Some(width)) {
+            return None;
+        }
+        let by_position = super::pack_lengths::keyed_by_name(self.env.program, *at);
+        let mut places = prefix.to_vec();
+        for index in 0..i64::try_from(width).ok()? {
+            places.push(super::pack_lengths::indexed_member(
+                (*at, name.clone()),
+                index,
+                by_position,
+                None,
+            ));
+        }
+        Some(places)
+    }
+
+    /// EXPR-7, GEN-7a.1: a positional projection of a stated sequence
+    /// has the type at that position, independently of callback names.
+    fn stated_projection(&self, ty: &Type) -> Option<Type> {
+        let Type::PackMember {
+            pack,
+            key:
+                Constant {
+                    value: ConstantValue::Int(index),
+                    ..
+                },
+            by_position,
+            sequence: None,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        // EXPR-7, GEN-17a: positional packs canonicalize both forms
+        // to false. Only a named pack distinguishes a key from an offset.
+        if !*by_position && super::pack_lengths::keyed_by_name(self.env.program, *pack) {
+            return None;
+        }
+        let entries = self.stated_entries(*pack)?;
+        let position = crate::hir::resolve_index(*index, entries.len())?;
+        Some(entries[position].clone())
+    }
+}
+
+impl Typer<'_> {
     /// Known positions and widths in a tuple capture (GEN-10).
     fn tuple_shape(&self, pack: &TypePackArgument) -> Shape {
         self.tuple_shape_with_widths(pack, &[])

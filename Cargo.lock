@@ -411,6 +411,7 @@ dependencies = [
  "hgl_stamp_and_path",
  "hgl_test_host",
  "hgl_test_paths",
+ "nix",
  "proc-macro2",
  "regex",
  "rustix",
@@ -739,7 +740,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
- "walkdir",
 ]
 
 [[package]]

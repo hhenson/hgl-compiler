@@ -729,7 +729,15 @@ fn materialize_operator(
             {
                 continue;
             }
-            let test = candidate_test(operator, public, &bound.public, at, candidate_target);
+            let temporal = super::requirements::asks_as_graph(program, candidate_target);
+            let test = candidate_test(
+                operator,
+                public,
+                &bound.public,
+                at,
+                candidate_target,
+                temporal,
+            );
             let requirements = typer.answers_for(Some(&test), candidate_target, &cand_generics);
             requests.push(InstantiationRequest {
                 at,
@@ -759,6 +767,7 @@ fn candidate_test(
     arguments: &[Argument],
     at: Location,
     candidate_target: (usize, usize),
+    temporal: bool,
 ) -> Testing {
     let map: Vec<_> = public
         .generics
@@ -766,16 +775,24 @@ fn candidate_test(
         .map(|generic| generic.at)
         .zip(arguments)
         .collect();
+    // GEN-3d, GEN-16d: compare the same resolved types as answers_at.
+    let resolved =
+        |ty: &Type| crate::substitution::strip_null_where_resolved(substitute_within(ty, &map));
     Testing {
         operator,
         operands: public
             .parameters
             .iter()
             .filter(|parameter| !parameter.configuration)
-            .map(|parameter| substitute_within(&parameter.ty, &map))
+            .map(|parameter| resolved(&parameter.ty))
             .collect(),
-        result: public.result.as_ref().map(|ty| substitute_within(ty, &map)),
-        asking: Default::default(),
+        result: public.result.as_ref().map(resolved),
+        // GEN-16: Asking records only written options. An instantiate
+        // declaration supplies no configuration arguments.
+        asking: super::requirement_solver::Asking {
+            temporal,
+            ..Default::default()
+        },
         site: at,
         through_fields: false,
         negated: false,
@@ -1569,6 +1586,102 @@ fn candidate_pairs<'a>(
     Some(pairs)
 }
 
+/// GEN-6, GEN-8: start with the generic values shared with the operator.
+fn shared_value_arguments(
+    kind: DeclarationKind,
+    cand_sig: &Signature,
+    public: &Signature,
+    request: &Requested<'_>,
+) -> Vec<Option<Argument>> {
+    let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
+
+    for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
+        if matches!(generic.kind, GenericKind::Value(_)) {
+            // GEN-40: the key and result bind their own sizes, even
+            // when the implementation swaps two public names. Only
+            // independent options are shared by name (GEN-39b).
+            if kind == DeclarationKind::Mesh
+                && cand_sig
+                    .parameters
+                    .iter()
+                    .map(|parameter| &parameter.ty)
+                    .chain(&cand_sig.result)
+                    .any(|ty| super::unification::value_position(ty, generic.at))
+            {
+                continue;
+            }
+            let theirs = (public.generics.iter().zip(&request.found)).find(|(theirs, _)| {
+                theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
+            });
+            *slot = theirs.and_then(|(_, given)| given.clone());
+        }
+    }
+    found
+}
+
+/// GEN-2d, GEN-6g: retain the first default failure with the trial
+/// arguments until the candidate's requirements have been checked.
+fn judge_candidate_defaults(
+    typer: &Typer<'_>,
+    implementation: Implementation<'_>,
+    request: &Requested<'_>,
+    found: &[Option<Argument>],
+    defaulted: &[usize],
+    completed: &[Argument],
+    mut public_defaults: Vec<usize>,
+) -> (Vec<Argument>, Option<Diagnostic>) {
+    let ((candidate, cand_sig), (operator, public)) = implementation;
+    // GEN-6g: a shared option inherits the operator's default only if
+    // the candidate has none. A rejected operator can leave its slot empty.
+    let mut failed = None;
+    for (index, generic) in cand_sig.generics.iter().enumerate() {
+        if request.retains(&generic.name)
+            || (found[index].is_some() && !defaulted.contains(&index))
+            || !matches!(generic.kind, GenericKind::Value(_))
+        {
+            continue;
+        }
+        let Some((inherited, _)) = typer.candidate_default_source(implementation, generic) else {
+            continue;
+        };
+        if let Some(slot) = inherited {
+            public_defaults.push(slot);
+        } else if let Some(report) =
+            typer.default_operator_report(request.at, candidate, &cand_sig.generics, index, found)
+        {
+            failed = Some(report);
+            break;
+        }
+    }
+    if failed.is_none() && !public_defaults.is_empty() {
+        let given: Vec<_> = completed.iter().cloned().map(Some).collect();
+        failed = public_defaults.into_iter().find_map(|slot| {
+            public_default_error(typer, request.at, (operator, public), slot, &given)
+        });
+    }
+    let generics = super::requirements::trial_arguments(&cand_sig.generics, found);
+    // GEN-2d, GEN-8b: even with an open pack a fixed argument can decide
+    // a required default. Keep its failure until both requirements have
+    // had a chance to exclude this candidate.
+    let named = (operator.name.as_str(), candidate.at);
+    let required = |name: &str| {
+        if request.retains(name) {
+            Read::No
+        } else {
+            Read::Yes
+        }
+    };
+    let failed = failed.or_else(|| {
+        let judged = typer.judged_defaults(implementation, (&generics, defaulted), &|| {
+            completed.to_vec()
+        });
+        TakenDefault::new(judged, named, &required)
+            .required_failure()
+            .map(|failure| failure.report(request.at))
+    });
+    (generics, failed)
+}
+
 /// Bind candidate generics from requested types and named values (GEN-6, GEN-8).
 /// A signature mismatch rejects the candidate. An open binding can still
 /// match the signature, and a failed default leaves its value unknown.
@@ -1578,19 +1691,9 @@ fn bind_candidate_generics(
     request: &Requested<'_>,
     supplied: &[hir::TypePackArgument],
 ) -> Option<CandidateBinding> {
-    let ((candidate, cand_sig), (operator, public)) = implementation;
+    let ((_, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
-    let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
-
-    // 1. Bind matching generic value parameters shared with the operator.
-    for (slot, generic) in found.iter_mut().zip(&cand_sig.generics) {
-        if matches!(generic.kind, GenericKind::Value(_)) {
-            let theirs = (public.generics.iter().zip(&request.found)).find(|(theirs, _)| {
-                theirs.name == generic.name && matches!(theirs.kind, GenericKind::Value(_))
-            });
-            *slot = theirs.and_then(|(_, given)| given.clone());
-        }
-    }
+    let mut found = shared_value_arguments(operator.kind, cand_sig, public, request);
 
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that
@@ -1699,54 +1802,15 @@ fn bind_candidate_generics(
         }
     }
 
-    // GEN-6g: a shared option inherits the operator's default only if
-    // the candidate has none. A rejected operator can leave its slot empty.
-    let mut failed = None;
-    for (index, generic) in cand_sig.generics.iter().enumerate() {
-        if request.retains(&generic.name)
-            || (found[index].is_some() && !defaulted.contains(&index))
-            || !matches!(generic.kind, GenericKind::Value(_))
-        {
-            continue;
-        }
-        let Some((inherited, _)) = typer.candidate_default_source(implementation, generic) else {
-            continue;
-        };
-        if let Some(slot) = inherited {
-            public_defaults.push(slot);
-        } else if let Some(report) =
-            typer.default_operator_report(request.at, candidate, &cand_sig.generics, index, &found)
-        {
-            failed = Some(report);
-            break;
-        }
-    }
-    if failed.is_none() && !public_defaults.is_empty() {
-        let given: Vec<_> = completed.iter().cloned().map(Some).collect();
-        failed = public_defaults.into_iter().find_map(|slot| {
-            public_default_error(typer, request.at, (operator, public), slot, &given)
-        });
-    }
-    let generics = super::requirements::trial_arguments(&cand_sig.generics, &found);
-    // GEN-2d, GEN-8b: even with an open pack a fixed argument can decide
-    // a required default. Keep its failure until both requirements have
-    // had a chance to exclude this candidate.
-    let named = (operator.name.as_str(), candidate.at);
-    let required = |name: &str| {
-        if request.retains(name) {
-            Read::No
-        } else {
-            Read::Yes
-        }
-    };
-    let failed = failed.or_else(|| {
-        let judged = typer.judged_defaults(implementation, (&generics, &defaulted), &|| {
-            completed.clone()
-        });
-        TakenDefault::new(judged, named, &required)
-            .required_failure()
-            .map(|failure| failure.report(request.at))
-    });
+    let (generics, failed) = judge_candidate_defaults(
+        typer,
+        implementation,
+        request,
+        &found,
+        &defaulted,
+        &completed,
+        public_defaults,
+    );
     if failed.is_none()
         && !generics.iter().enumerate().all(|(index, argument)| {
             type_packs.iter().any(|p| p.parameter == index)
@@ -2165,4 +2229,57 @@ fn push_unique(requests: &mut Vec<InstantiationRequest>, request: InstantiationR
     }) {
         requests.push(request);
     }
+}
+
+/// GEN-3d, GEN-16b, GEN-16d: a graph's repeat compares the resolved
+/// operand and result. A value-only lookup is a different requirement.
+#[test]
+fn instantiated_repeat_uses_resolved_types_and_phase() {
+    use hgl_source::{SourceMap, Span};
+
+    let mut sources = SourceMap::new();
+    let at = Location::new(sources.add("m.hgl", "T").unwrap(), Span::new(0, 1));
+    let operator = OperatorRef {
+        module: 0,
+        declaration: 0,
+    };
+    let projected = Type::StripNull(Box::new(Type::Parameter {
+        at,
+        name: "T".into(),
+    }));
+    let public = Signature {
+        generics: vec![GenericParameter {
+            name: "T".into(),
+            at,
+            kind: GenericKind::Type,
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }],
+        parameters: vec![crate::types::Parameter {
+            name: "x".into(),
+            at,
+            configuration: false,
+            constant: false,
+            var: false,
+            reference: false,
+            ty: projected.clone(),
+            pack: None,
+            pack_bounds: (0, None),
+            has_default: false,
+        }],
+        result: Some(projected),
+        reference: false,
+    };
+    let ty = Type::Scalar(Scalar::I64);
+    let args = [Argument::Type(Type::Nullable(Box::new(ty.clone())))];
+    let graph = candidate_test(operator, &public, &args, at, (0, 1), true);
+    let mut repeat = graph.clone();
+    repeat.operands = vec![ty.clone()];
+    repeat.result = Some(ty);
+    repeat.asking.temporal = true;
+    assert!(graph.same_requirement(&repeat));
+    let value = candidate_test(operator, &public, &args, at, (0, 1), false);
+    assert!(!value.same_requirement(&repeat));
 }

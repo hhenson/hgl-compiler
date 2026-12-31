@@ -379,6 +379,8 @@ pub enum TypeKey {
     /// FN-17: a pack's entry that is a function given whole: the canonical
     /// text of its type, and which function it is.
     Function(String, Box<FunctionKey>),
+    /// MAP-7, FN-1: a pack entry passed as an ordinary callback input.
+    Ordinary(Box<TypeKey>, Option<String>),
 }
 
 impl TypeKey {
@@ -406,6 +408,10 @@ impl TypeKey {
             (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
                 TypeKey::Open(text)
             }
+            (key, _) if entry.ordinary => TypeKey::Ordinary(
+                Box::new(key),
+                entry.constant.as_ref().map(|constant| constant.0.clone()),
+            ),
             (key, _) => key,
         }
     }
@@ -415,6 +421,7 @@ impl TypeKey {
         match self {
             TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
+            TypeKey::Ordinary(key, _) => key.whole(),
         }
     }
 
@@ -424,6 +431,7 @@ impl TypeKey {
             TypeKey::Whole(_) => true,
             TypeKey::Open(_) => false,
             TypeKey::Function(_, function) => function.is_whole(),
+            TypeKey::Ordinary(key, _) => key.is_whole(),
         }
     }
 }
@@ -621,6 +629,19 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             declared_text(program, of)?,
             declared_text(program, key)?
         )),
+        // GEN-13, UNIT-13: a field can name a module constant, just
+        // like a collection element. Qualify both the type and the names.
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, field)| Some(format!("{name}: {}", declared_text(program, field)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "{}({})",
+                canonical(program, ty)?,
+                entries.join(", ")
+            ))
+        }
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
@@ -1098,7 +1119,15 @@ fn anonymous_key(
             .specialization
             .pack_inputs
             .iter()
-            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
+            .map(|entry| {
+                Some((
+                    entry.parameter,
+                    &entry.key,
+                    canonical(program, &entry.ty)?,
+                    entry.ordinary,
+                    entry.constant.as_ref().map(|constant| &constant.0),
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         // The same source lambda may close over different static
         // functions when its enclosing function is specialized.

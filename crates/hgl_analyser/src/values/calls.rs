@@ -456,14 +456,7 @@ impl<'a> Typer<'a> {
             return self.call_without_generics(call, computed);
         };
 
-        // GEN-8: "A call may give a generic value parameter of its
-        // callee by name, among its named arguments". What the call
-        // writes decides first (GEN-2).
-        let value_names: Vec<&str> = generics
-            .iter()
-            .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
-            .map(|generic| generic.name.as_str())
-            .collect();
+        let value_names = generic_value_names(generics);
         let reported = self.results.diagnostics.len();
         let mut values = self.named_generics(list, signature, &mut found, braces_only);
         values.extend(self.dependent_written_values(given, signature, &sources));
@@ -531,6 +524,9 @@ impl<'a> Typer<'a> {
         // GEN-2, GEN-7: the graph instance decides these.
         for (generic, found) in generics.iter().zip(&mut read.found) {
             if read.reopened.contains(&generic.at) {
+                // GEN-2b.6, GEN-7: fitting a tuple can fill its outer type
+                // even though a nested input can still widen this binding.
+                read.unknown = true;
                 *found = None;
             }
         }
@@ -1420,7 +1416,18 @@ impl<'a> Typer<'a> {
             let without: Vec<_> = (0..generics.len())
                 .filter(|&index| unresolved.contains(&generics[index].name.as_str()))
                 .collect();
-            let laws = self.unstated_defaults(callee, signature, arguments, &without);
+            let mut laws = self.unstated_defaults(callee, signature, arguments, &without);
+            let missing: Vec<_> = without
+                .iter()
+                .map(|&i| &generics[i])
+                .filter(|g| matches!(g.kind, GenericKind::Plain | GenericKind::Type))
+                .map(|g| g.at)
+                .collect();
+            laws.extend(super::quantifiers::unresolved_choices(
+                self.env.program,
+                &self.env.program.modules[callee.0].declarations[callee.1],
+                &missing,
+            ));
             self.report_unresolved(name, &unresolved, laws);
         }
 
@@ -2008,6 +2015,15 @@ fn ready_values(
                     ))
                 })
         })
+        .collect()
+}
+
+/// GEN-8: named arguments may supply the callee's generic value parameters.
+fn generic_value_names(generics: &[GenericParameter]) -> Vec<&str> {
+    generics
+        .iter()
+        .filter(|generic| matches!(generic.kind, GenericKind::Value(_)))
+        .map(|generic| generic.name.as_str())
         .collect()
 }
 

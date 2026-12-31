@@ -32,7 +32,7 @@ parser: done
 
 - A line break is ignored in a list, in an incomplete statement, and before a token that cannot begin one; two or more always separate
 - One line break may precede a keyword field’s separator after a default, or the options of a file-level `bind` (LEX-9, SVC-20).
-- Outside lists, a pack-key test continues after `in` across one line break (GEN-17).
+- Membership continues after `in` across one break. A break before it needs a list context or explicit continuation, even in an incomplete header (EXPR-21, GEN-17, LEX-26).
 - An inject name and a constraint call’s result arrow can continue across one line break.
 - A body's opening brace may follow its incomplete header across one line break. A brace after a complete statement begins a separate statement.
 - A statement beginning with `switch` and an `assert raises(...)` both take their opening brace on the header's line or the next.
@@ -69,6 +69,7 @@ parser: done
 
 parser: partial
 
+- `in` between operands means membership (EXPR-21). Only `arg_keys(Ps)` with one identifier after `in` denotes pack keys (GEN-17). A bare `arg_keys` or a call with zero or multiple arguments can supply the collection.
 - `dispatch` and `mesh` introduce a name, including after `export`. At file scope one line break may precede the name. In a named test it must follow on the same line.
 - Inside a switch arm, `case` can start an assignment or call. A complete label ends the arm. The parser also recovers a missing colon when a value like `2` in `case 2` cannot continue a statement (CTRL-6).
 - `restart` names the single option of `capture` (ERR-8). Elsewhere it remains an identifier.
@@ -97,6 +98,7 @@ lexer: done
 
 analyser: partial
 
+- A folded struct constant keeps the offset requirements of evaluated fields. A skipped Boolean operand adds none (EXPR-6, `left_out_offsets`).
 - No value is known of a `zoned_datetime` written without its offset, nor of a constant computed from one, by an operator, a construction or a call: it is `generic.argument_constant`, `switch.label_constant`, `list.size`, `rolling_window.size_kind`, `tuple.index` or `enum.value` where one is required, and the message says to write the offset. It is no duplicate key or member, and no `==` that reads it is folded. A side that a known left operand of `&&` or `||` skips is not read (EXPR-6), and its types are checked all the same: in a constant and in the default of a generic value parameter by the typing pass, elsewhere by this reader, which takes two types that core's operators do not only where a candidate declares exactly those, with no `requires` and no generic parameter (OPS-12). A part of a struct that holds one is read as ever. A call of an operator is followed into each candidate that its reader sees and that the types written at it admit (`constant/operator_calls.rs`), that of a block and of an `if` whose branches are of one type among them (CTRL-10); one whose types are not plain from the source is taken to admit it (`constant/left_out.rs`, tested in `tests/analyser/left_out_offsets.rs`).
 - A generic argument or default can skip a Boolean call on the literal or a clock property, including a generic function or operator with one inferred type. A struct default can make that choice after substitution (EXPR-6, GEN-2d, #4715). The reader still needs a known signature and a unique implementation for these operator calls.
 - The reader follows candidates admitted by the operator's labels and options (GEN-4, GEN-6a, FN-18). For a named constant inherited as an option default it compares collection elements, tuple entries and explicit struct type arguments (GEN-6f, GEN-6g, #4752). It leaves candidates possible where sizes, packs or unresolved arguments prevent that comparison. Tests in `left_out_offsets` cover both paths.

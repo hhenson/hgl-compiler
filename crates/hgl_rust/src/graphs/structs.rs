@@ -142,7 +142,7 @@ pub(crate) fn put_together(
 
 impl Writer<'_> {
     /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`.
-    fn apart(&self, whole: &str, ty: &Type) -> String {
+    pub(super) fn apart(&self, whole: &str, ty: &Type) -> String {
         let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
         let fields: Vec<_> = fields
             .into_iter()
@@ -159,7 +159,7 @@ impl Writer<'_> {
 
     /// The other way: a struct from the wires `parts`. A composite of another
     /// kind is its wires.
-    fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
+    pub(super) fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
         if struct_of(ty).is_none() {
             return parts.to_owned();
         }
@@ -538,6 +538,12 @@ impl Writer<'_> {
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             _ => None,
         };
+        if let Operand::Value { value, .. } = value
+            && let Some(member) = self.member_literal(&value.value)
+            && let Some(ty) = super::single_type(ty)
+        {
+            return Ok(format!("wiring.replay::<{ty}>(vec![(0, {member})])"));
+        }
         if let Some(value) = literal.and_then(super::scalar_literal)
             && let Some(ty) = scalar_type(ty)
         {
@@ -571,6 +577,13 @@ impl Writer<'_> {
             return String::new();
         };
         let tab = indent(depth);
+        let condition = match &condition {
+            Condition::And(both) => self.both(both, "&&"),
+            Condition::Or(both) => self.both(both, "||"),
+            condition => self.condition(condition),
+        };
+        // TIME-2. What the condition always asks is read whichever arm is composed.
+        let read = self.noted(depth);
         let mut arms = [String::new(), String::new()];
         // Rust takes the arms' values as the function's only where both have one.
         let ends = ends && choice.arms.len() == 2;
@@ -586,21 +599,17 @@ impl Writer<'_> {
             }
             arms[usize::from(!holds)] = body;
         }
-        let condition = match &condition {
-            Condition::And(both) => self.both(both, "&&"),
-            Condition::Or(both) => self.both(both, "||"),
-            condition => self.condition(condition),
-        };
         let [then, other] = arms;
         let mut text = format!("if {condition} {{\n{then}{tab}}}");
         if !other.is_empty() {
             let _ = write!(text, " else {{\n{other}{tab}}}");
         }
-        if choice.gives.is_some() {
+        let text = if choice.gives.is_some() {
             self.scope_result(choice.gives.as_ref(), text, depth, ends)
         } else {
             format!("{tab}{text}\n")
-        }
+        };
+        read + &text
     }
 
     /// EXPR-6, EXPR-34: a condition decided once as the graph is built.
@@ -625,17 +634,29 @@ impl Writer<'_> {
 
     /// Two conditions joined, with no parentheses: Rust warns of those around the
     /// whole condition of an `if`.
+    ///
+    /// EXPR-6, FN-3: the right one may be skipped, and then reads nothing. So what it
+    /// reads is told in a block of its own, and what the left one reads is left to the
+    /// condition around both.
     fn both(&mut self, both: &[Condition<'_>; 2], operator: &str) -> String {
-        let [left, right] = both.each_ref().map(|side| self.condition(side));
+        let [left, right] = both;
+        let left = self.condition(left);
+        let always = std::mem::take(&mut self.reads);
+        let mut right = self.condition(right);
+        let read = self.noted(0).replace('\n', " ");
+        if !read.is_empty() {
+            right = format!("{{ {read}{right} }}");
+        }
+        self.reads = always;
         format!("{left} {operator} {right}")
     }
 
     fn carried(&mut self, of: &Carried<'_>) -> String {
         match of {
-            Carried::Local(local) => self.locals[*local].clone(),
+            Carried::Local(local) => self.read(*local).to_owned(),
             Carried::Cast { of, ty, at } => {
                 let of = match &**of {
-                    Carried::Local(local) => format!("{}.clone()", self.locals[*local]),
+                    Carried::Local(local) => format!("{}.clone()", self.read(*local)),
                     of => self.carried(of),
                 };
                 self.cast(&of, ty, *at)
@@ -725,7 +746,7 @@ impl Writer<'_> {
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
     /// than once, at any depth, is made once, and each place has a copy.
-    fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
+    pub(super) fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
         let mut made = String::new();
         let silent = self.silent_parts(ty, at, &mut HashMap::new(), &mut made);
         if made.is_empty() {
@@ -1130,13 +1151,16 @@ fn place_of(writer: &Writer<'_>, at: Location) -> String {
 }
 
 /// TIME-9: the wires of a composite whose parts never tick.
-fn silent_wires(shape: &Shape) -> String {
+pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
         Shape::Members(members) => together(members.iter().map(silent_wires)),
-        Shape::List(element, _) => {
-            format!("::std::array::from_fn(|_| {})", silent_wires(element))
-        }
+        // The length is written, as a `default` that no value reaches drops what it
+        // returns, and then nothing else says it.
+        Shape::List(element, length) => format!(
+            "::std::array::from_fn::<_, {length}, _>(|_| {})",
+            silent_wires(element)
+        ),
     }
 }
 
