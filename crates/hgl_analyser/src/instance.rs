@@ -1689,6 +1689,12 @@ fn place_callee(
             instance.project(ty)
         }
     };
+    // TST-1, UNIT-14: the instance supplies the comparison candidates.
+    let constants = std::cell::LazyCell::new(|| {
+        let constants = crate::constant::Constants::default();
+        constants.see(instance.test_candidates);
+        constants
+    });
     let place = |argument: &Argument| match argument {
         Argument::Type(ty) => Argument::Type(instance.place_argument(ty, place_type)),
         Argument::Constant(c) if matches!(c.value, ConstantValue::Parameter { .. }) => {
@@ -1696,9 +1702,12 @@ fn place_callee(
         }
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
-            value: instance
-                .program
-                .specialize_constant(&c.value, instance.types),
+            value: instance.program.specialize_constant(
+                Some(crate::values::part_equalities::core_equality),
+                &constants,
+                &c.value,
+                instance.types,
+            ),
         }),
         Argument::NoResult => Argument::NoResult,
     };

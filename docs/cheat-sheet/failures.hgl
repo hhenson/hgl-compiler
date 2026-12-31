@@ -241,6 +241,18 @@ const fn per_lot(cost: i64, lots: i64) -> i64
     => cost // lots
 const fn split(cost: i64, lots: i64) -> i64 => per_lot(cost, lots)
 
+# FN-18, FN-20, UNIT-8. Omission leaves an input silent. A written null publishes.
+fn sized{floor: i64?}(lots: i64) -> i64
+    expect floor != null raises "numeric.out_of_range"
+{
+    when modified(lots) && valid(lots) { return lots }
+}
+fn without_floor(lots: i64) -> i64 => sized(lots)
+test omitted { assert eval without_floor([7]) == [7] }
+
+# expect-error(constraint, "numeric.out_of_range")
+fn null_floor(lots: i64) -> i64 => sized{floor: null}(lots)
+
 # FN-20: constants that make a line false reject the call where it is compiled.
 # expect-error(constraint, "lots.negative")
 const fn no_lots() -> i64 => per_lot(10, -5)
