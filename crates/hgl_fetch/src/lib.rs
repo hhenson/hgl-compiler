@@ -645,15 +645,20 @@ impl<'a> Fetcher<'a> {
 
     /// Reports the trees that `libraries` use, in their order.
     fn report_used(&mut self, libraries: &[Library], report: &mut dyn FnMut(Event)) {
+        // LIB-3: the first report for the chosen release, in lock order.
+        let mut reports = BTreeMap::new();
+        for pending in &mut self.pending {
+            reports
+                .entry((pending.name.as_str(), pending.release))
+                .or_insert(&mut pending.events);
+        }
         for library in libraries {
             let release = match &library.source {
                 Source::Release { release, .. } => Some(*release),
                 _ => None,
             };
-            let used =
-                |pending: &&mut Pending| pending.name == library.name && pending.release == release;
-            if let Some(pending) = self.pending.iter_mut().find(used) {
-                pending.events.drain(..).for_each(&mut *report);
+            if let Some(events) = reports.remove(&(library.name.as_str(), release)) {
+                events.drain(..).for_each(&mut *report);
             }
         }
     }
@@ -665,6 +670,7 @@ impl<'a> Fetcher<'a> {
         &mut self,
         library: &Library,
         known: &BTreeMap<String, Manifest>,
+        verified: bool,
     ) -> Result<&'static str, Failure> {
         let name = &library.name;
         let (Source::Release { git, commit, .. } | Source::Rev { git, commit, .. }) =
@@ -674,11 +680,18 @@ impl<'a> Fetcher<'a> {
         };
         Cache::check_name(name).map_err(Failure::Refused)?;
         // The lock holds std's address whether its entry gives it or not.
-        let address = match entry_of(self.project, known, name) {
-            Some(entry) => self.options.source_address(name, entry, git),
-            None => git,
+        let address = if name == STD
+            && let Some(entry) = entry_of(self.project, known, name)
+        {
+            self.options.source_address(name, entry, git)
+        } else {
+            git
         };
         let from = locate(self.project.directory(), address)?;
+        // The cached-first walk already read this tree's whole inventory.
+        if verified {
+            return Ok("in the cache");
+        }
         self.obtain(name, &from, Want::Commit(commit), commit)
     }
 
@@ -706,17 +719,19 @@ impl<'a> Fetcher<'a> {
                 manifests.insert(name.clone(), manifest);
             }
         }
-        let load =
-            |library: &Library, known: &BTreeMap<String, Manifest>| -> Result<Manifest, Failure> {
-                let name = &library.name;
-                let state = self.keep(library, known)?;
-                let version = Version::of(&library.source, project.directory());
-                let manifest = self.read(name, &version, state)?;
-                manifest
-                    .check_library(name)
-                    .map_err(|error| refuse(name, error))?;
-                Ok(manifest)
-            };
+        let load = |library: &Library,
+                    known: &BTreeMap<String, Manifest>,
+                    verified: bool|
+         -> Result<Manifest, Failure> {
+            let name = &library.name;
+            let state = self.keep(library, known, verified)?;
+            let version = Version::of(&library.source, project.directory());
+            let manifest = self.read(name, &version, state)?;
+            manifest
+                .check_library(name)
+                .map_err(|error| refuse(name, error))?;
+            Ok(manifest)
+        };
         match walk(
             lock,
             project,
