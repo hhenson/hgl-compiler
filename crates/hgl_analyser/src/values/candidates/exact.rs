@@ -37,7 +37,10 @@ impl<'a> Typer<'a> {
                     if matches!(left_place, Place::Generic(_))
                         && matches!(right_place, Place::Generic(_))
                         && let Some(node) = &argument.node
-                        && node.view().ungrouped().aggregate().is_some()
+                        // GEN-5l.6: a requirement may carry the first candidate's
+                        // fitted type. A bare member has no nullable type of its own.
+                        && (node.view().ungrouped().aggregate().is_some()
+                            || node.view().ungrouped().implied())
                     {
                         return order.and(option_entry_match(node.view(), left, right));
                     }
