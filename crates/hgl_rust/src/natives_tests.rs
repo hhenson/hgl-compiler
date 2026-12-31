@@ -458,10 +458,10 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
         add(declined.len() + index, &format!("{call}\n   "));
     }
     let (text, said) = module(&source);
-    // The first is that of the constant. Each function takes two lines.
+    // The constant is written (UNIT-13). Each function takes two lines.
     let expected = declined.iter().enumerate();
     let expected = expected.map(|(index, (_, what))| format!("{}: {what}", 3 + 2 * index));
-    assert_eq!(said[1..], expected.collect::<Vec<_>>());
+    assert_eq!(said, expected.collect::<Vec<_>>());
     assert_eq!(
         text.matches("\nfn f").count(),
         supported.len() + 1,
