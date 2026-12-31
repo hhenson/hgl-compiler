@@ -347,6 +347,7 @@ impl<'a> Typer<'a> {
         let unit = &self.env.program.modules[module];
         let (result, named_tuple) = self.spread_receiver(list, unit, declaration, None);
         let reported = self.results.diagnostics.len();
+        let keys = self.deferred_key_mark();
         let call = self.defer_pack_call_with(list, result, expected, named_tuple, |typer| {
             let evaluating = typer.modes.take_eval();
             typer
@@ -366,7 +367,9 @@ impl<'a> Typer<'a> {
         // GEN-7c: the body is judged where it is declared, not in an instance.
         if self.results.diagnostics.len() == reported && self.env.inputs.pack_inputs.is_none() {
             let place = (given, expected);
+            let read = self.deferred_key_mark() != keys;
             self.pending_call_requires(name, (module, declaration), list, place);
+            self.record_deferred_keys((module, declaration), list, place, read);
         }
         Some(call)
     }

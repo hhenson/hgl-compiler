@@ -978,6 +978,8 @@ pub(super) struct Context<'a> {
 pub(super) struct Footprint {
     /// GEN-16i: evidence of which requirements the body uses.
     pub(super) requirement_uses: usize,
+    /// TYPE-25.7: what deferred calls say of the keys they pass on.
+    pub(super) deferred_keys: usize,
     /// OPS-2: direct calls and type queries kept for a later part check.
     pub(super) deferred_bodies: usize,
     pub(super) type_queries: usize,

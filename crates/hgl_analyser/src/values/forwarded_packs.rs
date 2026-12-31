@@ -115,9 +115,14 @@ impl<'a> Typer<'a> {
         result: Option<&Type>,
         expected: Option<&Type>,
     ) -> Option<(ExprKind, Type)> {
-        self.defer_pack_call_with(list, result, expected, false, |typer| {
+        let keys = self.deferred_key_mark();
+        let call = self.defer_pack_call_with(list, result, expected, false, |typer| {
             typer.unread_call(list).0
-        })
+        })?;
+        if self.deferred_key_mark() == keys {
+            self.record_argument_keys(list);
+        }
+        Some(call)
     }
 
     /// A computed pack leaves its entries unread. A known callee can

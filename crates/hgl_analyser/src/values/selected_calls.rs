@@ -1279,12 +1279,17 @@ impl<'a> Typer<'a> {
                             };
                             let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
                             let declared: Vec<_> = bindings.iter().map(|(at, _)| *at).collect();
-                            typer.select_with_types(&record, combination, None, &|ty| {
-                                placed(
-                                    substitute_with_members(ty, &bindings, &known, bound),
-                                    &declared,
-                                )
-                            })
+                            typer.select_with_types(
+                                &record,
+                                (combination, &no_packs),
+                                None,
+                                &|ty| {
+                                    placed(
+                                        substitute_with_members(ty, &bindings, &known, bound),
+                                        &declared,
+                                    )
+                                },
+                            )
                         };
                         let member = typer.listed_decision(&record, &selected);
                         let outcome = match selected {
