@@ -143,7 +143,8 @@ pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
 pub(crate) use held::{
-    check_omission_limits, connection_in_ordinary, written_struct_with_a_window,
+    check_omission_limits, connection_in_ordinary, struct_with_a_window,
+    written_struct_with_a_window,
 };
 pub use held::{held_type, omission_removed};
 // A write after an `invalidate` that the program shows (TIME-7, END-4).

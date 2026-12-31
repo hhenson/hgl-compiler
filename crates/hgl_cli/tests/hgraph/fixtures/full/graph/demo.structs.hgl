@@ -103,7 +103,7 @@ fn make_outer(size: i64) -> Outer {
 
 fn read_outer(outer: Outer) -> i64 {
     when all_valid(outer) && all_valid(outer.inner) {
-        let whole = outer
+        let whole: Outer = outer
         if modified(outer.inner.high) { return whole.inner.high + outer.size }
         return outer.inner.low
     }
@@ -233,7 +233,7 @@ fn wrap(bid: i64) -> Wrapped {
 
 fn wrapped_sum(wrapped: Wrapped) -> i64 {
     when all_valid(wrapped) && all_valid(wrapped.noted) {
-        let whole = wrapped
+        let whole: Wrapped = wrapped
         return whole.noted.bid + whole.count
     }
 }
@@ -318,7 +318,7 @@ struct Holding {
 
 fn held_count(holding: Holding) -> i64 {
     when all_valid(holding) {
-        let whole = holding
+        let whole: Holding = holding
         return whole.count
     }
 }

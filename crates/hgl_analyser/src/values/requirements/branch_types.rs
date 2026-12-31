@@ -1204,7 +1204,7 @@ impl Replay {
                     });
                 } else {
                     typer.lexical_read(|typer| {
-                        if !typer.replay_pack(&local) {
+                        if !typer.replay_pack(&local) && !typer.bind_let_input(&local) {
                             typer.statement(&local);
                         }
                     });
@@ -1437,6 +1437,7 @@ impl Typer<'_> {
                                 ty: entry.value.ty.clone(),
                                 kind: LocalKind::Let,
                                 category: ValueCategory::Value,
+                                holds: None,
                             });
                             (entry.key, id, Rc::new(entry.value))
                         })

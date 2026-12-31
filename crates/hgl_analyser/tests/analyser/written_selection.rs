@@ -1560,3 +1560,46 @@ fn a_graph_symbol_reports_both_invalid_operands() {
     codes.sort_unstable();
     assert_eq!(codes, ["type/key.unstable", "type/nullable.key"]);
 }
+
+/// GEN-3, GEN-7, GEN-8 (#2475): a call that names a parameter of the generic
+/// body in its written arguments alone is held to the operator's `requires` in
+/// each instance, as the direct call with those arguments is.
+#[test]
+fn an_instance_holds_a_written_argument_to_the_operators_requirement() {
+    let declarations = "operator g<T>() -> i64 requires T == i64\n\
+         impl const fn g() -> i64 => 1\n\
+         operator sized<const N: i64>() -> i64 requires N == 3\n\
+         impl const fn sized() -> i64 => 1\n";
+    let codes = |text: &str| -> Vec<String> {
+        let checked = module(&format!("{declarations}{text}"));
+        checked.findings.iter().map(|f| f.code.clone()).collect()
+    };
+    let none: [&str; 0] = [];
+    let missing = ["operator/operator.no_candidate"];
+    for kind in ["const fn", "fn"] {
+        let direct = |given: &str| codes(&format!("{kind} call() -> i64 => {given}()\n"));
+        let through = |given: &str| {
+            codes(&format!(
+                "{kind} w<T>() -> i64 => g<T>()\n\
+                 {kind} n<const N: i64>() -> i64 => sized<N>()\n\
+                 {kind} call() -> i64 => {given}()\n"
+            ))
+        };
+        for (written, instance) in [("g<i64>", "w<i64>"), ("sized<3>", "n<3>")] {
+            assert_eq!(direct(written), none, "{kind} {written}");
+            assert_eq!(through(instance), none, "{kind} {instance}");
+        }
+        for (written, instance) in [("g<str>", "w<str>"), ("sized<4>", "n<4>")] {
+            assert_eq!(direct(written), missing, "{kind} {written}");
+            assert_eq!(through(instance), missing, "{kind} {instance}");
+        }
+    }
+    // GEN-3: what the body states is judged where it is declared.
+    let stated = |condition: &str| {
+        codes(&format!(
+            "const fn w<T>() -> i64 requires {condition} => g<T>()\n"
+        ))
+    };
+    assert_eq!(stated("T == i64"), none);
+    assert_eq!(stated("T in {i64, str}"), missing);
+}

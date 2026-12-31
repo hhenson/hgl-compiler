@@ -409,6 +409,7 @@ impl Builder<'_, '_> {
                 kind: LocalKind::Parameter,
                 ty,
                 category: ValueCategory::Value,
+                holds: None,
             });
         }
         // FN-3, FN-6: a nullable default, even a literal null, is
@@ -467,6 +468,7 @@ impl Builder<'_, '_> {
                 kind: LocalKind::Parameter,
                 ty,
                 category: ValueCategory::Value,
+                holds: None,
             });
         }
         // FMT-9: retain the checked native formatting plan in value code.
