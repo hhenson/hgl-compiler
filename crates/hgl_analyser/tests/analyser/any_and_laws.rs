@@ -3212,6 +3212,22 @@ const fn label<T>(x: T) -> str requires T == i64 {{
     }
 }
 
+/// GEN-2, GEN-7c, FN-17, TYPE-11: restore T in the first tuple position
+/// while the selected temporal operator supplies str for R in the second.
+#[test]
+fn singleton_operands_keep_the_inferred_window_element() {
+    let checked = common::module(
+        r#"operator recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3>
+impl fn recent_pair(x: i64) -> rolling_window<tuple<i64, str>, 3> {
+    when { return (x, "integer") }
+}
+fn mapped<A, R>(x: A, f: fn(A) -> rolling_window<tuple<A, R>, 3>) -> bool => true
+fn caller<T>(x: T) -> bool requires T == i64 => mapped(x, recent_pair)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-7c, GEN-18, FN-17.
 #[test]
 fn singleton_operands_supply_direct_and_packed_laws() {

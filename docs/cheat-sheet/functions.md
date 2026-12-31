@@ -7,6 +7,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `module sheet.nodes part capabilities` | A second file of one module | none | [UNIT-1][unit] |
 | `module sheet.nodes.test`, `application sheet.backtest.test`, `module sheet..nodes` | A reserved word or an empty segment gives a syntax error. The file joins no module and claims no application path | none | [UNIT-1][unit], [UNIT-14][unit] |
 | `use sheet.tests::{beats}`, `use sheet.nodes as nodes` | Names marked `export` in another module: by themselves, or as `nodes::costed` | `import` | [UNIT-2][unit], [UNIT-3][unit] |
+| `const count: i64 = 7`, `const fn bump(var count: i64) { count += 1 }` | The mutable parameter hides the constant throughout the function without a warning. | none | [UNIT-12][unit], [FN-15][fn] |
 | `use sheet.nodes as scheduled` | The alias reports `name.duplicate`. | none | [UNIT-15][unit] |
 | `application sheet.backtest` | Before the final run, use `bind`, `inject run_config`, `inject global_state` and `put` on the store. A `let`, an assignment or a call such as `bind<i64>{limit: 2}(1)` reports `application.statement`. | `evaluate_graph` | [UNIT-14][unit] |
 | `dispatch label(what: atomic<Instrument>) -> str`, `impl fn label(what: atomic<Share>) -> str`, `depth(not_null(what.on)) + 1` | Each called dispatch needs one best candidate per concrete descendant. A default body covers gaps. On HGraph a concrete argument calls its implementation directly. An abstract argument keeps state until the implementation changes or the value is lost. An implementation may call its own dispatch on a part of its value. A window in the result of such a call is pending ([#4586][i4586]) | `dispatch_` | [GEN-39][gen] |
@@ -54,6 +55,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `law_flag(combined)` | The law default supplies `law` in `k == type(Flagged<law>(value: 1))` | none | [GEN-8][gen], [GEN-18b][gen], [TYPE-18][types] |
 | `apply_packed(regrouped<T>, combined, a, b)` under `requires T == i64` | The pack and the direct call `regrouped<T>(combined<T>, a, b)` under `i64 == T` both check the law at `i64` | none | [GEN-7][gen], [GEN-18][gen], [FN-17][fn] |
 | `let y = mapped(x, describe<T>)` under `requires T == i64` | The selected operator returns `str`, so `y` has type `str` without an annotation | none | [GEN-2][gen], [GEN-7c][gen], [FN-17][fn] |
+| `let pairs = mapped_window(x, recent_pair)` under `requires T == i64` | For `x: T`, the operator supplies `str` in `rolling_window<tuple<T, str>, 3>`. The minimum defaults to 3 | none | [GEN-2][gen], [GEN-7c][gen], [FN-17][fn], [TYPE-11][types] |
 | `passed_on(apply_to, one_more, 2)` | 3: a pack can hold a function and pass it on | none | [FN-8][fn], [FN-17][fn] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
