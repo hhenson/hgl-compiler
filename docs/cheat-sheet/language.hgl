@@ -447,6 +447,15 @@ const fn from_pair(pair: list<i64, 2>) -> list<i64> {
     return items
 }
 
+# GEN-3, GEN-5. The operator checks the element type the candidate infers.
+operator empty_text<U, T>(sample: U) -> list<T> requires T == str
+impl const fn empty_text<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn text_buffer() -> list<str> {
+    let items = empty_text("sample")
+    return items
+}
+
 # GEN-3c, GEN-31. The equality supplies the whole pack.
 const fn no_rows<...Ts>() -> list<tuple<...Ts>>
     requires tuple<...Ts> == tuple<i64, str> => []
