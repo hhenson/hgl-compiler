@@ -3467,38 +3467,42 @@ fn computed_braces_are_checked_in_each_instance() {
         ),
         &[],
     );
-    expect(
-        &format!(
-            "{shared}const fn a() -> i64 => called<1>()\n\
-             const fn b() -> i64 => inside<1>()\n\
-             const fn c() -> i64 => keyed<1>()\n\
-             const fn d() -> i64 => either<1, 1>()\n\
-             const fn e() -> i64 => either<0, 3>()\n\
-             const fn f() -> i64 => half<1>()\n\
-             const fn g() -> i64 => unread<1>()\n\
-             const fn h() -> i64 => bag<pair(1)>()\n\
-             const fn i() -> i64 => bag<{{double(1), 2}}>()\n\
-             const fn j() -> i64 => size<ignore(pair(1))>()\n\
-             const P: set<i64> = pair(1)\n\
-             const fn l() -> i64 => size<ignore({{1, 1}})>()\n"
+    // Check each rejection on its own so an error in one declaration cannot
+    // hide the report of another generic instance or constant initializer.
+    for (declaration, code) in [
+        ("const fn a() -> i64 => called<1>()", "set.duplicate_member"),
+        ("const fn b() -> i64 => inside<1>()", "set.duplicate_member"),
+        ("const fn c() -> i64 => keyed<1>()", "dict.duplicate_key"),
+        (
+            "const fn d() -> i64 => either<1, 1>()",
+            "set.duplicate_member",
         ),
-        &[
-            "15 set.duplicate_member",
-            "16 set.duplicate_member",
-            "17 dict.duplicate_key",
-            "18 set.duplicate_member",
-            "19 set.duplicate_member",
-            "20 set.duplicate_member",
-            // GEN-7l, EXPR-2, EXPR-9: even the unused argument of ignore
-            // evaluates {M, 1}. Its two constants coincide in unread<1>.
-            "21 set.duplicate_member",
-            "22 constant.failure",
-            "23 set.duplicate_member",
-            "24 constant.failure",
-            "25 constant.failure",
-            "26 constant.failure",
-        ],
-    );
+        (
+            "const fn e() -> i64 => either<0, 3>()",
+            "set.duplicate_member",
+        ),
+        ("const fn f() -> i64 => half<1>()", "set.duplicate_member"),
+        // GEN-7l, EXPR-2, EXPR-9: ignore still evaluates {M, 1}.
+        ("const fn g() -> i64 => unread<1>()", "set.duplicate_member"),
+        // ERR-9: a failed evaluation in a required constant position.
+        ("const fn h() -> i64 => bag<pair(1)>()", "constant.failure"),
+        (
+            "const fn i() -> i64 => bag<{double(1), 2}>()",
+            "set.duplicate_member",
+        ),
+        (
+            "const fn j() -> i64 => size<ignore(pair(1))>()",
+            "constant.failure",
+        ),
+        ("const P: set<i64> = pair(1)", "constant.failure"),
+        (
+            "const fn l() -> i64 => size<ignore({1, 1})>()",
+            "constant.failure",
+        ),
+    ] {
+        let checked = module(&format!("{shared}{declaration}\n"));
+        assert_eq!(found(&checked), [format!("15 {code}")], "{declaration}");
+    }
 }
 
 /// EXPR-9, ERR-9, GEN-8c: a member or a key that an instance reads from a
@@ -3636,14 +3640,19 @@ fn a_call_cannot_hide_a_nested_zone_lookup() {
 #[test]
 fn failed_calls_in_required_positions() {
     // LEX-9 reserves `part`, so name the tuple slice `prefix`.
-    expect(
-        concat!(
-            "const fn div(n: i64) -> i64 => 1 // n\n",
-            "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
-            "const fn prefix(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
-            "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
-            "const fn step(s: str) -> str => s[::div(0)]\n",
-        ),
-        &["3 constant.failure", "4 constant.failure"],
+    let checked = module(concat!(
+        "const fn div(n: i64) -> i64 => 1 // n\n",
+        "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
+        "const fn prefix(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
+        "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
+        "const fn step(s: str) -> str => s[::div(0)]\n",
+    ));
+    assert_eq!(
+        found(&checked),
+        ["3 constant.failure", "4 constant.failure"]
     );
+    for finding in &checked.findings {
+        assert_eq!(finding.rule, "ERR-9");
+        assert_eq!(finding.primary, "div(0)");
+    }
 }

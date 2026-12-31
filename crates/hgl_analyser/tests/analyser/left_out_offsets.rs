@@ -1338,11 +1338,12 @@ fn a_candidate_that_misses_an_option_is_not_selected() {
 
 /// GEN-6f, GEN-6g.3, LEX-12: only the second candidate admits XS.
 /// Move the literal between them so both a missed read and an extra read fail.
+/// EXPR-9: the singleton set needs its comma to supply a set as XS.
 #[test]
 fn an_inherited_option_checks_the_type_of_the_whole_constant() {
     for (other, actual, value) in [
         ("list<i64>", "list<str>", "[\"a\"]"),
-        ("set<i64>", "set<str>", "{\"a\",}"), // EXPR-9: a singleton set.
+        ("set<i64>", "set<str>", "{\"a\",}"),
         ("dict<str, i64>", "dict<str, str>", "{\"k\": \"a\"}"),
         ("tuple<i64, i64>", "tuple<i64, str>", "(1, \"a\")"),
         ("Box<i64>", "Box<str>", "Box<str>(v: \"a\")"),
