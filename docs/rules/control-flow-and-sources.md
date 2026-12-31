@@ -450,11 +450,11 @@ hgraph: partial
 - A reader that moves (an `if`, a `ref` result, a key or an index) names in `removed` each field, tuple position
   or list position that it held before the cycle and that has no value after it, a field that is a collection
   included, and none that it never held, whatever either source does in that cycle, a first value that the
-  source left gets in it included (`remember_first_value`, `writing_position`). A growing list gives its
-  size where it differs from the size held (`before_cycle` and `list_before` in `timing.cpp`; #3021, #4161;
-  CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
+  source left gets in it included (`remember_first_value`, `remember_dictionary_value`, `writing_position`). A growing
+  list gives its size where it differs from the size held (`before_cycle` and `list_before` in `timing.cpp`; #3021,
+  #4161; CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
   specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
-  `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+  `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
 - A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.

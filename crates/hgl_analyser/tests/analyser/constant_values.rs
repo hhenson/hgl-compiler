@@ -2465,6 +2465,39 @@ fn a_struct_argument_can_inherit_the_expected_type() {
     );
 }
 
+/// TYPE-3, GEN-8: a value parameter of a child's type can be passed on
+/// where its parent is expected, in a call and in a type. An unrelated
+/// struct, a parent for its child, a nullable for a required value and a
+/// list of children are refused where they are passed on.
+#[test]
+fn a_forwarded_struct_parameter_can_inherit_the_expected_type() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "struct Other { x: i64 }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+        "struct Hold<const V: Base> { x: i64 }\n",
+        "const fn take<const V: Base>() -> i64 => V.id\n",
+        "const fn maybe<const V: Base?>() -> i64 => 1\n",
+        "const fn narrow<const V: Child>() -> i64 => V.x\n",
+        "const fn many<const VS: list<Base>>() -> i64 => 1\n",
+        "const fn relay<const N: Child>() -> i64 => take<N>() + maybe<N>()\n",
+        "const fn held<const N: Child>(h: Hold<N>) -> i64 => h.x\n",
+        "const fn entry() -> i64 => relay<C>()\n",
+    );
+    expect(shared, &[]);
+    for bad in [
+        "const fn bad<const N: Other>() -> i64 => take<N>()",
+        "const fn bad<const N: Other>() -> i64 => maybe<N>()",
+        "const fn bad<const N: Child?>() -> i64 => take<N>()",
+        "const fn bad<const N: Base>() -> i64 => narrow<N>()",
+        "const fn bad<const NS: list<Child>>() -> i64 => many<NS>()",
+        "const fn bad<const N: Other>(h: Hold<N>) -> i64 => h.x",
+    ] {
+        expect(&format!("{shared}{bad}\n"), &["14 type.mismatch"]);
+    }
+}
+
 /// GEN-8, EXPR-5, TYPE-3: applied struct arguments are invariant even
 /// when both constants name the same declaration.
 #[test]
@@ -2519,6 +2552,115 @@ fn bare_structs_bind_equalities_before_and_after_defaults() {
         ),
         &[],
     );
+}
+
+/// GEN-2d.2, GEN-3c, GEN-10b: a positive `any` over a struct's fields binds
+/// a list size before the defaults are taken. The first field that fits
+/// decides where nothing stands beside the `any`. A negation and a
+/// disjunction bind nothing.
+#[test]
+fn bare_structs_bind_a_list_size_from_a_field_before_defaults() {
+    let shared = concat!(
+        "struct Row {\n    name: str\n    marks: list<i64, 5>\n}\n",
+        "struct Two {\n    long: list<i64, 7>\n    short: list<i64, 5>\n}\n",
+        "struct Box<T> { v: T }\n",
+        "struct Mixed {\n    held: Box<i64>\n    texts: list<str, 3>\n    marks: list<i64, 5>\n}\n",
+    );
+    for (parameters, requires, bound) in [
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { T == list<i64, N> }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { list<i64, N> == T }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Mixed) { T == list<i64, N> }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Two) { T == list<i64, N> }",
+            "7",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Two) { T == list<i64, N> } && N == 5",
+            "5",
+        ),
+        (
+            "const N: i64 = 2, const M: i64 = N + 1",
+            "any T in field_types(Row) { T == list<i64, N> }",
+            "5, 6",
+        ),
+        (
+            "const N: i64 = 2",
+            "!any T in field_types(Row) { T == list<i64, N> }",
+            "2",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { T == list<i64, N> } || N == 2",
+            "2",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+}
+
+/// GEN-3c.1, GEN-10b.3: a positive `any` over fields binds one size, once
+/// every other that its type names is resolved. While two are open it binds
+/// neither, and the `requires` is held to the defaults. A size named twice
+/// is one.
+#[test]
+fn a_field_binds_one_unresolved_size_of_a_bare_struct() {
+    let any = |ty: &str, row: &str| format!("any T in field_types({row}) {{ T == {ty} }}");
+    let shared = concat!(
+        "struct Nest { grid: list<list<i64, 5>, 7> }\n",
+        "struct Square { grid: list<list<i64, 5>, 5> }\n",
+    );
+    let two = any("list<list<i64, N>, M>", "Nest");
+    let sizes = "const N: i64 = 2, const M: i64 = 3";
+    for (parameters, requires, bound) in [
+        (sizes, format!("{two} && M == 7"), "5, 7"),
+        (sizes, format!("M == 7 && {two}"), "5, 7"),
+        (sizes, format!("{two} && N == 5"), "5, 7"),
+        (
+            "const N: i64 = 2",
+            any("list<list<i64, N>, N>", "Square"),
+            "5",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+    for (parameters, requires) in [
+        (sizes, two),
+        ("const N: i64 = 2", any("list<list<i64, N>, N>", "Nest")),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> i64 => w.v\n"
+            ),
+            &["5 requires.unmet"],
+        );
+    }
 }
 
 /// GEN-2d, GEN-8: defaults depend on bindings in either direction.
