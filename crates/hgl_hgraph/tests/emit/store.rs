@@ -3,6 +3,8 @@
 
 use super::{assert_goldens, emit_with};
 
+/// The program whose temporal arms use the run's store, as its file's name
+/// and text (FN-9, CRUN-7). The parent module reads it too.
 pub(super) const STORE_CHILD_START: (&str, &str) = (
     "demo.store.child_start.hgl",
     include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/timing/demo.store.child_start.hgl"),
