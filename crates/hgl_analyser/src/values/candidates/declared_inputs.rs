@@ -29,7 +29,7 @@ pub(in crate::values) fn compared_inputs<'a>(
     inputs: &[Input<'a>],
     parameters: &ParameterTypes<'_>,
     scope: &InputScope<'_>,
-) -> Result<Vec<hir::TypePackArgument>, (Input<'a>, Type)> {
+) -> Result<Vec<hir::TypePackArgument>, Box<(Input<'a>, Type)>> {
     // A pack that no input captures whole: `tuple<...Us, ...Vs>` can be split
     // in more than one place.
     let packs: Vec<_> = public
@@ -106,7 +106,7 @@ pub(in crate::values) fn compared_inputs<'a>(
         (!fits).then_some((*input, expected))
     });
     if let Some(mismatch) = mismatch {
-        return Err(mismatch);
+        return Err(Box::new(mismatch));
     }
     let mut found = vec![None; public.generics.len()];
     for (at, types) in comparison.settled() {
@@ -489,6 +489,10 @@ enum Entry<'a> {
     End(usize),
 }
 
+/// What each unresolved pack takes of the candidate's entries, where that is
+/// chosen.
+type Taken<'t, T> = [Option<&'t [T]>];
+
 /// How the places of a sequence that holds unresolved packs are compared.
 struct Places<'f, T> {
     /// The unresolved pack that a place of the operator's stands for.
@@ -569,8 +573,8 @@ impl<T> Places<'_, T> {
         &self,
         expected: &[T],
         given: &'t [T],
-        found: &mut [Option<&'t [T]>],
-        last: &mut dyn FnMut(&[Option<&'t [T]>]) -> bool,
+        found: &mut Taken<'t, T>,
+        last: &mut dyn FnMut(&Taken<'t, T>) -> bool,
     ) -> Option<bool> {
         let entries = given.len().max(1);
         let cost = expected.len().max(1).saturating_mul(entries);

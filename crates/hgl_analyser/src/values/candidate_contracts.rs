@@ -751,7 +751,7 @@ fn compared_constraints(
         replacements: &constraints.replacements,
     };
     let (Input { parameter, given }, expected) =
-        match compared_inputs(public, signature, inputs, parameters, &scope) {
+        *match compared_inputs(public, signature, inputs, parameters, &scope) {
             Ok(settled) if settled.is_empty() => return Ok(constraints),
             Ok(settled) => {
                 parameters.captured.extend(settled);
