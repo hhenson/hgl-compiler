@@ -963,7 +963,7 @@ mod tests {
             "operator lab<T>{const pattern: str = \"<{}>\"}(value: T) -> str\n",
             "impl const fn lab{const pattern: str}(value: f64) -> str => format(pattern, value)\n",
             "impl const fn lab{const pattern: str}(value: i64) -> str => format(pattern, value)\n",
-            "const fn top<...As>(const p: str, args: ...As) -> str => lab{pattern: p}(args[0])\n",
+            "const fn top<...As>(const p: str, args: ...As) -> str requires each A in types(As) { A in {i64, f64} } => lab{pattern: p}(args[0])\n",
             "test first { assert top(\"{:x}\", 1.5) == \"\" }\n",
             "test second { assert top(\"{:x}\", 1.5) == \"\" }\n",
         );

@@ -29,7 +29,7 @@ use hgl_lower::body::GraphBody;
 use hgl_lower::each::{Each, Over};
 use hgl_lower::instances::Instance;
 use hgl_lower::operations::{Form as OperationForm, OperationId};
-use hgl_lower::pieces::Reach;
+use hgl_lower::pieces::{Reach, Used};
 use hgl_lower::reasons::Reason;
 use hgl_lower::selection::{Form, Output, Step};
 use hgl_lower::simple::Simple;
@@ -57,6 +57,8 @@ pub(crate) struct Piece {
     pub(crate) text: String,
     /// The first form in it that is not written, and the functions it calls.
     pub(crate) reach: Reach,
+    /// UNIT-11. The first call of each core dependency, for a refusal there.
+    pub(crate) core_calls: Vec<(Used, Location)>,
     /// What its text names of the engine without a path.
     pub(crate) engine: BTreeSet<&'static str>,
     /// Whether its text names the crate `hgl_value_rules`.
@@ -69,12 +71,24 @@ pub(crate) struct Piece {
 }
 
 impl Piece {
+    /// Record a dependency and keep the user location for core calls.
+    pub(crate) fn uses(&mut self, used: Used, at: Location, core: Option<usize>) {
+        if Some(used.0) == core {
+            if self.reach.uses.insert(used.clone()) {
+                self.core_calls.push((used, at));
+            }
+        } else {
+            self.reach.uses.insert(used);
+        }
+    }
+
     /// Include a lowered expression, keeping the earliest refusal.
     pub(crate) fn expression(&mut self, value: Piece) -> String {
         self.engine.extend(value.engine);
         self.rules |= value.rules;
         self.fails |= value.fails;
         self.reach.uses.extend(value.reach.uses);
+        self.core_calls.extend(value.core_calls);
         self.unimported.extend(value.unimported);
         if self.reach.broken.is_none() {
             self.reach.broken = value.reach.broken;
@@ -555,7 +569,8 @@ impl<'a> Writer<'a> {
         };
         let declared = &program.modules[module].declarations[declaration];
         if declared.kind != DeclarationKind::Function(Role::Temporal) {
-            self.piece.reach.uses.insert((module, declaration, None));
+            self.piece
+                .uses((module, declaration, None), at, self.names.core);
             return String::new();
         }
         // GEN-2: the call and emitted body share the same lowered instance.
@@ -565,18 +580,19 @@ impl<'a> Writer<'a> {
                 .at(position)
                 .expect("a lowered call names a lowered instance")
         });
-        self.piece.reach.uses.insert((
-            module,
-            declaration,
-            instance.map(|instance| instance.suffix.clone()),
-        ));
-        let function = self.names.function((module, declaration), instance);
-        let path = if module == self.module {
-            "crate".to_string()
-        } else {
-            format!("::{}", self.names.crates[module])
-        };
-        self.invoked(&format!("{path}::{function}"), call, at)
+        self.piece.uses(
+            (
+                module,
+                declaration,
+                instance.map(|instance| instance.suffix.clone()),
+            ),
+            at,
+            self.names.core,
+        );
+        let path = self
+            .names
+            .path(self.module, (module, declaration), instance);
+        self.invoked(&path, call, at)
     }
 
     /// The call of the Rust function `path` with the arguments of `call`.
@@ -634,7 +650,8 @@ impl<'a> Writer<'a> {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
             }) || natives::native_boolean_equality(
                 self.lowered,
-                (module, declaration),
+                self.names.core == Some(module),
+                declared,
                 call.callee.generics(),
                 call.instance,
             ) {

@@ -18,7 +18,7 @@
 //! read by a node, at each publication of the whole (TYPE-9). No value function is
 //! lifted over one of these yet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::Cell;
@@ -139,7 +139,10 @@ impl Writer<'_> {
         let fields: Vec<_> = fields
             .into_iter()
             .map(|(field, ty)| match scalar_type(&ty) {
-                Some(leaf) => format!("{whole}.field::<{leaf}>({:?})", field.name),
+                Some(leaf) => format!(
+                    "{whole}.field_or_silent::<{leaf}>({:?}, wiring)",
+                    field.name
+                ),
                 None => self.apart(&format!("{whole}.struct_field({:?})", field.name), &ty),
             })
             .collect();
@@ -254,7 +257,10 @@ impl Writer<'_> {
                     let name = self.member(parent, *index);
                     return Ok(match struct_of(ty) {
                         Some(_) => format!("{of}.struct_field({name:?})"),
-                        None => format!("{of}.field::<{}>({name:?})", self.scalar(ty, at)),
+                        None => format!(
+                            "{of}.field_or_silent::<{}>({name:?}, wiring)",
+                            self.scalar(ty, at)
+                        ),
                     });
                 }
                 // TIME-10, IDX-6: whichever entry the key has. A tick of another entry
@@ -480,7 +486,10 @@ impl Writer<'_> {
                 }
                 let root = self.operand(&place.root, at);
                 let part = self.taken(part, at);
-                Ok(format!("{root}.with(&{path:?}, {part})"))
+                let silent = self.silent_struct(ty, at);
+                Ok(format!(
+                    "{root}.with_or_silent(&{path:?}, {part}, || {silent})"
+                ))
             }
             _ => Err("a compound write of a part of a connection"),
         }
@@ -653,11 +662,14 @@ impl Writer<'_> {
             self.decline(at, format!("the type `{ty}`"));
             return String::new();
         }
-        let cells = self.cells_of(replayed, ty, start);
-        let published: Vec<_> = cells
-            .into_iter()
-            .map(|(time, leaves, _)| (time, leaves))
-            .collect();
+        // TST-7, TYPE-16. Transpose once in time order. A missing path
+        // in a delta contributes no event to that wire.
+        let mut published = Columns::new();
+        for (time, leaves, _) in self.cells_of(replayed, ty, start) {
+            for (path, leaf) in leaves {
+                published.entry(path).or_default().push((time, leaf));
+            }
+        }
         self.replayed(ty, at, &mut Vec::new(), &published)
     }
 
@@ -753,6 +765,7 @@ impl Writer<'_> {
         let ty = self.port(&replayed.ty, replayed.at);
         let mut written = String::new();
         for (time, leaves, at) in self.cells_of(replayed, whole, start) {
+            let leaves = leaves.into_iter().collect();
             match self.plain(whole, &mut Vec::new(), &leaves, at) {
                 Some(text) => {
                     let _ = write!(written, "({time}, {text}), ");
@@ -769,14 +782,14 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &Leaves<'_>,
+        leaves: &HashMap<Vec<String>, Leaf<'_>>,
         at: Location,
     ) -> Option<String> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
             let part = if scalar_type(&ty).is_some() {
-                let (_, leaf) = leaves.iter().find(|(of, _)| of == path)?;
+                let leaf = leaves.get(path)?;
                 self.leaf(leaf, at)
             } else {
                 self.plain(&ty, path, leaves, at)?
@@ -811,6 +824,7 @@ impl Writer<'_> {
                 let value = value.expect("a key of a dictionary has a value");
                 let leaves = simple::leaves(writer.lowered.program, held, value);
                 let entry = leaves.and_then(|leaves| {
+                    let leaves = leaves.into_iter().collect();
                     let path = &mut Vec::new();
                     if whole {
                         writer.plain(held, path, &leaves, value.at)
@@ -857,7 +871,7 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &Leaves<'_>,
+        leaves: &HashMap<Vec<String>, Leaf<'_>>,
         at: Location,
     ) -> String {
         let mut parts = Vec::new();
@@ -865,7 +879,7 @@ impl Writer<'_> {
             path.push(name);
             let part = if scalar_type(&ty).is_none() {
                 self.moved(&ty, path, leaves, at)
-            } else if let Some((_, leaf)) = leaves.iter().find(|(of, _)| of == path) {
+            } else if let Some(leaf) = leaves.get(path) {
                 let leaf = self.leaf(leaf, at);
                 format!("{PATH}::Moved::Given({leaf})")
             } else {
@@ -994,11 +1008,12 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
         path: &mut Vec<String>,
-        published: &[(i64, Leaves<'_>)],
+        published: &Columns<'_>,
     ) -> String {
-        let mut leaves = published.iter().flat_map(|(_, leaves)| leaves);
+        // Paths with the same prefix are adjacent in the ordered map.
+        let first = published.range(path.clone()..).next();
         let structure = struct_of(ty).is_some();
-        if !leaves.any(|(of, _)| of.starts_with(path)) {
+        if !first.is_some_and(|(of, _)| of.starts_with(path)) {
             return if structure {
                 self.silent_struct(ty, at)
             } else {
@@ -1020,8 +1035,8 @@ impl Writer<'_> {
                 self.replayed(&ty, at, path, published)
             } else {
                 let mut cells = Vec::new();
-                for (time, leaves) in published {
-                    if let Some((_, leaf)) = leaves.iter().find(|(of, _)| of == path) {
+                if let Some(column) = published.get(path) {
+                    for (time, leaf) in column {
                         let value = self.leaf(leaf, at);
                         cells.push(format!("({time}, {value})"));
                     }
@@ -1089,3 +1104,6 @@ fn identity(program: &Program, ty: &Type) -> String {
         ty => ty.to_string(),
     }
 }
+
+/// TST-7. Each scalar path and the cells that publish it, in trace order.
+type Columns<'a> = BTreeMap<Vec<String>, Vec<(i64, Leaf<'a>)>>;

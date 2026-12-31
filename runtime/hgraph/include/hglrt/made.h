@@ -479,6 +479,28 @@ hgraph::Port<part_schema_t<S>> fixed_part(const hgraph::Port<S>& collection, con
 }
 } // namespace detail
 
+/// MAP-6, MAP-7, TIME-10: a selector can first designate a list whose
+/// positions are all vacant. Wake the copy on that designation too, so the
+/// positional map sees a resize on its own input even without a value tick.
+/// A direct list already reports its own resizes.
+template <class V>
+hgraph::WiringPortRef map_list_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& source) {
+    using List = hgraph::TSL<V>;
+    const hgraph::Port<List> list{wiring, source};
+    const auto* node = list.node();
+    const auto* type = node ? node->builder.type().schema() : nullptr;
+    if (!type || !type->output_schema || type->output_schema->kind != hgraph::TSTypeKind::REF) {
+        return source;
+    }
+    const auto selected = hgraph::wire<detail::SelectedEntryPresent<List>>(wiring, list);
+    std::vector<hgraph::Port<void>> ticks{{wiring, selected.erased()}};
+    if constexpr (key_ticks::KeyTicks<List>::any) {
+        ticks.push_back(key_ticks::KeyTicks<List>::of(wiring, list));
+    }
+    const auto moved = key_ticks::all_key_ticks(wiring, ticks).erased();
+    return detail::copied_positions(wiring, source, &moved);
+}
+
 /// `xs[index]` in a graph of a growing list whose elements have a plain abstract
 /// struct in them, as [`given_entry`]. `index` is null for a live one.
 template <class V, class Key, class Select>

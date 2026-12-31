@@ -112,12 +112,12 @@ fn an_element_of_a_type_parameter_is_read_in_each_instance() {
     marked(&[(
         "m.hgl",
         r#"module m
-const fn head<T, V>(value: T, like: V) -> V => value[0]
+const fn head<T, V>(value: T, like: V) -> V requires T in {str, bytes} => value[0]
 const fn uses(text: str, data: bytes) -> str {
     let octet: i64 = head(data, 0)
     return head(text, "")
 }
-fn tail<T>(value: T) -> str => value[-1]
+fn tail<T>(value: T) -> str requires T in {str} => value[-1]
 fn lifted(word: str) -> str => tail(word)
 "#,
     )]);
@@ -161,19 +161,21 @@ fn of_both(given: result<bytes?, error>) -> i64 => given[0] #! type/type.mismatc
     );
 }
 
-/// GEN-7, GEN-19e: an instance that makes the generic base a connection of a
-/// `str?` rejects, and one that makes it an ordinary value does not.
+/// GEN-7b, GEN-19e: a graph reads no element of a connection of a `str?`, so
+/// one that lists it among the types of its base rejects where it is declared.
+/// Value code reads each.
 #[test]
-fn a_nullable_connection_of_an_instance_is_refused_there() {
-    let source = |call: &str| {
-        format!(
-            "module m\nfn first<T>(value: T) -> str => value[0]\nconst WORD: str? = \"ab\"\n\
-             fn graph(word: str, maybe: str?) -> str => {call}\n"
-        )
-    };
-    marked(&[("m.hgl", &source("first(word)"))]);
-    let refused = source("first(maybe) #! type/type.mismatch GEN-19");
-    marked(&[("m.hgl", &refused)]);
+fn a_nullable_connection_among_the_listed_types_is_refused_where_declared() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn first<T>(value: T) -> str requires T in {str} => value[0]
+fn nullable<T>(value: T) -> str requires T in {str, str?} => value[0] #! operator/operator.no_candidate GEN-7, GEN-19
+const fn ordinary<T>(value: T) -> str requires T in {str, str?} => value[0]
+fn graph(word: str) -> str => first(word)
+const fn value(word: str, maybe: str?) -> str => ordinary(word) + ordinary(maybe)
+"#,
+    )]);
 }
 
 /// GEN-7, GEN-19e condition 3, EXPR-7: a known wrapper type still needs its
@@ -318,7 +320,7 @@ fn bound(prices: rolling_window<f64, 3>?) -> f64 {
     return window[0]
 }
 fn nullable_elements(prices: rolling_window<f64?, 3>?) -> f64? => prices[0]
-fn generic<T>(value: T) -> f64 => value[-1]
+fn generic<T>(value: T) -> f64 requires T in {rolling_window<f64, 3>, rolling_window<f64, 3>?} => value[-1]
 fn through(prices: rolling_window<f64, 3>?) -> f64 => generic(prices)
 fn hook(prices: rolling_window<f64, 3>?) -> f64 { when valid(prices) { return prices[-1] } }
 fn left_out() -> f64 => latest()
