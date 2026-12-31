@@ -285,7 +285,8 @@ hgraph: partial
 - Left: a capture still takes an exception of the host from evaluation under an
   SDK executor driven directly, and not by `libhglrt`'s host. So it does after
   native code called `count_failure` and caught that failure itself, earlier in
-  the same evaluation.
+  the same evaluation, and where native code throws it from the handler of an
+  uncoded `Failure` with the same text.
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
 - Left: Capture support follows the unsupported callable and instance limits

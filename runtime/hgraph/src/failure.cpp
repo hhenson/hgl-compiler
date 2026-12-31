@@ -6,11 +6,7 @@
 #include <hglrt/control.h>
 #include <hglrt/failure.h>
 
-#include <atomic>
-#include <charconv>
-#include <chrono>
 #include <format>
-#include <string>
 #include <string_view>
 #include <utility>
 
@@ -61,101 +57,48 @@ void count_failure(bool propagated) noexcept {
     }
 }
 
-namespace {
-/// Whether this process has numbered an error. Until then there is no mark to
-/// look for, and an error of the SDK's is read as it is.
-std::atomic<bool> numbering = false;
-
-/// What the code of a numbered error begins with. A program may choose any
-/// text for a code (ERR-16), so the mark differs from process to process. It
-/// guards against chance and not against an attacker, so the clock and an
-/// address do, which unlike a random device cannot fail.
-const std::string& raise_mark() {
-    static const std::string mark =
-        std::format("\x1fhgl.raise {:x} {:x} ", std::chrono::steady_clock::now().time_since_epoch().count(),
-                    reinterpret_cast<std::uintptr_t>(&numbering));
-    return mark;
+detail::RaiseTrace::RaiseTrace(const RaiseTrace& other) noexcept : run_(other.run_), sequence_(other.sequence_) {
+    if (run_ && run_ == CaptureRun::active) {
+        run_->copied(sequence_);
+    }
 }
 
-constexpr std::size_t number_digits = 16;
-
-/// The number of a raise, and the code that HGL gave its error.
-struct Numbered {
-    std::uint64_t number = 0;
-    std::optional<std::string> code;
-};
-
-/// The mark, the number, and then `-` for no code or `+` and the code itself,
-/// which so can hold any text.
-hgraph::CanonicalError numbered(hgraph::CanonicalError stated, std::uint64_t number) {
-    stated.code = std::format("{}{:016x}{}{}", raise_mark(), number, stated.code ? '+' : '-', stated.code.value_or(""));
-    numbering = true;
-    return stated;
-}
-
-/// Reads what `numbered` wrote. None for any other code.
-std::optional<Numbered> read_number(const std::optional<std::string>& code) {
-    if (!code || !numbering || !code->starts_with(raise_mark())) {
-        return std::nullopt;
+// The run can be over before its last exception is, so ask whether it is the
+// one under way before using it.
+detail::RaiseTrace::~RaiseTrace() {
+    if (run_ && run_ == CaptureRun::active) {
+        run_->destroyed(sequence_);
     }
-    const auto written = std::string_view{*code}.substr(raise_mark().size());
-    if (written.size() <= number_digits) {
-        return std::nullopt;
-    }
-    Numbered found;
-    const char* const end = written.data() + number_digits;
-    const auto [rest, failed] = std::from_chars(written.data(), end, found.number, 16);
-    if (failed != std::errc{} || rest != end) {
-        return std::nullopt;
-    }
-    const auto stated = written.substr(number_digits + 1);
-    if (*end == '+') {
-        found.code.emplace(stated);
-    } else if (*end != '-' || !stated.empty()) {
-        return std::nullopt;
-    }
-    return found;
-}
-} // namespace
-
-std::optional<std::string> detail::stated_code(const std::optional<std::string>& code) {
-    auto found = read_number(code);
-    return found ? std::move(found->code) : code;
-}
-
-std::optional<std::uint64_t> detail::raise_number(const hgraph::CanonicalError& returned) {
-    const auto found = read_number(returned.code);
-    return found ? std::optional{found->number} : std::nullopt;
 }
 
 bool propagated_failure() noexcept {
     return propagated_origin;
 }
 
-/// A failure on its way into its exception, with what the SDK is given.
-struct Failure::Raise {
-    hgraph::CanonicalError stated;
-    hgraph::CanonicalError given;
-    Place place;
-
-    Raise(const hglrt::error& failure, std::source_location where)
-        : stated(failure), given(stated), place(failure.place) {
-        if (!place.where.line()) {
-            place.where = CallSite::current.line() ? CallSite::current : where;
-        }
-        const bool propagated = stated.context.has_value();
-        count(propagated);
-        if (auto* run = detail::CaptureRun::active; run && !run->escaping) {
-            run->record({raised, run->current, propagated, place});
-            given = numbered(stated, raised);
-        }
+/// Records a raise of `failure` at `place` in the run under way.
+static detail::RaiseTrace traced(const hgraph::CanonicalError& failure, const Place& place) {
+    const bool propagated = failure.context.has_value();
+    count(propagated);
+    auto* run = detail::CaptureRun::active;
+    // One raised while an exception unwinds is of its cleanup (ERR-17.6).
+    if (!run || run->escaping || std::uncaught_exceptions() != run->in_flight) {
+        return {};
     }
-};
+    run->record({raised, run->current, propagated, error::from_sdk(failure, place)});
+    return {run, raised};
+}
 
-Failure::Failure(Raise raise)
-    : hgraph::ExecutionFailure(std::move(raise.given)), stated_(std::move(raise.stated)), place_(raise.place) {}
+/// The place that `failure` has already, or else the call under way, or `where`.
+static Place raised_place(Place given, std::source_location where) {
+    if (!given.where.line()) {
+        given.where = CallSite::current.line() ? CallSite::current : where;
+    }
+    return given;
+}
 
-Failure::Failure(hglrt::error failure, std::source_location where) : Failure(Raise{failure, where}) {}
+Failure::Failure(hglrt::error failure, std::source_location where)
+    : hgraph::ExecutionFailure(failure), place_(raised_place(failure.place, where)),
+      trace_(traced(error(), place_)) {}
 
 void failed_expect(std::string_view code, std::string message, std::source_location call,
                    std::source_location declaration) {

@@ -23,12 +23,6 @@ namespace hglrt::detail {
 /// Exclude the recorded raise once a capture contains it (ERR-8).
 void contain_evaluation_failure() noexcept;
 
-/// The number of the raise that `returned` comes from, where `Failure` raised
-/// it in a run. The SDK copies an error from one exception to the next and
-/// drops the exception, so the number travels in the error's code.
-/// `error::from_sdk` takes it off.
-[[nodiscard]] std::optional<std::uint64_t> raise_number(const hgraph::CanonicalError& returned);
-
 struct CaptureRun final : hgraph::LifecycleObserver {
     // ERR-17: preserve the first escaping exception across enclosing
     // try hosts, whose error streams cannot carry its exception chain.
@@ -49,35 +43,64 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         std::uint64_t sequence;
         Operation operation;
         bool propagated;
-        Place place;
+        error failure;
+        // How many exceptions hold it, a copy of one among them.
+        std::size_t alive = 1;
+        // Not zero once it left the code that raised it: when, in order.
+        std::uint64_t left = 0;
     };
+    // Those not yet handled. The SDK returns an error without its exception,
+    // so the destruction of that one tells what became of it (`RaiseTrace`).
     std::vector<Raised> raised;
-    // The last failure raised as hgraph's own exception (`count_failure`). Its
-    // error bears no number of its own.
+    std::uint64_t departures = 0;
+    // The last failure raised as hgraph's own exception (`count_failure`),
+    // whose end nothing tells.
     std::optional<Raised> counted;
 
-    void record(const Raised& event) {
-        // Native code can catch any number of failures, and a run with no
-        // capture has no observer to forget them. The one that escapes and
-        // those of its cleanup are the last few.
+    void record(Raised event) {
+        // A run with no capture has no observer to forget what native code
+        // caught after it had left a handler, so keep the last few alone.
         constexpr std::size_t most = 64;
         if (raised.size() == most) {
             raised.erase(raised.begin());
         }
-        raised.push_back(event);
+        raised.push_back(std::move(event));
     }
 
-    /// The raise that `returned`, an error from the SDK, comes from. None for
-    /// an exception that is no failure of HGL's or hgraph's (ERR-1).
-    [[nodiscard]] std::optional<Raised> raise_of(const hgraph::CanonicalError& returned) const {
-        const auto sequence = raise_number(returned);
-        // Native code may give such a failure the raw code of one that it
-        // caught. The number is then older, and the raise is the later one.
-        if (!sequence || (counted && counted->sequence > *sequence)) {
-            return counted;
+    void copied(std::uint64_t sequence) noexcept {
+        const auto event = std::ranges::find(raised, sequence, &Raised::sequence);
+        if (event != raised.end()) {
+            ++event->alive;
         }
-        const auto found = std::ranges::find(raised, *sequence, &Raised::sequence);
-        return found == raised.end() ? std::nullopt : std::optional{*found};
+    }
+
+    /// An exception of the raise `sequence` is no more. The SDK replaces one
+    /// that leaves a node, so that one ends while its successor unwinds. One
+    /// that a handler took to its end does so with nothing in flight.
+    void destroyed(std::uint64_t sequence) noexcept {
+        const auto event = std::ranges::find(raised, sequence, &Raised::sequence);
+        if (event == raised.end()) {
+            return;
+        }
+        if (std::uncaught_exceptions() > in_flight) {
+            event->left = ++departures;
+        }
+        if (--event->alive == 0 && event->left == 0) {
+            raised.erase(event);
+        }
+    }
+
+    /// The raise that `returned`, an error from the SDK, comes from: the last
+    /// equal one that left its node. Else a counted one, or none for an
+    /// exception that is no failure of HGL's or hgraph's (ERR-1).
+    [[nodiscard]] std::optional<Raised> raise_of(const error& returned) const {
+        const Raised* found = nullptr;
+        for (const auto& event : raised) {
+            if (event.left != 0 && event.failure == returned && (!found || event.left > found->left)) {
+                found = &event;
+            }
+        }
+        return found ? std::optional{*found} : counted;
     }
 
     void forget_raises() {
@@ -128,10 +151,23 @@ struct CaptureRun final : hgraph::LifecycleObserver {
         current = {node.graph_value(), static_cast<std::size_t>(node.node_index()), false};
     }
     void on_after_node_evaluation(const hgraph::NodeView& node) override {
-        // The node that raised it completed, so it handled the failure.
-        if (counted && std::uncaught_exceptions() == in_flight &&
-            counted->operation.graph == node.graph_value() &&
-            counted->operation.slot == static_cast<std::size_t>(node.node_index())) {
+        if (std::uncaught_exceptions() > in_flight) {
+            // The node failed. An SDK host lets an exception out as it is, and
+            // the capture's host is where that one ends.
+            for (auto& event : raised) {
+                if (event.alive != 0 && event.left == 0) {
+                    event.left = ++departures;
+                }
+            }
+            return;
+        }
+        // The node completed, so it handled what it raised.
+        const auto handled = [&](const Raised& event) {
+            return event.operation.graph == node.graph_value() &&
+                   event.operation.slot == static_cast<std::size_t>(node.node_index());
+        };
+        std::erase_if(raised, handled);
+        if (counted && handled(*counted)) {
             counted.reset();
         }
     }

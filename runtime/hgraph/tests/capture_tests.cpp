@@ -649,7 +649,7 @@ void fail_second();
 
 /// -1 fails as HGL does, -2 and -3 as only the host can. -4 and -5 catch an
 /// HGL failure themselves before they fail as the host and as HGL do, with the
-/// text of the one they caught.
+/// text of the one they caught. -6 throws the host's from the handler.
 struct HostThrow {
     static constexpr auto name = "test::host_throw";
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
@@ -658,6 +658,13 @@ struct HostThrow {
             try {
                 fail_first();
             } catch (const hglrt::Failure&) {
+            }
+        }
+        if (given == -6) {
+            try {
+                hglrt::fail("test.code", "the same text");
+            } catch (const hglrt::Failure& caught) {
+                throw std::runtime_error(caught.what());
             }
         }
         if (given == -1 || given == -5) {
@@ -705,6 +712,10 @@ TEST_CASE("an exception of the host escapes every capture as no HGL failure (ERR
     }
     SUBCASE("after an HGL failure that the same evaluation caught") {
         check_host_escape<CapturedHostThrow>({-4, 4});
+        CHECK(errors.empty());
+    }
+    SUBCASE("in the place of a coded HGL failure") {
+        check_host_escape<CapturedHostThrow>({-6, 4});
         CHECK(errors.empty());
     }
     SUBCASE("in a later part, after HGL failures that the capture takes") {
@@ -772,116 +783,43 @@ TEST_CASE("a capture takes a failure raised as hgraph's own exception (ERR-4, ER
     CHECK(errors[1].context->phase == "start");
 }
 
-/// Codes that a program may choose (ERR-16), some like the runtime's own mark.
-const std::array<std::string, 6> odd_codes{"", "a\x1f" "b", "\x1fhgl.raise=", "\x1fhgl.raise=x",
-                                           "\x1fhgl.raise 0 7+c", "\x1fhgl.raise=99999999999999999999999"};
-
-/// Fails with the code at `value`, as HGL does or as hgraph's own exception.
-template <bool raw>
-struct FailWithCode {
-    static constexpr auto name = "test::fail_with_code";
-    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
-        const auto& code = odd_codes.at(static_cast<std::size_t>(value.value()));
-        if (raw) {
-            hglrt::count_failure();
-            throw hgraph::ExecutionFailure{{.code = code, .message = "odd", .context = std::nullopt}};
+/// Handles a failure of hgraph's own while it handles one of HGL's that first
+/// failed in a `start`, and then lets that one go on.
+struct RethrowAfterCount {
+    static constexpr auto name = "test::rethrow_after_count";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Out<hgraph::TS<i64>>) {
+        auto retained = hglrt::make_error("the same text");
+        retained.context = hgraph::ErrorContext{"test::earlier", "start", start};
+        try {
+            hglrt::raise(retained);
+        } catch (const hglrt::Failure&) {
+            try {
+                hglrt::count_failure();
+                throw hgraph::ExecutionFailure{{.code = std::nullopt, .message = "inner", .context = std::nullopt}};
+            } catch (const hgraph::ExecutionFailure&) {
+            }
+            throw;
         }
-        hglrt::fail(code, "odd");
     }
 };
 
-template <bool raw>
-struct CapturedCode {
+struct CapturedRethrow {
     static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
-        return hgraph::wire<FailWithCode<raw>>(wiring, value);
+        return hgraph::wire<RethrowAfterCount>(wiring, value);
     }
 };
 
-template <bool raw>
-void check_odd_codes() {
+TEST_CASE("a failure that goes on after its handler handled another keeps its record (ERR-4, ERR-8, ERR-17)") {
     errors.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto input = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5});
-        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(hglrt::capture<CapturedCode<raw>>(wiring, input)));
+        const auto boundary = hglrt::capture<CapturedRethrow>(wiring, replayed(wiring, Dense<i64>{1}));
+        hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
     });
-    REQUIRE(errors.size() == odd_codes.size());
-    for (std::size_t i = 0; i < odd_codes.size(); ++i) {
-        CHECK(errors[i].code == odd_codes[i]);
-        // The report of an uncaptured failure keeps the code too.
-        try {
-            (void)hglrt::testing::run([i](hgraph::Wiring& wiring, datetime) {
-                const auto input = replayed(wiring, Dense<i64>{static_cast<i64>(i)});
-                hglrt::keep(wiring, hgraph::wire<FailWithCode<raw>>(wiring, input));
-            });
-            FAIL("the failure did not escape");
-        } catch (const std::exception& failure) {
-            const auto carried = hglrt::carried_error(failure);
-            REQUIRE(carried.has_value());
-            CHECK(carried->code == odd_codes[i]);
-        }
-    }
-}
-
-TEST_CASE("an error keeps any code that a program gives it (ERR-4, ERR-16)") {
-    SUBCASE("raised by HGL") { check_odd_codes<false>(); }
-    SUBCASE("raised as hgraph's own exception") { check_odd_codes<true>(); }
-}
-
-/// Catches a failure as hgraph's own exception and gives its raw code to a new
-/// one: as it is for 0 and 1, and spoilt for 2 and 3. 1 and 3 have a code.
-struct ReuseRawCode {
-    static constexpr auto name = "test::reuse_raw_code";
-    inline static std::string spoilt;
-    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>>) {
-        const i64 given = value.value();
-        hgraph::CanonicalError next{.code = std::nullopt, .message = "another", .context = std::nullopt};
-        try {
-            if (given % 2 == 0) {
-                fail_first();
-            }
-            hglrt::fail("test.code", "caught");
-        } catch (const hgraph::ExecutionFailure& caught) {
-            next.code = caught.error().code;
-        }
-        if (given == 2) {
-            // Nothing follows the sign for no code.
-            next.code->append("x");
-        } else if (given == 3) {
-            // The sign before the code is none that the runtime writes.
-            next.code->at(next.code->rfind("+test.code")) = '*';
-        }
-        if (given >= 2) {
-            spoilt = *next.code;
-        }
-        hglrt::count_failure();
-        throw hgraph::ExecutionFailure{next};
-    }
-};
-
-struct CapturedReuse {
-    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
-        return hgraph::wire<ReuseRawCode>(wiring, value);
-    }
-};
-
-TEST_CASE("a raw code given to another error brings its code and not its place (ERR-4, ERR-17)") {
-    const auto captured = [](i64 given) {
-        errors.clear();
-        (void)hglrt::testing::run([given](hgraph::Wiring& wiring, datetime) {
-            const auto boundary = hglrt::capture<CapturedReuse>(wiring, replayed(wiring, Dense<i64>{given}));
-            hgraph::wire<KeepErrors>(wiring, hglrt::captured_error(boundary));
-        });
-        REQUIRE(errors.size() == 1);
-        CHECK(errors.front().message == "another");
-        // The raise that was caught had a place. This one gives none.
-        CHECK(errors.front().place.where.line() == 0);
-        return errors.front().code;
-    };
-    CHECK(captured(0) == std::nullopt);
-    CHECK(captured(1) == "test.code");
-    // What the runtime did not write is a code like any other.
-    CHECK(captured(2) == ReuseRawCode::spoilt);
-    CHECK(captured(3) == ReuseRawCode::spoilt);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors.front().message == "the same text");
+    CHECK(errors.front().place.where.line() != 0);
+    REQUIRE(errors.front().context.has_value());
+    CHECK(errors.front().context->phase == "start");
 }
 
 /// Throws the host's exception from the `start` of a second part, or from the
