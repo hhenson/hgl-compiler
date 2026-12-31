@@ -33,6 +33,7 @@
 
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <format>
@@ -880,9 +881,12 @@ struct publisher<hgraph::TSL<C, N>> {
             }
         } else {
             size = Shape::size;
+            // TYPE-16e.3, TYPE-16f.3,7, END-3: updates must fit both the
+            // declared size and the size after any reduction.
+            const auto bound = std::min(size, detail::list_size_after(size, delta));
             for (const auto& [index, element] : delta.updated) {
                 static_cast<void>(element);
-                detail::check_absolute_index(index, size, where);
+                detail::check_absolute_index(index, bound, where);
             }
             for (const i64 index : delta.removed) {
                 detail::check_absolute_index(index, size, where);

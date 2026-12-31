@@ -373,7 +373,7 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 27);
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 28);
 
     // FN-3: neither an unused configuration nor an empty recording
     // changes the number of readers. Each eval starts a fresh graph.
