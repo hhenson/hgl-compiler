@@ -1144,8 +1144,22 @@ test repeated {
 fn module_specializations() {
     for site in [
         "instantiate wrap<i64>",
+        // GEN-8: only the request names the descendant, even in a pack.
+        "const fn tag<T>() -> i64 => 1\ninstantiate tag<Boxed<i64>>",
+        "const fn tag<...Ts>() -> i64 => 1\ninstantiate tag<str, Boxed<i64>>",
         "operator pack<T>(x: T) -> Base\nimpl const fn pack<T>(x: T) -> Base => Boxed(item: x)\nconst fn unused() -> Base => pack(42)",
         "const hidden: Base = wrap(42)",
+        // FN-14, UNIT-13: an anonymous body has its own expression tree.
+        "const hidden: Base = (fn() -> Base => wrap(42))()",
+        "const fn unused(x: Base = wrap(42)) -> Base => x",
+        // FN-20: one condition is concrete at declaration, one only in an instance.
+        r#"const fn unused(x: i64) -> i64
+    expect accepted(wrap(x)) raises "numeric.out_of_range"
+=> x"#,
+        r#"const fn unused<T>(x: T) -> T
+    expect accepted(wrap(x)) raises "numeric.out_of_range"
+=> x
+instantiate unused<i64>"#,
         "const fn unused() -> Base => wrap(42)",
         "const fn relay<T>(x: T) -> Base => wrap(x)\nconst fn unused() -> Base => relay(42)",
     ] {
@@ -1159,6 +1173,7 @@ struct Boxed<T> : Base {{ item: T }}
 dispatch label(what: atomic<Base>) -> str
 impl fn label(what: atomic<Plain>) -> str => "plain"
 const fn wrap<T>(item: T) -> Base => Boxed(item: item)
+const fn accepted(x: Base) -> bool => true
 {site}
 test uncovered {{
     assert eval label(what: [Plain()]) == ["plain"] #! operator/impl.missing GEN-39d

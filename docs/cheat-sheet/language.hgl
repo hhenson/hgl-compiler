@@ -359,6 +359,10 @@ test value_code {
     assert mask == 255 && million == 1000000
     assert poem == "one\ntwo"
     assert "\u{e9}" == "é"
+    # TYPE-18, TYPE-25.6. Only the descriptor is used.
+    let bounds_type = type({ var b: set<Bounds<i64, i64> with key {.high, .low}>
+        b })
+    assert convert<str>(bounds_type) == "set<Bounds<i64, i64> with key {.low, .high}>"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
     # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing

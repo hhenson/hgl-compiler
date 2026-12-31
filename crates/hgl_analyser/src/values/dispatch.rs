@@ -522,6 +522,33 @@ struct Cover<'a> {
 type Bind<'b, 'a> =
     &'b mut dyn FnMut((Id, &'a Signature), Option<(usize, &Type)>) -> Option<DispatchTarget>;
 
+impl ForwardingInstance {
+    // GEN-13d, TST-1: both walks must bound the same scoped instance
+    // before constructing its full key. Each reports at its own entry.
+    fn coverage_key(
+        &mut self,
+        program: &Program,
+        scope: Option<TestCandidateScope>,
+    ) -> Option<InstanceKey> {
+        self.test_candidates = scope;
+        if self.constants.outgrown {
+            return None;
+        }
+        crate::instance_set::bounded_instance_key(
+            self.declaration,
+            &self.generics,
+            &self.type_packs,
+            &self.requirements,
+        )?;
+        Some(program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        ))
+    }
+}
+
 impl<'a> Cover<'a> {
     /// GEN-39c, GEN-40: read the candidates of `call` that this program sees,
     /// each bound under the requirements of the declaration.
@@ -974,12 +1001,22 @@ impl<'a> Cover<'a> {
                     cover.applications(body);
                 }
                 if let Some(Some(constant)) = module.constants.get(i) {
-                    constant.value.walk(&mut |expr| cover.expression(expr));
+                    cover.initializer_types(constant);
+                }
+                // GEN-39d.1: defaults and FN-20 conditions live outside the body.
+                if let Some(defaults) = module.defaults.get(i) {
+                    for default in defaults.iter().flatten() {
+                        cover.initializer_types(default);
+                    }
+                }
+                if let Some(lines) = module.expectations.get(i) {
+                    cover.expectation_types(lines);
                 }
             }
-            // GEN-8: an explicit request uses its specialization without a call.
-            if let Some(pending) = &mut cover.pending_instances {
-                for request in &module.instantiation_requests {
+            // GEN-8, GEN-39d.1: even arguments the requested body ignores count.
+            for request in &module.instantiation_requests {
+                cover.argument_types(&request.generics, &request.type_packs);
+                if let Some(pending) = &mut cover.pending_instances {
                     pending.push(
                         Call::body(DispatchTarget {
                             declaration: request.target,
@@ -1008,11 +1045,34 @@ impl<'a> Cover<'a> {
         }
     }
 
-    fn applications(&mut self, body: &Body) {
-        for local in &body.locals {
+    fn local_types(&mut self, locals: &[crate::hir::Local]) {
+        for local in locals {
             self.record(&local.ty);
         }
+    }
+
+    fn applications(&mut self, body: &Body) {
+        self.local_types(&body.locals);
         walk_nested_calls(&body.statements, &mut |expr| self.expression(expr));
+    }
+
+    fn initializer_types(&mut self, initializer: &crate::hir::DefaultExpr) {
+        self.local_types(&initializer.locals);
+        self.expression_tree(&initializer.value);
+    }
+
+    fn expectation_types(&mut self, lines: &crate::hir::Expectations) {
+        self.local_types(&lines.locals);
+        for line in &lines.lines {
+            self.expression_tree(&line.condition);
+        }
+    }
+
+    // FN-14: an expression walk alone stops at an anonymous function.
+    fn expression_tree(&mut self, root: &Expr) {
+        root.walk(&mut |expr| {
+            crate::instance_set::visit_anonymous_bodies(expr, &mut |part| self.expression(part));
+        });
     }
 
     fn expression(&mut self, expr: &Expr) {
@@ -1028,15 +1088,19 @@ impl<'a> Cover<'a> {
             {
                 pending.push(instance);
             }
-            for argument in callee.generics() {
-                if let Argument::Type(ty) = argument {
-                    self.record(ty);
-                }
+            self.argument_types(callee.generics(), callee.type_packs());
+        }
+    }
+
+    fn argument_types(&mut self, generics: &[Argument], packs: &[TypePackArgument]) {
+        for argument in generics {
+            if let Argument::Type(ty) = argument {
+                self.record(ty);
             }
-            for pack in callee.type_packs() {
-                for ty in pack.types_with_prefix() {
-                    self.record(ty);
-                }
+        }
+        for pack in packs {
+            for ty in pack.types_with_prefix() {
+                self.record(ty);
             }
         }
     }
@@ -1048,23 +1112,10 @@ impl<'a> Cover<'a> {
         let mut seen = HashMap::<Id, HashSet<InstanceKey>>::new();
         while let Some(mut call) = self.pending_instances.as_mut().and_then(Vec::pop) {
             let id = call.declaration;
-            call.test_candidates = self.scope;
-            if call.constants.outgrown
-                || crate::instance_set::bounded_instance_key(
-                    id,
-                    &call.generics,
-                    &call.type_packs,
-                    &call.requirements,
-                )
-                .is_none()
-            {
+            let Some(key) = call.coverage_key(self.program, self.scope) else {
                 self.type_limit = Some(id);
                 return;
-            }
-            let inputs = call.inputs();
-            let key = self
-                .program
-                .instance_key(id, &call.generics, &call.requirements, inputs);
+            };
             let keys = seen.entry(id).or_default();
             if !key.is_whole() || !keys.insert(key) {
                 continue;
@@ -1076,7 +1127,7 @@ impl<'a> Cover<'a> {
             }
             if let Some(made) =
                 self.program
-                    .make_instance(id, &call.generics, &call.requirements, inputs)
+                    .make_instance(id, &call.generics, &call.requirements, call.inputs())
             {
                 self.instance_types(&self.program.instance(made));
             }
@@ -1094,6 +1145,9 @@ impl<'a> Cover<'a> {
             self.record(ty);
         }
         self.applications(instance.body());
+        if let Some(lines) = instance.expectations() {
+            self.expectation_types(lines);
+        }
     }
 
     // GEN-39d.1: a closed application can introduce further applications
@@ -1317,26 +1371,11 @@ impl<'a> Cover<'a> {
                 return None;
             }
             let Some(mut call) = pending.pop() else { break };
-            call.instance.test_candidates = self.scope;
             let id = call.instance.declaration;
-            if call.instance.constants.outgrown
-                || crate::instance_set::bounded_instance_key(
-                    id,
-                    &call.instance.generics,
-                    &call.instance.type_packs,
-                    &call.instance.requirements,
-                )
-                .is_none()
-            {
+            let Some(key) = call.instance.coverage_key(self.program, self.scope) else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
-            }
-            let key = self.program.instance_key(
-                id,
-                &call.instance.generics,
-                &call.instance.requirements,
-                call.instance.inputs(),
-            );
+            };
             let selector = call
                 .selector
                 .as_ref()
@@ -1554,10 +1593,8 @@ fn check_view(
             cover.applications(store);
         }
         if let Some(run) = &module.run_body {
-            for local in &run.locals {
-                cover.record(&local.ty);
-            }
-            run.call.walk(&mut |expr| cover.expression(expr));
+            cover.local_types(&run.locals);
+            cover.expression_tree(&run.call);
         }
     }
     for (binding, typed) in module.binds.iter().zip(&module.bind_bodies) {
