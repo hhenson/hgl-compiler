@@ -244,6 +244,7 @@ fn by_hand(directory: &Path, command: &str) -> std::process::Command {
         // profile here so Cargo doesn't ask rustc to strip its debug info.
         .env_remove("CARGO_PROFILE_DEV_DEBUG")
         .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .current_dir(directory);
     cargo
 }
@@ -300,6 +301,19 @@ fn said(outcome: &CaseOutcome) -> &str {
         CaseOutcome::Passed => "passed",
         other => other.reason().unwrap(),
     }
+}
+
+/// A module named after a Windows device needs a safe results file stem.
+#[test]
+fn a_device_name_is_safe_in_a_results_file() {
+    let directory = scratch();
+    let checked = Checked::from_source(directory.path(), "module con\ntest smoke { }\n");
+    let case = test_case(&checked.report.cases[0], &checked.output, &checked.sources);
+    let Action::Run(test) = case.action else {
+        panic!("expected a runnable test");
+    };
+    assert_eq!(test.module, "con");
+    assert_eq!(test.stem, "test-con");
 }
 
 /// The level changes generated crates and keeps carried crates at level three.

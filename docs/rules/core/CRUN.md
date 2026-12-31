@@ -48,6 +48,7 @@ runner: planned
 
 hgl-rust: partial
 
+- A start at or after `latest_end` with no end runs startup and shutdown without a cycle.
 - Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
 - A duration window schedules its oldest arrival's exit one microsecond
   past the maximum age, excluding deadlines at or beyond `forever` (#3798).
@@ -132,7 +133,7 @@ analyser: done
 lowering: partial
 
 - Gives the inputs an application's run has already evaluated, which its entry call takes as held (`hgl_lower::wire::Held`).
-- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result. A missing instance is `RECORD_INSTANCE`, defensive.
+- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

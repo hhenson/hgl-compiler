@@ -1,5 +1,5 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
-use super::Writer;
+use super::{Nested, Writer};
 use crate::{
     graphs::Piece,
     names::{self, ProgramNames},
@@ -7,7 +7,7 @@ use crate::{
 };
 use hgl_lower::{
     Lowered,
-    code::{Function, Value},
+    code::{Block, Function, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -25,14 +25,52 @@ impl<'a> Writer<'a> {
             names,
             module,
             bindings,
+            buffers: Default::default(),
+            dictionaries: Default::default(),
+            indexed: Default::default(),
             result: None,
             node: None,
             arrives: false,
+            inline_time: false,
+            testing: false,
+            nested: None,
+            updated: None,
             starting: false,
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }
     }
+}
+
+/// OPS-12, GEN-16. Emit the specialised core expression in the caller's
+/// crate so that a program comparison does not make core depend on that
+/// crate. Bind both arguments before entering the expression's local scope.
+pub(crate) fn boolean_equality(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    module: usize,
+    function: &Function,
+    arguments: &str,
+) -> Piece {
+    use hgl_lower::code::StatementKind;
+
+    let mut writer = Writer::ordinary(lowered, names, module, &function.locals);
+    if function.checks.is_empty()
+        && function.parameters == 2
+        && let [statement] = function.body.statements.as_slice()
+        && let StatementKind::Give(Some(value)) = &statement.kind
+    {
+        let result = writer.value(value, 2);
+        writer.piece.text = format!(
+            "{{ let ({}, {}) = ({arguments}); {result} }}",
+            writer.locals[0], writer.locals[1]
+        );
+        return writer.finish();
+    }
+    Piece::left_out(
+        function.at,
+        "a non-expression body of core Boolean equality",
+    )
 }
 
 /// Write one concrete lowered value function, with its own failure sites.
@@ -91,7 +129,31 @@ pub(crate) fn function(
         writer.bindings = &function.locals;
         writer.locals = names::locals(function.locals.iter().map(|l| l.name.as_str()));
     }
-    text.push_str(&writer.block(&function.body, 1));
+    writer.buffers.clear();
+    // FN-15. An index may borrow keys for the entire function only if
+    // the dictionary cannot be replaced or edited.
+    if let hgl_analyser::Detail::Callable(signature) = &lowered.program.modules[id.0].details[id.1]
+    {
+        let signature = instance.map_or(signature, |instance| &instance.signature);
+        for (local, (parameter, binding)) in signature
+            .parameters
+            .iter()
+            .zip(&function.locals)
+            .enumerate()
+        {
+            if !parameter.var && matches!(binding.ty, hgl_analyser::Type::Dict { .. }) {
+                writer.dictionaries.insert(local);
+            }
+        }
+    }
+    let body = writer.block(&function.body, 1);
+    for local in &writer.indexed {
+        let _ = writeln!(
+            text,
+            "    let positions_{local} = ::std::cell::OnceCell::new();"
+        );
+    }
+    text.push_str(&body);
     if function.result.is_none() {
         text.push_str("    Ok(())\n");
     }
@@ -119,12 +181,24 @@ pub(crate) fn constant(lowered: &Lowered, names: &ProgramNames, constant: &Funct
         repr.text()
     );
     let body = writer.block(&constant.body, 2);
+    // UNIT-13, EXPR-7. Only a whole-value read needs its own list.
+    let (result, read) = if matches!(ty, hgl_analyser::Type::List { .. }) {
+        (
+            format!(
+                "::std::result::Result<&'static {}, ::hgl_engine::Fault>",
+                repr.text()
+            ),
+            "as_ref().map_err(Clone::clone)",
+        )
+    } else {
+        (given.clone(), "clone()")
+    };
     // `Names` keeps `HELD` from every local: a `let` cannot have the name of a static.
     writer.piece.text = format!(
-        "#[allow(unused_parens, unused_braces)]\npub fn {name}() -> {given} {{\n    \
+        "#[allow(unused_parens, unused_braces)]\npub fn {name}() -> {result} {{\n    \
          static HELD: ::std::sync::OnceLock<{given}> = ::std::sync::OnceLock::new();\n    \
          let given = || -> {given} {{\n{body}    }};\n    \
-         HELD.get_or_init(given).clone()\n}}\n"
+         HELD.get_or_init(given).{read}\n}}\n"
     );
     writer.finish()
 }
@@ -139,6 +213,35 @@ pub(crate) fn expression(
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+/// Ordinary code of a test that can hold statements of the test itself.
+#[derive(Clone, Copy)]
+pub(crate) enum Code<'a> {
+    /// TST-3. Its ordinary statements.
+    Block(&'a Block),
+    /// TST-4. The condition of an assertion.
+    Condition(&'a Value),
+}
+
+/// TST-3. The ordinary code `code` of a test of `module`, whose locals are `locals`.
+/// `nested` writes each statement of the test itself inside it.
+pub(crate) fn test_code<'a>(
+    lowered: &'a Lowered<'a>,
+    names: &'a ProgramNames,
+    (module, locals): (usize, &'a [Local]),
+    code: Code<'_>,
+    depth: usize,
+    nested: &'a mut Nested<'a>,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.testing = true;
+    writer.nested = Some(nested);
+    writer.piece.text = match code {
+        Code::Block(block) => writer.block(block, depth),
+        Code::Condition(holds) => writer.value(holds, depth),
+    };
     writer.finish()
 }
 

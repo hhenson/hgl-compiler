@@ -2,6 +2,7 @@
 
 analyser: done
 
+- The constant reader folds floating `//` and `%` with zero divisors and nonfinite operands (NUM-12).
 - Selects core's numeric arithmetic and unary negation candidates in value functions, node hooks and graph composition.
 
 hgraph: done
@@ -33,6 +34,10 @@ hgl-rust: partial
 
 ## NUM-3
 
+analyser: partial
+
+- Constant division evaluates the zero policy, including a policy read from a constant field (FN-1) or returned by a value function. A failing policy expression fails the declaration (UNIT-13). Under `.error`, a zero divisor is data and overflow still fails (NUM-9, ERR-9). The reader does not construct the tagged result.
+
 hgraph: done
 
 - Names the selected zero policy as a native template argument. The provider supplies
@@ -45,6 +50,10 @@ hgl-rust: partial
   Emitting the tagged result of `.error` remains open.
 
 ## NUM-4
+
+analyser: partial
+
+- Constant numeric `==` and `!=` with known `abs` and `rel` use the shared comparison rules. Invalid tolerances fail even for equal operands. Configured calls by name remain unevaluated.
 
 hgraph: done
 

@@ -432,6 +432,54 @@ pub fn map_split_references(
     body: &Body,
     map: &wire::KeyedMap,
 ) -> BTreeSet<usize> {
+    split_readers(program, instances, body, map, false)
+}
+
+/// MAP-7: direct parameter reads in a stop hook. Endpoint operations
+/// store input slots separately from ordinary value expressions.
+pub fn stop_inputs(signature: &Signature, statements: &[Stmt]) -> BTreeSet<usize> {
+    let mut reads = BTreeSet::new();
+    hgl_analyser::hir::walk_statements(statements, &mut |expr| match &expr.kind {
+        // TIME-5: activity alone is always false here, independent of the split.
+        ExprKind::Endpoint {
+            operation: hgl_analyser::hir::EndpointOperation::IsActive,
+            ..
+        } => {}
+        ExprKind::Endpoint {
+            inputs: Some(inputs),
+            ..
+        } => reads.extend(inputs.iter().copied()),
+        ExprKind::Endpoint { inputs: None, .. } => reads.extend(0..signature.parameters.len()),
+        ExprKind::EndpointOf(local) => {
+            reads.insert(*local);
+        }
+        _ => {
+            reads.extend(expr.local_read());
+            reads.extend(crate::nodes::captured_inputs(expr));
+        }
+    });
+    reads.retain(|&local| signature.parameters.get(local).is_some_and(|p| !p.constant));
+    reads
+}
+
+/// MAP-7, MAP-8: split arguments read directly in stop, through graph
+/// parameters and aliases but never through a node's own publication.
+pub fn map_stop_readers(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+) -> BTreeSet<usize> {
+    split_readers(program, instances, body, map, true)
+}
+
+fn split_readers(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+    stopping: bool,
+) -> BTreeSet<usize> {
     if map.positional {
         return BTreeSet::new();
     }
@@ -445,6 +493,7 @@ pub fn map_split_references(
     let expanded = instances.expansions.borrow();
     let mut analysis = RefUseAnalysis::new(program, instances, &expanded);
     analysis.split_entries = true;
+    analysis.stopping = stopping;
     analysis.collect_call(&map.child, scope, &body.locals, &inputs, &mut demand);
     let refs = DemandGraph::solve_from(
         &DemandGraph::incoming(&demand.ref_edges),
@@ -1127,6 +1176,8 @@ struct RefUseAnalysis<'a> {
     // MAP-2: a split can restore its original endpoint inside the child.
     // A projection of that endpoint does not preclude a reference reader.
     split_entries: bool,
+    // MAP-7: seed the same forwarding edges only at direct stop reads.
+    stopping: bool,
     memo: HashMap<CalleeKey, CalleeRefSummary>,
     stable: BTreeSet<CalleeKey>,
     active: BTreeSet<CalleeKey>,
@@ -1146,6 +1197,7 @@ impl<'a> RefUseAnalysis<'a> {
             instances,
             expanded,
             split_entries: false,
+            stopping: false,
             memo: HashMap::new(),
             stable: BTreeSet::new(),
             active: BTreeSet::new(),
@@ -1573,6 +1625,24 @@ impl<'a> RefUseAnalysis<'a> {
             return body.map_or_else(CalleeRefSummary::default, |body| {
                 self.graph_summary(signature, body).0
             });
+        }
+        if self.stopping {
+            let mut summary = CalleeRefSummary::default();
+            if phase == Some(Phase::Node)
+                && let Some(body) = body
+            {
+                for statement in &body.statements {
+                    if let Stmt::Hook {
+                        hook: hgl_analyser::hir::Hook::Stop,
+                        body,
+                        ..
+                    } = statement
+                    {
+                        summary.ref_params.extend(stop_inputs(signature, body));
+                    }
+                }
+            }
+            return summary;
         }
         // FN-16: a `ref` result is a designation, whatever it is made of.
         let mut summary = CalleeRefSummary {
@@ -2389,6 +2459,7 @@ impl<'a> RefUseAnalysis<'a> {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             } => {
                 self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
@@ -2421,8 +2492,16 @@ impl<'a> RefUseAnalysis<'a> {
                 }
                 demand.bindings = entry;
                 if let Some(default) = default {
-                    self.collect_hir_stmts(default, locals, result_type, track_return, demand);
-                    paths.push(std::mem::take(&mut demand.bindings));
+                    self.collect_hir_stmts(
+                        default,
+                        locals,
+                        result_type,
+                        track_return && !covered,
+                        demand,
+                    );
+                    if !covered {
+                        paths.push(std::mem::take(&mut demand.bindings));
+                    }
                 }
                 // CTRL-6: an unmatched selector fails, so it cannot
                 // contribute a binding to a later read.
@@ -2431,7 +2510,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let arms: Vec<&[Stmt]> = cases
                         .iter()
                         .map(|case| case.body.as_slice())
-                        .chain(default.as_deref())
+                        .chain(default.as_deref().filter(|_| !covered))
                         .collect();
                     demand.selected(
                         arms.iter().any(|arm| crate::graphs::may_return(arm)),

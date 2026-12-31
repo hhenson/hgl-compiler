@@ -35,11 +35,40 @@ const fn relay<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 => requires_real(f)
 const fn relay_again<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 => relay(f)
 const fn one_input<...Ps{1}>(f: const fn(...{Ps}) -> i64) -> i64 => 51
 const fn relay_bounded<...Ps>(f: const fn(...{Ps}) -> i64) -> i64 => one_input(f)
+const fn unnamed_input(f: const fn(i64) -> i64) -> i64 => one_input(f)
+const fn named_input(f: const fn(value: f64) -> i64) -> i64 => requires_real(f)
 
 test passes_on_reflected_pack {
     assert relay(real) == 43
     assert relay_again(real) == 43
     assert relay_bounded(integer) == 51
+    assert unnamed_input(fn(x) => x) == 51
+    assert named_input(real) == 43
+}
+
+# GEN-17, GEN-6g: the inherited default follows the key across both
+# a change of type and a change of position in the forwarded callback.
+const second_key: str = "second"
+const fn one(first: i64, second: str) -> bool => true
+const fn swapped(first: str, second: i64) -> bool => true
+const fn reordered(second: str, first: i64) -> bool => true
+const fn marker<T>(v: T?) -> str => if T is str { "ok" } else { "integer" }
+operator tell<...Ps>{tag: str = marker<Ps[second_key]>(null)}(f: const fn(...{Ps}) -> bool) -> str
+impl const fn tell<...Qs>{tag: str}(f: const fn(...{Qs}) -> bool) -> str => tag
+const fn via<...Us>(f: const fn(...{Us}) -> bool) -> str
+    requires second_key in arg_keys(Us) => tell(f)
+
+test forwarded_operator_default {
+    assert via(one) == "ok"
+    assert via(swapped) == "integer"
+    assert via(reordered) == "ok"
+}
+
+# ERR-9, FN-17: the unresolved input leaves no pack to check for a missing key.
+const fn ptype<...Ps>(f: const fn(...{Ps}) -> f64, v: Ps[value_key]) -> Ps[value_key] => v
+test unresolved_member_input {
+    # expect-error(type, "generic.unresolved")
+    assert ptype(fn(value) => 1.0, "s") == "s"
 }
 
 test passed_pack_requirement_is_checked {
@@ -207,7 +236,7 @@ test anonymous_leaves_the_kind_to_the_call {
 const fn entry<...Bs>(b: ...{Bs}) -> i64 => b["n"]
 const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
 const fn given<...As>(args: ...{As}) -> i64 => entry(n: args["n"])
-const fn lowered<...As>(args: ...{As}) -> i64 {
+const fn lowered<...As>(args: ...{As}) -> i64 requires each A in types(As) { A == i64 } {
     let one = args["n"] - 1
     return first(one)
 }

@@ -3,12 +3,17 @@
 lowering: partial
 
 - Turns the selected callback of a map into a child graph for each key or position (`hgl_lower::wire::mapping`). A map of a function that gives no result is a statement (#3149).
-- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). Left: one given to an anonymous child, or that the checker still defers, is reported (`MAP_FUNCTION`).
+- Gives each child a function passed whole as an argument that is no input of the child, with what it captures as inputs or configuration (FN-14, FN-17, #2720). A child written in place takes none, as only a declared parameter has a function type (FN-17a). Left: a function that the checker still defers is reported (`MAP_DEFERRED`).
 
 hgraph: partial
 
-- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries and sets, and a positional map over one split growing list, each of a function with a result or with none (#3149).
-- Left: several split growing lists (#370).
+- Fixed-size list `map` runs its HGL candidates. C++ wires a keyed map over one or more split dictionaries and sets, and a positional map over one or more split growing lists, each of a function with a result or with none (#3149).
+- Left: a function still deferred by the checker (`MAP_DEFERRED`). Named children take whole functions and their captures (#2720, `demo.given_functions.hgl`).
+
+hgl-rust: partial
+
+- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `maps_tests` and `generated::maps`.
+- Left: the forms by position, over a set, and of a function with no result. A struct or a collection as a value or a result.
 
 ## MAP-2
 
@@ -34,10 +39,17 @@ hgraph: partial
 - A set whose members are sets splits alike, each set the key of its child (TYPE-1, #4519).
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
-- The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
+- A positional map binds each split list's element at the child's position and passes whole inputs unchanged.
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
+- A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
 - A keyed child is given a function whole, with what it captures (FN-14, FN-17, #2720). Test: `demo.given_functions.hgl`.
-- Left: several split growing lists (#370), and a function given to a keyed child that is an anonymous function or that the checker still defers (`MAP_FUNCTION`). Bare operator selection is tracked in #776.
+- Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#1605, #2351).
+- Left: a function given to a keyed child that the checker still defers (`MAP_DEFERRED`). Bare operator selection is tracked in #776.
+
+hgl-rust: partial
+
+- One or two arguments are split. The others are given whole, as scalar connections, windows (#4524) or ordinary settings (#4736). The callback is named or written in place.
+- Left: more than two split dictionaries, a split set, and a collection or a struct given whole.
 
 ## MAP-3
 
@@ -59,46 +71,57 @@ hgraph: done
 
 lowering: partial
 
-- Gives the supplied lifecycle keys, and the join of several splits without explicit keys (`hgl_lower::wire::mapping`).
+- Keeps supplied keys and every written join in source order (EXPR-2, #4818) (`hgl_lower::wire::mapping`).
 - Left: nullable `keys` connections, which need nullable set publications to switch the key set (#370).
 
 hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
+- A written join runs once during wiring even with explicit keys or a single split (DBG-3, #4818).
 - A split set takes part in the join as its own key set (#4519).
 - A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- All three literal joins of one dictionary use its keys (#4818). Two dictionaries support inner and outer joins (#4736).
+- Left: `.left` with two dictionaries, `keys`, and a join that only wiring knows.
+
 ## MAP-6
 
-lowering: partial
+lowering: done
 
-- Says whether a map's children correspond to list positions (`hgl_lower::wire::mapping`).
-- Left: the forms the `hgraph` entry lists.
+- Keeps split lists in parameter order and carries the join for multiple splits (`hgl_lower::wire::mapping`).
 
-hgraph: partial
+hgraph: done
 
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
-- The result over positions is a copy that HGL's own node writes (`published_map_positions`), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
-- Left: the join of lengths for several growing lists (#370).
+- A growing list returned by a keyed child keeps its positions on entry, loss of the last value and size-only changes, even while invalid. A positional map of a selected list observes the designation as well as the list (TIME-7, TIME-10, #4818).
+- The result over positions is a copy that HGL's own node writes (`published_map_positions` for one split, `position_list` for several), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
+- For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. Tests in `docs/cheat-sheet/options.hgl` cover all three.
 
 ## MAP-7
 
 hgraph: partial
 
-- A fixed-size map composes a child for each position at build time. A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
+- A fixed-size map composes each position in the caller’s graph. Equal calls share one node (FN-3, #4818). A live map wires its function once, before the run, with its store calls and other ordinary work, also where no child is ever made (FN-3, FN-9, #2429). A child starts from that wiring on entry. Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle starts a fresh child.
 - A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - A reference split loses validity when its source is invalid and has no
   keys. A valid empty source gives a valid empty split (SET-1, TIME-7, #3229).
-- One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
-- Left: child lifetimes for several split growing lists (#370).
+- The joined length starts and stops children. A position that returns starts a new child.
+- A stopping child sees the current value of a longer split when the join shrinks (TIME-5). A nested list keeps its positions while all are invalid (TYPE-16). Tests in `demo.map_no_result.hgl` cover both. A dictionary in a split list sends key-only changes through `KeyTicks` (SET-1, `demo.map_boundaries.hgl`).
+- A direct scalar dictionary input in `stop` sees the current entry,
+  including a first arrival before gather. A continuing binding keeps
+  the child's own sample time (MAP-8, TIME-5, END-6, #2151).
+- Left: checking first arrivals of composite entries in `stop`, and sampling a list position that first arrives before a failure prevents the map from gathering (#4998).
 
 hgl-rust: partial
 
 - Dictionary members see current splits in stop, including a key that
   arrived before a failure prevented the host from running (TIME-5, #3796).
   Split growing lists remain open.
+- In generated code a key that comes starts a fresh child, one that goes stops it, and one that goes and comes back in one cycle keeps it. A cycle evaluates the children with something new only (TIME-3, #4736). Tests: `generated::maps`.
 
 ## MAP-8
 
@@ -107,7 +130,13 @@ hgraph: partial
 - A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
 - A split set that lacks the key gives an invalid input in the same way, until the member enters (#4519).
 - A lifted child takes null for a missing entry at a parameter of `T?` (FN-11, #1562).
-- Left: missing entries under joins of growing lists (#370).
+- For `.outer` and `.left`, a shorter split supplies invalid positions until it grows.
+- A left join keeps child state when a peer position leaves and returns, including a switch to a shorter list (`demo.map_no_result.hgl`, `demo.map_boundaries.hgl`).
+
+hgl-rust: partial
+
+- With an outer join a child sees an entry that is not there as invalid (#4736). Tests: the golden `maps`.
+- Left: `.left`, explicit keys and lists.
 
 ## MAP-9
 
@@ -116,16 +145,20 @@ analyser: partial
 - A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 - Over a list the selected parameter is an `i64`, the position: core's candidates require it, and a callback with another type there has none (`operator.no_candidate`).
 
-lowering: partial
+lowering: done
 
 - Gives the callback's slots in parameter order, the key's among them (`hgl_lower::wire::mapping`).
-- Left: a keyed map with a `const` key parameter is reported (`MAP_CONST_KEY`).
 
 hgraph: partial
 
 - A fixed-size map supplies each child's position to the default `key` parameter or the renamed parameter. The supported keyed map supplies a key connection when the child starts, regardless of the parameter's position.
 - The positional map over a growing list supplies the position as an `i64` connection when the child starts.
 - Left: Key injection in the remaining native forms remains in #370.
+
+hgl-rust: partial
+
+- The parameter that `key` names has the key, a scalar (#4736).
+- Left: positions.
 
 ## MAP-10
 
@@ -150,13 +183,14 @@ hgraph: partial
 - Switching a live key to a fresh window discards the old history and
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
-- The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
+- A positional map over growing lists gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 
 hgl-rust: partial
 
 - The hand-wired dictionary tracks membership separately from value publication and loss. The hand-wired `map` publishes its result in it, for keys of `i64`, `str` and a struct. Tests: `host::tests`, `graph::keys`, and `keys.hgl` against hgraph's record.
-- Left: generated code.
+- Generated code gives an entry for each child of a scalar result, with no value until the child gives one (#4736). A child that gives on an input as it is has a node that copies it.
+- Left: results that are no scalars.
 
 ## MAP-11
 

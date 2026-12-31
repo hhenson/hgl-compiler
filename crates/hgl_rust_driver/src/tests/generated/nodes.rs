@@ -216,20 +216,11 @@ fn written_node_cycles_allocate_nothing() {
         output.tests
     );
 
-    let module = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == "crates/bench_nodes/src/lib.rs")
-        .unwrap();
-    let quiet = module.text.find("pub fn quiet(").unwrap();
-    let entry = ") -> Result<(), Fault> {\n";
-    let entry = quiet + module.text[quiet..].find(entry).unwrap() + entry.len();
-    module.text.insert_str(
-        entry,
-        "            EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    count_evaluations(
+        &mut output,
+        "crates/bench_nodes/src/lib.rs",
+        "pub fn quiet(",
     );
-    module.text.push_str("\n/// Hook entries in the native node probe.\npub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n");
-
     output.files.push(File {
         path: "program/src/alloc_count.rs".into(),
         text: include_str!("../../../../../runtime/rust/alloc_count/src/lib.rs").into(),
@@ -397,4 +388,29 @@ test cells {
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
     assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// OPS-12, GEN-5. Core equality uses the selected comparison both in a
+/// lifted call and inside a node handler.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn boolean_equality_uses_the_concrete_comparison() {
+    let source = "module m
+impl const fn compare_(lhs: bool, rhs: bool) -> CmpResult => .equivalent
+fn same(a: bool, b: bool) -> bool => a == b
+fn inside(a: bool, b: bool) -> bool { when { return a == b } }
+test lifted { assert eval same([true], [false]) == [true] }
+test handler { assert eval inside([true], [false]) == [true] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [CaseOutcome::Passed, CaseOutcome::Passed]
+        ),
+        "{record}"
+    );
 }

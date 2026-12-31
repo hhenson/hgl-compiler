@@ -121,6 +121,39 @@ impl Lower<'_> {
         action
     }
 
+    /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`
+    /// for any other statement.
+    pub(super) fn part_action(&self, statement: &Stmt) -> Option<K> {
+        let Stmt::AssignPlace {
+            place,
+            operator,
+            value,
+            ..
+        } = statement
+        else {
+            return None;
+        };
+        let values = self.values();
+        let (local, path) = values.place(place)?;
+        let value = if operator.is_some() {
+            // EXPR-18. Only this call's first operand is read last.
+            let pending = self.calls.pending;
+            let (selected, updating) = (pending.selected.take(), pending.updating.replace(true));
+            let value = values.value(value);
+            pending.selected.set(selected);
+            pending.updating.set(updating);
+            value
+        } else {
+            values.apart(value)
+        };
+        Some(K::SetPart {
+            local,
+            path,
+            value,
+            updates: operator.is_some().then_some(place.at),
+        })
+    }
+
     pub(super) fn function_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         let values = self.values();
         Some(match statement {
@@ -208,13 +241,19 @@ impl Lower<'_> {
             Stmt::Switch {
                 selector,
                 cases,
+                covered,
                 default,
                 ..
             } => {
                 // UNIT-12. A nested case can bind in the outer switch's scope.
                 let mut shared = hoisted.to_vec();
                 let mut reserve = Block::default();
-                for local in crate::choice::outliving(statement, &self.body.statements, hoisted) {
+                for local in crate::choice::outliving_with(
+                    statement,
+                    hoisted,
+                    &self.optimisations?.mentions,
+                    &self.body.statements,
+                ) {
                     shared.push(local);
                     let at = self.body.locals[local].at;
                     let kind = K::Var { local, value: None };
@@ -229,15 +268,8 @@ impl Lower<'_> {
                         .map(|case| (values.value(&case.label), arm(&case.body)))
                         .collect(),
                     otherwise: match default {
+                        _ if *covered => Otherwise::Covered,
                         Some(body) => Otherwise::Default(arm(body)),
-                        None if crate::graphs::switch_cases_cover(
-                            self.program,
-                            &selector.ty,
-                            cases,
-                        ) =>
-                        {
-                            Otherwise::Covered
-                        }
                         None => Otherwise::Unmatched,
                     },
                 }

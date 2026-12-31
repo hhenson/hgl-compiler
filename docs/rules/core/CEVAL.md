@@ -7,7 +7,7 @@ runner: planned
 lowering: partial
 
 - Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
-- Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
+- An eval of a program given without core is refused (`EVAL_CORE`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

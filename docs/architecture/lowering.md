@@ -37,7 +37,7 @@ A transpiler reads these from `&Lowered`.
 | `meshes` | The meshes that each application and test asks, each with its generic arguments (`Mesh`): its implementations as graphs, and the table from a key's struct to one of them. For each run, what is asked from outside and in line, and the groups of joined meshes, one host each (`MeshRun`). `Stands` says of an ask in a graph whether it is in line and at which path, as the graph is composed. It warns of a mesh that nothing asks in line | MESH-2, MESH-3, MESH-8, MESH-9, MESH-10, GEN-40 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and judges a temporal child by its connections or whole (`Children`). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` and `bytes` assignments append in place, which concatenations are written as ordered append pieces, and which constant expressions may make a `bytes` | TYPE-1, TYPE-24, EXPR-3 |
-| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with a rule and tracking issue where known. Both emitters report lowering refusals as local unsupported diagnostics. The hgraph emitter also uses `Reason` for its own refusals. The Rust emitter accepts display text for its own refusals. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
+| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with its rule where known, and the issue that tracks it or why it has none. A program in `tests/reasons.rs` reaches each of `WIRE`, but for `WIRE_FIELD_DEFAULT`, `MAP_DEFERRED` and `RULED_OUT`. The last stands where a check has already rejected the form: it is a fault of the compiler and no form to write. Both emitters report a refusal through `Reason::report`: a form not written yet as a local `target.unsupported`, with a link to its issue where the reason has one and no note where it has none, and `RULED_OUT` as `compiler.fault`. The hgraph emitter also uses `Reason` for its own refusals. The Rust emitter accepts display text for its own refusals. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
 
 Two modules decide nothing, and a third almost nothing. They re-export
 what the analyser decides, so that a target names it through lowering:
@@ -172,12 +172,20 @@ copies a place for a reason of its own, as C++ does an element of a
 `stop` says why, and the target reports it.
 `exits` says that an argument so dropped returns (CTRL-10).
 
-Constructions, formatted text, places, child paths, endpoint bindings,
-designations, partial writes and loops still have typed forms, as have
-calls in a graph's wiring. Two typed values have a plan beside them, for a
-target that reads no typed expression: a call of `format`
-(`Value::format`, FMT-2) and an element of a list or of a window's held
-list (`Value::element`, EXPR-7, TYPE-11). Typed containers use
+Both writers take a value call of `format` from `ValueKind::Format`
+(`Value::format`, FMT-2 to FMT-9). Lowering binds each place to an argument
+evaluated once in source order, keeps its specifier and tick mark, and
+records the selected text conversion. It distinguishes whole values,
+borrowed endpoints and `Marked<T>` payloads, binds the injected clock and
+resolves supplied and default text options. The dump counts typed operands
+inside the call and prints the pattern for the call itself. If the pattern
+cannot be bound, `FormatFailure` keeps the reason for the writer and the
+return flag for checking the enclosing body's flow (CTRL-10).
+
+Constructions, places, child paths, endpoint bindings, designations,
+partial writes and loops still have typed forms, as have calls in a
+graph's wiring. An element of a list or of a window's held list keeps a
+plan beside its typed read (`Value::element`, EXPR-7, TYPE-11). Typed containers use
 the same lowering entry for values, bindings and publications. The
 hgraph families still choose the physical view of a local or question.
 

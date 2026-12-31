@@ -10,7 +10,7 @@ lowering: partial
 
 - Turns a value helper over connections into a lifted step: its connections are the node's inputs and the rest its configuration (`hgl_lower::wire::lifting`).
 - Omitted configuration uses the selected parameter type, including for an empty list inherited from an operator and a tuple whose entries come from a bound type pack (GEN-6g, GEN-10d, UNIT-8, #3175).
-- Left: a lifted call lowering cannot wire is reported (`LIFT_CALL`).
+- Left: a lifted call of a native that takes a function is reported (`LIFT_INSTANCE`).
 
 hgraph: partial
 

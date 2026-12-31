@@ -18,7 +18,6 @@
 use crate::calls::{
     LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
 };
-use crate::graphs::switch_cases_cover;
 use hgl_analyser::hir::{
     Argument, BinaryOperator, Callee, Expr, ExprKind, Node, Stmt, UnaryOperator, Value,
     walk_statement_nodes,
@@ -120,13 +119,10 @@ impl<'p> Search<'p> {
             // `switch.unmatched`; a temporal selector misses in a cycle.
             Stmt::Switch {
                 selector,
-                cases,
+                covered,
                 default,
                 ..
-            } => {
-                selector.is_connection()
-                    || default.is_none() && !switch_cases_cover(self.program, &selector.ty, cases)
-            }
+            } => selector.is_connection() || default.is_none() && !*covered,
             Stmt::Assert { .. } | Stmt::AssertRaises { .. } | Stmt::AssignPlace { .. } => true,
             _ => false,
         }

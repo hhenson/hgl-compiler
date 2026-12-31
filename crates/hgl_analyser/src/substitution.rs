@@ -35,6 +35,13 @@ pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) ->
 type PackMember<'a> = dyn Fn(Location, &str, &Constant) -> Option<Type> + 'a;
 type PackMemberPositioned<'a> = dyn Fn(Location, &str, &Constant, bool) -> Option<Type> + 'a;
 
+/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
+/// other left as it is written. A requirement as stated and a query of
+/// it are both read so before they are compared (GEN-7).
+pub(crate) fn strip_null_where_resolved(ty: Type) -> Type {
+    without_strip_null(ty.clone(), true).unwrap_or(ty)
+}
+
 /// GEN-3: apply `strip_null`, retaining unresolved forms only with `keep`. A
 /// `?` within a part of T is untouched: `strip_null(list<i64?>)` is
 /// `list<i64?>`.
@@ -652,14 +659,12 @@ fn spread(types: Vec<Type>, in_key: bool) -> Vec<Type> {
         .collect()
 }
 
-/// The most a type may weigh once arguments stand for its parameters.
-/// A type weighs one for itself and for each type inside it.
-pub(crate) const WEIGHT: usize = 10_000;
+pub(crate) use hgl_program::WEIGHT;
 
 /// How much a type weighs: one for itself and for each type inside it.
 /// A query's captured types are copies, and each is charged.
 pub(crate) fn weight(ty: &Type) -> usize {
-    weight_with(ty, false)
+    weight_with(ty, false, &[])
 }
 
 /// The bytes of a text that take as much space as one constant.
@@ -718,13 +723,19 @@ fn constant_text(value: &ConstantValue) -> usize {
 /// [`weight`], and where `sizes` also what it leaves out: a list's size, a
 /// window's bounds, a pack member's key and the length of each text and name.
 /// That is how much of a type has to be stored.
-fn weight_with(ty: &Type, sizes: bool) -> usize {
+fn weight_with(ty: &Type, sizes: bool, replacements: &[(Location, usize)]) -> usize {
+    if let Type::Parameter { at, .. } = ty
+        && let Some((_, cost)) = replacements.iter().find(|(slot, _)| slot == at)
+    {
+        return *cost;
+    }
     let own = if sizes { 1 + type_text(ty) } else { 1 };
     let sum = |types: &mut dyn Iterator<Item = usize>| types.fold(own, usize::saturating_add);
-    let weight = |ty: &Type| weight_with(ty, sizes);
+    let weight = |ty: &Type| weight_with(ty, sizes, replacements);
     let size = |constant: &Constant| {
         if sizes {
-            constant_weight_with(&constant.value, sizes) + text_weight(&constant.text)
+            projected_constant_weight(&constant.value, sizes, replacements)
+                + text_weight(&constant.text)
         } else {
             0
         }
@@ -732,7 +743,7 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
     match ty {
         Type::Named { arguments, .. } => sum(&mut arguments
             .iter()
-            .map(|argument| argument_weight_with(argument, sizes))),
+            .map(|argument| argument_weight_with(argument, sizes, replacements))),
         Type::Tuple(elements) => sum(&mut elements.iter().map(weight)),
         Type::PackMember { key, sequence, .. } => {
             let elements = sequence.iter().flatten().map(weight);
@@ -785,15 +796,37 @@ fn weight_with(ty: &Type, sizes: bool) -> usize {
 /// How much a generic argument weighs: a type as [`weight`] has it, and
 /// a constant as [`constant_weight`] has it.
 pub(crate) fn argument_weight(argument: &Argument) -> usize {
-    argument_weight_with(argument, false)
+    argument_weight_with(argument, false, &[])
+}
+
+/// GEN-10: count each parameter occurrence before copying. A replacement
+/// is already resolved, so do not apply the same map inside it again.
+fn replacement_weights(map: &[(Location, &Argument)]) -> Vec<(Location, usize)> {
+    map.iter()
+        .map(|(at, value)| (*at, argument_weight_with(value, true, &[])))
+        .collect()
+}
+
+/// Storage for one equality reading, including texts, sizes and keys.
+pub(crate) fn stored_weight(argument: &Argument, map: &[(Location, &Argument)]) -> usize {
+    argument_weight_with(argument, true, &replacement_weights(map))
+}
+
+/// Storage for a finite choice before placing its arguments (GEN-7d).
+pub(crate) fn stored_type_weight(ty: &Type, map: &[(Location, &Argument)]) -> usize {
+    weight_with(ty, true, &replacement_weights(map))
 }
 
 /// [`argument_weight`], with `sizes` as [`weight_with`] has it.
-fn argument_weight_with(argument: &Argument, sizes: bool) -> usize {
+fn argument_weight_with(
+    argument: &Argument,
+    sizes: bool,
+    replacements: &[(Location, usize)],
+) -> usize {
     match argument {
-        Argument::Type(ty) => weight_with(ty, sizes),
+        Argument::Type(ty) => weight_with(ty, sizes, replacements),
         Argument::Constant(constant) => {
-            let own = constant_weight_with(&constant.value, sizes);
+            let own = projected_constant_weight(&constant.value, sizes, replacements);
             if sizes {
                 own + text_weight(&constant.text)
             } else {
@@ -812,17 +845,31 @@ fn constant_weight(value: &ConstantValue) -> usize {
 
 /// [`constant_weight`], with `sizes` as [`weight_with`] has it.
 fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
+    projected_constant_weight(value, sizes, &[])
+}
+
+fn projected_constant_weight(
+    value: &ConstantValue,
+    sizes: bool,
+    replacements: &[(Location, usize)],
+) -> usize {
+    if let ConstantValue::Parameter { at, .. } = value
+        && let Some((_, cost)) = replacements.iter().find(|(slot, _)| slot == at)
+    {
+        return *cost;
+    }
     let own = if sizes { 1 + constant_text(value) } else { 1 };
-    let constant_weight = |value: &ConstantValue| constant_weight_with(value, sizes);
+    let constant_weight =
+        |value: &ConstantValue| projected_constant_weight(value, sizes, replacements);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
         ConstantValue::Boxed(ty, value, _) => {
-            sum(&mut [weight_with(ty, sizes), constant_weight(value)].into_iter())
+            sum(&mut [weight_with(ty, sizes, replacements), constant_weight(value)].into_iter())
         }
-        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes))),
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes, replacements))),
         ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
             .iter()
-            .map(|(_, argument)| argument_weight_with(argument, sizes))),
+            .map(|(_, argument)| argument_weight_with(argument, sizes, replacements))),
         ConstantValue::List(parts)
         | ConstantValue::Tuple(parts)
         | ConstantValue::Set(parts, _)
@@ -1313,6 +1360,11 @@ fn substituted_weight(
 /// longer one stays the expression it is.
 const WORKED_OUT_TEXT: usize = 1024;
 
+/// GEN-7: whether a computed text should stay an expression in a reading.
+pub(crate) fn long_text(value: &ConstantValue) -> bool {
+    matches!(value, ConstantValue::Str(text) if text.len() > WORKED_OUT_TEXT)
+}
+
 /// The equalities of a `requires` while they are read, for
 /// [`EqualConstants`]. Each name of a module constant reads a copy of its
 /// value, so a short condition could ask for any number of long copies.
@@ -1378,6 +1430,12 @@ impl Equalities {
             Some((lighter, _)) => lighter.clone(),
             None => side,
         }
+    }
+
+    /// GEN-7d: the bounded pairs before simplification, so that type
+    /// equality classes can also join parameters with their written values.
+    pub(crate) fn into_pairs(self) -> Vec<(ConstantValue, ConstantValue)> {
+        self.pairs
     }
 
     /// What follows from all that were added.
@@ -1541,7 +1599,7 @@ fn charge(room: &mut usize, weight: usize) -> Result<(), TooHeavy> {
 
 /// What the sizes, keys and texts in `ty` weigh, which [`weight`] leaves out.
 fn size_weight(ty: &Type) -> usize {
-    weight_with(ty, true).saturating_sub(weight(ty))
+    weight_with(ty, true, &[]).saturating_sub(weight(ty))
 }
 
 /// A side of an equality as its [`simplest`], and whether that is another
@@ -2321,6 +2379,48 @@ pub(crate) fn infer_with_parts(
     found: &mut [Option<Argument>],
     partial: &mut dyn FnMut(Location, &Type),
 ) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Partial(partial),
+    );
+}
+
+/// GEN-2b.6: report every complete type at a matching parameter,
+/// including later occurrences which cannot change the first binding.
+/// The caller supplies scratch bindings for tuple splits (GEN-10).
+pub(crate) fn infer_type_occurrences(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    visit: &mut dyn FnMut(Location, &Type),
+) {
+    infer_noting(
+        pattern,
+        actual,
+        generics,
+        found,
+        &mut InferenceNotes::Complete(visit),
+    );
+}
+
+/// Callback inference observes partial shapes and pack captures.
+/// Widening observes complete types in the same structural walk.
+enum InferenceNotes<'a> {
+    Partial(&'a mut dyn FnMut(Location, &Type)),
+    Complete(&'a mut dyn FnMut(Location, &Type)),
+}
+
+fn infer_noting(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    notes: &mut InferenceNotes<'_>,
+) {
     match (pattern, actual) {
         (_, Type::Unknown) => {}
         (Type::Parameter { at, .. }, actual) => {
@@ -2331,9 +2431,12 @@ pub(crate) fn infer_with_parts(
             }) {
                 // An open size leaves a type partial, as an open type does.
                 if !incomplete(actual) {
+                    if let InferenceNotes::Complete(note) = notes {
+                        note(*at, actual);
+                    }
                     find(*at, Argument::Type(actual.clone()), generics, found);
-                } else {
-                    partial(*at, actual);
+                } else if let InferenceNotes::Partial(note) = notes {
+                    note(*at, actual);
                 }
             }
         }
@@ -2342,11 +2445,11 @@ pub(crate) fn infer_with_parts(
                 .ordinary_parameters()
                 .zip(actual.ordinary_parameters())
             {
-                infer_with_parts(pattern.ty(), actual.ty(), generics, found, partial);
+                infer_noting(pattern.ty(), actual.ty(), generics, found, notes);
             }
             match (&pattern.result, &actual.result) {
                 (Some(pattern), Some(actual)) => {
-                    infer_with_parts(pattern, actual, generics, found, partial)
+                    infer_noting(pattern, actual, generics, found, notes)
                 }
                 (Some(Type::Parameter { at, .. }), None) if pattern.result_admits_none => {
                     // FN-17: a result-only parameter takes the absence
@@ -2357,12 +2460,10 @@ pub(crate) fn infer_with_parts(
             }
         }
         (Type::Nullable(pattern), Type::Nullable(actual)) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
         // A `T` given where a `T?` is expected (TYPE-14).
-        (Type::Nullable(pattern), actual) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
-        }
+        (Type::Nullable(pattern), actual) => infer_noting(pattern, actual, generics, found, notes),
         (
             Type::Named {
                 module,
@@ -2379,7 +2480,7 @@ pub(crate) fn infer_with_parts(
         ) if (module, declaration) == (actual_module, actual_declaration) => {
             let mut each = |pattern: &Argument, actual: &Argument| match (pattern, actual) {
                 (Argument::Type(pattern), Argument::Type(actual)) => {
-                    infer_with_parts(pattern, actual, generics, found, partial);
+                    infer_noting(pattern, actual, generics, found, notes);
                 }
                 (Argument::Constant(pattern), Argument::Constant(actual)) => {
                     infer_constant(pattern, actual, generics, found);
@@ -2395,11 +2496,11 @@ pub(crate) fn infer_with_parts(
             if let Some((patterns, actuals)) = split.middle
                 && let (Some(patterns), Some(actuals)) = (types_of(patterns), types_of(actuals))
             {
-                infer_tuple(&patterns, &actuals, generics, found, partial);
+                infer_tuple(&patterns, &actuals, generics, found, notes);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {
-            infer_tuple(patterns, actuals, generics, found, partial);
+            infer_tuple(patterns, actuals, generics, found, notes);
         }
         (
             Type::List { element, size },
@@ -2408,7 +2509,7 @@ pub(crate) fn infer_with_parts(
                 size: actual_size,
             },
         ) => {
-            infer_with_parts(element, actual, generics, found, partial);
+            infer_noting(element, actual, generics, found, notes);
             if let (Some(size), Some(actual_size)) = (size, actual_size) {
                 infer_constant(size, actual_size, generics, found);
             }
@@ -2427,32 +2528,32 @@ pub(crate) fn infer_with_parts(
                     if matches!(actual_of.as_ref(), Type::Atomic(_))
                         || !matches!(Type::atomic((**actual_of).clone()), Type::Atomic(_)) =>
                 {
-                    infer_with_parts(pattern_of, actual_of, generics, found, partial);
+                    infer_noting(pattern_of, actual_of, generics, found, notes);
                 }
                 actual
                     if !matches!(actual, Type::Nullable(_))
                         && Type::delta(Type::atomic(actual.clone())) == *actual =>
                 {
-                    infer_with_parts(inner, actual, generics, found, partial);
+                    infer_noting(inner, actual, generics, found, notes);
                 }
                 _ => {}
             }
         }
         // TYPE-25.8: explicit parts constrain the key but do not bind T.
         (Type::Keyed(pattern, wanted), Type::Keyed(actual, parts)) if wanted == parts => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
-        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_with_parts(
+        (Type::Atomic(pattern), Type::Atomic(actual)) => infer_noting(
             &pattern.without_key_parts(),
             &actual.without_key_parts(),
             generics,
             found,
-            partial,
+            notes,
         ),
         (Type::Set(pattern), Type::Set(actual))
         | (Type::Endpoint(pattern), Type::Endpoint(actual))
         | (Type::Delta(pattern), Type::Delta(actual)) => {
-            infer_with_parts(pattern, actual, generics, found, partial)
+            infer_noting(pattern, actual, generics, found, notes)
         }
         // A generic target's trace has its parameter's own type as its
         // cell, and a tuple's trace the tuple it is of (TST-5,
@@ -2461,9 +2562,9 @@ pub(crate) fn infer_with_parts(
             Type::Delta(of)
                 if matches!(**of, Type::Tuple(_)) && !matches!(**pattern, Type::Delta(_)) =>
             {
-                infer_with_parts(pattern, of, generics, found, partial)
+                infer_noting(pattern, of, generics, found, notes)
             }
-            _ => infer_with_parts(pattern, actual, generics, found, partial),
+            _ => infer_noting(pattern, actual, generics, found, notes),
         },
         // TYPE-9: "For non-composite S, `atomic<S>` normalizes to S
         // before matching". An `atomic<T>` given a value of a type that
@@ -2471,13 +2572,7 @@ pub(crate) fn infer_with_parts(
         (Type::Atomic(pattern), actual)
             if !matches!(Type::atomic(actual.clone()), Type::Atomic(_)) =>
         {
-            infer_with_parts(
-                &pattern.without_key_parts(),
-                actual,
-                generics,
-                found,
-                partial,
-            )
+            infer_noting(&pattern.without_key_parts(), actual, generics, found, notes)
         }
         (
             Type::Dict { key, value },
@@ -2486,8 +2581,8 @@ pub(crate) fn infer_with_parts(
                 value: actual_value,
             },
         ) => {
-            infer_with_parts(key, actual_key, generics, found, partial);
-            infer_with_parts(value, actual_value, generics, found, partial);
+            infer_noting(key, actual_key, generics, found, notes);
+            infer_noting(value, actual_value, generics, found, notes);
         }
         (
             Type::RollingWindow {
@@ -2501,7 +2596,7 @@ pub(crate) fn infer_with_parts(
                 minimum: actual_minimum,
             },
         ) => {
-            infer_with_parts(value, actual, generics, found, partial);
+            infer_noting(value, actual, generics, found, notes);
             infer_constant(maximum, actual_maximum, generics, found);
             // TYPE-11: "Omitted minimum equals maximum."
             if let Some(minimum) = minimum {
@@ -2516,8 +2611,8 @@ pub(crate) fn infer_with_parts(
                 error: actual_error,
             },
         ) => {
-            infer_with_parts(value, actual_value, generics, found, partial);
-            infer_with_parts(error, actual_error, generics, found, partial);
+            infer_noting(value, actual_value, generics, found, notes);
+            infer_noting(error, actual_error, generics, found, notes);
         }
         _ => {}
     }
@@ -2585,7 +2680,7 @@ fn infer_tuple(
     actuals: &[Type],
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
-    partial: &mut dyn FnMut(Location, &Type),
+    notes: &mut InferenceNotes<'_>,
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
     let width = |index| match &found[index] {
@@ -2620,7 +2715,7 @@ fn infer_tuple(
                         Type::Expansion {
                             pack: passed,
                             pattern: one,
-                        } => infer_each(pattern, one, (index, length), generics, found).map(
+                        } => infer_each(pattern, one, (index, length), generics, found, notes).map(
                             |element| {
                                 if matches!(&element, Type::Parameter { at, .. } if at == passed) {
                                     element
@@ -2632,7 +2727,7 @@ fn infer_tuple(
                                 }
                             },
                         ),
-                        _ => infer_each(pattern, actual, (index, length), generics, found),
+                        _ => infer_each(pattern, actual, (index, length), generics, found, notes),
                     })
                     .collect::<Option<Vec<_>>>(),
                 _ => Some(types.to_vec()),
@@ -2641,7 +2736,9 @@ fn infer_tuple(
                 // GEN-10d, FN-17b: every occurrence constrains the same
                 // sequence, even if the first supplied only its width.
                 let tuple = Type::Tuple(captured);
-                partial(generics[index].at, &tuple);
+                if let InferenceNotes::Partial(note) = notes {
+                    note(generics[index].at, &tuple);
+                }
                 if found[index].is_none() {
                     found[index] = Some(Argument::Type(tuple));
                 }
@@ -2651,7 +2748,7 @@ fn infer_tuple(
             let Some(actual) = actuals.get(position) else {
                 return;
             };
-            infer_with_parts(pattern, actual, generics, found, partial);
+            infer_noting(pattern, actual, generics, found, notes);
             position += 1;
         }
     }
@@ -2668,6 +2765,7 @@ fn infer_each(
     (pack, length): (usize, usize),
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
+    notes: &mut InferenceNotes<'_>,
 ) -> Option<Type> {
     // GEN-30, condition 2: an expansion of the pack written inside its
     // pattern, `...Ts` in `tuple<Ts, ...Ts>`, is every type of the pack.
@@ -2679,7 +2777,12 @@ fn infer_each(
     each[pack].kind = GenericKind::Type;
     let mut local = found.to_vec();
     local[pack] = None;
-    infer(&pattern, actual, &each, &mut local);
+    // GEN-31: the expansion's local bindings stay local, but each
+    // occurrence of another type parameter can still supply a parent.
+    match notes {
+        InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
+        InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
+    }
     let element = match local[pack].take() {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,

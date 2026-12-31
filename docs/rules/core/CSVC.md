@@ -3,7 +3,7 @@
 hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
-- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. A cycle is fixed for every instance before a `stop` that begins with it (CSVC-42), which may offer another an arrival.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending. Native instances share one cutoff for concurrent offers. All locks are released before a `stop` that begins with the cycle (CSVC-42), which may offer another an arrival.
 - `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
 
@@ -110,7 +110,7 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - `arrivals.h` merges offers to a native adaptor's channel as they arrive. Mergeable offers produce at most two deltas for removals and updates, published in one evaluation (END-5). Sets and dictionaries publish the net change alone (CSVC-3, item 3). See the remaining list and structured dictionary cases below.
-- An offer stays separate when it shrinks a list by a count from an unknown size (TYPE-16e), when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
+- Consecutive size-only drops from an unknown list size share one step with a saturating count (TYPE-16e.3). Other drops from an unknown size stay separate. An offer also stays separate when a list cannot take it (TYPE-16f), or when it removes a part of a nullable struct or tuple that may hold a value (TYPE-16i). A valid nullable delta that sets no part leaves a preceding null in place (TIME-7).
 - A struct field or tuple position removal stays separate from updates when the offers do not establish whether its growing list had a value. A list offer removing a position whose type can retain a growing list's size stays in its own publication step, so the removal sees the value left by preceding offers. Consecutive valid removal-only offers share a step that removes their combined set of positions. Identical consecutive removals also share a step through struct fields, tuple positions and dictionary entries (TYPE-16h.6).
 - A delta removing an unknown struct field or an out-of-range tuple position stays separate so publication reports the removal error, including inside nullable composites (TYPE-16i.4–5).
 - A batch of partial updates to a nullable struct, including a nested nullable field, can keep its first update as a separate publication to check that a payload exists. The first updates that check independent nested fields can share that publication, and later updates and nulls can merge into one delta (TYPE-16, #3227).
@@ -177,9 +177,10 @@ hgraph: partial
 
 ## CSVC-20
 
-hgraph: done
+hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
+- CSVC-20.7: `emit/provider/adaptors.rs` and `emit/channels.rs` pass a delta value in either direction with its own change shape, including a dictionary of window samples. The provider still excludes tuple deltas and generic structs.
 - The whole-value test of a send.
 - The runtime library's queue (`arrivals.h`): an accepted delta of a dictionary, a struct, a set or a list joins the last pending arrival where they name no part in common and no cycle under way fixes it, an offer that waited for room as it is let in. At the bound none is accepted.
 - `emit/channels.rs` writes what uses it for a native adaptor, and gives the queue the form of the result, by which it joins.
@@ -253,7 +254,7 @@ hgl-rust: partial
 hgraph: done
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
-- The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
+- The runtime library's part: the failure names the adaptor, the channel, any supplied path (including `""`) and the phase.
 - `emit/channels.rs` writes what uses it.
 
 ## CSVC-31
@@ -353,7 +354,7 @@ hgraph: done
 
 hgraph: done
 
-- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
+- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says. Feedback visits changed clients, including silent dictionary key changes (SET-1), and samples all clients on rebind.
 
 ## CSVC-47
 

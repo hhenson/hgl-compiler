@@ -4,7 +4,7 @@ analyser: partial
 
 - A `when` inside another block is rejected
 - A `when` whose header has no `valid` selector alone or as a top-level conjunct runs with every temporal input valid; one that has admits those its selectors name
-- `valid(out)` names no input: the handler requires `out`, and the default appends the distinct temporal inputs in declaration order (#2392, #2496)
+- `valid(out)` names no input: it stays in condition order (EXPR-6) and leaves default input admission intact. `valid(out, a)` requires both before checking conditions (#2392, #2496, #4814).
 - A header that is `scheduled()` alone, in parentheses or not, admits none, and one that is `modified([])` alone every input
 - The analyser records admission in `hir::Header` for lowering and for checking reads in the header and body. Core's `valid` through an alias, `c::valid(a)`, is a selector. A selector in a configured `&&` leaves the default admission in place (EXPR-20). Tests: `nodes`, `examples.configured_values`.
 - The record is learnt by reading the header once with nothing admitted, and that reading is taken back with its activation findings and what it spent of the hook's rereads: one more reading of each header, with no bound of its own, so a header's reads are judged by its record however many handlers come before it
@@ -20,6 +20,7 @@ lowering: partial
 
 - Stores wake, validity, publication and remaining condition guards in test order. Validity includes every required input in header order (#3296).
 - Preserves the inputs of a question in written order. In a handler selected by `modified([])`, the same question in its body gives literal true (#3556).
+- A boolean `modified([])` outside that body observes passive fixed lists too (#4864).
 - Stores each executable handler's selector and required inputs in `Lowered::nodes`. Omits a timer-only handler when no timer is injected. A mixed empty and named selector remains a refusal (#3002).
 - Left: the forms the `hgraph` entry lists.
 
@@ -28,6 +29,10 @@ hgraph: partial
 - Runs eligible handlers in source order and stops on return. Filters scheduled and
   modified-input wakes and applies each handler's validity requirements. Ordinary
   block expressions can run in handler conditions.
+- With no temporal inputs, `modified()` is false and `modified([])` true in
+  a scheduled handler. A held input sampled on branch entry or on a whole
+  list switch counts against `modified([])` outside its selected body (#4864).
+  Tests include `demo.wake_sources`, `demo.branch_samples` and `probe.list_whole_selection`.
 - hgraph also evaluates a node for what is no wake: a list with no valid
   position given another size, a branch's input that holds nothing at entry, a
   switch between entries with no value. A node with an `expect` line that reads
@@ -49,15 +54,20 @@ hgraph: partial
 - An unrelated captured failure leaves an empty designation or a switch
   away from a target publishing for the first time quiet (TIME-10, ERR-8,
   #4360). Tests: `demo.wake_guard`.
+- A failed key read that attachment handles interrupts no evaluation. A later
+  switch from a target publishing for the first time to one with no value is
+  no loss (CAP-6, ERR-8, #4420). Tested in
+  `runtime/hgraph/tests/timing_run_tests.cpp`.
 - Left: Reports a handler guard that needs preceding statements, validity checks of
   unsupported endpoint forms, and `modified([])` combined with another modified
   selector.
 
 hgl-rust: partial
 
+- `when modified(p)` observes the loss of a part when the composite stays valid (END-3, END-4).
 - Runs generated scalar handlers in lowered order. The engine skips passive
   input publications and cycles with no wake. A return skips later handlers.
   The generated records for gated, both and quiet match hgraph's.
 - A node with only `modified([])` and no timer has no active input or runnable
   handler. A resultless node with this selector still retains its inputs.
-- Left: timer wakes, switched inputs and reference and composite endpoint views.
+- Left: timer wakes, switched inputs, reference views and other composite endpoint views.

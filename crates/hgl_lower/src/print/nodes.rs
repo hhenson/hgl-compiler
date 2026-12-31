@@ -287,6 +287,10 @@ impl Printer<'_> {
                     let _ = write!(out, "set #{local} ");
                     self.site(out, value, indent + 2, values);
                 }
+                StatementKind::SetPart { local, value, .. } => {
+                    let _ = write!(out, "set part of #{local} ");
+                    self.site(out, value, indent + 2, values);
+                }
                 StatementKind::Do { effect, value } => {
                     let _ = write!(out, "do {effect:?} ");
                     self.site(out, value, indent + 2, values);
@@ -450,6 +454,16 @@ impl Printer<'_> {
         };
         use ValueKind as K;
         match &value.kind {
+            K::Format(Ok(plan)) => {
+                let _ = writeln!(out, "format {:?}", plan.pattern);
+                for argument in &plan.arguments {
+                    child(out, &argument.value);
+                }
+            }
+            K::Format(Err(failure)) => {
+                let exits = if failure.exits { " exits" } else { "" };
+                let _ = writeln!(out, "format {:?}{exits}", failure.reason);
+            }
             K::Typed(_) => {
                 if let Some(typed) = self.typed {
                     typed.values.update(|count| count + 1);

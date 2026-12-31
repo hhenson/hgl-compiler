@@ -217,8 +217,8 @@ fn partial(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
     );
 }
 
-/// TYPE-14: both struct views are refused. MAP-6: an unsupported positional
-/// map is reported at the call, before trying to bind its argument pack.
+/// TYPE-14: both struct views are refused. MAP-6: joining two growing
+/// lists produces no diagnostic between the refused views.
 /// CTRL-5: a refused selection keeps its place between sibling views.
 /// CTRL-5, TYPE-14: it also precedes a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
@@ -271,7 +271,6 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     for (reason, place) in [
         (view, "m.hgl:4:48"),
         (view, "m.hgl:4:51"),
-        ("this call of connections", "m.hgl:6:55"),
         // CTRL-5: a returning argument stands as a statement, so only the
         // views of the continuing branch are refused.
         (view, "m.hgl:9:19"),
@@ -530,17 +529,16 @@ fn refused_callbacks_keep_parent_diagnostics() {
 /// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
 /// declaration's temporal type to check. Diagnostics follow source order.
 /// MAP-2: a map that gives its child a function is itself written, and leaves
-/// its result's type and its child's call to report theirs.
+/// its result's type and its child's call to report theirs. A form that an
+/// issue tracks names it, and no other does (#4758).
 #[test]
 fn refused_maps_keep_the_declaration_diagnostic() {
     let temporal = "a temporal value of `dict<i64, any>`";
+    let keys = "a keyed map with a nullable keys connection";
     for (file, expected) in [
         (
             "demo.map_nullable_keys.hgl",
-            &[
-                ("6:9", temporal),
-                ("6:43", "a keyed map with a nullable keys connection"),
-            ][..],
+            &[("6:9", temporal), ("6:43", keys)][..],
         ),
         (
             "demo.map_function_argument.hgl",
@@ -562,6 +560,8 @@ fn refused_maps_keep_the_declaration_diagnostic() {
                 message.contains(&format!("{file}:{place}")) && message.contains(reason),
                 "{errors}"
             );
+            let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+            assert_eq!(message.contains(issue), *reason == keys, "{errors}");
         }
         assert!(messages.next().is_none(), "{errors}");
     }

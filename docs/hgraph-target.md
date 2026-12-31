@@ -1,11 +1,12 @@
 # The hgraph target
 
-**Status: built, in part.** The compiler's target writes C++ against
+**Status: built, in part.** The compiler's default target writes C++ against
 [hgraph](https://github.com/hhenson/hgraph)'s graph, node, type and runtime
 layers. A case it does not run yet is listed with its reason
-(`crates/hgl_hgraph/ci/unsupported_cases.toml`). A runtime in
-Rust ([hgl-runtime](https://github.com/hhenson/hgl-runtime)) follows later,
-with this target as its reference for behaviour and for speed.
+(`crates/hgl_hgraph/ci/unsupported_cases.toml`). A second target,
+[hgl-rust](design/hgl-rust/README.md), is experimental. Its runtime in Rust is
+`runtime/rust` in this repository, and this target is its reference for
+behaviour and for speed.
 
 ## Decisions taken
 
@@ -13,8 +14,8 @@ with this target as its reference for behaviour and for speed.
 | --- | --- | --- |
 | Transcribe the target to C++ on hgraph's own C++ API | Owner | One unknown at a time: statically typed emission on the engine that works, a new engine afterwards |
 | Nothing from either engine's standard library | Owner | Operators are HGL's: core's HGL sources compiled, and core's 155 native declarations written in C++ here. Nothing under hgraph's `include/hgraph/lib/` is used, its test helpers included |
-| The integration point is hgraph's graph, node, type and runtime layers, with its structural nodes (`map_`, `switch_`, `reduce`, nested graphs, capture) | Owner | Generated code needs `libhgraph_runtime` and `libhgraph_wiring` only |
-| What hgraph lacks is added to hgraph, from a specified issue | Owner | No adaptation layer is designed. Where a behaviour differs from the specification, the difference is raised on hgraph, and a workaround here is temporary and names its issue |
+| The integration point is hgraph's graph, node, type and runtime layers, with its structural nodes (`map_`, `switch_`, `reduce`, nested graphs, capture) | Owner | Of hgraph's libraries, generated code needs `libhgraph_runtime` and `libhgraph_wiring` only. It also links `libhglrt` (next row) |
+| What hgraph lacks is added to hgraph, from a specified issue | Owner | What generated code calls and hgraph does not have is in `libhglrt`, the runtime library in `runtime/hgraph` ([its headers](architecture/hgraph.md#the-c-runtime-library)): core's natives, HGL's value forms, checked reads and the hosts among them. It is no second engine: the graph, the nodes and the cycle are hgraph's. Where a behaviour differs from the specification, the difference is raised on hgraph, and a workaround here is temporary and names its issue |
 | GCC 15 or later on Linux x86-64, with no `manylinux` build; Apple clang 21 or later on macOS arm64; Windows is not supported for now (2026-12-06) | Owner | C++23 and each platform's standard library are assumed: Linux builds with GCC 15 or later and libstdc++, macOS with Apple clang 21 or later and the system's libc++. What one of them lacks is written once in `libhglrt` and used on every platform, not chosen by platform: Apple's libc++ has no `<generator>`, so a source's body is an `hglrt::generator` |
 
 A trial transcription of four programs (scalar, keyed children, a struct with
@@ -397,7 +398,8 @@ that of a module with a native adaptor of the types marked 2 below, and format 3
 that of one with a native type, with a value function that takes or gives a
 struct, or with an adaptor of the types marked 3. Format 4 is that of a module that
 names `bytes`, `::hglrt::bytes` in C++, and format 5 that of one with a native
-adaptor that has a buffer pool for an option. A committed header of an earlier
+adaptor that has a buffer pool for an option. Format 6 adds declarations that
+carry a distinct delta as a value (CSVC-20.7). A committed header of an earlier
 format that leaves a declaration out is accepted, as is no header where format 1
 would have none for the module: the declaration is then reported where the program
 uses it, until `hgl prepare` writes the header again.
@@ -418,7 +420,7 @@ Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
 nullable of one, a `list` of one with no fixed size, a native type of its own
 module, or a struct of what an adaptor's parameter may hold; and a native type
-whose properties are of what that parameter may be (below, both formats).
+whose properties use the parameter types listed below.
 Reported and left out: a native candidate, a native temporal function, a
 generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
 function with no result, a declaration for tests, a property with the name of
@@ -437,10 +439,11 @@ those above:
 | The result | 1 | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter of format 1 may be, V not nullable |
 | | 2 | Any of what a parameter may be, but for a tuple, or one in it, that is not in an `atomic` or a `result` |
 | Either | 3 | Those, with a `requestor_id` or a `request_id` wherever a scalar is, but as the key of a `set` or a `dict` |
+| Either | 6 | A `delta<T>` value uses the offer type of T in both directions (TYPE-16a). For `delta<dict<i64, rolling_window<i64, 2>>>` each update holds one integer |
 
 A key is a scalar or an enum. A generic, abstract or recursive struct, a struct
 as a key, the delta of a tuple, a native type that a module declares, `any` and a
-window are reported (#2106).
+window outside a delta argument are reported (#2106).
 
 A run that binds an adaptor and calls nothing of its channel drops what is
 offered.

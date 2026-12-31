@@ -41,6 +41,7 @@ hgl-rust: partial
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
 - A window lends its arrival even below the minimum. At a sample or an
   exit alone the checked delta read gives `value.unset_read` (#3798).
+  Generated readers can keep this result and test its tag (#4524).
   Propagating window deltas to parents remains open.
 
 ## END-4
@@ -51,6 +52,9 @@ analyser: partial
 - A write that the program shows to follow an `invalidate(out)` is `out.write_after_invalidate` (TIME-7).
   A list's delta whose updates the program does not show to fit the size it gives is left to the run (TYPE-16f).
 - The same holds of a part that was invalidated alone, `invalidate(out.b)` (END-11).
+  Dictionary entries match by constant key in direct writes and explicit delta updates.
+  A dynamic key leaves the check to the run only where it can change whether the write supplies the place (EXPR-9, TIME-7).
+  Whole dictionary replacements are left to the run.
 
 lowering: done
 
@@ -64,7 +68,7 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber (TIME-7, #1812).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables and atomic structs (TIME-7, #1812, #4837).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
@@ -73,6 +77,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct, tuple or fixed list assembled from parts ticks on a loss if it stays valid (END-3, TIME-3).
+  Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
@@ -112,11 +118,14 @@ hgraph: partial
   evaluation wakes its readers even when the position stays quiet.
   A write followed by a clear in one evaluation loses a value only if
   the list held one before (END-4).
-- Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
+- A scalar, enum, nullable or atomic struct result commits at most once, even when a later handler fails.
+  A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
+  Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
+- Left: one net change across all writes of composite and reference outputs, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 
-- The engine dictionary reports net changes on both planes across writes and walks. Entry values publish whole. Nested deltas remain open.
+- The engine dictionary reports net changes on both planes across writes and walks. For structs, tuples and fixed lists, only surviving field writes and losses of held fields publish a still-valid entry (#4889). General nested collection deltas remain open.
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
   the minimum. A simultaneous arrival and exit give one tick (#3798).
@@ -146,6 +155,7 @@ hgl-rust: partial
 analyser: done
 
 - `all_valid` takes a list, tuple, struct, dictionary or window. A set rejects with `endpoint.argument` (TIME-9).
+- For an input or a child whose type is a type parameter, `all_valid` rejects with `endpoint.argument` where the body is declared, unless the `requires` makes the parameter one of these types (TIME-9, GEN-7q, #1227). A child of a type parameter is judged there in each type that the `requires`, in any arm of a disjunction, lists for the parameter and does not rule out. Where an arm lists none (`T in struct`), the child is judged in the instance too. So is an entry of a type pack.
 
 hgraph: partial
 
@@ -208,6 +218,8 @@ analyser: partial
 
 hgraph: partial
 
+- A default applies before the first arrival and stays unused after the last
+  expiry of a duration window (LIFT-12, `empty_after_expiry`, #4889).
 - Maps rolling windows to the SDK, writes their arrival publication and reads validity,
   deltas and removed values in supported contexts.
 - Uses the same reads for a window child of a dictionary, struct, tuple or
@@ -233,10 +245,13 @@ hgl-rust: partial
   The plan drops an unread window with its exit wake (#3798).
 - Generated nodes read `valid`, `modified` and `all_valid` of a window, and its held
   values once it is ready. A node's publication is an arrival, one in each
-  evaluation (END-5). A window of a duration is held by the engine's own node
-  beside the one that gives it, which wakes for each exit (#4507).
-- Left: capture, selection through references and composite deltas. Emission of
-  `delta_value` and `removed_value`, and of a node's reads of its own window.
+  evaluation (END-5). A separate engine node handles duration exits (#4507)
+  unless the producer needs the window itself for storage or reads of `out`.
+  An active input losing its value at an exit still wakes the producer (TIME-3, #4524).
+- Generated readers take `delta_value` and `removed_value` as checked scalar
+  results, including simultaneous changes (#4524).
+- A new dictionary member samples the shared window without either change
+  (`join_on_exit`, #4524). Selection through references and composite deltas remain open.
 
 ## END-10
 

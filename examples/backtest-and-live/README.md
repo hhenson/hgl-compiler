@@ -40,7 +40,8 @@ editing the application file.
 - Overriding an entry argument and a run configuration field from the
   command line with `--arg` and `--config` ([RUN-2][execution]).
 - A check before release that no `debug_print` is left in the code, with
-  `--deny debug-print` ([DBG-1][core-debugging]).
+  `--deny debug-print` ([DBG-1][core-debugging]), and that each export has
+  its documentation comment, with `--deny missing-docs`.
 - Unit tests covering value code, dense and timed `eval` traces with
   `eval{length: ...}`, and an expected start failure with `assert raises`
   ([TST-3][tests], [TST-5][tests], [TST-6][tests], [TST-7][tests],
@@ -154,6 +155,16 @@ test the_blotter_stamps_each_price_with_venue_and_time {
         "TEST 1970-01-01T00:00:00.000001Z 100.5",
         "TEST 1970-01-01T00:00:00.000002Z 102.51",
     ]
+}
+```
+
+With no inputs, `format` publishes once at graph start. The opening
+line uses the simulation clock ([FMT-6][core-formatting], [FMT-9][core-formatting]).
+
+```hgl
+test the_session_opens_on_simulation_time {
+    fn opening() -> str => format("session opened at {engine_time:%T}")
+    assert eval{start: @2026-01-05T09:30:00Z} opening() == ["session opened at 09:30:00"]
 }
 ```
 
@@ -361,16 +372,17 @@ passed   executable  examples.backtest_and_live::the_session_quotes_on_the_host_
 `debug_print` ([DBG-1][core-debugging]) helps while a strategy is written,
 and does not belong in what goes live. Before a release, have `hgl` reject
 [each call of it](../../docs/architecture/cli.md#checks-a-project-can-switch-on).
-This code has none:
+With `--deny missing-docs` it also rejects each export that has no
+documentation comment. This code passes both:
 
 ```console
-$ hgl check . --deny debug-print
+$ hgl check . --deny debug-print --deny missing-docs
 checked 3 files in 1 module and 2 applications: no errors
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
 
 `run` and `build` take the option too, and then neither runs nor builds a
-program with such a call.
+program that a check rejects.
 
 Because this directory contains two applications, pass `--application` to
 name which one to run ([RUN-2][execution]). Run the backtest simulation;

@@ -298,6 +298,32 @@ pub(super) fn requires_holds(
         {
             return None;
         }
+        // GEN-7c, GEN-17b: a representative key of a forwarded pack
+        // cannot select a concrete input of a different pack. Its absence
+        // there would not establish a missing key either.
+        if !keys.is_empty()
+            && read.ty.any_part(
+                &|part| {
+                    let Type::PackMember { pack, key, .. } = part else {
+                        return false;
+                    };
+                    keys.iter().any(|bound| {
+                        !bound.exact
+                            && bound
+                                .entry
+                                .as_ref()
+                                .is_some_and(|entry| entry.pack != *pack)
+                            && key.value.names_one_of(&[bound.at])
+                    }) && pack_types
+                        .bindings()
+                        .iter()
+                        .any(|(at, given)| at == pack && pack_keys::exact(given))
+                },
+                &|_| false,
+            )
+        {
+            return None;
+        }
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
         // GEN-10: tuple operands expand captures even without an indexed
@@ -890,7 +916,11 @@ fn holds_subtree(
                 })
             };
             if let Some(held) = scope.and_then(|scope| {
-                identity::one_type(node, |operand| (scope.symbolic)(operand, keys))
+                identity::one_type(
+                    node,
+                    |operand| (scope.symbolic)(operand, keys),
+                    |left, right| same_type(left, right) == Some(true),
+                )
             }) {
                 return Some(held);
             }

@@ -45,6 +45,12 @@
 - Stay current. `rust-toolchain.toml` pins the latest stable Rust; merge the
   scheduled toolchain and dependency update pull requests promptly. Declare no
   minimum supported Rust version.
+- **Until the open changes are in** (owner, 31 December 2026): a build of a
+  single change only checks the format and compiles all code and tests with
+  clippy. So does the build of a landing group. Ask for no test run.
+  Send Ready when the change is written, and name the tests that did not run.
+  The tests run on main afterwards. Reviews and fixes go on as before. This
+  takes the place of the test rules below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed

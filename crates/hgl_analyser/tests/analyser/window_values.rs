@@ -646,7 +646,7 @@ fn selected_and_inherited_reads_are_checked_at_their_use() {
         "fn chosen(r: Recent) -> i64 => count_one(r)\n",
         "fn inherited(r: Live) -> i64 => count_one(r)\n",
         "fn nested(r: Outer<Recent>) -> i64 => count_one(r.inner)\n",
-        "fn opened<T>(x: T) -> i64 { when all_valid(x) { return count_one(x) } }\n",
+        "fn opened<T>(x: T) -> i64 requires T in struct { when all_valid(x) { return count_one(x) } }\n",
         "fn instance(r: Recent) -> i64 => opened(r)\n",
     ));
     assert_eq!(
@@ -825,4 +825,121 @@ fn published_dictionary_entries_can_construct_and_forward_window_structs() {
         "fn fields(book: dict<str, Held>) -> i64 { when { for k, held in book { return held.last }\n    return 0 } }\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// TYPE-12, GEN-7 (#4614): a `state`, a `cache`, and a local of `start`, of a
+/// source and of a value function wait for the instance as one of a `when`
+/// does. An `i64`, and a window given for T, which holds its list, pass.
+#[test]
+fn each_generic_value_local_is_checked_in_its_instance() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Recent { w: rolling_window<i64, 3> }
+struct Box<T> { value: T }
+fn stated<T>(x: T) -> i64 {
+    state kept: list<T> = []
+    when { return 1 }
+}
+fn boxed<T>(x: T) -> i64 {
+    state kept: Box<T>? = null
+    when { return 1 }
+}
+fn cached<T>(x: T) -> i64 {
+    cache kept: list<T> = []
+    when { return 1 }
+}
+fn started<T>(x: T) -> i64 {
+    start { let kept: list<T> = [] }
+    when { return 1 }
+}
+fn sourced<T>() -> i64 {
+    let kept: list<T> = []
+    yield 1us: 1
+}
+const fn valued<T>() -> i64 {
+    let kept: list<T> = []
+    return 1
+}
+fn a(r: Recent) -> i64 => stated(r) #! type/type.not_ordinary TYPE-12
+fn b(r: Recent) -> i64 => boxed(r) #! type/type.not_ordinary TYPE-12
+fn c(r: Recent) -> i64 => cached(r) #! type/type.not_ordinary TYPE-12
+fn d(r: Recent) -> i64 => started(r) #! type/type.not_ordinary TYPE-12
+fn e() -> i64 => sourced<Recent>() #! type/type.not_ordinary TYPE-12
+fn f() -> i64 => valued<Recent>() #! type/type.not_ordinary TYPE-12
+fn g(r: i64) -> i64 => stated(r)
+fn h(r: rolling_window<i64, 3>) -> i64 => stated(r)
+fn i() -> i64 => sourced<i64>()
+"#,
+    )]);
+}
+
+/// TYPE-12, FN-1, SOURCE-1 (#4614): a struct with a window is no value where
+/// its abstract parent is, in a value function, `start` and a source as in a
+/// `when`. A graph still wires one, and a hook and a source publish one.
+#[test]
+fn a_widened_construction_with_a_window_is_no_value() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+struct Plain : Base { size: i64 }
+const fn local() -> i64 {
+    let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    return b.n
+}
+const fn assigned(a: Base) -> i64 {
+    var b = a
+    b = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    return b.n
+}
+const fn placed(a: Base) -> i64 {
+    var b: list<Base> = [a]
+    b[0] = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    b += [Rows(n: 7, rows: [])] #! type/type.not_ordinary TYPE-12
+    return len(b)
+}
+const fn given() -> Base => Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+const fn joined(a: Base, c: bool) -> i64 {
+    let b: Base = if c { a } else { Rows(n: 7, rows: []) } #! type/type.not_ordinary TYPE-12
+    return b.n
+}
+const fn nothing() -> i64 {
+    let b: Rows? = null #! type/type.not_ordinary TYPE-12
+    return 1
+}
+const fn plain() -> Base {
+    var b: Base = Plain(n: 7, size: 1)
+    b = Plain(n: 8, size: 2)
+    return b
+}
+fn started(x: i64) -> i64 {
+    state kept: Base? = null
+    state all: list<Base> = []
+    start {
+        kept = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+        all += [Rows(n: 7, rows: [])] #! type/type.not_ordinary TYPE-12
+    }
+    when { return x }
+}
+fn sourced() -> i64 {
+    let b: Base = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+    yield 1us: 1
+}
+fn source_assigned() -> i64 {
+    state kept: Base? = null
+    {
+        kept = Rows(n: 7, rows: []) #! type/type.not_ordinary TYPE-12
+        yield 1us: 1
+    }
+}
+fn wired() -> i64 {
+    let b: Base = Rows(n: 7, rows: [])
+    return b.n
+}
+fn published(x: i64) -> Rows { when { return Rows(n: x, rows: []) } }
+fn yielded() -> Rows { yield 1us: Rows(n: 7, rows: []) }
+"#,
+    )]);
 }

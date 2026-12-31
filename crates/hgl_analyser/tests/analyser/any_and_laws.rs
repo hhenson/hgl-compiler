@@ -3044,8 +3044,27 @@ fn stated_keys_pass_on_only_with_the_function_that_names_them() {
     let two = "f: const fn(...{Us}) -> i64, h: const fn(...{Us}) -> i64";
     let (has, not) = ("\"a\" in arg_keys(Ts)", "!(\"a\" in arg_keys(Ts))");
     let (states, denies) = ("\"a\" in arg_keys(Us)", "!(\"a\" in arg_keys(Us))");
+    // GEN-17a, EXPR-7: rebuilding the entire tuple keeps the keys
+    // only when the caller passes its naming callback.
+    let rebuilt = |given: &str| {
+        program(has, two, states, given)
+            .replace("relay<...Us>", "relay<...Us{1}>")
+            .replace("need(rest,", "need((rest[0],),")
+    };
     each_is(&[
         (program(has, f, states, "f"), true),
+        (rebuilt("f"), true),
+        (rebuilt("h"), false),
+        // GEN-17a: stating the types does not replace the callback's keys.
+        (
+            program(
+                has,
+                f,
+                &format!("{states} && tuple<...Us> == tuple<i64>"),
+                "f",
+            ),
+            true,
+        ),
         (program(not, f, denies, "f"), true),
         (program(has, two, states, "f"), true),
         (program(has, two, states, "h"), false),
@@ -3126,8 +3145,8 @@ fn a_pack_with_no_entry_has_no_key() {
              const fn relay<...Us>(rest: tuple<...Us>, f: const fn(...{{Us}}{bounds}) -> i64) -> i64 {stated} => need(rest, f)\n"
         )
     };
-    // GEN-7a.1 (#1776): a function type that settles every type, as `{0}`
-    // does, is refused after `rest`, so another parameter says it here.
+    // GEN-7a.1, GEN-10 (#3011): a sibling callback can also establish
+    // that the pack has no entries.
     let empty = |asked: &str| {
         program("", "", asked).replace(
             "(...{Us}) -> i64) -> i64  =>",
@@ -3137,6 +3156,7 @@ fn a_pack_with_no_entry_has_no_key() {
     let not = "!(\"a\" in arg_keys(Ts))";
     let b = "requires \"b\" in arg_keys(Us)";
     each_is(&[
+        (program("{0}", "", not), true),
         (empty(not), true),
         (empty("!(0 in arg_keys(Ts))"), true),
         (empty("\"a\" in arg_keys(Ts)"), false),
@@ -3354,4 +3374,34 @@ fn the_entries_a_fixed_parameter_leaves_of_a_pack_are_known() {
         let read = check(&[("m.hgl", &source)]);
         assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
     }
+}
+
+/// GEN-18b, GEN-7c, GEN-15: two negations preserve the caller's law.
+#[test]
+fn a_twice_negated_law_can_be_forwarded() {
+    let checked = common::module(concat!(
+        "const fn need(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires associative(f) => f(1, 2)\n",
+        "const fn relay(f: const fn(i64, i64) -> i64) -> i64\n",
+        "    requires !(!associative(f)) => need(f)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-9a.3, GEN-13c.2: compare the converted constants, including the sign of zero.
+#[test]
+fn property_domains_use_constant_identity() {
+    let checked = common::module(concat!(
+        "struct Scaled<const k: f64> { value: f64 }\n",
+        "operator join<T>(a: T, b: T) -> T\n",
+        "    properties<Scaled<1>, Scaled<1.0>> { associative }\n",
+        "    properties<Scaled<-0.0>, Scaled<0.0>> { commutative }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:27 operator/property.duplicate GEN-9"],
+        "{}",
+        checked.report
+    );
+    assert_eq!(checked.findings[0].primary, "Scaled<1.0>");
 }

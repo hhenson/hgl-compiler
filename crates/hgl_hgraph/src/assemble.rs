@@ -1280,6 +1280,10 @@ fn unit_text(
 ) -> String {
     let path = &program.modules[index].path;
     let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
+    // TST-2, TST-3: the test bodies use the host's assertions and statement markers.
+    if !content.tests.is_empty() {
+        unit.push_str(&format!("#include <{}>\n", runtime::TEST_HEADER));
+    }
     // ERR-8: the SDK exposes fixed children only in its full wiring API.
     if content
         .pieces()
@@ -1287,6 +1291,10 @@ fn unit_text(
         .any(|piece| piece.capture)
     {
         unit.push_str("#include <hgraph/types/subgraph_wiring.h>\n");
+    } else if content.pieces().any(|piece| piece.stop_readers) {
+        // MAP-7: only the call site knows the private key and book schemas.
+        // The capture header above already includes this resolver.
+        unit.push_str("#include <hgraph/types/graph_wiring.h>\n");
     }
     if content
         .pieces()
@@ -1349,6 +1357,22 @@ fn unit_text(
         unit.push_str(&format!("\nnamespace {declared}\n{{\n\n{}", piece.text));
         restore_after(&mut unit, &piece.text);
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
+    }
+    // TIME-9a.1: beside the code that makes each struct, so an executable that
+    // can make one has it, whichever module wires it.
+    let constants: BTreeSet<&str> = content
+        .pieces()
+        .flat_map(|piece| piece.constants.schemas())
+        .collect();
+    if !constants.is_empty() {
+        unit.push_str("\nnamespace\n{\n");
+        for (slot, schema) in constants.iter().enumerate() {
+            unit.push_str(&format!(
+                "[[maybe_unused]] const bool struct_constant_{slot}_ = ::{}::register_constant<{schema}>();\n",
+                runtime::NAMESPACE
+            ));
+        }
+        unit.push_str("}  // namespace\n");
     }
     unit
 }

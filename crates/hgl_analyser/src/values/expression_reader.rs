@@ -55,7 +55,8 @@ impl<'a> Typer<'a> {
     ) -> (Expr, Use) {
         // FN-12, GEN-5c condition 6: a call here is one the lifted function
         // takes. A block or conditional says so of its tails instead.
-        let lifted_call = (fit == ExpressionFit::LiftedParameter)
+        let lifted_call = fit
+            .lifts()
             .then(|| node.ungrouped())
             .filter(|inner| !inner.block() && !inner.conditional())
             .map(|inner| match super::symbols::symbol_span(&inner) {
@@ -63,13 +64,28 @@ impl<'a> Typer<'a> {
                 None => inner.construction().at(),
             });
         // EXPR-1, TYPE-10: a block or conditional passes its own
-        // place through to the tail. Literal entries get ordinary places.
+        // place through to the tail. GEN-5c.6 also reaches literal and EXPR-17 loop entries,
+        // but never looks through a delta at its payload.
         let fit = if matches!(
             fit,
-            ExpressionFit::ListParameter | ExpressionFit::LiftedParameter
+            ExpressionFit::ListParameter
+                | ExpressionFit::LiftedParameter
+                | ExpressionFit::LiftedPattern(_)
         ) {
             let inner = node.ungrouped();
-            if inner.block() || inner.conditional() {
+            if inner.block()
+                || inner.conditional()
+                || fit.lifts()
+                    && (inner.view().aggregate().is_some()
+                        || matches!(
+                            inner.term(),
+                            Term::Iterate {
+                                collect: CollectionMode::List,
+                                ..
+                            }
+                        ))
+                    && !matches!(not_null(expected), Some(Type::Delta(_)))
+            {
                 fit
             } else {
                 ExpressionFit::Value
@@ -306,17 +322,38 @@ impl<'a> Typer<'a> {
             } => {
                 let reported = self.results.diagnostics.len();
                 // GEN-7d.2: a dependent list type supplies each entry's place.
-                let context = expected
+                // Keep the equality classes alive while trying a context
+                // mutates the reader. Retain only the first for diagnostics.
+                let equal = self.flow.equal_types();
+                let mut contexts = expected
                     .filter(|ty| matches!(not_null(Some(ty)), Some(Type::Parameter { .. })))
-                    .and_then(|ty| self.symbolic_conversion_type(ty))
-                    .filter(|ty| {
-                        whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. }))
-                    });
+                    .zip(equal.as_ref())
+                    .into_iter()
+                    .flat_map(|(ty, equal)| equal.projections([ty]))
+                    .map(|[ty]| ty)
+                    .filter(|ty| whole(ty) && matches!(not_null(Some(ty)), Some(Type::List { .. })))
+                    .peekable();
+                let first = contexts.next();
+                let context = if contexts.peek().is_some() {
+                    let mut fits = |context: &Type| {
+                        let mark = self.mark();
+                        self.sequence(node, Some(context), fit);
+                        self.take_back(mark, false)
+                    };
+                    if first.as_ref().is_some_and(&mut fits) {
+                        first
+                    } else {
+                        contexts.find(fits).or(first)
+                    }
+                } else {
+                    first
+                };
                 if context.is_some() {
                     self.results.defer_type_fit();
                 }
                 let expected = context.as_ref().or(expected);
                 let literal = self.sequence(node, expected, fit);
+                self.warn_brackets(node, &literal.1);
                 self.written_identity(node, expected, literal, reported)
             }
             Term::Apply {
@@ -479,6 +516,16 @@ impl<'a> Typer<'a> {
             return (self.child_read(node.view(), value), node.used);
         }
         (value, node.used)
+    }
+
+    /// EXPR-9: warns where the brackets `node` are read as `ty`, a set or a
+    /// dictionary. Deferred: a reading that is tried and taken back says
+    /// nothing.
+    #[inline(never)]
+    fn warn_brackets(&mut self, node: &SourceUse, ty: &Type) {
+        if let Some(warning) = crate::brackets::warning(node.view(), ty) {
+            self.results.diagnostics.defer_warning(warning);
+        }
     }
 
     /// FN-17: an anonymous function read as a value. Out of line, as

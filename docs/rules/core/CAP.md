@@ -99,8 +99,8 @@ analyser: partial
 - A known key is used with one type in a program. A `put` or a `get` of a
   different type than an earlier use is `store.key_type` (TIME-12). So is one
   in the body of an anonymous function called on the spot (FN-7, #4404).
-  Left: such a body in a generic function, where the type is the instance's
-  (#4729).
+  In a generic function each instance supplies the payload type for a fixed
+  key in that body (GEN-7, #4729).
 - Core's private `_store_put` participates in the same key and type checks as `put`.
 - A helper outside the cycle given a changing key is the run's on that
   route, even where it formats its key and an instance is made for each
@@ -176,7 +176,7 @@ hgl-rust: partial
 
 analyser: done
 
-- A call of `make_buffer_pool` whose known settings condition 5 fails is `constant.failure` (UNIT-13, #2825). Tests: `buffer_pools`.
+- The analyser checks known settings of `make_buffer_pool`, including results of value calls, against condition 5. Invalid settings report `constant.failure` in constants, adaptor defaults and binds (UNIT-13, UNIT-8, ERR-9). Tests include `buffer_pools`.
 
 hgraph: done
 

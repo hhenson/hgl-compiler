@@ -54,12 +54,12 @@ const fn first_marker_in_row<T>(value: T) -> i64 {
     for row in rows_of(value) { total = total + marker_at_first(row) }
     return total
 }
-const fn first_marker_with_index<T, U>(value: T, extra: U) -> i64 {
+const fn first_marker_with_index<T, U>(value: T, extra: U) -> i64 requires U == list<i64> {
     let index = extra[0]
     let items = items_of(value)
     return marker_at_first(items)
 }
-fn first_marker_with_endpoint<T, U>(value: T, extra: U) -> i64 {
+fn first_marker_with_endpoint<T, U>(value: T, extra: U) -> i64 requires U == tuple<i64, i64> {
     when all_valid(extra) {
         let read = extra
         let items = items_of(value)
@@ -68,7 +68,7 @@ fn first_marker_with_endpoint<T, U>(value: T, extra: U) -> i64 {
 }
 
 const fn first_of<T>(value: T) -> i64 => items_of(value)[0]
-const fn first_from_index<T>(values: T) -> i64 => first_of(values[0])
+const fn first_from_index<T>(values: T) -> i64 requires T in {list<i64>, list<str>} => first_of(values[0])
 const fn relay_first<...Args>(values: ...Args) -> i64 => first_of(...values)
 const fn relay_instance<T>(value: T) -> i64 => relay_first(value)
 const fn call_first(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)

@@ -6,6 +6,7 @@ analyser: partial
 - So does value code, a test's outside an `eval` or a `run` and an application's statements, where a temporal function called is `call.role`, the code proposed (TST-3, UNIT-14)
 - A node's hook is read as value code: a temporal parameter that is not `ref` is a value of its declared type, a `ref` one an endpoint (FN-16), and a temporal function called there is rejected (`call.role`)
 - A graph's body calls any function: a temporal parameter and the result of a temporal or lifted call are connections, and a connection given to a `const` parameter, or as a tuple's index (EXPR-7, #1611), is rejected (`connection.as_constant`)
+- An entry of a temporal pack is a connection, and so is the result of a call that spreads one: of a temporal function or a function parameter that composes one, or of any call where the pack, or the slice of it, cannot be empty or where another argument is a connection. Given to a `const` parameter either rejects where it is written, through a `let`, a `var`, a slice or a loop too (FN-1, FN-17, FN-19, #1496, tested in `phases.rs`). A call of a value function or an operator given only a pack that can be empty, and an entry of a pack declared for a function or made by a loop, wait for the instance
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - The `graph.recursive` check excludes dispatch calls. The program checks dispatch rounds separately, including calls through function parameters (GEN-39g, tests in `dispatch.rs`).
@@ -17,19 +18,21 @@ lowering: partial
 
 - Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
 - Computes per-graph-instance `holds_sink` (shared by both targets) and marks child graphs whose body calls a node with no result, makes a call that sends to a service or an adaptor, or holds a child or calls a graph for which `holds_sink` is true (`hgl_lower::body`, `hgl_lower::selection`, hgl_spec#643, #3016). A sink in the `restart` option of an inner capture belongs to its parent graph. Tests: `child_sinks`.
-- Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
+- Left: a delta made of connections is reported (`WIRE_CONNECTION`). A connection that stands as a statement is refused (`CONNECTION_HERE`), where ERR-10 asks only for its warning, `statement.no_effect`, which the analyser gives.
 
 hgraph: partial
 
 - Within a wiring lifetime, equal declared nodes, sources, sinks, lifts and constants
   share one node (#2033). Ordinary graph calls compose in that lifetime. A branch,
-  capture, fixed reduction or map position gets a table of its own. The hgraph tests exercise reference
+  capture, fixed reduction or live map child gets a table of its own. Fixed map
+  positions share the caller’s table (MAP-7, #4818). The hgraph tests exercise reference
   switches, aliasing, signed zero, replay and hook counts.
 - A result taken whole in one place and as a nullable in another is one node's, of a
   declared node, a source or a lifted call: it publishes both, and each use takes its own
   connection (ERR-15, #2156). A saved result read as its nullable is that connection too
   (`hglrt::result_nullable`), so a node given `quote(x)` as a nullable and the same node
-  given a saved `quote(x)` are one (#4585). Two uses of a result from elsewhere as its
+  given a saved `quote(x)` are one (#4585), and so are two such calls of a value function,
+  where the nullable has a connection of its own (#4826). Two uses of a result from elsewhere as its
   nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
 - Left: a branch or another child that is given a result, and its nullable as another
   input, reads the result with a node of its own.

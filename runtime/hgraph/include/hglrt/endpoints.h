@@ -87,6 +87,39 @@ inline hgraph::WiringPortRef projected_child(const hgraph::WiringPortRef& whole,
 
 } // namespace detail
 
+/// The HGL value a temporal value of the hgraph schema `S` holds whole: T for
+/// a scalar `TS<T>`, `std::optional<T>` for a nullable one, and each other
+/// form's as its header says.
+template <class S>
+struct schema_value;
+
+/// `schema_value`'s type.
+template <class S>
+using schema_value_t = typename schema_value<S>::type;
+
+template <class T>
+struct schema_value<hgraph::TS<T>> {
+    using type = T;
+
+    static const T& pack(const T& value) { return value; }
+    static const T& unpack(const T& stored) { return stored; }
+};
+
+/// TYPE-6, TYPE-9: an atomic chain uses opaque storage so its next link
+/// does not need the schema being defined. Its HGL value and delta are T.
+template <class T>
+struct schema_value<hgraph::TS<configured<T>>> {
+    using type = T;
+
+    static configured<T> pack(const T& value) { return {value}; }
+    static const T& unpack(const configured<T>& stored) { return stored.held; }
+};
+
+template <class T>
+struct schema_value<hgraph::TS<hgraph::Optional<T>>> {
+    using type = std::optional<T>;
+};
+
 /// How an endpoint of the hgraph schema `Schema` is read where hgraph's own
 /// view does not say it as HGL has it: the extension point of the temporal
 /// forms. A construct lane gives its form a specialization of this, beside
@@ -120,16 +153,17 @@ struct endpoint_read;
 /// is its value: `delta<i64>` is `i64`.
 template <class T>
 struct endpoint_read<hgraph::TS<T>> {
-    using delta_type = T;
+    using scalar = schema_value<hgraph::TS<T>>;
+    using delta_type = schema_value_t<hgraph::TS<T>>;
 
     /// The value the endpoint holds: an input's typed value, and an output's
     /// as its erased value gives it.
     template <class E>
-    static T delta(const E& endpoint) {
+    static delta_type delta(const E& endpoint) {
         if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, T>) {
-            return endpoint.value();
+            return scalar::unpack(endpoint.value());
         } else {
-            return endpoint.value().template checked_as<T>();
+            return scalar::unpack(endpoint.value().template checked_as<T>());
         }
     }
 };
@@ -205,26 +239,6 @@ concept whole_optional = whole_optional_schema<hgraph::TS<N>>::value;
 template <class Schema>
 struct omitted_value {};
 
-/// The HGL value a temporal value of the hgraph schema `S` holds whole: T for
-/// a scalar `TS<T>`, `std::optional<T>` for a nullable one, and each other
-/// form's as its header says.
-template <class S>
-struct schema_value;
-
-/// `schema_value`'s type.
-template <class S>
-using schema_value_t = typename schema_value<S>::type;
-
-template <class T>
-struct schema_value<hgraph::TS<T>> {
-    using type = T;
-};
-
-template <class T>
-struct schema_value<hgraph::TS<hgraph::Optional<T>>> {
-    using type = std::optional<T>;
-};
-
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
 /// may not be read whole (TIME-1): a scalar's needs it valid, and a struct, a
@@ -238,7 +252,7 @@ struct whole<hgraph::TS<T>> {
     static constexpr const char* read_error(const auto&) { return "the child read is not valid"; }
 
     template <class E>
-    static std::optional<T> read(const E& endpoint) {
+    static std::optional<schema_value_t<hgraph::TS<T>>> read(const E& endpoint) {
         if (!endpoint.valid()) {
             return std::nullopt;
         }
@@ -269,12 +283,14 @@ struct publisher;
 
 template <class T>
 struct publisher<hgraph::TS<T>> {
+    using type = schema_value_t<hgraph::TS<T>>;
+
     template <class O>
-    static void whole(const O& out, const T& value, std::source_location) {
-        out.set(value);
+    static void whole(const O& out, const type& value, std::source_location) {
+        out.set(schema_value<hgraph::TS<T>>::pack(value));
     }
     template <class O>
-    static void change(const O& out, const T& value, std::source_location where) {
+    static void change(const O& out, const type& value, std::source_location where) {
         whole(out, value, where);
     }
 };
@@ -302,7 +318,7 @@ namespace detail {
 
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
 /// says of the schema, or as the output says itself, which holds the write until
-/// its evaluation ends (`KeyedEvaluation`).
+/// its evaluation ends (`KeyedEvaluation` or `WholeEvaluation`).
 template <class O, class S>
 struct publisher_of {
     using type = publisher<S>;
@@ -715,10 +731,16 @@ bool value_moved(const hgraph::TSInputView& view);
 /// Whether the dictionary entry `entry` holds a value now, by the same measure.
 [[nodiscard]] bool entry_is_held(const hgraph::TSInputView& entry);
 
-/// CTRL-13.1, CTRL-13.2: whether the reader of `child` held a value there that it
-/// left in the cycle for another source, of the whole or of a part. False of a
-/// first source, and of a sample of the source that it has already.
-[[nodiscard]] bool left_a_value(const hgraph::TSInputView& child);
+/// CTRL-13: the data that the reader of `view` had there before the cycle, where a
+/// selection samples in it: of the source that it left, or of the one that it has
+/// already. What either did in the cycle is in the data's own record. None where
+/// it had no source, and where nothing is sampled.
+[[nodiscard]] hgraph::TSDataView shown_before(const hgraph::TSInputView& view);
+
+/// CTRL-13.1, CTRL-13.2: whether the reader of `child`, which a selection samples in
+/// the cycle, held a value there before it, of the whole or of a part. False of a
+/// first source.
+[[nodiscard]] bool held_a_value(const hgraph::TSInputView& child);
 
 } // namespace detail
 
@@ -833,14 +855,14 @@ class Departures {
     bool some_ = false;
 };
 
-/// `left_a_value` of the endpoint `child`. An output does not move.
+/// `held_a_value` of the endpoint `child`. An output is not sampled.
 template <class E>
-bool child_left_a_value(const E& child) {
+bool child_held_a_value(const E& child) {
     const auto& view = viewed(child);
-    if constexpr (requires { left_a_value(view); }) {
-        return left_a_value(view);
-    } else if constexpr (requires { left_a_value(view.base()); }) {
-        return left_a_value(view.base());
+    if constexpr (requires { held_a_value(view); }) {
+        return held_a_value(view);
+    } else if constexpr (requires { held_a_value(view.base()); }) {
+        return held_a_value(view.base());
     } else {
         return false;
     }
@@ -858,7 +880,7 @@ bool has_update(const E& child) {
         return false;
     }
     if constexpr (requires { endpoint_read<schema_of<E>>::names_change(child); }) {
-        return endpoint_read<schema_of<E>>::names_change(child) || !child_left_a_value(child);
+        return endpoint_read<schema_of<E>>::names_change(child) || !child_held_a_value(child);
     } else {
         return true;
     }
@@ -891,16 +913,16 @@ enum class Before {
 /// no value now.
 [[nodiscard]] Before before_cycle(const hgraph::TSInputView& parent, std::size_t index);
 
-/// What a reader held of a list that it moved away from in the cycle: the size,
+/// What a reader held of a list before the cycle in which it is sampled: the size,
 /// and each position that held a value.
 struct ListBefore {
     std::size_t size{0};
     std::vector<std::size_t> held{};
 };
 
-/// What the reader of `list` held before it moved to it from another list in
-/// this cycle (CTRL-13.2, CTRL-13.4). None where it did not move, or held
-/// nothing.
+/// What the reader of `list` held before a selection gave it that list in this
+/// cycle, another one or the one that it had already (CTRL-13.2, CTRL-13.4). None
+/// where nothing is sampled, or it held nothing.
 [[nodiscard]] std::optional<ListBefore> list_before(const hgraph::TSInputView& list);
 
 /// Keeps, for the cycle, that `part` of the output of a struct, a tuple or a
@@ -1241,6 +1263,102 @@ class Invalidation {
     /// The parts of the result that were invalidated alone.
     std::vector<std::vector<i64>> places_{};
 };
+
+namespace detail {
+
+/// Give `handlers` the evaluation, then `commit` what it holds. A failure is
+/// passed on once what came before it is committed (ERR-8).
+template <class E, class F, class C>
+void run_and_commit(E& evaluation, F& handlers, const C& commit) {
+    try {
+        handlers(evaluation);
+    } catch (...) {
+        commit();
+        throw;
+    }
+    commit();
+}
+
+} // namespace detail
+
+/// TIME-7, END-4, END-5: a result published whole has just one place.
+/// The outer optional records a write, including a published null (TYPE-15).
+template <class O>
+class WholeEvaluation {
+  public:
+    using schema = schema_of<O>;
+    using Value = schema_value_t<schema>;
+    using Delta = typename endpoint_read<schema>::delta_type;
+
+    explicit WholeEvaluation(const O& output) : output_(output) {}
+
+    /// TIME-9, TIME-1: reads see earlier actions in this evaluation.
+    bool valid() const { return held_.has_value() || (!cleared_ && fn_valid(output_)); }
+
+    std::optional<Value> staged_whole() const {
+        return held_ || cleared_ ? held_ : whole<schema>::read(output_);
+    }
+
+    void invalidate() {
+        held_.reset();
+        cleared_ = true;
+    }
+
+    /// Use the same publication dispatch as a staged dictionary entry.
+    struct staged_publisher {
+        static void whole(WholeEvaluation& out, const Value& value, std::source_location where) {
+            if (out.cleared_) {
+                Invalidation mark;
+                mark.mark();
+                mark.admit(out, value, where);
+            }
+            out.held_.emplace(value);
+        }
+
+        static void change(WholeEvaluation& out, const Delta& delta, std::source_location where) {
+            // TYPE-16: only a nullable has a distinct delta. A composite
+            // payload applies that delta to the value staged so far.
+            if constexpr (std::is_same_v<Value, Delta>) {
+                whole(out, delta, where);
+            } else if constexpr (std::is_same_v<Value, decltype(delta.value)>) {
+                whole(out, delta.value, where);
+            } else {
+                publisher<schema>::change(out, delta, where);
+            }
+        }
+    };
+
+    /// ERR-8: settle the declared result and any contextual projection
+    /// together, including when a later expression failed.
+    template <class F, class P>
+    void run(F&& handlers, P&& project) {
+        detail::run_and_commit(*this, handlers, [&] {
+            if (held_) {
+                hglrt::publish(output_, *held_);
+                project(held_);
+            } else if (cleared_ && fn_valid(output_)) {
+                fn_invalidate(output_);
+                project(held_);
+            }
+        });
+    }
+
+    template <class F>
+    void run(F&& handlers) {
+        run(handlers, [](const auto&) {});
+    }
+
+  private:
+    const O& output_;
+    std::optional<Value> held_;
+    bool cleared_{};
+};
+
+/// END-4: discard this evaluation's writes and mark the result cleared.
+template <class O>
+void fn_invalidate(WholeEvaluation<O>& out) {
+    out.invalidate();
+}
 
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current
 /// activity of the node's direct input, whether a publication of it wakes

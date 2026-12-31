@@ -6,7 +6,7 @@
 
 parser: done
 
-- A documentation comment attaches to the declaration after it; repeated or unattached ones rejected
+- A documentation comment attaches to the declaration after it; repeated or unattached ones rejected. An unclosed comment gets only the lexer error (LEX-2).
 - Native properties follow the attachment rules for struct fields, and the documentation model carries their own sections
 - A code in a module's `errors` block (ERR-16) takes the comment before it
 - A mesh takes a comment on its declaration (MESH-1).
@@ -28,23 +28,25 @@ docs: done
 
 parser: done
 
+- Requirement keys keep clock and offset colons (LEX-11, LEX-12). Markdown reference definitions remain prose (SDOC-7).
 - A fence opening outside the section's four-space margin starts unheaded prose. The parser keeps its body and closing line with that prose (#2302).
 - An outdented fence that ends `Examples:` emits the local warning `doc.example_indent` at its `hgl` opener and at each later one, until a heading or prose at the margin (#2233, #2373, #3701).
 
-analyser: partial
+analyser: done
 
 - A mesh accepts its key and written options in `Args:`.
 - A key of an `Args:` or a `Type Args:` section, a name and a `:` four spaces in once SDOC-2's common indentation is removed, names a parameter or a generic parameter of what the comment documents; a declaration with none has none to name (`doc.unknown_key`). This includes an individual error code's attached documentation and an application's (SDOC-1)
-- Left: `Requires:` and `Properties:` keys, which the chapter does not say how to write; `Args:` of a struct, whose fields are its construction's arguments
+- A struct has no `Args:` keys. Fields have their own comments. `Requires:` matches the written requirement and `Properties:` matches operator property names (GEN-9).
 
-docs: partial
+docs: done
 
 - Recognized headings, including `Options:`, `Rules:` and `Status:`, in JSON and HTML
 - Authored headings with an indented body keep their headings in HTML and remain unrecognized in JSON, including when the body starts after a blank line. A heading starts a root Markdown paragraph, so list items, block quotes and paragraph continuations remain prose
 - `Args:` and `Type Args:` descriptions remove their common continuation indent for Markdown while preserving relative indentation
 - Repeated `Args:` and `Type Args:` sections keep separate JSON entries and ordered prose. HTML combines their descriptions in one row per parameter (#3483).
+- An entry the HTML tables have no row for, such as the `path` of a service (SVC-3) or a key in an application's comment, is listed under its key before the section's prose, with its fences as examples. A link reference definition holds for the whole section, its table rows included, and the first of two in source order wins (SDOC-7, #4484)
 - Fenced Markdown preserves literal text in headings and entries
-- Left: key spelling of Requires, Properties and a struct’s Args
+- JSON includes requirement and property entries. HTML lists them before the section prose, including its displayed examples.
 
 ## SDOC-4
 
@@ -58,7 +60,7 @@ docs: done
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator
 - Module contents link to declaration articles; signatures link visible names in their source scope
 - Signature binding sites and their scoped uses stay plain. Initializers, loop domains and references after loops and pack comprehensions can link to outer declarations (UNIT-10, UNIT-12, #3483).
-- A formal that shadows an import alias in a comment leaves the alias available in its own type and the result type. Both pages of an external candidate use the same resolved signature sites (#3483).
+- A formal that shadows an import alias in a comment leaves the alias available in its own type and the result type. A parameter hides an outer name in `requires` and `expect`, and not in a parameter's type or the result type. No parameter is in scope in a default, which rejects if it names one (UNIT-7), except the function parameter whose declared law a predicate reads, `associative(f)` (GEN-18); that name stays plain (#4484). Both pages of an external candidate use the same resolved signature sites (#3483).
 - Missing argument tables precede authored sections while introductory prose and explicit table sections keep their order
 - A declaration's `expect` lines stay in its HTML signature, where `expect` links to nothing, and the JSON model lists them as `expects` (`schemaVersion: 3`, FN-20)
 
@@ -66,16 +68,18 @@ docs: done
 
 formatter: partial
 
-- [The design](../design/formatter.md) is followed for indentation, spaces, blank lines, comments and the ends of lines
-- Lines are kept as written: a clause that shares a line with its declaration is not moved to one of its own, no list, chain or block is broken or joined, and no comma is added. The width has no effect
+- [The design](../design/formatter.md) is followed: lines are broken to the width and joined, lists, signatures, blocks and chains of operators have their forms, each clause has a line of its own, and a comma is added after the last item of a list that is broken
+- No comma is added to a list of names and literals that fills its lines, to bare items that share one line below the bracket, to an only item that shares the brackets, where the grammar has none (the arguments of a constraint call), or where it would decide the reading (GEN-14)
+- A blank line between two statements of an application goes only where both are statements that an application may have. Elsewhere it may be what ends the first (LEX-5)
 - Two definitions of one line each, with no documentation comment, keep the author's choice of a blank line or none, as the design says; hgl_spec#704 brings that case into SDOC-5
 - A comment that ends a block or a list is indented with what the block or list holds, and not with the closing bracket after it
-- A blank line below an `# expect-error` stays, as the annotation names it, and a file that ends in one gets no line break added (TST-12)
+- A statement with an `# expect-error` above or in it keeps its lines, so that the annotation names the same tokens. A blank line below one stays, and a file that ends in one gets no line break added (TST-12)
+- The item below `# format: off` stays as written
+- A `\` at the end of a line goes (LEX-26). The lines of a text block move together (LEX-25)
 - The corpus test covers core, the examples, the documents and the fixtures. std is in a repository of its own
-- Tables of `eval` are not aligned, and columns aligned by hand are not kept
-- `# format: off` has no effect, and the statement after `# expect-error` has its spaces set as any other
-- The lines of a text block and the `\` at the end of a line stay as written
-- `[format]` in `hgl.toml` is not read, and `hgl format` needs a path
+- Left: tables of `eval` are not aligned, and columns aligned by hand are not kept (#4658)
+- Left: `[format]` in `hgl.toml` is not read, and `hgl format` needs a path (#4659)
+- Left: the generic arguments of a type are not broken
 
 ## SDOC-6
 

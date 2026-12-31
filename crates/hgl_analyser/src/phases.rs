@@ -177,7 +177,8 @@ pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
 }
 
 /// Whether a local with the terms `around` it, innermost first, is read in a
-/// hook or in a statement of a source that can yield (SOURCE-1). One in the
+/// hook, in a statement of a source that can yield (SOURCE-1) or in the body
+/// of a `const fn` (FN-1). One in the
 /// initializer of a `state` or a `cache`, in what an `inject` configures, in
 /// the operand of a `type(...)` or in the signature is in neither.
 pub(crate) fn holds_a_value(
@@ -210,7 +211,10 @@ pub(crate) fn holds_a_value(
                 .declarations
                 .iter()
                 .zip(&module.sources)
-                .any(|(declaration, source)| *source && declaration.owner == Some(owner))
+                .any(|(declaration, source)| {
+                    declaration.owner == Some(owner)
+                        && (*source || declaration.kind.role() == Some(Role::Value))
+                })
         })
 }
 
@@ -659,6 +663,7 @@ fn in_value_function(
         let Some(kind) = construct_of(body, construct.term).filter(|kind| {
             kind.is_node()
                 && (native
+                    || construct.in_lambda // FN-9: RUN-6 only checks the enclosing function.
                     || !(*kind == Construct::Inject
                         && injects_run_config_alone(body, construct.site)))
         }) else {
@@ -815,17 +820,12 @@ fn raises_code(
     let Term::Apply { inputs, .. } = body.term(assertion.term) else {
         return;
     };
-    // What stands between the parentheses: every child written but the
-    // block, in written order, those the grammar has no place for last.
+    // TST-10: a block can itself be the code argument. Exclude the
+    // protected body by its role, keeping any extra arguments for recovery.
     let extras = extras(body);
     let arguments: Vec<Use> = inputs
         .iter()
-        .filter(|input| {
-            matches!(
-                input.role,
-                InputRole::Operand(Operand::Code) | InputRole::Operand(Operand::Body)
-            )
-        })
+        .filter(|input| matches!(input.role, InputRole::Operand(Operand::Code)))
         .map(|input| input.value)
         .chain(
             extras
@@ -834,11 +834,7 @@ fn raises_code(
                 .flat_map(|rest| rest.iter().copied()),
         )
         .map(|argument| own(body, argument))
-        .filter(|argument| {
-            let origin = body.origin(argument.at);
-            // TST-10: the block is the assertion's body, no argument.
-            origin.is_written() && origin.form != WrittenForm::Block
-        })
+        .filter(|argument| body.origin(argument.at).is_written())
         .collect();
     let Some(first) = arguments.first() else {
         // The parser already reported a missing argument.

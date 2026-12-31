@@ -168,6 +168,7 @@ impl Names<'_> {
             };
             let counted = match channel.composed {
                 Composed::Once => "",
+                Composed::MemberOnly => " member input only",
                 Composed::CountedAtConstruction => " counted at construction",
             };
             let _ = writeln!(

@@ -51,7 +51,7 @@ hgraph: done
 
 hgraph: done
 
-- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them.
+- The lines of one cycle stand in the order their nodes are evaluated, a node after those it reads, and the trace is that of the program without them. Independent map members print whole lines in either order (MAP-12, `child_sinks`).
 
 ## DBG-8
 

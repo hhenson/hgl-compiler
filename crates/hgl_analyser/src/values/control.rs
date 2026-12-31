@@ -302,15 +302,6 @@ impl<'a> Typer<'a> {
         (expression, outcome)
     }
 
-    /// FN-12: the call reads this connection after the block selects it.
-    fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
-        use super::slots::Takes;
-        self.composes(value)
-            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
-                || self.lifted_window(expected, true, value, Takes::Parameters)
-                || self.lifted_fixed_list(expected, value))
-    }
-
     /// The block `node`, read: see [`Typer::block`].
     fn block_read(
         &mut self,
@@ -337,9 +328,7 @@ impl<'a> Typer<'a> {
                         // its connection across a reference as the
                         // place it stands in does (TIME-10).
                         // FN-12: keep the physical type for admission at the call.
-                        let pattern_type = if fit == ExpressionFit::LiftedParameter
-                            && self.lifted_tail(&value, expected)
-                        {
+                        let pattern_type = if fit.lifts() && self.lifted_tail(&value, expected) {
                             Some(value.ty.clone())
                         } else {
                             fit.input_type(&value, expected)
@@ -484,11 +473,12 @@ impl<'a> Typer<'a> {
     ) -> bool {
         match fit {
             ExpressionFit::ListParameter => true,
-            ExpressionFit::LiftedParameter => expected.is_some_and(|ty| {
-                super::slots::takes_any_size(ty)
-                    || self.lifted_tail(&then.value, ty)
-                    || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
-            }),
+            ExpressionFit::LiftedParameter | ExpressionFit::LiftedPattern(_) => expected
+                .is_some_and(|ty| {
+                    super::slots::takes_any_size(ty)
+                        || self.lifted_tail(&then.value, ty)
+                        || other.is_some_and(|arm| self.lifted_tail(&arm.value, ty))
+                }),
             _ => false,
         }
     }
@@ -649,7 +639,7 @@ impl<'a> Typer<'a> {
             // operand is typed, not evaluated.
             if checked_condition.is_none()
                 && (!self.flow.field_passes().is_empty() || !self.flow.pack_passes().is_empty())
-                && holds_type_query(&condition)
+                && super::type_queries::holds_type_query(&condition)
             {
                 checked_condition = Some(self.condition(&condition));
             }
@@ -1076,9 +1066,8 @@ impl<'a> Typer<'a> {
         }
         let names = node.iteration_names();
         let sequence = self.loop_iterable(&domain);
-        if !self.modes.graph()
-            && let Some(members) = self.iteration_fields(&sequence, &names)
-        {
+        // CTRL-7, CTRL-15: compose one lexical block per field.
+        if let Some(members) = self.iteration_fields(&sequence, &names) {
             let body = node.iteration_body();
             let statements =
                 self.field_passes((&domain, sequence), &names, members, |typer, mut pass| {
@@ -1090,8 +1079,16 @@ impl<'a> Typer<'a> {
         if let Some(statement) = self.range_loop(node, &domain, &sequence, &names) {
             return statement;
         }
-        let (names, outer, _, generic_fields) =
-            self.bind_iteration(&domain, &sequence, &names, !self.modes.graph());
+        let (names, outer, _, generic_fields) = self.bind_iteration(&domain, &sequence, &names);
+        // CTRL-13, CTRL-15, CTRL-16, GEN-7: only the instance can tell
+        // whether a guard on the first binder selects one field arm or
+        // needs both arms checked for a collection.
+        if self.modes.graph() && open(&sequence.ty) && matches!(names.len(), 1 | 2) {
+            self.results.defer_field_loop();
+            if self.env.inputs.arguments.is_none() && !self.env.signature.generics.is_empty() {
+                self.flow.bind_possible_field_name(names[0]);
+            }
+        }
         let body = self.with_iteration_admission(generic_fields, |typer| {
             typer.loop_body(node.iteration_body().as_ref())
         });
@@ -1124,20 +1121,14 @@ impl<'a> Typer<'a> {
         domain: &SourceUse,
         sequence: &Expr,
         names: &[TokenSite],
-        supports_fields: bool,
     ) -> (Vec<LocalId>, LoopMark, ValueCategory, bool) {
         // CTRL-12, GEN-7: check a category-bound loop without assuming any
         // field type. The instance reads this syntax with its nominal layout.
         let mut field_item = None;
-        // CTRL-15: defer only where the instance expands field passes.
-        // Graph statements still lack that expansion (#373).
-        let generic_fields = supports_fields
-            && matches!(names.len(), 1 | 2)
-            && matches!(
-                sequence.ty,
-                Type::Parameter { .. } | Type::PackMember { .. }
-            )
-            && self.requires_struct(&sequence.ty);
+        let (layout, atomic) = self.iteration_layout(sequence);
+        let generic_fields = matches!(names.len(), 1 | 2)
+            && matches!(layout, Type::Parameter { .. } | Type::PackMember { .. })
+            && self.requires_struct(layout);
         let types = if generic_fields {
             self.results.defer_field_loop();
             // GEN-19b: with one name, `getattr_(q, name)` reads the field,
@@ -1150,10 +1141,13 @@ impl<'a> Typer<'a> {
                 ),
             };
             let at = Location::new(self.env.file, bound.span);
-            field_item = Some((at, shown.clone(), sequence.ty.clone()));
+            field_item = Some((at, shown.clone(), layout.clone()));
+            // EXPR-7: field_types describes the declared field, while
+            // the second binding reads its projection from the receiver.
+            let field = Type::Parameter { name: shown, at };
             vec![
                 Type::Scalar(Scalar::Str),
-                Type::Parameter { name: shown, at },
+                if atomic { Type::atomic(field) } else { field },
             ]
         } else {
             self.loop_bindings(sequence, names.len())
@@ -1179,6 +1173,13 @@ impl<'a> Typer<'a> {
             .collect();
         for (local, category) in names.iter().zip(categories) {
             self.flow.settle_category(*local, category);
+        }
+        // CTRL-15, FN-19: a loop over a pack binds each entry in its turn.
+        if matches!(sequence.kind, ExprKind::DeferredPackRead)
+            && self.connected_pack(domain.view()).is_some()
+        {
+            let bound = names.iter().map(|&name| self.flow.locals()[name].at);
+            self.pack_connections.extend(bound);
         }
         let outer = self.enter_loop(domain, sequence, &names);
         if let Some((at, label, over)) = field_item {
@@ -1384,6 +1385,18 @@ impl<'a> Typer<'a> {
         pass_block(passes, at)
     }
 
+    /// CTRL-15, TYPE-14: the layout and whether its fields project
+    /// atomically. Input omission does not change the published fields.
+    pub(super) fn iteration_layout<'b>(&self, sequence: &'b Expr) -> (&'b Type, bool) {
+        if !self.modes.graph() {
+            return (&sequence.ty, false);
+        }
+        match self.omission_removed(&sequence.ty) {
+            Type::Atomic(payload) => (payload, true),
+            ty => (ty, false),
+        }
+    }
+
     /// CTRL-12, EXPR-17: only a nominal struct with one or two
     /// bindings expands into a pass per field.
     fn iteration_fields(
@@ -1397,7 +1410,7 @@ impl<'a> Typer<'a> {
                 declaration,
                 kind: NamedKind::Struct,
                 ..
-            } = &sequence.ty
+            } = self.iteration_layout(sequence).0
             && let Some(Detail::Struct(layout)) =
                 self.env.program.modules[*module].details.get(*declaration)
         {
@@ -1622,7 +1635,10 @@ impl<'a> Typer<'a> {
     /// such a loop, no other local and no call; the instance selects its
     /// branch.
     fn instance_field_condition(&self, condition: &SourceUse) -> bool {
-        if self.flow.fields().is_empty() || Self::holds_pack_membership(condition) {
+        let possible = self.flow.possible_field_names();
+        if (self.flow.fields().is_empty() && possible.is_empty())
+            || Self::holds_pack_membership(condition)
+        {
             return false;
         }
         let mut pending = false;
@@ -1633,7 +1649,9 @@ impl<'a> Typer<'a> {
                     let Some(local) = self.source_local(&part) else {
                         continue;
                     };
-                    if self.flow.fields().iter().any(|field| field.name == local) {
+                    if possible.contains(&local)
+                        || self.flow.fields().iter().any(|field| field.name == local)
+                    {
                         pending = true;
                     } else if !self
                         .flow
@@ -1715,12 +1733,16 @@ impl<'a> Typer<'a> {
         crate::body::walk::references(written.body(), written.used)
             .filter_map(|name| self.local_use(written.to(name)))
             .all(constant)
-            && [lower, upper].into_iter().all(|bound| {
-                fixed_expression(bound, &|read| {
-                    matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+            && [(lower, Operand::Lower), (upper, Operand::Upper)]
+                .into_iter()
+                .all(|(bound, slot)| {
+                    fixed_expression(bound, &|read| {
+                        matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
                         if constant(local))
+                    }) || self
+                        .range_bound(node, slot)
+                        .is_some_and(|value| crate::constant::worked_out(&value))
                 })
-            })
     }
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
@@ -1818,10 +1840,12 @@ impl<'a> Typer<'a> {
                     element = Some(Type::Unknown);
                 }
                 let ty = element.get_or_insert_with(|| value.ty.clone());
-                let pattern = fit.input_type(&value, ty);
-                let value = typer.with_input_fit_report(fit, |typer| {
-                    typer.fit_input(value, pattern.as_ref().unwrap_or(ty), "this list entry")
-                });
+                let value = typer.fit_list_entry(value, ty, fit);
+                let carried = if fit.lifts() && typer.lifted_entry(&value, ty) {
+                    value.ty.clone()
+                } else {
+                    ty.clone()
+                };
                 typer.flow.cut_facts(present);
                 typer.flow.resume(&before, returned, true);
                 entries.push(Expr::unsettled(
@@ -1830,7 +1854,7 @@ impl<'a> Typer<'a> {
                         value: Some(Box::new(value)),
                         returns: false,
                     },
-                    ty.clone(),
+                    carried,
                     entry.at(),
                 ));
                 None
@@ -1851,8 +1875,10 @@ impl<'a> Typer<'a> {
                 && entries
                     .iter()
                     .any(|entry| self.category(entry) == ValueCategory::Connection);
+        let element = element.unwrap_or(Type::Unknown);
+        let wired = self.wired_element(entries.iter(), &element, fit);
         let ty = Type::List {
-            element: Box::new(element.unwrap_or(Type::Unknown)),
+            element: Box::new(wired.unwrap_or(element)),
             size: if fixed || connected {
                 Self::pass_count(entries.len())
             } else {
@@ -1903,7 +1929,7 @@ impl<'a> Typer<'a> {
             return self.range_list(node, (&entry, name), values, expected, fit);
         }
         let (bindings, outer, over, generic_fields) =
-            self.bind_iteration(&sequence_node, &sequence, &names, true);
+            self.bind_iteration(&sequence_node, &sequence, &names);
         let sequence_reported = self.results.diagnostics.len() != before_sequence;
         let (element, expected_size) = match not_null(expected) {
             Some(Type::List { element, size }) => (Some(&**element), size.as_ref()),
@@ -1984,7 +2010,12 @@ impl<'a> Typer<'a> {
             Type::Unknown
         } else {
             Type::List {
-                element: Box::new(element.cloned().unwrap_or_else(|| value.ty.clone())),
+                element: Box::new(
+                    element
+                        .filter(|ty| !(fit.lifts() && self.lifted_entry(&value, ty)))
+                        .cloned()
+                        .unwrap_or_else(|| value.ty.clone()),
+                ),
                 // EXPR-17, GEN-5d: retain the count for inference without
                 // giving an ordinary list a fixed type outside a sized place.
                 size: if fixed.is_none() && category.is_none_or(|c| c == ValueCategory::Value) {
@@ -2093,12 +2124,7 @@ impl<'a> Typer<'a> {
         over: ValueCategory,
     ) -> Option<Constant> {
         let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
-            let read = |slot| {
-                // GEN-7: a forwarded body is checked again with the
-                // instance's sizes, including those used in range bounds.
-                self.given_constant(&node.operand(slot)?, Some(&Type::Scalar(Scalar::I64)))
-                    .ok()
-            };
+            let read = |slot| self.range_bound(node, slot);
             match (read(Operand::Lower), read(Operand::Upper)) {
                 (Some(lower), Some(upper))
                     if self.bounds_answered_by_core(sequence)
@@ -2502,8 +2528,9 @@ impl<'a> Typer<'a> {
         // The switches each case's return waits for, `None` where one does
         // not return whatever they cover (CTRL-14).
         let mut tails: Vec<Option<Vec<Location>>> = Vec::new();
-        // ERR-3: each case's proofs and whether it is the default.
-        let mut end_facts: Vec<(Vec<Fact>, bool)> = Vec::new();
+        // ERR-3: hold the default exit apart until label coverage is known.
+        let mut end_facts = Vec::new();
+        let mut default_exit = None;
         let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
         // The labels that reject for repeating one of `seen`.
         let mut repeats = 0;
@@ -2651,7 +2678,7 @@ impl<'a> Typer<'a> {
                     let proved = self.flow.take_proofs(frame);
                     ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
                     tails.push(self.case_tail(&body));
-                    end_facts.push((proved, false));
+                    end_facts.push(proved);
                     implied.push(!missing && ungrouped(written).implied());
                     cases.push(hir::Case { label, value, body });
                 }
@@ -2673,22 +2700,37 @@ impl<'a> Typer<'a> {
                     self.flow.prove(default_facts.iter().cloned());
                     let body = self.read_statements(part.statements());
                     let proved = self.flow.take_proofs(frame);
-                    ends.push((self.flow.assigned().to_vec(), self.flow.returned()));
-                    tails.push(self.case_tail(&body));
-                    end_facts.push((proved, true));
+                    default_exit = Some((
+                        (self.flow.assigned().to_vec(), self.flow.returned()),
+                        self.case_tail(&body),
+                        proved,
+                    ));
                     default = Some(body);
                 }
                 _ => {}
             }
         }
-        // Both labels of a `bool` leave no value out (CTRL-6, CTRL-11).
-        let left_out = self.values_left_out(&of, &seen);
+        // CTRL-6: without a named case the sole default stays in the
+        // flow even for an enum with no members.
+        let left_out = self
+            .values_left_out(&of, &seen)
+            .filter(|_| !cases.is_empty());
         let covers = default.is_some() || left_out == Some(0);
         // GEN-7: or they do in each instance that keeps its labels
         // distinct, which every instance judges for itself (I8). One that
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
         let declared = self.env.instance().is_empty();
+        let (true_taken, false_taken) = bool_sides(&seen);
+        // An enum or Boolean covered by the named cases never takes the
+        // default, even though its body is checked (CTRL-6, ERR-3).
+        // GEN-7 I8: pending labels must also be distinct in every valid
+        // instance. A default already made the switch exhaustive above.
+        let covered = left_out == Some(0)
+            || true_taken && false_taken
+            || default.is_some()
+                && declared
+                && covers_every_value(self.env.program, &selector, &cases, declared);
         let distinct = !covers
             && left_out.is_some_and(|left| {
                 if declared {
@@ -2702,11 +2744,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, I3: a candidate each instance selects gives the selector
         // a type of its own, whose values may be more or fewer.
-        let provisional =
-            declared && default.is_none() && self.provisional_type(&selector, 0).is_some();
-        if covers && provisional {
-            self.defer_use(node, Entry::ResultUse, at);
-        }
+        let provisional = declared && self.provisional_type(&selector, 0).is_some();
         let deferred = provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. });
         let explicit = if deferred {
             self.explicit_label_type(&cases, &implied)
@@ -2714,8 +2752,28 @@ impl<'a> Typer<'a> {
             None
         };
         let exhaustive = covers || distinct;
-        let waits =
-            !exhaustive && deferred && self.switch_waits_for_instance(&cases, explicit, &seen);
+        // GEN-7 I3: a default makes the switch exhaustive, but whether
+        // its exit contributes still depends on the instance's selector.
+        // Check the named exits now and reread the join at each call.
+        // Without a default, even both Boolean labels must wait for
+        // placement to confirm the selector type (GEN-7 I3, CTRL-11).
+        let default_may_exit = default.is_some() && !covered && !cases.is_empty();
+        let pending_coverage = deferred
+            && (!exhaustive || default_may_exit)
+            && self.switch_waits_for_instance(&cases, explicit, &seen);
+        let defer_default = default_may_exit && pending_coverage;
+        if covers && provisional || defer_default {
+            self.defer_use(node, Entry::ResultUse, at);
+        }
+        if !covered
+            && !defer_default
+            && let Some((end, tail, facts)) = default_exit
+        {
+            ends.push(end);
+            tails.push(tail);
+            end_facts.push(facts);
+        }
+        let waits = !exhaustive && pending_coverage;
         if ends.is_empty() || !(exhaustive || waits) {
             self.flow.resume(&before, before_returned, false);
         } else if exhaustive {
@@ -2742,7 +2800,6 @@ impl<'a> Typer<'a> {
         self.flow.record_returning_tail(at, pending);
         // ERR-3, CTRL-11: merge the proofs of each surviving case, including
         // its body. A missing Boolean side carries only its selector facts.
-        let (true_taken, false_taken) = bool_sides(&seen);
         let unmatched: Option<&[Fact]> = match (default.is_some(), true_taken, false_taken) {
             (false, false, true) => Some(&when_true),
             (false, true, false) => Some(&when_false),
@@ -2750,22 +2807,13 @@ impl<'a> Typer<'a> {
         };
         // EXPR-34, condition 4: "Where paths meet". A selector that no case
         // names is a path that proves no more than its side does.
-        // An enum or Boolean covered by the named cases never takes the
-        // default, even though its body is checked (CTRL-6, ERR-3).
-        // GEN-7 I8: pending labels must also be distinct in every valid
-        // instance. A default already made the switch exhaustive above.
-        let covered = left_out == Some(0)
-            || true_taken && false_taken
-            || default.is_some()
-                && declared
-                && covers_every_value(self.env.program, &selector, &cases, declared);
         let omitted = match (exhaustive, covered) {
             (true, _) | (_, true) => None,
             _ => Some(unmatched.unwrap_or_default()),
         };
         let survivors: Vec<&[Fact]> = (end_facts.iter().zip(&ends))
-            .filter(|((_, default), (_, returned))| !(*returned || *default && covered))
-            .map(|((proved, _), _)| proved.as_slice())
+            .filter(|(_, (_, returned))| !*returned)
+            .map(|(proved, _)| proved.as_slice())
             .chain(omitted)
             .collect();
         let met = self.facts_met(&survivors);
@@ -2774,6 +2822,7 @@ impl<'a> Typer<'a> {
         Stmt::Switch {
             selector,
             cases,
+            covered,
             default,
             at,
         }
@@ -2974,6 +3023,10 @@ pub(crate) fn covers_every_value(
     cases: &[hir::Case],
     declared: bool,
 ) -> bool {
+    // CTRL-6: a default-only switch has no covering labels.
+    if cases.is_empty() {
+        return false;
+    }
     let boolean = selector.ty == Type::Scalar(Scalar::Bool);
     let size = if boolean {
         2
@@ -3118,14 +3171,21 @@ pub(crate) fn check_instance_switch_labels(
 /// (GEN-13), so instance return-coverage checks and lowering both see it.
 pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Body) {
     hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
-        let hir::NodeMut::Statement(Stmt::Switch { cases, .. }) = node else {
+        let hir::NodeMut::Statement(Stmt::Switch {
+            selector,
+            cases,
+            covered,
+            ..
+        }) = node
+        else {
             return;
         };
-        for case in cases {
+        for case in cases.iter_mut() {
             if case.value.is_none() {
                 case.value = case.resolved_label(program, false);
             }
         }
+        *covered = covers_every_value(program, selector, cases, false);
     });
 }
 
@@ -3260,13 +3320,6 @@ fn settled_by_instance(case: &hir::Case) -> bool {
         };
     });
     names && case.value.is_none()
-}
-
-/// True where `node` holds a `type(...)` query (TYPE-18).
-fn holds_type_query(node: &SourceUse) -> bool {
-    let mut queries = Vec::new();
-    super::type_queries::outermost_type_queries(node, &mut queries);
-    !queries.is_empty()
 }
 
 /// CTRL-12, CTRL-15: the switch cannot select on this type.

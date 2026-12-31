@@ -75,6 +75,12 @@ fn standard_input_goes_to_standard_output() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), NEAT);
 
+    // The width breaks a line, and joins it again.
+    let long = "module m\nconst A: list<i64> = [100000, 200000, 300000]\n";
+    let broken = "module m\nconst A: list<i64> = [\n    100000, 200000, 300000\n]\n";
+    assert_eq!(text(&piped(&["--width", "40"], long).stdout), broken);
+    assert_eq!(text(&piped(&[], broken).stdout), long);
+
     // What has the layout is written all the same.
     assert_eq!(text(&piped(&[], NEAT).stdout), NEAT);
 

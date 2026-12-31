@@ -69,7 +69,7 @@ pub struct KeyedMap {
     pub positional: bool,
     /// The supplied lifecycle keys, if any (MAP-5).
     pub keys: Option<Parent>,
-    /// An explicit join for several splits without explicit keys (MAP-5).
+    /// A written join, even where only its evaluation matters (EXPR-2, MAP-5).
     pub join: Option<Parent>,
     /// Callback slots, in parameter order (MAP-9).
     pub inputs: Vec<MapInput>,
@@ -79,6 +79,58 @@ pub struct KeyedMap {
     /// The resulting list or dictionary. None for a map standing alone,
     /// one of a function that gives no result.
     pub gives: Option<Output>,
+}
+
+/// Which keys of the split arguments have a member (MAP-5), in the order that core
+/// declares them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// Those that every one has.
+    Inner,
+    /// Those that any has.
+    Outer,
+    /// Those of the first.
+    Left,
+}
+
+impl KeyedMap {
+    /// MAP-5: the join, where the source says it. `None` where `keys` are given, and
+    /// where only wiring knows the option's value.
+    pub fn known_join(&self) -> Option<Join> {
+        if self.keys.is_some() {
+            return None;
+        }
+        let Some(join) = &self.join else {
+            return Some(Join::Inner);
+        };
+        let Ok(Operand::Value { value }) = &join.binding.from else {
+            return None;
+        };
+        // The analyser gave the option its type, core's `Join`.
+        let ExprKind::EnumMember { member, .. } = &value.value.kind else {
+            return None;
+        };
+        [Join::Inner, Join::Outer, Join::Left].get(*member).copied()
+    }
+
+    /// EXPR-2, MAP-9: the positions of the inputs in the order in which the graph
+    /// around evaluates them: the written arguments, then what the callback
+    /// captures. The key is no input of that graph.
+    pub fn evaluation_order(&self) -> Vec<usize> {
+        let written = |input: &MapInput| match &input.source {
+            MapSource::Split(from) | MapSource::Whole(from) | MapSource::Configured(from) => {
+                Some(from.position)
+            }
+            MapSource::Captured(_) => Some(usize::MAX),
+            MapSource::Key => None,
+        };
+        let inputs = self.inputs.iter().enumerate();
+        let mut order: Vec<_> = inputs
+            .filter_map(|(slot, input)| Some((written(input)?, slot)))
+            .collect();
+        order.sort_unstable();
+        order.into_iter().map(|(_, slot)| slot).collect()
+    }
 }
 
 /// A growing-list ordered fold over a child graph (RED-5).
@@ -104,10 +156,14 @@ pub struct Reduction {
     pub gives: Output,
 }
 
-fn problem(issue: KeyedMapProblem) -> Unwritten {
+/// The refusal of a map that is one of core's, and cannot be bound.
+pub(super) fn problem(issue: KeyedMapProblem) -> Unwritten {
     match issue {
-        KeyedMapProblem::ConstantKey(at) => Unwritten::new(at, &reasons::MAP_CONST_KEY),
-        KeyedMapProblem::FunctionArgument(at) => Unwritten::new(at, &reasons::MAP_FUNCTION),
+        KeyedMapProblem::ConstantKey(at) => Unwritten::ruled_out(at, "MAP-9"),
+        // FN-17a, item 4: a child written in place can declare no parameter that
+        // takes a function.
+        KeyedMapProblem::FunctionArgument(at) => Unwritten::ruled_out(at, "FN-17"),
+        KeyedMapProblem::DeferredFunction(at) => Unwritten::new(at, &reasons::MAP_DEFERRED),
     }
 }
 
@@ -259,15 +315,10 @@ impl Builder<'_, '_> {
             unreachable!("MAP-1 binds a call")
         };
         let mut ports = vec![None; arguments.len()];
-        let mut splits = 0;
         for &source in &map.inputs {
             match source {
                 KeyedMapInput::Key => {}
-                KeyedMapInput::Split(i) => {
-                    splits += 1;
-                    ports[i] = Some(true);
-                }
-                KeyedMapInput::Whole(i) => ports[i] = Some(true),
+                KeyedMapInput::Split(i) | KeyedMapInput::Whole(i) => ports[i] = Some(true),
                 KeyedMapInput::Configuration(i) => ports[i] = Some(false),
             }
         }
@@ -280,7 +331,7 @@ impl Builder<'_, '_> {
             let v = &arg.value;
             if Some(i) == map.keys {
                 keys = Some(self.parent(i, v, Some(&v.ty), held, false));
-            } else if Some(i) == map.join && map.keys.is_none() && splits > 1 {
+            } else if Some(i) == map.join {
                 join = Some(self.parent(i, v, None, held, false));
             } else if let Some(port) = ports[i] {
                 parents[i] = Some(self.parent(i, v, port.then_some(&v.ty), held, false));
@@ -401,13 +452,8 @@ impl Builder<'_, '_> {
             unreachable!("bound callback")
         };
         if let Callee::Anonymous(function) = callee {
-            let bound = anonymous_arguments(site.locals, function, arguments).ok_or_else(|| {
-                if reduction {
-                    Unwritten::new(call.at, &reasons::REDUCTION_CAPTURE)
-                } else {
-                    Unwritten::new(function.at, &reasons::MAP_CAPTURE)
-                }
-            })?;
+            let bound = anonymous_arguments(site.locals, function, arguments)
+                .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-14"))?;
             for (position, argument) in bound.iter().enumerate().skip(arguments.len()) {
                 let value = &argument.value;
                 let (ty, port) = if reduction && !lifted {
@@ -481,7 +527,7 @@ impl Builder<'_, '_> {
         } else {
             let error = target
                 .err()
-                .unwrap_or_else(|| Unwritten::new(call.at, &reasons::WIRE_NATIVE));
+                .unwrap_or_else(|| Unwritten::ruled_out(call.at, "MAP-1"));
             child.steps = vec![Step::Wire(super::Wire {
                 at: call.at,
                 what: Wired::Alias { of: Err(error) },

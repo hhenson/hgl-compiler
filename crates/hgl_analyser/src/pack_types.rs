@@ -7,7 +7,7 @@ use hgl_diagnostics::Location;
 
 pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{substitute_storage_members, weight};
-use crate::hir::TypePackArgument;
+use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
     Specialization, TypePart, expand_argument_pattern, for_each_part, place_pack_keys,
@@ -66,6 +66,17 @@ impl<'p> PackTypes<'p> {
 
     /// Put the enclosing compile-time inputs into a passed-on pack (GEN-17).
     pub(crate) fn place_forwarded(&self, pack: &mut TypePackArgument) {
+        // GEN-17a: an equality can settle the types before the caller
+        // supplies the keys. Do not append those types a second time.
+        if let Some(source) = pack.key_source
+            && let Some((_, given)) = self.packs.iter().find(|(at, _)| *at == source)
+            && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
+        {
+            pack.keys.clone_from(&given.keys);
+            pack.key_source = given.key_source;
+            pack.pending_keys.clone_from(&given.pending_keys);
+            pack.keys_from_arguments = given.keys_from_arguments;
+        }
         if !pack.tuple_sources.is_empty() {
             let sources = std::mem::take(&mut pack.tuple_sources);
             let mut unresolved = Vec::new();
@@ -89,13 +100,6 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    // GEN-17a: the whole source supplies the keys, even
-                    // when it replaces a single marker with a single type.
-                    if pack.keys_forwarded {
-                        pack.keys.clone_from(&given.keys);
-                        pack.keys_forwarded = given.keys_forwarded;
-                        pack.keys_from_arguments = given.keys_from_arguments;
-                    }
                     match (&pattern, source) {
                         (Some(pattern), Some(source)) => types.extend(
                             given
@@ -295,6 +299,19 @@ impl<'p> PackTypes<'p> {
                     }
                     if pack.forwarded_from.is_some() {
                         return None;
+                    }
+                    // GEN-17a/b: defer only if the instance could supply
+                    // this key. A stated tuple already fixes the width.
+                    if !by_position && pack.keys_pending() {
+                        let asked = match key.value {
+                            ConstantValue::Int(i) if self.positional[index] => {
+                                resolve_index(i, pack.types.len()).map(PackKey::Position)
+                            }
+                            _ => PackKey::from_constant(&key.value),
+                        };
+                        if asked.is_some_and(|key| pack.pending_membership(&key) != Some(false)) {
+                            return None;
+                        }
                     }
                     MemberFault::Missing {
                         pack: name.to_string(),

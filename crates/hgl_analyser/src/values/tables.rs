@@ -655,7 +655,7 @@ impl Program {
     pub(crate) fn types_in_branch(
         &self,
         site: Site,
-        judged: impl Fn(TermKey) -> bool,
+        mut judged: impl FnMut(TermKey) -> bool,
     ) -> BranchTypes<'_> {
         let unit = super::required(self.module_of(site.owner));
         let annotations = self
@@ -838,7 +838,9 @@ pub(super) fn loop_name_guard(program: &Program, owner: OwnerId, guard: Use) -> 
     }
     let mut uses_name = false;
     for part in program.operand_use(owner, guard).retain().operations() {
-        if part.callee().is_some() || part.projection() {
+        // CTRL-16: a projection can read a constant enum member or entry.
+        // Its base and index still undergo the local binding checks below.
+        if part.callee().is_some() {
             return false;
         }
         if part.is_name()

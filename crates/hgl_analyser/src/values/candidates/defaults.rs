@@ -247,6 +247,9 @@ pub(in crate::values) struct TakenDefault {
     slots: Vec<usize>,
     /// Public slots supplying inherited or public-only defaults (GEN-6g).
     operator_slots: Box<[usize]>,
+    /// What the call gives the operator's generic parameters, where it leaves
+    /// one that the candidate does not have to its default. Else empty.
+    operator_arguments: Vec<Argument>,
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
@@ -342,24 +345,27 @@ impl<'a> Typer<'a> {
         // GEN-6g: keep public-only omissions from the same lazy reading
         // that judges the operator's defaults. A candidate's own option
         // takes precedence over the public option of the same name.
-        let public_slots = std::cell::Cell::new(Vec::new());
+        let public = std::cell::Cell::new((Vec::new(), Vec::new()));
         let judged = self.judged_defaults(
             tried.implementation(reading),
             (&taken.generics, &taken.defaulted),
             &|| {
                 let (arguments, slots) =
                     reading.asked_arguments(self, &taken.signature, &tried.given);
-                public_slots.set(slots);
+                public.set((arguments.clone(), slots));
                 arguments
             },
         );
-        let mut operator_slots = public_slots.into_inner();
+        let (mut operator_arguments, mut operator_slots) = public.into_inner();
         operator_slots.retain(|&slot| {
             signature
                 .generics
                 .iter()
                 .all(|own| own.name != reading.public.generics[slot].name)
         });
+        if operator_slots.is_empty() {
+            operator_arguments = Vec::new();
+        }
         for &slot in &taken.defaulted {
             if let Some((Some(index), _)) = self
                 .candidate_default_source(tried.implementation(reading), &signature.generics[slot])
@@ -393,7 +399,7 @@ impl<'a> Typer<'a> {
                     .unwrap_or(Read::No)
             },
         )
-        .of(&taken.defaulted, operator_slots)
+        .of(&taken.defaulted, operator_slots, operator_arguments)
     }
 }
 
@@ -449,7 +455,14 @@ impl Typer<'_> {
             && !pack.without.is_empty()
         {
             let own: Vec<_> = signature.generics.iter().map(|g| g.at).collect();
-            self.resolve_public_defaults(declaration, signature, &own, &[], &mut provisional);
+            self.resolve_public_defaults(
+                declaration,
+                signature,
+                &own,
+                &[],
+                &mut provisional,
+                |_| None,
+            );
         }
         signature
             .generics
@@ -779,7 +792,7 @@ impl Typer<'_> {
     }
 
     /// GEN-6g: keep the public slot when the operator supplies the default.
-    pub(super) fn candidate_default_source(
+    pub(in crate::values) fn candidate_default_source(
         &self,
         ((candidate, _), (operator, public)): Implementation<'_>,
         generic: &GenericParameter,
@@ -830,10 +843,21 @@ impl Typer<'_> {
         };
         let mut unvalued = false;
         let mut read = |expected: Option<&Type>| {
-            let read = (self.typed_value(default.view(), expected))
-                .inspect_err(|fault| unvalued = *fault == Fault::NotConstant)?;
-            // Where the type is the declaration's, it is reported there.
-            let fails = dependent && expected.is_some() && read.evaluation_failed();
+            // GEN-3c, GEN-8d: an equality may need the selected value
+            // before the request can tell which defaults its output uses.
+            let mut instance = dependent;
+            let read = match self.typed_value(default.view(), expected) {
+                Err(Fault::NotConstant) if default.operations().any(|part| part.conditional()) => {
+                    instance |= default
+                        .generic_reads(program)
+                        .any(|at| given.iter().any(|(slot, _)| *slot == at));
+                    self.computed_default_part(default, expected, given)
+                }
+                read => read,
+            }
+            .inspect_err(|fault| unvalued = *fault == Fault::NotConstant)?;
+            // A fixed type can still have a branch selected by this instance.
+            let fails = instance && expected.is_some() && read.evaluation_failed();
             let value = crate::constant::fit(read, expected, program)?;
             unvalued = !crate::constant::worked_out(&value);
             Ok((value, fails.then_some(NoDefault::Fails)))
@@ -1324,7 +1348,7 @@ impl Typer<'_> {
         read
     }
 
-    /// EXPR-6: `part` divided at each `&&` and `||` in it, however deep, with
+    /// CTRL-10, EXPR-6: split at each conditional or short circuit, with
     /// whether working `part` out reads each piece, with what is `given` for
     /// the generic parameters. A side that a known left operand skips is left
     /// out. Nothing is looked for below a node that `enters` refuses.
@@ -1336,18 +1360,26 @@ impl Typer<'_> {
     ) -> Vec<EvaluatedPart> {
         let program = self.env.program;
         let mut short_of = Vec::new();
-        let mut connectives = Vec::new();
+        let mut choices = Vec::new();
         part.visit(|node| {
             if !enters(node) {
                 return false;
             }
-            let connective = node.value_connective();
-            let descends = connective.is_none();
-            if let Some(connective) = connective {
-                short_of.push(node.used.term);
-                connectives.push(connective);
+            // Only evaluation depends on the guard. Operator checking still
+            // visits the entire written default (GEN-13, EXPR-6).
+            if let Some(guard) = node.guard() {
+                choices.push((guard, node.branch(true), node.branch(false)));
+            } else if let Some((skips, left, right)) = node.value_connective() {
+                if skips {
+                    choices.push((left, None, Some(right)));
+                } else {
+                    choices.push((left, Some(right), None));
+                }
+            } else {
+                return true;
             }
-            descends
+            short_of.push(node.used.term);
+            false
         });
         let mut parts = Vec::new();
         if !short_of.contains(&part.used.term) {
@@ -1357,20 +1389,25 @@ impl Typer<'_> {
                 read: Read::Yes,
             });
         }
-        for (skips, left, right) in connectives {
-            parts.extend(self.evaluated_parts(&left, given, enters));
-            let left = (self.source_constant(&left, None))
-                .map(|left| program.specialize_constant(&left, given));
-            let most = match left {
-                Ok(ConstantValue::Bool(left)) if left == skips => continue,
-                Ok(ConstantValue::Bool(_)) => Read::Yes,
-                _ => Read::InSomeInstance,
-            };
-            let right = self.evaluated_parts(&right, given, enters);
-            parts.extend(right.into_iter().map(|part| EvaluatedPart {
-                read: part.read.min(most),
-                ..part
-            }));
+        for (guard, yes, no) in choices {
+            parts.extend(self.evaluated_parts(&guard, given, enters));
+            let selected = self
+                .computed_default_part(&guard, None, given)
+                .and_then(|read| crate::constant::fit(read, None, program))
+                .map(|value| program.specialize_constant(&value, given));
+            for (test, branch) in [(true, yes), (false, no)] {
+                let Some(branch) = branch else { continue };
+                let most = match selected {
+                    Ok(ConstantValue::Bool(value)) if value != test => continue,
+                    Ok(ConstantValue::Bool(_)) => Read::Yes,
+                    _ => Read::InSomeInstance,
+                };
+                let arm = self.evaluated_parts(&branch, given, enters);
+                parts.extend(arm.into_iter().map(|part| EvaluatedPart {
+                    read: part.read.min(most),
+                    ..part
+                }));
+            }
         }
         parts
     }
@@ -1448,14 +1485,26 @@ impl Chosen<'_> {
     pub(in crate::values) fn operator_defaulted(&self) -> Box<[usize]> {
         self.default.operator_slots.clone()
     }
+
+    /// GEN-6g: what each generic parameter of the operator stands for where
+    /// the call takes a default that the operator alone has. Else empty.
+    pub(in crate::values) fn operator_arguments(&self) -> &[Argument] {
+        &self.default.operator_arguments
+    }
 }
 
 impl TakenDefault {
-    /// With the parameters it is of, `slots`.
-    fn of(self, slots: &[usize], operator_slots: Vec<usize>) -> Self {
+    /// With the parameters it is of, `slots`, and the operator's.
+    fn of(
+        self,
+        slots: &[usize],
+        operator_slots: Vec<usize>,
+        operator_arguments: Vec<Argument>,
+    ) -> Self {
         TakenDefault {
             slots: slots.to_vec(),
             operator_slots: operator_slots.into_boxed_slice(),
+            operator_arguments,
             ..self
         }
     }

@@ -477,11 +477,11 @@ fn removing_a_valid_fixed_list_can_clear_its_child_slots() {
     let result = format!("list<{fixed}>");
     let body = format!(
         "invalidate(out)\n\
-         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
-         [0: delta<list<i64>>(size_modified: 2, updated: [0: 3])])])\n\
-         out = delta<{result}>(removed: [0])\n\
-         out = delta<{result}>(updated: [0: delta<{fixed}>(updated: \
-         [0: delta<list<i64>>(size_modified: -1, updated: [0: 7])])])"
+         out = delta<{result}>(updated: {{0: delta<{fixed}>(updated: \
+         {{0: delta<list<i64>>(size_modified: 2, updated: {{0: 3}})}})}})\n\
+         out = delta<{result}>(removed: {{0,}})\n\
+         out = delta<{result}>(updated: {{0: delta<{fixed}>(updated: \
+         {{0: delta<list<i64>>(size_modified: -1, updated: {{0: 7}})}})}})"
     );
     assert_eq!(in_handler("x: i64", &result, &body), [6]);
 }
@@ -1178,4 +1178,124 @@ fn a_part_that_the_program_does_not_show_invalidated_is_left_to_the_run() {
         ),
         [6]
     );
+}
+
+/// CTRL-6, TIME-7: check the default itself, but merge only possible exits.
+#[test]
+fn an_unreachable_default_cannot_clear_an_invalidation() {
+    for (other, expected) in [("case false: return", vec![10]), ("", vec![])] {
+        let body =
+            format!("switch b {{\ncase true: invalidate(out)\n{other}\ndefault: {{}}\n}}\nout = 1");
+        assert_eq!(in_handler("b: bool", "i64", &body), expected);
+    }
+    assert_eq!(
+        in_handler(
+            "b: bool",
+            "i64",
+            "switch b {\ncase true: return\ncase false: return\ndefault: invalidate(out)\nout = 1\n}"
+        ),
+        [9]
+    );
+}
+
+/// TIME-7, END-4, END-11: a constant key identifies the same entry in
+/// a direct write and in an explicit update. EXPR-9 keeps the last entry.
+#[test]
+fn a_constant_dictionary_key_identifies_the_invalidated_entry() {
+    let check = |body: &str| in_handler("x: i64", "dict<i64, i64>", body);
+    assert_eq!(check("invalidate(out[0])\nout[0] = x"), [6]);
+    assert_eq!(
+        check("invalidate(out[-1])\nreturn delta<dict<i64, i64>>(updated: {(0 - 1): x})"),
+        [6]
+    );
+    assert_eq!(
+        in_handler(
+            "x: i64",
+            "dict<str, i64>",
+            "invalidate(out[\"a\"])\nout = delta<dict<str, i64>>(updated: {\"a\": x})"
+        ),
+        [6]
+    );
+    // Different duration spellings denote one collection key.
+    assert_eq!(
+        in_handler(
+            "x: i64",
+            "dict<duration, i64>",
+            "invalidate(out[60s])\nout[1m] = x"
+        ),
+        [6]
+    );
+    assert_eq!(
+        in_handler(
+            "x: f64",
+            "dict<i64, Quote>",
+            "invalidate(out[0].bid)\nreturn delta<dict<i64, Quote>>(updated: {0: delta<Quote>(bid: x)})"
+        ),
+        [6]
+    );
+    for write in [
+        "out[1] = x",
+        "out[x] = x",
+        "return {1: x}",
+        "return delta<dict<i64, i64>>(updated: {x: x})",
+        "return delta<dict<i64, i64>>(removed: {0,})",
+    ] {
+        assert!(
+            check(&format!("invalidate(out[0])\n{write}")).is_empty(),
+            "{write}"
+        );
+    }
+    assert!(check("invalidate(out[x])\nout[0] = x").is_empty());
+}
+
+/// END-11, TIME-7, TYPE-16e: an empty delta gives a cleared list a
+/// value unless a resize has left it with unset positions.
+#[test]
+fn a_dictionary_entry_keeps_its_list_size() {
+    let result = "dict<i64, list<i64>>";
+    let write = |direct: bool, change: &str| {
+        let delta = format!("delta<list<i64>>({change})");
+        if direct {
+            format!("out[0] = {delta}")
+        } else {
+            format!("out = delta<{result}>(updated: {{0: {delta}}})")
+        }
+    };
+    for direct in [true, false] {
+        let check =
+            |body: &str| in_handler("x: i64", result, &format!("invalidate(out[0])\n{body}"));
+        let empty = write(direct, "");
+        assert_eq!(check(&empty), [6]);
+        let resize = write(!direct, "size_modified: 2");
+        assert!(check(&format!("{resize}\n{empty}")).is_empty());
+        let reduce = write(direct, "size_modified: -2");
+        assert_eq!(check(&format!("{resize}\n{reduce}")), [7]);
+        assert_eq!(
+            check(&format!(
+                "out[1] = delta<list<i64>>(size_modified: 2)\n{empty}"
+            )),
+            [7]
+        );
+    }
+}
+
+/// EXPR-9, TIME-7: a possible replacement matters only when it can
+/// leave the invalidated place without a value.
+#[test]
+fn a_dynamic_key_may_replace_a_known_update() {
+    let check = |result: &str, entries: &str| {
+        in_handler(
+            "k: i64",
+            result,
+            &format!("invalidate(out[0])\nreturn delta<{result}>(updated: {{{entries}}})"),
+        )
+    };
+    for entries in ["0: 1, k: 2", "k: 2, 0: 1"] {
+        assert_eq!(check("dict<i64, i64>", entries), [6]);
+    }
+    let result = "dict<i64, list<i64>>";
+    let gives = "0: delta<list<i64>>()";
+    let unset = "k: delta<list<i64>>(size_modified: 2)";
+    assert!(check(result, &format!("{gives}, {unset}")).is_empty());
+    assert_eq!(check(result, &format!("{unset}, {gives}")), [6]);
 }

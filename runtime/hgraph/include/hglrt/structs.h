@@ -1362,16 +1362,16 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
         }
     }
     template <class O>
-    static void change(const O& out, const delta_t<std::optional<T>>& delta, std::source_location where) {
+    static void change(O&& out, const delta_t<std::optional<T>>& delta, std::source_location where) {
         if (!delta.value.has_value()) {
-            whole(out, std::nullopt, where);
+            hglrt::publish(out, std::optional<T>{}, where);
             return;
         }
         detail::check_every_removed<T>(*delta.value, where);
         // What the output holds: none where it is null or has not published.
         std::optional<T> held;
         if (out.valid()) {
-            held = endpoint_read<hgraph::TS<hgraph::Optional<T>>>::value(out);
+            held = checked_whole(out, where);
         }
         const bool sets = detail::sets_part<T>(*delta.value);
         // TYPE-16h: a part that is not valid has nothing to lose, so one that
@@ -1396,7 +1396,7 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             }
             T made{};
             detail::apply_whole_delta(made, *delta.value, true, where);
-            whole(out, std::optional<T>{std::move(made)}, where);
+            hglrt::publish(out, std::optional<T>{std::move(made)}, where);
         } else {
             // The struct the output holds, or a new one, takes the delta's fields.
             const bool present = held.has_value();
@@ -1407,7 +1407,7 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
             if (!sets) {
                 return;
             }
-            whole(out, std::optional<T>{std::move(made)}, where);
+            hglrt::publish(out, std::optional<T>{std::move(made)}, where);
         }
     }
 };
@@ -1469,11 +1469,12 @@ auto value_of(const E& view) {
 /// publishes a whole value (TYPE-9: "`atomic<V>` stops expansion at a
 /// complete ordinary V", so the struct has no child, and the field follows
 /// "each whole-struct publication", the same value again included).
-template <class S, std::size_t I, class Field>
+template <class Stored, std::size_t I, class Field>
 struct AtomicField {
+    using S = schema_value_t<hgraph::TS<Stored>>;
     static constexpr auto name = "hgl.atomic_field";
 
-    static void eval(hgraph::In<"whole", hgraph::TS<S>> whole, hgraph::Out<Field> out) {
+    static void eval(hgraph::In<"whole", hgraph::TS<Stored>> whole, hgraph::Out<Field> out) {
         const S value = checked_whole(whole);
         if constexpr (detail::is_tuple<S>::value) {
             hglrt::publish(out, std::get<I>(value), std::source_location::current());
@@ -2719,6 +2720,11 @@ struct canonical_scalar_schema<::hglrt::whole_value<V>> {
 template <class V>
 struct native_ts_field<::hglrt::list<V>, ::hglrt::sample_list<V>> {
     using type = TSL<TS<V>>;
+};
+/// TYPE-6: a recursive atomic child uses its opaque storage on the wire too.
+template <class V>
+struct native_ts_field<V, ::hglrt::configured<V>> {
+    using type = TS<::hglrt::configured<V>>;
 };
 template <class V>
 struct native_ts_field<V, ::hglrt::whole_value<V>> {

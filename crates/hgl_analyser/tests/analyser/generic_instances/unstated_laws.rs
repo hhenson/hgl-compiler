@@ -1590,3 +1590,32 @@ fn either_zero_equality_can_unlock_the_first_tuple() {
         );
     }
 }
+
+/// GEN-2d.2, GEN-3c.3, GEN-10b.1–3: once a defaults, Pair can
+/// supply m only from a matching entry. Otherwise m defaults and rules out n = 0.
+#[test]
+fn membership_uses_sibling_defaults_when_ranking_witnesses() {
+    let checked = module(
+        "struct Pair<const A: i64, const M: i64> { x: i64 }
+const fn first<const n: i64, const a: i64 = 9, const m: i64 = 1, ...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { n == p }
+          && !(n == 0 && m == 1)
+          && any T in types(Ts) { T in {list<i64, m + 1>, Pair<a, m>} }
+    => n
+const fn key(xs: list<i64, 2>) -> i64 => first(xs, 8)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let values = constant_arguments(&checked, body(&checked, "key"), "first");
+    assert!(
+        matches!(
+            values.as_slice(),
+            [
+                ConstantValue::Int(1),
+                ConstantValue::Int(9),
+                ConstantValue::Int(1)
+            ]
+        ),
+        "{values:?}"
+    );
+}

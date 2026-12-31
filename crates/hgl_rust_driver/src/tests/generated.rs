@@ -14,6 +14,7 @@ mod branches;
 mod composites;
 mod format;
 mod keyed;
+mod maps;
 mod nodes;
 mod ordinary;
 mod shapes;
@@ -22,12 +23,7 @@ mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
 fn run_probe(directory: &Path, output: &mut Output, source: &str) {
-    let main = output
-        .files
-        .iter_mut()
-        .find(|file| file.path == MAIN)
-        .unwrap();
-    main.text = source.into();
+    emitted(output, MAIN).text = source.into();
     let program = output
         .crates
         .iter_mut()
@@ -49,6 +45,30 @@ fn run_probe(directory: &Path, output: &mut Output, source: &str) {
         "{}",
         String::from_utf8_lossy(&ran.stderr)
     );
+}
+
+/// Counts how often the hook of a generated function runs, for a probe to read from
+/// `EVALUATIONS` of its crate. `path` is the module's file, and `function` the start of
+/// the function's declaration there, such as `fn scaled(`.
+fn count_evaluations(output: &mut Output, path: &str, function: &str) {
+    const ENTRY: &str = ") -> Result<(), Fault> {\n";
+    let text = &mut emitted(output, path).text;
+    let from = text.find(function).unwrap();
+    let entry = from + text[from..].find(ENTRY).unwrap() + ENTRY.len();
+    text.insert_str(
+        entry,
+        "crate::EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    );
+    text.push_str(
+        "\n/// How often the hook ran.\n\
+         pub static EVALUATIONS: ::std::sync::atomic::AtomicUsize = ::std::sync::atomic::AtomicUsize::new(0);\n",
+    );
+}
+
+/// The generated file `path`.
+fn emitted<'a>(output: &'a mut Output, path: &str) -> &'a mut File {
+    let mut files = output.files.iter_mut();
+    files.find(|file| file.path == path).unwrap()
 }
 
 /// Names that Rust or the generated code has a use for, as functions,
@@ -497,6 +517,7 @@ test bounds {
     assert eval{length: 2us} pass([0us: 1, 2us: 3]) == [0us: 1]
     assert eval{start: @2026-01-01T01:00+01:00, end: @2026-01-01T00:00:00.000001Z} pass([1, 2]) == [1]
     assert eval{length: 0us} pass([1]) == []
+    assert eval{start: @2300-01-01T00:00:00Z} pass([1]) == []  # RUN-5, CRUN-3
     assert eval{start: @2026-01-01T00:00Z} pass([@2026-01-01T00:00:02Z: 3]) == [2s: 3]
     assert eval{start: @2026-01-01T00:00Z} pass([2s: 3]) == [@2026-01-01T00:00:02Z: 3]
     assert raises("run.end_and_length") { eval{end: @2026-01-01T00:00Z, length: 1us} pass([1]) }
@@ -529,7 +550,7 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
     assert!(
         record.ends_with(
             "broke run.bounds\npassed\n\
-             test m::different\neval 38\ncell 0 false\ncell 2 true\nended\npassed\n"
+             test m::different\neval 39\ncell 0 false\ncell 2 true\nended\npassed\n"
         ),
         "{record}"
     );
@@ -564,6 +585,86 @@ fn scalar_value_functions_and_assertions() {
         1,
     );
     assert_eq!(record, expected);
+}
+
+/// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,
+/// among its runs and assertions. EXPR-18: a compound assignment evaluates its place
+/// once, and reads it after the right operand. The test `statements_of_a_test_on_the_sdk` of
+/// `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn statements_of_a_test_have_one_record_on_both_targets() {
+    one_record_on_both_targets(
+        include_str!("../../tests/goldens/statements.hgl"),
+        include_str!("../../tests/goldens/statements.txt"),
+    );
+}
+
+/// TST-3, ERR-17: a failure in an ordinary statement ends its test, and is reported
+/// at that statement. So is a false assertion inside one. TST-11: no `raises` takes
+/// that (`not_caught`). ERR-6: a compound assignment to an absent key fails (`no_key`).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_failed_statement_is_reported_at_its_place() {
+    let source = r#"module m
+const fn divided(x: i64) -> i64 => 12 // x
+test fails {
+    let zero = 0
+    let value = divided(zero)
+}
+test unmatched {
+    let n = 3
+    switch n { case 1: divided(1) }
+}
+test false_inside {
+    let n = 3
+    if n > 2 { assert n == 4 }
+}
+test false_in_a_condition {
+    assert ({
+        let n = 1
+        assert n == 2
+        true
+    })
+}
+test not_caught { # TST-11
+    assert raises("numeric.division_by_zero") {
+        assert ({
+            assert false
+            true
+        })
+    }
+}
+test failure_in_a_condition {
+    assert ({
+        assert divided(0) == 1
+        true
+    })
+}
+test no_key { # ERR-6
+    var book: dict<str, i64> = {"a": 1}
+    book["b"] += 1
+}
+"#;
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let expected = [
+        ("m.hgl:5:9: ", "m.hgl:2: numeric.division_by_zero"),
+        ("m.hgl:9:5: ", "m.hgl:9: switch.unmatched"),
+        ("m.hgl:13:5: ", "the assertion is false"),
+        ("m.hgl:16:5: ", "the assertion is false"),
+        ("m.hgl:23:5: ", "the assertion is false"),
+        ("m.hgl:31:5: ", "m.hgl:2: numeric.division_by_zero"),
+        ("m.hgl:38:5: ", "m.hgl:38: value.missing_key"),
+    ];
+    assert_eq!(outcomes.len(), expected.len());
+    for (outcome, (place, what)) in outcomes.iter().zip(expected) {
+        assert!(matches!(outcome, CaseOutcome::Failed(_)), "{outcome:?}");
+        let said = said(outcome);
+        assert!(said.contains(place) && said.contains(what), "{said}");
+    }
 }
 
 /// UNIT-7, UNIT-8, FN-6, FN-11, OPS-3, OPS-5, NUM-12, ERR-17.

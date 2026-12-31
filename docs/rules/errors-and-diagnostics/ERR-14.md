@@ -14,8 +14,13 @@ analyser: partial
   struct test proves its fact of the name it tested alone (ERR-3, ERR-12). A
   written type or a `var` reads the input there. `start` may hold an input so
   too, and a use there that reads or asks it is `input.lifecycle` (TIME-5).
-- Left: a whole `ref` parameter or a `signal` given to an inferred `let`, which
-  is still refused at the `let` (FN-16, TYPE-12, #2463).
+- A whole `ref` parameter or a `signal` is held so too. A use of the name that
+  requires a value is refused where it stands, as one of the parameter's own
+  name is (`ref.read`, `type.not_ordinary`; FN-16, TYPE-12, #2463).
+- In a generic node, an instance that reads the operands of an operator call
+  again reads a `let` that holds a child as that child. A read that is checked
+  when it runs stays so there, and one that a test proves is not null keeps
+  that proof (GEN-7, TIME-1, ERR-12, #2454).
 - A runtime-checked child read, a constant key or position that only `all_valid` of its dictionary or unsized list admits among them, or an admitted whole read of a dictionary, an unsized list or a window, gives T, `result<T, error>`, or `T?` according to its place. The nullable form discards the error as ERR-15 does.
 - FN-14. A direct anonymous call keeps the endpoint for these whole child reads. The body can guard the read or take its nullable or result form, including through a child alias (#4264).
 - Comparing a runtime-checked child, a list, a dictionary or a window read whole, or a delta with `null` takes the nullable form when its concrete type is nonnullable (#2403). If the child has a nullable type, the comparison reads its payload, and an unset child still fails unless `all_valid` of its parent admits it (TIME-9). A child that is itself a result is tested for its read, and a held failure is not null. An operator candidate can keep the whole read result, including from a child bound in a generic hook (GEN-7, ERR-15).
@@ -45,4 +50,5 @@ hgl-rust: partial
 
 - Checked reads of a hand-wired window report `value.unset_read` for a list
   below the minimum, an absent arrival or an absent departure (#3798).
-  Generated reads remain open.
+  Generated nodes can retain that fault in a scalar result for either
+  change (#4524). Checked whole-window results remain open.

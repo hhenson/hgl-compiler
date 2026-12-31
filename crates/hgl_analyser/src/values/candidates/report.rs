@@ -73,8 +73,13 @@ impl<'a> Typer<'a> {
         let Some(admitted) = options.admitted else {
             return;
         };
+        // GEN-5b: a private diagnostic probe must not count a
+        // changing candidate as admitted on a connection.
+        let lifting =
+            options.template_role.is_none() && self.excludes_changing(candidates, given).is_some();
         let skipped = candidates
             .iter()
+            .filter(|of| !lifting || !self.cannot_lift(of))
             .filter(|of| !admitted.borrow().contains(&(of.0, of.1)));
         self.judge_apart(operator, skipped, (given, wanted), options, |_, _| {});
     }
@@ -581,7 +586,7 @@ impl Typer<'_> {
     /// Read in isolation. Roll back shared program state too, including
     /// requirement uses and reported parts. A contextual literal can
     /// report errors on its own, so the caller decides what counts.
-    fn report_probe(&self, read: impl FnOnce(&mut Typer<'_>) -> bool) -> bool {
+    pub(in crate::values) fn report_probe<R>(&self, read: impl FnOnce(&mut Typer<'_>) -> R) -> R {
         let _apart = self.env.program.read_apart();
         let selecting = RefCell::default();
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();

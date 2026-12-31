@@ -172,11 +172,26 @@ const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hal
 
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
 
+/** GEN-5c, FN-12. Give the hall window to the same helper by name. */
+fn recent_hall(reading: f64) -> f64 => hall_mean({"hall": recent(reading)})
+
 test the_average_waits_for_two_readings {
+    assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 
+test a_steady_sensor_averages_its_reading {
+    let steady = 2.5
+    var sum = 0.0
+    for reading in [steady, steady] { sum += reading }
+    let mean = sum / 2.0
+    assert mean == steady
+    assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
+}
+
 test a_full_window_drops_its_oldest {
+    # TST-16. The trace shows arrivals, even before the average is ready.
+    assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
 }
 

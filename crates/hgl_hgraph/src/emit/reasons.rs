@@ -2,7 +2,10 @@
 
 use std::fmt::{self, Display};
 
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::reasons::Reason;
+
+use crate::codes;
 
 // Declare each reason and put it in the test inventory in the same place.
 macro_rules! catalogue {
@@ -14,6 +17,7 @@ macro_rules! catalogue {
                 text: $text,
                 rule: $rule,
                 issue: $issue,
+                untracked: None,
             };
         )*
 
@@ -33,10 +37,10 @@ catalogue! {
     NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
+    ADAPTOR_INSTANCE = "an adaptor with these generic arguments", Some("GEN-2"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
     DISPATCH_ROUND_TYPE = "a `{}` across a dispatch on a round", Some("GEN-39"), Some(4586);
     DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
-    DISPATCH_EMPTY = "a dispatch with no reachable implementation", Some("GEN-39"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
@@ -57,7 +61,7 @@ catalogue! {
     TEMPORAL_READ = "a read of a temporal value of `{}`", Some("TIME-1"), None;
     TEMPORAL_PUBLICATION = "a publication of `{}`", Some("TIME-7"), None;
     TEMPORAL_DELTA = "the delta of `{}`", Some("END-3"), None;
-    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), Some(449);
+    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), None;
     TRACE_CELL = "a trace of `{}`", Some("TST-5"), None;
     ENUM_MEMBER = "this member", Some("TYPE-7"), None;
     VALUE_EXPRESSION = "this expression", None, None;
@@ -66,7 +70,6 @@ catalogue! {
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
     PLAIN_ABSTRACT = "this use of a connection that has a plain abstract struct in it", Some("TIME-9a"), None;
-    CAST_CONNECTION = "a cast of a plain connection anywhere but in a `let` or a null test", Some("EXPR-34"), None;
     STRUCT_TEST = "a test of the struct that a value holds", Some("EXPR-34"), None;
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
@@ -145,6 +148,14 @@ catalogue! {
 pub(super) struct Refusal<'a> {
     reason: &'a Reason,
     details: &'a [&'a dyn Display],
+}
+
+impl Refusal<'_> {
+    /// The report of this refusal at `at`.
+    pub(super) fn report(&self, at: Location) -> Diagnostic {
+        self.reason
+            .report("hgraph", codes::UNSUPPORTED, at, self.to_string())
+    }
 }
 
 impl<'a> From<&'a Reason> for Refusal<'a> {
@@ -228,6 +239,7 @@ mod tests {
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
                 include_str!("../../../hgl_lower/src/wire/comprehension.rs"),
+                include_str!("../../../hgl_lower/src/wire/dispatch.rs"),
                 include_str!("../../../hgl_lower/src/wire/mapping.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),
