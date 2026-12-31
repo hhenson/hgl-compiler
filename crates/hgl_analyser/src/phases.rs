@@ -176,11 +176,9 @@ pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
     source(&program.body_tree, declaration)
 }
 
-/// Whether a local with the terms `around` it, innermost first, is read in a
-/// hook, in a statement of a source that can yield (SOURCE-1) or in the body
-/// of a `const fn` (FN-1). One in the
-/// initializer of a `state` or a `cache`, in what an `inject` configures, in
-/// the operand of a `type(...)` or in the signature is in neither.
+/// TYPE-12, TYPE-14: whether the local itself checks its whole value type.
+/// A test takes values outside the call of an eval or run (TST-3). A local
+/// inside a state or cache initializer takes a value too (TIME-5, TIME-6).
 pub(crate) fn holds_a_value(
     program: &Program,
     owner: OwnerId,
@@ -196,26 +194,33 @@ pub(crate) fn holds_a_value(
                 ..
             } => return true,
             Term::Apply {
-                head: Head::Primitive(Primitive::Capability | Primitive::TypeQuery),
+                head:
+                    Head::Primitive(
+                        Primitive::Capability
+                        | Primitive::TypeQuery
+                        | Primitive::Eval
+                        | Primitive::Run,
+                    ),
                 ..
             } => return false,
             Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
-                return false;
+                return true;
             }
             _ => {}
         }
     }
     outermost.and_then(|term| body.parents.root(term)) == Some(Slot::Body)
-        && program.module_of(owner).is_some_and(|module| {
-            module
-                .declarations
-                .iter()
-                .zip(&module.sources)
-                .any(|(declaration, source)| {
-                    declaration.owner == Some(owner)
-                        && (*source || declaration.kind.role() == Some(Role::Value))
-                })
-        })
+        && (body.declaration.role == OwnerRole::Test
+            || program.module_of(owner).is_some_and(|module| {
+                module
+                    .declarations
+                    .iter()
+                    .zip(&module.sources)
+                    .any(|(declaration, source)| {
+                        declaration.owner == Some(owner)
+                            && (*source || declaration.kind.role() == Some(Role::Value))
+                    })
+            }))
 }
 
 /// A construct the phase rules name, read from the term it was lowered

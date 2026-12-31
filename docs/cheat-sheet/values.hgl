@@ -264,6 +264,15 @@ const fn is_present<T>(x: T?) -> bool => x != null
 # expect-error(type, "type.not_ordinary")
 const fn no_recent() -> bool => is_present<RecentPrices>(null)
 
+# TYPE-12, TST-3: the test local needs the whole value of Rows.
+abstract struct Base { n: i64 }
+struct Rows : Base { rows: list<rolling_window<i64, 3, 1>> }
+test hidden_window {
+    # expect-error(type, "type.not_ordinary")
+    let b: Base = Rows(n: 7, rows: [])
+    assert b.n == 7
+}
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 
