@@ -4,12 +4,21 @@
 //! read as any connection is. It gets no record, no place and no `seq`: the plan
 //! counts its readers as those of the node that gives it, and its link leads
 //! into the output of that node.
+//!
+//! The parts of an entry of a dictionary change apart, so each that is read is
+//! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone.
 
+use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 use super::{Edge, NodeId, Wire, Wired, Wiring};
-use crate::composite::{InPlace, Placed};
-use crate::memory::LayoutId;
+use crate::composite::{EntryParts, InPlace, Placed};
+use crate::memory::{In, LayoutId, NEVER, Out, Stamped, Stored};
+use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
+use crate::stored::registered;
+use crate::table::EntryId;
+use crate::table::endpoint::{Dict, Key};
+use crate::types::Value;
 
 /// The connections of one output's leaves, in order. It is `pub` only because
 /// [`Placed`] names it.
@@ -55,6 +64,34 @@ impl Wiring {
         })
     }
 
+    /// `d[key]` for a dictionary whose entries have parts: each part of the entry that
+    /// the key has, whichever that is in each cycle, as a connection. One has no value
+    /// while there is no such entry, or none in it (TIME-10, END-8). It ticks as that
+    /// part does, and with what it holds where the key names another entry.
+    ///
+    /// Panics if a wire is of another `Wiring`.
+    pub fn select_parts<K: Key, P: EntryParts>(
+        &mut self,
+        dict: Wire<Dict<K, InPlace<P>>>,
+        key: Wire<K>,
+    ) -> P::Wires {
+        // One node for each leaf, in the order in which `wires` takes them. Those that
+        // nothing reads are left out of the plan (FN-3).
+        let next = self.graph.nodes.len() as u32;
+        P::select::<K, P>(self, (dict, key), &mut 0);
+        let wiring = self.layout.id();
+        P::wires(&mut PartWires { wiring, next })
+    }
+
+    /// Adds the node that follows the leaf `nth` of an entry, a `T`.
+    pub(crate) fn entry_leaf<K: Key, P: EntryParts, T: Stored + Default + Value>(
+        &mut self,
+        on: (Wire<Dict<K, InPlace<P>>>, Wire<K>),
+        nth: u32,
+    ) {
+        self.node::<EntryLeaf<K, P, T>>(Nth(nth), on);
+    }
+
     /// Adds the leaf `nth` of what `giver` gives.
     fn part(&mut self, giver: u32, nth: Option<NonZeroU32>) {
         let Wired { kind, of_kind, .. } = self.graph.nodes[giver as usize];
@@ -65,5 +102,75 @@ impl Wiring {
         });
         self.graph.nodes[part.node.index as usize].part = nth;
         self.graph.parts.push(part.node.index);
+    }
+}
+
+/// The number of a leaf among those of its entry.
+struct Nth(u32);
+
+registered! {
+    [] Nth { Self(nth) }
+}
+
+/// Stands for the types of a dictionary's keys, its entries and one of their leaves.
+type Follows<K, P, T> = fn((K, P, T)) -> (K, P, T);
+
+/// One leaf of the entry that a key has. It publishes as that leaf does, so a tick of
+/// another part or of another entry ends here (TIME-1, TIME-10).
+struct EntryLeaf<K, P, T> {
+    /// The entry that it followed last.
+    had: Option<EntryId>,
+    of: PhantomData<Follows<K, P, T>>,
+}
+
+registered! {
+    [K: Key, P: EntryParts, T: Stored] EntryLeaf<K, P, T> { Self { had, of } }
+}
+
+impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, P, T> {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "entry part",
+        at: Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = Nth;
+    type In = (Dict<K, InPlace<P>>, K);
+    type Out = T;
+
+    fn init(_: &Nth) -> Result<Self, Fault> {
+        Ok(EntryLeaf {
+            had: None,
+            of: PhantomData,
+        })
+    }
+
+    fn run(
+        &mut self,
+        nth: &Nth,
+        (dict, key): (In<'_, Dict<K, InPlace<P>>>, In<'_, K>),
+        out: &mut Out<'_, T>,
+        cx: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let entry = key.value().and_then(|key| dict.designated(key));
+        let now = entry.map(|(entry, _)| entry);
+        let moved = std::mem::replace(&mut self.had, now) != now;
+        let mut nth = nth.0;
+        let leaf = entry.and_then(|(_, parts)| parts?.leaf(&mut nth));
+        let leaf: Option<&Stamped<T>> = leaf.map(|leaf| {
+            leaf.downcast_ref()
+                .expect("a leaf has the type of its wire")
+        });
+        match leaf.filter(|leaf| leaf.stamp() > NEVER) {
+            // CTRL-13. An endpoint that is new to the readers ticks with what it holds.
+            Some(leaf) if moved || leaf.stamp() == cx.now() || !out.valid() => {
+                out.write(leaf.inside().clone());
+            }
+            Some(_) => {}
+            None if out.valid() => out.invalidate(),
+            None => {}
+        }
+        Ok(())
     }
 }
