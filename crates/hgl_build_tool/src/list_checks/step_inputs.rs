@@ -276,6 +276,7 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     for known in [
         "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
         "crates/hgl_lower/src/lib.rs",
+        "examples/pricing/README.md",
         "runtime/hgraph/tests/tenor_cases.inc",
         "runtime/rust/alloc_count/src/lib.rs",
         "runtime/rust/ci/passing_cases.toml",
@@ -336,10 +337,13 @@ fn the_runtime_steps_start_for_each_file_they_read() {
     }
 
     // The reader of the SDK's stamp, which the script compiles where no build has.
+    // Of a library it names `lib.rs` alone, whose modules lie beside it.
     let reader = "crates/hgl_build_tool/check-sdk-stamp";
     for name in captures(r"\$here/([\w./-]+\.rs)", &text(reader)) {
         let program = resolve(parent(reader), &name).unwrap();
-        inputs.extend(embedded(&program, &text(&program)));
+        if program.ends_with("/lib.rs") {
+            inputs.extend(files(parent(&program)));
+        }
         inputs.insert(program);
     }
 
@@ -348,7 +352,7 @@ fn the_runtime_steps_start_for_each_file_they_read() {
         "HGRAPH_SOURCE_TREE",
         "HGRAPH_TAG",
         reader,
-        "crates/hgl_build_tool/src/sdk_stamp.rs",
+        "crates/hgl_stamp_and_path/src/sdk_stamp.rs",
         "scripts/hgraph-dependencies.sh",
         "scripts/pack/pack-runtime",
         "scripts/pack/with-sdk",
