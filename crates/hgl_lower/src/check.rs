@@ -1580,7 +1580,7 @@ fn expression(
             exits |= call.exits;
             arguments(call)?;
         }
-        K::Format(Err(_)) => {}
+        K::Format(Err(failure)) => exits = failure.exits,
         K::Format(Ok(plan)) => {
             // FMT-2, FMT-9. Every reference is to a held argument. The
             // pattern and omitted options take no positions in this list.

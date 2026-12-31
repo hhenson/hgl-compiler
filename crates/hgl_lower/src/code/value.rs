@@ -98,7 +98,7 @@ pub enum ValueKind {
     /// EXPR-2, EXPR-13, UNIT-8. An operator, a function or a candidate.
     Call(Box<Call>),
     /// FMT-2. A renderer or the reason its pattern could not be bound.
-    Format(Result<Box<Format>, super::FormatError>),
+    Format(Result<Box<Format>, super::FormatFailure>),
     /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
 }
@@ -461,7 +461,15 @@ impl Values<'_> {
                 callee, arguments, ..
             } => {
                 if let Some(renderer) = hgl_analyser::formatting::renderer(self.program, callee) {
-                    return Some(self.finish(expr, K::Format(self.format(expr, renderer))));
+                    // CTRL-10. Keep the same return information as the enclosing
+                    // choice's flow even when the renderer drops its arguments.
+                    let plan = self
+                        .format(expr, renderer)
+                        .map_err(|reason| super::FormatFailure {
+                            reason,
+                            exits: returning(Some(expr)),
+                        });
+                    return Some(self.finish(expr, K::Format(plan)));
                 }
                 // GEN-6d, FN-17: only the inner call has the candidate's type.
                 // This also covers the value call inside a lifted node (FN-6).

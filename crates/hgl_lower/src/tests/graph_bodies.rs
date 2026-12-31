@@ -208,3 +208,43 @@ fn returning_loops_keep_reads_at_the_consumer() {
     // The two passes have distinct operands, even at the same source location.
     assert_eq!(lowered.nodes.declared((module, watch), None).len(), 1 + 6);
 }
+
+/// CTRL-5, CTRL-14 (#1571): each guard has two ways to continue. Three
+/// guards add 1 + 2 + 4 copies of the remaining statements, without a loop.
+#[test]
+fn guarded_returns_budget_the_extra_continuations() {
+    let source = r"module m
+fn guarded(key: bool, other: bool) -> i64 {
+    if key { if other { return 1 } }
+    if key { if other { return 2 } }
+    if key { if other { return 3 } }
+    return 0
+}
+fn single(key: bool) -> i64 {
+    if key { return 1 }
+    if key { return 2 }
+    return 0
+}
+fn nested(key: bool, other: bool) -> i64 {
+    if key {
+        if key { if other { return 1 } }
+        if key { if other { return 2 } }
+        return 3
+    }
+    return 0
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let lower = |budget| crate::lower(&program, LIMITS, budget, &mut Diagnostics::new());
+    assert!(graph(&lower(7), "guarded").unwrap().is_ok());
+    let lowered = lower(6);
+    let error = graph(&lowered, "guarded").unwrap().as_ref().unwrap_err();
+    assert_eq!(error.reason, &reasons::CONTINUATION_LIMIT);
+    assert_eq!(
+        error.at.span.start as usize,
+        source.find("if key { if other { return 3").unwrap()
+    );
+    assert!(graph(&lower(0), "single").unwrap().is_ok());
+    assert!(graph(&lower(2), "nested").unwrap().is_err());
+    assert!(graph(&lower(3), "nested").unwrap().is_ok());
+}

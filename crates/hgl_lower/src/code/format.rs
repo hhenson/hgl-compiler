@@ -15,6 +15,15 @@ use hgl_analyser::formatting::{self, Piece};
 use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt};
 use hgl_diagnostics::Location;
 
+/// What remains of a renderer whose arguments could not be bound.
+#[derive(Debug, Clone, Copy)]
+pub struct FormatFailure {
+    /// The diagnostic to report during emission.
+    pub reason: FormatError,
+    /// CTRL-10. A dropped argument contains a return from the enclosing body.
+    pub exits: bool,
+}
+
 /// Why a renderer has no checked plan, for diagnostics during emission.
 #[derive(Debug, Clone, Copy)]
 pub enum FormatError {

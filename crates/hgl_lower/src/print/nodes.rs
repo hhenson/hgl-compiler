@@ -456,8 +456,9 @@ impl Printer<'_> {
                     child(out, &argument.value);
                 }
             }
-            K::Format(Err(reason)) => {
-                let _ = writeln!(out, "format {reason:?}");
+            K::Format(Err(failure)) => {
+                let exits = if failure.exits { " exits" } else { "" };
+                let _ = writeln!(out, "format {:?}{exits}", failure.reason);
             }
             K::Typed(_) => {
                 if let Some(typed) = self.typed {

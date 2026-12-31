@@ -18,7 +18,7 @@ use hgl_analyser::formatting::{self, ChronoPart};
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Format, FormatConversion, FormatError, FormatInput, FormatOption, FormatPart,
+    Format, FormatConversion, FormatError, FormatFailure, FormatInput, FormatOption, FormatPart,
 };
 
 use super::Emitter;
@@ -32,14 +32,14 @@ impl Emitter<'_> {
     pub(super) fn format_call(
         &mut self,
         scope: &mut Scope,
-        plan: &Result<Box<Format>, FormatError>,
+        plan: &Result<Box<Format>, FormatFailure>,
         at: Location,
     ) -> String {
         scope.statement_call = false;
         let plan = match plan {
             Ok(plan) => plan,
-            Err(error) => {
-                let (at, reason) = match *error {
+            Err(failure) => {
+                let (at, reason) = match failure.reason {
                     FormatError::Missing => (at, &reasons::FORMAT_PATTERN),
                     FormatError::Unknown(site) => (site, &reasons::UNRESOLVED_FORMAT_PATTERN),
                     FormatError::Pattern(site) => (site, &reasons::UNCHECKED_FORMAT_PATTERN),

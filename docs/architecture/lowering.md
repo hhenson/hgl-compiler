@@ -178,7 +178,9 @@ evaluated once in source order, keeps its specifier and tick mark, and
 records the selected text conversion. It distinguishes whole values,
 borrowed endpoints and `Marked<T>` payloads, binds the injected clock and
 resolves supplied and default text options. The dump counts typed operands
-inside the call and prints the pattern for the call itself.
+inside the call and prints the pattern for the call itself. If the pattern
+cannot be bound, `FormatFailure` keeps the reason for the writer and the
+return flag for checking the enclosing body's flow (CTRL-10).
 
 Constructions, places, child paths, endpoint bindings, designations,
 partial writes and loops still have typed forms, as have calls in a
