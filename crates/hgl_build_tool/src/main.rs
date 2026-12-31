@@ -16,7 +16,6 @@ mod list_checks;
 mod packed;
 mod records;
 mod release;
-mod sdk_stamp;
 #[cfg(unix)]
 mod test_pack;
 
@@ -76,9 +75,15 @@ enum Mode {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
-    /// Compare packed gate object requests in two saved step logs.
+    /// Compare a packed gate with the preceding group’s saved step logs.
     #[cfg(unix)]
-    ComparePackedObjects { previous: PathBuf, current: PathBuf },
+    ComparePackedObjects {
+        previous: PathBuf,
+        current: PathBuf,
+        /// Include keys requested by the other gate in the preceding group.
+        #[arg(long)]
+        other_gate: Option<PathBuf>,
+    },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
     /// Run the pinned core's suite roots, each alone, and compare them with the recorded gaps.
@@ -236,8 +241,12 @@ fn run(mode: Mode) -> Result<u8> {
         #[cfg(unix)]
         Mode::PackedCompile { command } => return packed::objects::compile(&command),
         #[cfg(unix)]
-        Mode::ComparePackedObjects { previous, current } => {
-            packed::objects::compare_logs(&previous, &current)?;
+        Mode::ComparePackedObjects {
+            previous,
+            current,
+            other_gate,
+        } => {
+            packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
         }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
         Mode::CheckCore {

@@ -11,6 +11,7 @@ use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, EndpointOperation, Expr};
 use crate::program::{Declaration, Module, Phase, Program};
+use crate::substitution::Specialization;
 use crate::types::{Argument, CallArguments, Signature, Type};
 
 /// The kind of body supplied by the driver, including for nested reads.
@@ -290,6 +291,12 @@ impl<'a> Env<'a> {
     /// The instance's generic arguments, empty for a lexical read.
     pub(super) fn instance(&self) -> &[(Location, Argument)] {
         self.inputs.arguments.as_deref().unwrap_or_default()
+    }
+
+    /// `ty` with what the instance gives each generic parameter in place.
+    pub(super) fn instance_type(&self, ty: &Type) -> Type {
+        let map: Vec<_> = self.instance().iter().map(|(at, arg)| (*at, arg)).collect();
+        self.program.specialize_type(ty, &map)
     }
 
     /// The lexical identities of the declaration's generic parameters, in signature order.

@@ -152,6 +152,16 @@ impl Survey {
         Ok(survey)
     }
 
+    fn previous(path: &Path, other_gate: Option<&Path>) -> Result<Self> {
+        let mut previous = Self::read(BufReader::new(File::open(path)?))?;
+        if let Some(other) = other_gate {
+            let mut second = Self::read(BufReader::new(File::open(other)?))?;
+            // Only membership matters. A key in both gates matches once.
+            previous.counts.append(&mut second.counts);
+        }
+        Ok(previous)
+    }
+
     fn compare(&self, previous: &Self, mut out: impl Write) -> io::Result<()> {
         let mut by_text = BTreeMap::new();
         for key in previous.counts.keys() {
@@ -196,6 +206,18 @@ impl Survey {
 
 /// Print the survey before the private store disappears.
 pub(in crate::packed) fn report(store: &Path, mut out: impl Write) -> Result<()> {
+    let previous = env::var_os("HGL_PACKED_PREVIOUS_LOG");
+    let other = env::var_os("HGL_PACKED_OTHER_GATE_LOG");
+    let survey = collect(store)?;
+    survey.emit(&mut out)?;
+    if let Some(path) = previous {
+        let prior = Survey::previous(Path::new(&path), other.as_deref().map(Path::new))?;
+        survey.compare(&prior, out)?;
+    }
+    Ok(())
+}
+
+fn collect(store: &Path) -> Result<Survey> {
     let mut survey = Survey::default();
     for line in BufReader::new(File::open(store.join(REQUESTS))?).lines() {
         match serde_json::from_str::<Option<Key>>(&line?)? {
@@ -203,17 +225,17 @@ pub(in crate::packed) fn report(store: &Path, mut out: impl Write) -> Result<()>
             None => survey.bypass += 1,
         }
     }
-    survey.emit(&mut out)?;
-    if let Some(path) = env::var_os("HGL_PACKED_PREVIOUS_LOG") {
-        survey.compare(&Survey::read(BufReader::new(File::open(path)?))?, out)?;
-    }
-    Ok(())
+    Ok(survey)
 }
 
-/// Compare two complete gate logs without rebuilding either group.
-pub(crate) fn compare_logs(previous: &Path, current: &Path) -> Result<()> {
-    let read = |path: &Path| Survey::read(BufReader::new(File::open(path)?));
-    read(current)?.compare(&read(previous)?, io::stdout().lock())?;
+/// Compare a gate log with the preceding group without rebuilding either.
+pub(crate) fn compare_logs(
+    previous: &Path,
+    current: &Path,
+    other_gate: Option<&Path>,
+) -> Result<()> {
+    let prior = Survey::previous(previous, other_gate)?;
+    Survey::read(BufReader::new(File::open(current)?))?.compare(&prior, io::stdout().lock())?;
     Ok(())
 }
 
@@ -279,13 +301,28 @@ mod tests {
             record(store, request);
         }
         let mut log = Vec::new();
-        report(store, &mut log)?;
+        collect(store)?.emit(&mut log)?;
         let current = Survey::read(log.as_slice())?;
         let mut output = Vec::new();
         current.compare(&previous, &mut output)?;
         let output = String::from_utf8(output)?;
         assert!(output.contains("matched=2/5 distinct=1/3 new-text=1 bypass=1"));
         assert!(output.contains("flags changed=1"));
+        let first = store.join("core");
+        let second = store.join("sdk");
+        previous.emit(File::create(&first)?)?;
+        Survey {
+            counts: BTreeMap::from([(original, 3), (flags, 2)]),
+            bypass: 0,
+        }
+        .emit(File::create(&second)?)?;
+        let both = Survey::previous(&first, Some(&second))?;
+        let mut output = Vec::new();
+        current.compare(&both, &mut output)?;
+        assert!(
+            String::from_utf8(output)?.contains("matched=3/5 distinct=2/3 new-text=1 bypass=1")
+        );
+
         let missing_first = &log[log.iter().position(|byte| *byte == b'\n').unwrap() + 1..];
         assert!(Survey::read(missing_first).is_err());
         Ok(())
