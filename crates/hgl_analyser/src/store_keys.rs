@@ -45,7 +45,7 @@ struct KeyUse {
 /// Store uses made concrete while reading a callable instance.
 #[derive(Default)]
 pub(crate) struct KeyUses {
-    uses: Vec<KeyUse>,
+    key_uses: Vec<KeyUse>,
     /// FN-7: reuse the module's call-site index across its instances.
     direct: HashMap<usize, HashMap<Location, Vec<usize>>>,
 }
@@ -105,7 +105,7 @@ impl KeyUses {
             return false;
         }
         for made_by in paths() {
-            self.uses.extend(found.iter().map(|used| KeyUse {
+            self.key_uses.extend(found.iter().map(|used| KeyUse {
                 key: used.key.clone(),
                 ty: used.ty.clone(),
                 at: used.at,
@@ -121,7 +121,8 @@ impl KeyUses {
 pub(crate) fn key_types(
     program: &Program,
     KeyUses {
-        uses: instances, ..
+        key_uses: instances,
+        ..
     }: KeyUses,
     diagnostics: &mut Diagnostics,
 ) {

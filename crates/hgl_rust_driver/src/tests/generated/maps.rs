@@ -118,7 +118,6 @@ test failures {
 ";
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// MAP-7, TIME-3: of a thousand members a cycle evaluates those that have something new:

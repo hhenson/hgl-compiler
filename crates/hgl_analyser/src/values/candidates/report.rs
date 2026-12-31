@@ -81,7 +81,16 @@ impl<'a> Typer<'a> {
             .iter()
             .filter(|of| !lifting || !self.cannot_lift(of))
             .filter(|of| !admitted.borrow().contains(&(of.0, of.1)));
-        self.judge_apart(operator, skipped, (given, wanted), options, |_, _| {});
+        self.judge_apart(
+            operator,
+            skipped,
+            (given, wanted),
+            AdmissionOptions {
+                public_condition: None,
+                ..options
+            },
+            |_, _| {},
+        );
     }
 
     /// Judges each of `candidates` as the only one of the call, and gives

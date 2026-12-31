@@ -121,12 +121,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .all(|arg| self.category(&arg.value) == ValueCategory::Value);
         // The operator's own requirement of its result.
-        let among = match (&wanted.among, &signature.result) {
-            (Some(among), Some(result)) => among.contains(result),
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        if !result_fits || !among {
+        if !result_fits || !wanted.lists_result(signature.result.as_ref()) {
             return Ok(false);
         }
         // Match each supplied argument, including every entry a pack captures.
@@ -250,22 +245,43 @@ impl<'a> Typer<'a> {
         let signature = taken.signature.as_ref();
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
+        let listed = wanted.lists_result(signature.result.as_ref());
+        // GEN-5 A6: a listed-result mismatch can be caused by the public
+        // condition itself. Check the other fit constraints for attribution.
+        let independent =
+            (refused && !listed && options.public_condition.is_some()).then(|| Wanted {
+                among: None,
+                lifted: wanted.lifted.clone(),
+                ..*wanted
+            });
         match self.fits_call(
             (module, candidate, written, signature),
             (operator, public),
             type_packs,
-            (given, bound, wanted),
+            (given, bound, independent.as_ref().unwrap_or(wanted)),
             (widening, converting, requirement_probe),
             options.lacking,
         ) {
             Ok(true) => {}
             Ok(false) => return Admits::Misfit,
+            Err(_) if independent.is_some() => return Admits::Misfit,
             Err(_) => return Admits::storage_limited((module, declaration), candidate.at),
         }
         // GEN-2d, GEN-5: only a fitting call needs the public guard.
         // Its refusal skips the candidate's own guard.
         if refused {
-            return Admits::PublicRefusal;
+            if let Some(site) = options.public_condition
+                && let Some(condition) = self.env.program.modules[operator.module].declarations
+                    [operator.declaration]
+                    .requirement(self.env.program)
+            {
+                site.set(Some(condition.at()));
+            }
+            return if listed {
+                Admits::PublicRefusal
+            } else {
+                Admits::Misfit
+            };
         }
         let operator =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
