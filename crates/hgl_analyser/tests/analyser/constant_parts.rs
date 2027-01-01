@@ -2087,3 +2087,128 @@ test projected {
 "#,
     )]);
 }
+
+/// GEN-8c.3, GEN-13, UNIT-13: an operation on a part of what an instance is
+/// given is the constant its value is, also inside a tuple, a list or an
+/// index. The operator's candidate is chosen by it, and it names one instance.
+#[test]
+fn an_operation_within_a_constant_is_its_value_in_the_instance() {
+    let mut wrong = Vec::new();
+    for (ty, given, value) in [
+        ("i64", "H.xs[1] + 1", "6"),
+        ("tuple<i64, i64>", "(H.xs[1] + 1, 0)", "(6, 0)"),
+        ("list<i64>", "[H.xs[1] + 1]", "[6]"),
+        ("i64", "LONG[H.xs[1] - 4]", "20"),
+        ("tuple<i64, i64>", "(LONG[H.xs[1] - 4], 0)", "(20, 0)"),
+        (
+            "Settings",
+            "Settings(width: H.xs[1] + 1)",
+            "Settings(width: 6)",
+        ),
+    ] {
+        let checked = case(&format!(
+            "const LONG: list<i64> = [10, 20, 30]\n\
+             operator kind<const P: {ty}>(x: i64) -> i64\n\
+             impl const fn kind<const P: {ty}>(x: i64) -> i64 requires P == {value} => 1\n\
+             impl const fn kind<const P: {ty}, const other: bool = true>(x: i64) -> i64 requires P != {value} && other => 2\n\
+             const fn of<const P: {ty}>() -> i64 => 1\n\
+             const fn via<const H: Outer>() -> i64 => kind<({given})>(0) + of<({given})>()\n\
+             const fn uses() -> i64 => via<outer>() + of<({value})>()\n"
+        ));
+        if !checked.summary().is_empty() {
+            wrong.push(format!("{given}: {}", checked.report));
+            continue;
+        }
+        let selected = common::selected_in_instances(&checked, "via");
+        if !selected.iter().any(|name| name.contains(" kind<"))
+            || selected.iter().any(|name| name.contains(", true>"))
+        {
+            wrong.push(format!("{given}: selected {selected:?}"));
+        }
+        let made = specializations(&checked, "of").len();
+        if made != 1 {
+            wrong.push(format!("{given}: {made} instances"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// GEN-7l.2, GEN-8c.3, ERR-9: a constant that fails for what the instance is
+/// given rejects, in a type that an operator's call writes and beside an
+/// empty list that takes its type from the place.
+#[test]
+fn a_failure_within_an_operators_generic_argument_is_judged_in_the_instance() {
+    let mut wrong = Vec::new();
+    for call in [
+        "by_type<list<i64, 10 // I>, i64>(1)",
+        "by_pair(1, pair: ([1], 10 // I))",
+        "by_pair(1, pair: ([], 10 // I))",
+        "by_pair<([], 10 // I)>(1)",
+    ] {
+        let uses = |at: i64| {
+            found(&format!(
+                "operator by_type<L, T>(v: T) -> i64\n\
+                 impl const fn by_type<L, T>(v: T) -> i64 => 1\n\
+                 operator by_pair<const pair: tuple<list<i64>, i64>>(v: i64) -> i64\n\
+                 impl const fn by_pair<const pair: tuple<list<i64>, i64>>(v: i64) -> i64 => 1\n\
+                 const fn via<const I: i64>() -> i64 => {call}\n\
+                 const fn uses() -> i64 => via<{at}>()\n"
+            ))
+        };
+        let (good, bad) = (uses(2), uses(0));
+        if !good.is_empty() || bad != ["28 type/constant.failure"] {
+            wrong.push(format!("{call}: at 2 {good:?}, at 0 {bad:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// GEN-2d.2 to GEN-2d.4, GEN-3c, GEN-8c: a default reads a part of the
+/// parameter it names, and a parameter whose type stands in parentheses, as
+/// it does one of a bare scalar type.
+#[test]
+fn a_default_reads_a_part_of_the_parameter_it_names() {
+    let mut wrong = Vec::new();
+    for (ty, default, given, value) in [
+        ("i64", "LONG[P + 1]", "1", "30"),
+        ("(i64)", "LONG[P + 1]", "1", "30"),
+        ("Settings", "LONG[P.width + 1]", "Settings(width: 1)", "30"),
+        ("tuple<i64, i64>", "LONG[P[0] + 1]", "(1, 0)", "30"),
+        ("list<i64>", "LONG[P[0] + 1]", "[1]", "30"),
+        ("Settings", "P.width + 1", "Settings(width: 1)", "2"),
+    ] {
+        let checked = case(&format!(
+            "const LONG: list<i64> = [10, 20, 30]\n\
+             const fn read<const P: {ty}, const n: i64 = {default}>() -> i64 => n\n\
+             const fn uses() -> i64 => read<{given}>()\n"
+        ));
+        let generics = common::call_generics(&checked, "uses", "read");
+        if !checked.summary().is_empty() || !generics.iter().all(|all| all[1] == value) {
+            wrong.push(format!("{ty} {default}: {generics:?} {}", checked.report));
+        }
+    }
+    for (ty, default, given) in [
+        ("bool", "if P { true } else { false }", "true"),
+        ("bool", "if P { (true) } else { false }", "true"),
+        ("bool", "if (P) { true } else { (false) }", "true"),
+        ("(bool)", "if P { true } else { false }", "true"),
+        ("Flag", "if P.on { true } else { false }", "Flag(on: true)"),
+        ("Flag", "P.on", "Flag(on: true)"),
+        (
+            "tuple<bool, i64>",
+            "if P[0] { true } else { false }",
+            "(true, 1)",
+        ),
+    ] {
+        let checked = case(&format!(
+            "struct Flag {{ on: bool }}\n\
+             const fn tied<const P: {ty}, const j: bool, const k: bool = {default}>() -> bool requires j == k => j\n\
+             const fn passed<const Q: {ty}>() -> bool => tied(P: Q)\n\
+             const fn uses() -> bool => tied(P: {given}) && passed<{given}>()\n"
+        ));
+        if !checked.summary().is_empty() {
+            wrong.push(format!("{ty} {default}: {}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

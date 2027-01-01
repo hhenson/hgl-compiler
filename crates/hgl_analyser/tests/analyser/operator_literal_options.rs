@@ -1566,3 +1566,30 @@ fn controls(items: list<f64, 2>) -> f64 {
         assert_eq!(checked.summary(), NONE, "{extra}: {}", checked.report);
     }
 }
+
+/// GEN-2b, TYPE-5, EXPR-9, FN-17: a third member that only the candidate
+/// types, whatever the separate argument of its generic is, takes neither the
+/// struct from the braces beside it nor the list type from the callback.
+#[test]
+fn callback_context_keeps_a_sibling_schema_beside_an_open_member() {
+    let mut wrong = Vec::new();
+    for (public, candidate, given) in [
+        (", z: U", ", z: any", ", 99"),
+        (", z: U", ", z: list<str>", ", []"),
+        (", z: U", ", z: list<str>", ", [\"a\"]"),
+        ("", "", ""),
+    ] {
+        for callback in ["fn(a) => true", "fn(a: list<f64, 2>) => true"] {
+            let checked = module(&format!(
+                "struct Row {{ value: i64 }}\n\
+                 operator mix<T, R, U>(f: const fn(T) -> bool, x: tuple<T, R, U>, y: T, row: R{public}) -> bool\n\
+                 impl const fn mix<T>(f: const fn(T) -> bool, x: tuple<T, Row, list<str>>, y: T, row: Row{candidate}) -> bool requires T == list<f64, 2> => f(y)\n\
+                 const fn mixed(items: list<f64, 2>, row: Row) -> bool => mix({callback}, ([1, 2], {{value: 1}}, []), items, row{given})\n"
+            ));
+            if !checked.summary().is_empty() {
+                wrong.push(format!("{callback}{given}: {}", checked.report));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

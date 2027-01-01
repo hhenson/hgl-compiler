@@ -1657,6 +1657,85 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
     }
 }
 
+/// SVC-11 item 7, FN-17, MAP-2: a run calls what the function given to a map
+/// calls, also where the map hands on a constant that the function reads, or
+/// another function that it calls.
+#[test]
+fn a_client_behind_what_a_map_hands_on_is_held_to_its_bind() {
+    const TEXT: &str = r#"module m
+publish audit(event: f64)
+adaptor journal serves audit { }
+fn step<T>(x: T, const venue: str) -> T {
+    audit{path: venue}(1.0)
+    return x
+}
+fn tell<T>(x: T, const venue: str) { audit{path: venue}(1.0) }
+fn emit<T>(x: T) -> T {
+    audit(1.0)
+    return x
+}
+fn apply<T>(x: T, g: fn(T) -> T) -> T => g(x)
+fn sum<T>(a: T, b: T) -> T {
+    audit(1.0)
+    return a
+}
+"#;
+    const PATH: (&str, &str) = ("audit{path: venue}(1.0)", "bind journal at \"desk\"");
+    const PLAIN: (&str, &str) = ("audit(1.0)", "bind journal");
+    let mut wrong = Vec::new();
+    for ty in ["list<f64, 2>", "list<f64>", "dict<str, f64>"] {
+        for (call, result, (at, bind)) in [
+            ("map(step<f64>, xs, \"desk\")", ty, PATH),
+            ("map(tell<f64>, xs, \"desk\")", "", PATH),
+            ("map(emit<f64>, xs)", ty, PLAIN),
+            ("map(apply<f64>, xs, emit<f64>)", ty, PLAIN),
+            (
+                "map(fn(x: f64, g: fn(f64) -> f64) => g(x), xs, emit<f64>)",
+                ty,
+                PLAIN,
+            ),
+            (
+                "map(fn(x: f64, g: fn(f64) -> f64) => apply(x, g), xs, emit<f64>)",
+                ty,
+                PLAIN,
+            ),
+        ] {
+            let arrow = if result.is_empty() { "" } else { " -> " };
+            let failed = |bind: &str| {
+                let text = format!(
+                    "{TEXT}fn entry(xs: {ty}){arrow}{result} {{ {call} }}\n\
+                     test t {{\n    {bind}\n    eval entry([])\n}}\n"
+                );
+                failures(&[("m.hgl", &text)])
+            };
+            let told = failed("");
+            let expected = format!("admission.not_bound SVC-11 `{at}`");
+            if told.len() != 1 || !told[0].starts_with(&expected) {
+                wrong.push(format!("{ty} {call}, not bound: {told:?}"));
+            }
+            let told = failed(bind);
+            if !told.is_empty() {
+                wrong.push(format!("{ty} {call}, bound: {told:?}"));
+            }
+        }
+    }
+    for (ty, laws) in [
+        ("list<f64, 2>", "associative: true"),
+        ("list<f64>", "associative: true"),
+        ("dict<str, f64>", "associative: true, commutative: true"),
+    ] {
+        let text = format!(
+            "{TEXT}fn entry(xs: {ty}) -> f64 => reduce{{{laws}}}(sum<f64>, xs, 0.0)\n\
+             test t {{ eval entry([]) }}\n"
+        );
+        let told = failures(&[("m.hgl", &text)]);
+        if told.len() != 1 || !told[0].starts_with("admission.not_bound SVC-11 `audit(1.0)`") {
+            wrong.push(format!("{ty} reduce, not bound: {told:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The printed services of `text`, a module `m` that lowers.
 fn dumped(text: &str) -> String {
     let (sources, program) = analysed(&[("m.hgl", text)]);
