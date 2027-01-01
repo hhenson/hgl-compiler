@@ -752,13 +752,11 @@ fn a_call_with_known_or_written_types_is_not_in_doubt() {
     inferred(&format!(
         "{source}const fn direct(x: list<i64>, y: list<str>) -> list<i64> {{\n    let made = ap(x, y)\n    return made\n}}\n"
     ));
-    inferred(&first_fitting(
-        "T == list<U>",
-        "V",
-        "x: V, y: list<str>",
-        "ap<V, list<str>, str>(x, y)",
-        "",
-    ));
+    // GEN-10: the pack takes every type argument after U.
+    inferred(
+        "const fn ap<U, ...As>(a: ...As) -> list<U> requires any T in types(As) { T == list<U> } => []\n\
+         const fn g<V>(x: V, y: list<str>) -> list<str> {\n    let made = ap<str, V, list<str>>(x, y)\n    return made\n}\n",
+    );
 }
 
 /// GEN-10b.1–2, GEN-7a: an element that fits in no instance is passed over:
@@ -801,8 +799,8 @@ fn an_any_passes_over_what_no_instance_makes_fit() {
         inferred(&first_fitting(body, generics, inputs, "ap(x, y)", guard));
     }
     inferred(
-        "const fn ap<...As, U>(a: ...As) -> list<U> requires any k in arg_keys(As) { As[k] == dict<U, As[0]> } => []\n\
-         const fn g<V>(x: V, y: dict<str, V>) -> list<str> {\n    let made = ap(x, y)\n    return made\n}\n",
+        "const fn ap<W, U, ...As>(w: W, a: ...As) -> list<U> requires any T in types(As) { T == dict<U, W> } => []\n\
+         const fn g<V>(x: V, y: dict<str, V>) -> list<str> {\n    let made = ap(x, x, y)\n    return made\n}\n",
     );
 }
 
@@ -811,12 +809,9 @@ fn an_any_passes_over_what_no_instance_makes_fit() {
 #[test]
 fn an_any_takes_the_shape_the_caller_states() {
     for body in ["T == list<U>", "T in {list<U>, set<U>}"] {
-        inferred(&first_fitting(
-            body,
-            "V",
-            "x: V, y: list<i64>",
-            "ap(x, y)",
-            "requires V == list<str>",
+        inferred(&format!(
+            "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
+             const fn g<V, W>(x: V, y: list<i64>) -> list<W> requires V == list<W> {{\n    let made = ap(x, y)\n    return made\n}}\n"
         ));
     }
 }
@@ -847,11 +842,21 @@ fn map_takes_an_argument_of_the_callers_type_in_either_place() {
             ));
         }
     }
-    for (parameters, arguments) in [("k: str, v: V", "ks, v"), ("v: V, k: str", "v, ks")] {
-        inferred(&format!(
-            "fn beside<V>({parameters}) -> str => k\n\
-             fn g<V>(v: V, ks: set<str>) -> dict<str, str> => map(beside<V>, {arguments})\n"
-        ));
+    // A set is split for its member type, and V may be a set too. Whether the
+    // call is judged or refused, the place of V makes no difference.
+    for guard in ["", "requires V in {i64, f64}"] {
+        let [after, before] = [("k: str, v: V", "ks, v"), ("v: V, k: str", "v, ks")].map(
+            |(parameters, arguments)| {
+                let checked = module(&format!(
+                    "fn beside<V>({parameters}) -> str => k\n\
+                     fn g<V>(v: V, ks: set<str>) -> dict<str, str> {guard} => map(beside<V>, {arguments})\n"
+                ));
+                (checked.findings.iter())
+                    .map(|finding| finding.code.clone())
+                    .collect::<Vec<_>>()
+            },
+        );
+        assert_eq!(before, after, "{guard}");
     }
 }
 
