@@ -102,4 +102,30 @@ test two_dictionaries {
         == [{"a": 11, "b": 2}, delta<dict<str, i64>>(updated: {"b": 22, "c": 30})]
 }
 
-# eval-run: compiler, 8 tests: map over dictionaries, by one record for both targets
+# FN-14, CTRL-7: a branch in a function written in place reads a `let` of the graph
+# around it, a connection or an ordinary value.
+fn offset(xs: dict<str, i64>, c: bool, y: i64) -> dict<str, i64> {
+    let k = y + 1
+    return map(fn(x: i64) => if c { x } else { x + k }, xs)
+}
+fn raised(xs: dict<str, i64>, c: bool) -> dict<str, i64> {
+    let k = 5
+    return map(fn(x: i64) => if c { x } else { x + k }, xs)
+}
+fn routed(xs: dict<str, i64>, n: i64, y: i64) -> dict<str, i64> {
+    let k = y + 1
+    let low = 5
+    return map(fn(x: i64) -> i64 {
+        switch n {
+            case 1: return x + k
+            default: return x + low
+        }
+    }, xs)
+}
+test a_branch_reads_a_captured_let {
+    assert eval offset([{"a": 1}, _], [false, true], [10, 20]) == [{"a": 12}, {"a": 1}]
+    assert eval raised([{"a": 1}, _], [false, true]) == [{"a": 6}, {"a": 1}]
+    assert eval routed([{"a": 1}, _], [1, 2], [10, _]) == [{"a": 12}, {"a": 6}]
+}
+
+# eval-run: compiler, 9 tests: map over dictionaries, by one record for both targets

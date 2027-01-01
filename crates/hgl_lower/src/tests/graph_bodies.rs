@@ -181,6 +181,62 @@ fn each_graph_has_one_place() {
     assert_eq!(anonymous, 1);
 }
 
+/// FN-14, CTRL-7: a captured `let` is a parameter of an anonymous function's
+/// graph, whatever the kind of its local, so a branch there takes it.
+#[test]
+fn a_branch_takes_a_let_that_its_anonymous_function_captures() {
+    let source = r"module m
+fn called(p: f64, xs: list<f64, 2>, f: fn(f64) -> f64) -> f64 => f(p)
+fn offset(p: f64, xs: list<f64, 2>, c: bool, y: f64) -> f64 {
+    let k = y + 1.0
+    let low = 5.0
+    return called(p, xs, fn(x: f64) => if c { x + low } else { x + k })
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let mut found = 0;
+    for (_, body) in lowered.graphs.bodies() {
+        let Ok(body) = body else { continue };
+        for step in body
+            .graph
+            .body
+            .iter()
+            .flat_map(|statement| &statement.steps)
+        {
+            let Step::Wire(wire) = step else { continue };
+            let Wired::Call { call } = &wire.what else {
+                continue;
+            };
+            let Callee::Anonymous(function) = &call.callee else {
+                continue;
+            };
+            let named = |name: &str| {
+                let mut locals = function.body.locals.iter();
+                locals.position(|local| local.name == name)
+            };
+            // A function of Core has neither name.
+            let (Some(k), Some(low)) = (named("k"), named("low")) else {
+                continue;
+            };
+            let graph = call.graph.as_deref().expect("the call's graph");
+            let graph = &graph.as_ref().expect("no loop").graph;
+            assert!(graph.captures.inputs.contains(&k));
+            assert_eq!(graph.captures.configured, [low]);
+            let mut steps = graph.body.iter().flat_map(|statement| &statement.steps);
+            let selection = steps.find_map(|step| match step {
+                Step::Selection(selection) => Some(selection),
+                _ => None,
+            });
+            let captures = &selection.expect("the `if`").captures;
+            assert!(captures.inputs.contains(&k));
+            assert_eq!(captures.configured, [low]);
+            found += 1;
+        }
+    }
+    assert_eq!(found, 1);
+}
+
 /// ERR-12, END-4, CTRL-5 (#3733): the reader belongs to the consumer
 /// even when expansion gives its operand a fresh local in each pass.
 #[test]
