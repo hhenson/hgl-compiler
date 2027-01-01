@@ -6,14 +6,15 @@
 //! slots in the written order (FN-18, EXPR-10: `runtime_arguments`).
 //! A keyed map's selected result carries the split dictionary's key type
 //! (MAP-4: `keyed_map_call`). Whether a part runs statements of its own
-//! (`changes`, EXPR-3) is lowering's, beside the analyser's `may_fail`.
+//! (`changes`, EXPR-3) or writes a place through a call (`changes_in_scope`,
+//! FN-15) is lowering's, beside the analyser's `may_fail`.
 
 pub use hgl_analyser::call_inputs::*;
 
 use crate::optimise::{constant_with_bytes, reads_no_parameter};
 use crate::selection::Step;
 use crate::wire::{Operand, Wire, Wired};
-use hgl_analyser::hir::{Callee, Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, Local, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Parameter, Program, Type};
 use hgl_diagnostics::Location;
 use std::collections::BTreeSet;
@@ -194,10 +195,22 @@ fn simple_result<'a>(program: &'a Program, callee: &Callee) -> Option<&'a Expr> 
 /// or a branch's, which may assign a local (EXPR-3). Such a value is
 /// held first among the parts of a call or a run (EXPR-2).
 pub fn changes(value: &Expr) -> bool {
+    changes_where(value, |_| false)
+}
+
+/// EXPR-2, FN-15: a nested call can write a place even without a block.
+/// Use the locals of the body in which the expression is evaluated.
+pub fn changes_in_scope(program: &Program, locals: &[Local], value: &Expr) -> bool {
+    changes_where(value, |part| {
+        crate::copies::call_assigns(program, locals, part, |_| true)
+    })
+}
+
+fn changes_where(value: &Expr, assigns: impl Fn(&Expr) -> bool) -> bool {
     let mut found = false;
     value.walk(&mut |inner| {
-        found |=
-            matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
+        found |= matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty())
+            || assigns(inner);
     });
     found
 }
