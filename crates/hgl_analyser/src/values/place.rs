@@ -7,8 +7,7 @@
 use super::modes::Initializer;
 use crate::hir::Hook;
 
-/// Where the code being read stands. `graph` is true where it composes there
-/// (FN-3), as an `eval`'s call and a temporal callback do in any place.
+/// A place. `graph`: it composes there (FN-3), as an `eval`'s call does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
     /// A value function, a default or a constant. The flags are the same at
@@ -16,8 +15,7 @@ pub(super) enum Place {
     Value,
     /// A graph's body (FN-3).
     Composition,
-    /// Value code that selects among all candidates: a test, a `bind` or a
-    /// run statement (TST-3, SVC-11, UNIT-14).
+    /// A test, a `bind` or a run statement (TST-3, SVC-11, UNIT-14).
     Code { graph: bool },
     /// A statement that sets an application's store (UNIT-14).
     Store { graph: bool },
@@ -73,11 +71,13 @@ impl Place {
 mod tests {
     use super::*;
 
+    type Row = (Flags, fn(bool) -> Place);
+
     #[test]
     fn each_listed_combination_of_flags_has_its_own_place() {
         let none = Flags::default();
         #[rustfmt::skip]
-        let listed: [(Flags, fn(bool) -> Place); 12] = [
+        let listed: [Row; 12] = [
             (none, |graph| if graph { Place::Composition } else { Place::Value }),
             (Flags { value_code: true, ..none }, |graph| Place::Code { graph }),
             (Flags { value_code: true, hook: Some(Hook::Start), ..none }, |graph| Place::Store { graph }),
