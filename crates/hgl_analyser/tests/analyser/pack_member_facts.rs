@@ -1358,12 +1358,33 @@ const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -
     requires each T in types(Ps) { T == i64 } => f(...args)
 const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, "a", 2)
 "#;
-    rejects(source, "constraint/requires.unmet");
+    // FN-19b: forwarding the arguments leaves the same fixed prefix.
+    let forwarded = source.replace(r#""a", 2"#, "...xs");
+    let each = "each T in types(Ps) { T == i64 }";
+    for call in [source, &forwarded] {
+        rejects(call, "constraint/requires.unmet");
+        accepts(&call.replace(each, "any T in types(Ps) { T == str }"));
+    }
+    // GEN-17a/c: the prefix supplies position 0 and shifts the suffix's
+    // position 0 to 1, whether the caller states presence or absence.
+    for (stated, asked, holds) in [
+        ("!(0 in arg_keys(Ps))", "0 in arg_keys(Ps)", true),
+        ("!(0 in arg_keys(Ps))", "!(0 in arg_keys(Ps))", false),
+        ("0 in arg_keys(Ps)", "1 in arg_keys(Ps)", true),
+        ("0 in arg_keys(Ps)", "!(1 in arg_keys(Ps))", false),
+        ("!(0 in arg_keys(Ps))", "1 in arg_keys(Ps)", false),
+        ("!(0 in arg_keys(Ps))", "!(1 in arg_keys(Ps))", true),
+    ] {
+        let call = forwarded
+            .replace(each, asked)
+            .replace("=> need", &format!("requires {stated} => need"));
+        if holds {
+            accepts(&call);
+        } else {
+            rejects(&call, "constraint/requires.unmet");
+        }
+    }
     accepts(&source.replace("T == i64", "T in {str, i64}"));
-    accepts(&source.replace(
-        "each T in types(Ps) { T == i64 }",
-        "any T in types(Ps) { T == str }",
-    ));
     // GEN-10a: an unresolved alternative needs a suffix trial. Neither
     // the empty nor a nonempty suffix can remove the fixed str.
     rejects(
@@ -1654,15 +1675,22 @@ fn computed_entries_are_judged_at_the_call_in_the_body() {
         "=> need(...{for k in arg_keys(Us): xs[k]})",
         "{\n    let copy = {for k in arg_keys(Us): xs[k]}\n    let given = copy\n    return need(...given)\n}",
     ] {
-        for pack in ["...Us", "...{Us}"] {
+        // GEN-17: the fixed member is independent of the pass key.
+        for (pack, width, index, stated) in [
+            ("...Us", "", "k", "each U in types(Us) { U == i64 }"),
+            ("...{Us}", "", "k", "each U in types(Us) { U == i64 }"),
+            ("...Us", "{1}", "0", "Us[0] == i64"),
+            ("...Us", "{2}", "0", "Us[0] == i64"),
+        ] {
+            let body = body.replace("xs[k]", &format!("xs[{index}]"));
             let source = format!(
                 "module m\nconst fn need<...Ts>(args: {}) -> bool requires each T in types(Ts) {{ T == i64 }} => true\n\
-                 const fn relay<...Us>(xs: {pack}) -> bool requires each U in types(Us) {{ U == i64 }} {body}\n",
+                 const fn relay<...Us{width}>(xs: {pack}) -> bool requires {stated} {body}\n",
                 pack.replace("Us", "Ts")
             );
             accepts(&source);
             rejects(
-                &source.replace(" requires each U in types(Us) { U == i64 }", ""),
+                &source.replace(&format!(" requires {stated}"), ""),
                 "constraint/requires.unmet",
             );
         }
@@ -1701,20 +1729,4 @@ const fn relay<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) 
         &source.replace("requires each j in arg_keys(As) { As[j] == Ps[j] } ", ""),
         "constraint/requires.unmet",
     );
-}
-
-/// GEN-7c, GEN-17: the fixed str precedes the reflected suffix even
-/// when the call also forwards a pack of arguments (FN-19b).
-#[test]
-fn a_forwarded_call_keeps_the_callbacks_fixed_prefix() {
-    let source = "module m
-const fn need<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
-    requires each T in types(Ps) { T == i64 } => f(...args)
-const fn relay<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R => need(f, ...xs)
-";
-    rejects(source, "constraint/requires.unmet");
-    accepts(&source.replace(
-        "each T in types(Ps) { T == i64 }",
-        "any T in types(Ps) { T == str }",
-    ));
 }

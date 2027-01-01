@@ -440,6 +440,13 @@ const fn copy_text<...Us>(cells: ...Us) -> bool
     return has_text(...copied)
 }
 
+# GEN-7c, GEN-17, FN-19b. The tag supplies the required string input.
+const fn call_with_text<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires any T in types(Ps) { T == str } => f(...args)
+const fn forward_tag<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R =>
+    call_with_text(f, ...xs)
+const fn tag_count(tag: str, count: i64) -> i64 => count
+
 # GEN-3, GEN-7c, GEN-10a. A pair has a column after the identifier.
 const fn next_column<...Ts, const M: i64 = 0>(row: tuple<...Ts>) -> i64
     requires any k in arg_keys(Ts) { k == M + 1 } => M + 1
@@ -464,6 +471,7 @@ test forwarded_rows {
     assert fixed_row((4, "west")) == 2
     assert text_after_id(1, "east")
     assert copy_text(1, "east")
+    assert forward_tag(tag_count, "east", 2) == 2
     assert data_column((1, "east")) == 1
     assert total_weight(3, bid: 1, ask: 2) == 1.0
 }

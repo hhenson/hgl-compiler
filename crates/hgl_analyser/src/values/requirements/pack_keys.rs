@@ -321,7 +321,8 @@ fn has_key(
     }
     // GEN-17a: the callback's fixed inputs have known keys even
     // where the positions standing for a forwarded tail do not.
-    if matches!(key, PackKey::Name(_)) && pack.known_keys().contains(&key) {
+    let prefix = pack.known_keys();
+    if (pack.key_source.is_some() || matches!(key, PackKey::Name(_))) && prefix.contains(&key) {
         return Some(true);
     }
     // A pack with no entry has no key, by name or by position.
@@ -339,12 +340,19 @@ fn has_key(
             PackKey::Name(_) => Some(false),
         };
     }
-    // The caller's pack whole, given on with its names: `need(rest, f)`.
-    let source = pack.key_source?;
-    let source = caller(source);
+    // GEN-17a: names survive reflection. Positions in the caller's
+    // suffix count from zero after the fixed inputs, including named ones.
+    let source = caller(pack.key_source?);
+    let key = match key {
+        PackKey::Position(position) if position < prefix.len() => return Some(false),
+        PackKey::Position(position) => PackKey::Position(position - prefix.len()),
+        name => name,
+    };
     let stated = source.keys.iter().find(|(stated, _)| *stated == key);
     // Where the keys stated are as many as its entries, it has no other.
-    let all = most.is_some_and(|most| present(&source.keys).count() as u64 >= most);
+    let all = most.is_some_and(|most| {
+        present(&source.keys).count() as u64 >= most.saturating_sub(prefix.len() as u64)
+    });
     stated.map(|(_, has)| *has).or(all.then_some(false))
 }
 

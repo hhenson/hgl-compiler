@@ -839,7 +839,13 @@ impl Typer<'_> {
         );
         if !whole(&pattern)
             || mentions(&pattern, &[key])
-            || pattern.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
+            || pattern.any_part(
+                &|part| {
+                    matches!(part, Type::PackMember { key, .. }
+                    if !matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_)))
+                },
+                &|_| false,
+            )
         {
             return None;
         }
