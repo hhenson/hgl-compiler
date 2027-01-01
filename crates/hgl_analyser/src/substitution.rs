@@ -908,27 +908,77 @@ fn projected_constant_weight(
     sizes: bool,
     replacements: &[(Location, usize)],
 ) -> usize {
+    constant_weight_by(
+        value,
+        sizes,
+        &|ty| weight_with(ty, sizes, replacements),
+        &|at| {
+            let given = replacements.iter().find(|(slot, _)| *slot == at);
+            given.map(|(_, cost)| *cost)
+        },
+    )
+}
+
+/// GEN-10, GEN-13d: how much `value` weighs with `map` in place, before that
+/// is made. `of_type` weighs each type that it holds.
+pub(crate) fn substituted_constant_weight(
+    value: &ConstantValue,
+    map: &[(Location, &Argument)],
+    of_type: &dyn Fn(&Type) -> usize,
+) -> usize {
+    constant_weight_by(value, false, of_type, &|at| {
+        let given = map.iter().find(|(declared, _)| *declared == at);
+        given.map(|(_, argument)| argument_weight(argument))
+    })
+}
+
+/// GEN-10, GEN-13d: the weight that an application of `ty` is judged by, as
+/// [`substitute_storage_members`] judges it. `pack_weight` is that of the
+/// heaviest type, or sequence, that `pack` supplies.
+pub(crate) fn application_weight(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    pack_weight: usize,
+) -> usize {
+    let heaviest = heaviest_substituted(ty, map).max(pack_weight);
+    let most = weight(ty).saturating_mul(heaviest);
+    most.max(substituted_weight(ty, map, pack, None))
+}
+
+/// A constant's weight, with `sizes` as [`weight_with`] has it. `of_type`
+/// weighs each type that it holds, and `given` a parameter that is replaced.
+fn constant_weight_by(
+    value: &ConstantValue,
+    sizes: bool,
+    of_type: &dyn Fn(&Type) -> usize,
+    given: &dyn Fn(Location) -> Option<usize>,
+) -> usize {
     if let ConstantValue::Parameter { at, .. } = value
-        && let Some((_, cost)) = replacements.iter().find(|(slot, _)| slot == at)
+        && let Some(cost) = given(*at)
     {
-        return *cost;
+        return cost;
     }
     let own = if sizes { 1 + constant_text(value) } else { 1 };
-    let constant_weight =
-        |value: &ConstantValue| projected_constant_weight(value, sizes, replacements);
+    let constant_weight = |value: &ConstantValue| constant_weight_by(value, sizes, of_type, given);
     let sum = |parts: &mut dyn Iterator<Item = usize>| parts.fold(own, usize::saturating_add);
     match value {
         ConstantValue::Boxed(ty, value, _) => {
-            sum(&mut [weight_with(ty, sizes, replacements), constant_weight(value)].into_iter())
+            sum(&mut [of_type(ty), constant_weight(value)].into_iter())
         }
-        ConstantValue::Struct(ty, fields) => {
-            sum(&mut std::iter::once(weight_with(ty, sizes, replacements))
-                .chain(fields.iter().map(|(_, value)| constant_weight(value))))
+        ConstantValue::Struct(ty, fields) => sum(&mut std::iter::once(of_type(ty))
+            .chain(fields.iter().map(|(_, value)| constant_weight(value)))),
+        ConstantValue::Type(ty) => sum(&mut std::iter::once(of_type(ty))),
+        ConstantValue::InstanceTypeQuery { bindings, .. } => {
+            sum(&mut bindings.iter().map(|(_, argument)| match argument {
+                Argument::Type(ty) => of_type(ty),
+                Argument::Constant(constant) if sizes => {
+                    constant_weight(&constant.value) + text_weight(&constant.text)
+                }
+                Argument::Constant(constant) => constant_weight(&constant.value),
+                Argument::NoResult => 1,
+            }))
         }
-        ConstantValue::Type(ty) => sum(&mut std::iter::once(weight_with(ty, sizes, replacements))),
-        ConstantValue::InstanceTypeQuery { bindings, .. } => sum(&mut bindings
-            .iter()
-            .map(|(_, argument)| argument_weight_with(argument, sizes, replacements))),
         ConstantValue::List(parts)
         | ConstantValue::Tuple(parts)
         | ConstantValue::Set(parts, _)
@@ -1656,8 +1706,8 @@ impl EqualConstants {
         // holds the whole of `xs` once that is known.
         let mut room = WEIGHT;
         while let Some((one, other)) = pending.pop() {
-            let (one, _) = simplest_side(one, &rules, &mut room);
-            let (other, _) = simplest_side(other, &rules, &mut room);
+            let (one, _) = simplest_side(one, Rules::written(&rules), &mut room);
+            let (other, _) = simplest_side(other, Rules::written(&rules), &mut room);
             if known_same(&one, &other) {
                 continue;
             }
@@ -1673,8 +1723,8 @@ impl EqualConstants {
             // reading makes a side simpler, so this ends.
             let rule = [(from, to)];
             for (from, to) in std::mem::take(&mut rules) {
-                let (from, one) = simplest_side(from, &rule, &mut room);
-                let (to, other) = simplest_side(to, &rule, &mut room);
+                let (from, one) = simplest_side(from, Rules::written(&rule), &mut room);
+                let (to, other) = simplest_side(to, Rules::written(&rule), &mut room);
                 if one || other {
                     pending.push((from, to));
                 } else {
@@ -1695,23 +1745,71 @@ impl EqualConstants {
             return None;
         }
         let mut room = WEIGHT;
-        placed_type(ty, &self.rules, &mut room).ok().flatten()
+        placed_type(ty, Rules::written(&self.rules), &mut room)
+            .ok()
+            .flatten()
     }
 
     /// `ty` once no rule applies to it any more: what a rule places can be
-    /// one side of another. Each placing makes it simpler, so this ends. It is
-    /// an error where the result would weigh more than a type may (GEN-10),
-    /// which [`EqualConstants::placed_in`] does not tell from no rule.
-    pub(crate) fn settled(&self, mut ty: Type) -> Result<Type, TooHeavy> {
+    /// one side of another. It is an error where the result would weigh more
+    /// than a type may (GEN-10), which [`EqualConstants::placed_in`] does not
+    /// tell from no rule. UNIT-13: unlike there, the fields of a struct
+    /// constant are read too.
+    pub(crate) fn settled(&self, ty: Type) -> Result<Type, TooHeavy> {
+        self.settled_by(ty, placed_type)
+    }
+
+    /// [`EqualConstants::settled`] of a constant by itself, all of which
+    /// counts for its weight (GEN-13d).
+    pub(crate) fn settled_constant(&self, value: ConstantValue) -> Result<ConstantValue, TooHeavy> {
+        self.settled_by(value, simplest_within)
+    }
+
+    /// `whole` after as many readings by `place` as change it.
+    fn settled_by<T>(
+        &self,
+        mut whole: T,
+        place: impl Fn(&T, Rules<'_>, &mut usize) -> Result<Option<T>, TooHeavy>,
+    ) -> Result<T, TooHeavy> {
+        /// The readings that are given beside one for each rule.
+        const READINGS: usize = 16;
         if self.rules.is_empty() {
-            return Ok(ty);
+            return Ok(whole);
         }
-        loop {
+        let rules = Rules {
+            pairs: &self.rules,
+            in_structs: true,
+        };
+        // Each placing makes a constant simpler, but for one in a struct: no
+        // rule is read there when they are made, so one can bring its own
+        // other side again, and would grow the whole without end.
+        for _ in 0..READINGS + self.rules.len() {
             let mut room = WEIGHT;
-            match placed_type(&ty, &self.rules, &mut room)? {
-                Some(placed) => ty = placed,
-                None => return Ok(ty),
+            match place(&whole, rules, &mut room)? {
+                Some(placed) => whole = placed,
+                None => return Ok(whole),
             }
+        }
+        Err(TooHeavy)
+    }
+}
+
+/// The rules of [`EqualConstants`] as one reading applies them.
+#[derive(Clone, Copy)]
+struct Rules<'r> {
+    /// Each constant with the simpler one that takes its place.
+    pairs: &'r [(ConstantValue, ConstantValue)],
+    /// Whether the fields of a struct constant are read too (UNIT-13). The
+    /// callers of [`EqualConstants::placed_in`] have them as they are written.
+    in_structs: bool,
+}
+
+impl<'r> Rules<'r> {
+    /// `pairs`, with a struct constant left as it is written.
+    fn written(pairs: &'r [(ConstantValue, ConstantValue)]) -> Self {
+        Self {
+            pairs,
+            in_structs: false,
         }
     }
 }
@@ -1767,11 +1865,8 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
 }
 
 /// The simpler constant that one of `rules` puts in the place of `value`.
-fn equal_to<'r>(
-    value: &ConstantValue,
-    rules: &'r [(ConstantValue, ConstantValue)],
-) -> Option<&'r ConstantValue> {
-    let rule = rules.iter().find(|(from, _)| known_same(from, value));
+fn equal_to<'r>(value: &ConstantValue, rules: Rules<'r>) -> Option<&'r ConstantValue> {
+    let rule = rules.pairs.iter().find(|(from, _)| known_same(from, value));
     rule.map(|(_, to)| to)
 }
 
@@ -1793,11 +1888,7 @@ fn size_weight(ty: &Type) -> usize {
 /// A side of an equality as its [`simplest`], and whether that is another
 /// constant than `side`. It stays as it is where it would grow by more than
 /// is left in `room`, which all the equalities share.
-fn simplest_side(
-    side: ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
-    room: &mut usize,
-) -> (ConstantValue, bool) {
+fn simplest_side(side: ConstantValue, rules: Rules<'_>, room: &mut usize) -> (ConstantValue, bool) {
     let stored = |value: &ConstantValue| constant_weight_with(value, true);
     let Some(placed) = simplest(&side, rules) else {
         return (side, false);
@@ -1823,10 +1914,7 @@ fn placed_cost(placed: &ConstantValue, written: &ConstantValue) -> usize {
 /// say, and what an operation then comes to worked out. `None` where no rule
 /// applies, or where the result would weigh too much: `value` then stays as
 /// it is written.
-fn simplest(
-    value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
-) -> Option<ConstantValue> {
+fn simplest(value: &ConstantValue, rules: Rules<'_>) -> Option<ConstantValue> {
     let mut room = WEIGHT;
     simplest_within(value, rules, &mut room).ok().flatten()
 }
@@ -1838,7 +1926,7 @@ fn simplest(
 /// entry alone, whatever stands beside it.
 fn simplest_within(
     value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     let mut placed = None;
@@ -1861,7 +1949,7 @@ fn simplest_within(
 /// of a long list.
 fn simplest_operand<'v>(
     value: &'v ConstantValue,
-    rules: &'v [(ConstantValue, ConstantValue)],
+    rules: Rules<'v>,
     room: &mut usize,
 ) -> Result<(Cow<'v, ConstantValue>, bool), TooHeavy> {
     if let Some(to) = equal_to(value, rules) {
@@ -1878,7 +1966,7 @@ fn simplest_operand<'v>(
 fn simplest_pair<'v>(
     first: &'v ConstantValue,
     second: &'v ConstantValue,
-    rules: &'v [(ConstantValue, ConstantValue)],
+    rules: Rules<'v>,
     room: &mut usize,
 ) -> Result<Option<[Cow<'v, ConstantValue>; 2]>, TooHeavy> {
     let (first, one) = simplest_operand(first, rules, room)?;
@@ -1889,7 +1977,7 @@ fn simplest_pair<'v>(
 /// `values`, each the [`simplest`]. `None` where no rule applies to any.
 fn simplest_each(
     values: &[ConstantValue],
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<Vec<ConstantValue>>, TooHeavy> {
     let mut placed: Option<Vec<ConstantValue>> = None;
@@ -1909,7 +1997,7 @@ fn simplest_each(
 /// other value too.
 fn simplest_binary(
     value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     let ConstantValue::Binary(operator, left, right) = value else {
@@ -1940,7 +2028,7 @@ fn simplest_binary(
 /// chosen arm then contributes to the constant.
 fn simplest_choice(
     parts: &[ConstantValue; 3],
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     let [guard, yes, no] = parts;
@@ -1966,7 +2054,7 @@ fn simplest_choice(
 /// where no rule applies to a part. The parts are charged to `room`.
 fn with_simplest_parts(
     value: &ConstantValue,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<Option<ConstantValue>, TooHeavy> {
     fn failed(folded: &ConstantValue) -> bool {
@@ -2066,6 +2154,19 @@ fn with_simplest_parts(
                 )
             })
         }
+        ConstantValue::Struct(ty, fields) if rules.in_structs => {
+            let placed = placed_type(ty, rules, room)?;
+            let mut changed = placed.is_some();
+            let mut fields = fields.clone();
+            for (_, field) in &mut fields {
+                if let Some(placed) = simplest_within(field, rules, room)? {
+                    *field = placed;
+                    changed = true;
+                }
+            }
+            let ty = placed.map_or_else(|| ty.clone(), Box::new);
+            changed.then_some(ConstantValue::Struct(ty, fields))
+        }
         // EXPR-9: one that would repeat a member or a key stays as written.
         ConstantValue::Set(values, written) => simplest_each(values, rules, room)?
             .map(|values| distinct(Keyed::Member, values, written))
@@ -2128,11 +2229,7 @@ fn folded_within_bound(
 
 /// `ty` with each constant in it the [`simplest`]. `None` where no rule
 /// applies. The whole result is charged to `room`, as [`weight`] counts it.
-fn placed_type(
-    ty: &Type,
-    rules: &[(ConstantValue, ConstantValue)],
-    room: &mut usize,
-) -> Result<Option<Type>, TooHeavy> {
+fn placed_type(ty: &Type, rules: Rules<'_>, room: &mut usize) -> Result<Option<Type>, TooHeavy> {
     // A type that holds no constant has none to replace.
     if !ty.any_part(&|_| false, &|_| true) {
         charge(room, weight(ty))?;
@@ -2148,7 +2245,7 @@ fn placed_type(
 fn place_within(
     ty: &mut Type,
     in_key: bool,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     // GEN-17: a pack member costs the type that its key selects, so the types
@@ -2175,7 +2272,7 @@ fn place_within(
 fn place_parts(
     ty: &mut Type,
     in_key: bool,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     // `weight` counts the constants among a declared type's arguments, and
@@ -2224,7 +2321,7 @@ fn place_parts(
 fn place_constant(
     constant: &mut Constant,
     counted: bool,
-    rules: &[(ConstantValue, ConstantValue)],
+    rules: Rules<'_>,
     room: &mut usize,
 ) -> Result<bool, TooHeavy> {
     let before = *room;

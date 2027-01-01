@@ -10,7 +10,8 @@ use crate::declared::{substitute_storage_members, weight};
 use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
-    Specialization, TypePart, expand_argument_pattern, for_each_part, place_pack_keys,
+    EqualConstants, Specialization, TypePart, application_weight, expand_argument_pattern,
+    for_each_part, place_pack_keys, substituted_constant_weight,
 };
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
@@ -229,8 +230,58 @@ impl<'p> PackTypes<'p> {
         ty: &Type,
         map: &[(Location, &GenericArgument)],
     ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_known(ty, map, &[]);
+        self.project_equal(ty, map, None)
+    }
+
+    /// [`PackTypes::project`], where `equal` settles the key of a member that
+    /// `ty` names: `Ps[N]` under `requires N == 1` is `Ps[1]` (GEN-7, GEN-17).
+    /// Only the key of a member that is looked up is replaced.
+    pub(crate) fn project_equal(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        equal: Option<&EqualConstants>,
+    ) -> Result<Type, MemberFault> {
+        let (ty, faults) = self.project_in(ty, map, &[], false, equal);
         faults.into_iter().next().map_or(Ok(ty), Err)
+    }
+
+    /// GEN-10, GEN-13d: how much `value` weighs with `map` and the packs in
+    /// place, before that is made. Each type that it holds weighs what
+    /// [`PackTypes::project`] judges it by.
+    pub(crate) fn constant_weight(
+        &self,
+        value: &ConstantValue,
+        map: &[(Location, &GenericArgument)],
+    ) -> usize {
+        let sequence = |at| {
+            let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
+            let mut views = self.sequences.iter();
+            let view = views.find(|view| view.parameter == pack.parameter);
+            Some(view.unwrap_or(pack).expanded_types())
+        };
+        substituted_constant_weight(value, map, &|ty| {
+            application_weight(ty, map, &sequence, self.heaviest_in(ty))
+        })
+    }
+
+    /// The weight of the heaviest thing that a pack puts in one place of `ty`.
+    fn heaviest_in(&self, ty: &Type) -> usize {
+        // Only a tuple expansion spends the sequence's combined weight;
+        // a lookup of one reflected member keeps its existing bound.
+        let expands = ty.any_part(
+            &|part| {
+                self.packs
+                    .iter()
+                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
+            },
+            &|_| false,
+        );
+        if expands {
+            self.heaviest.max(self.sequence_weight)
+        } else {
+            self.heaviest
+        }
     }
 
     /// `ty` as an instance has it, the arguments of `map` and the packs in
@@ -297,7 +348,7 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved, false)
+        self.project_in(ty, map, unresolved, false, None)
     }
 
     /// GEN-10, GEN-17b, FN-17b: an open pack leaves its members
@@ -309,7 +360,7 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         open: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, open, true)
+        self.project_in(ty, map, open, true, None)
     }
 
     /// [`PackTypes::project_known`]. A pack expands in a struct
@@ -320,6 +371,7 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
         template: bool,
+        equal: Option<&EqualConstants>,
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant, by_position: bool| {
@@ -331,6 +383,13 @@ impl<'p> PackTypes<'p> {
                 .iter()
                 .enumerate()
                 .find(|(_, (declared, _))| *declared == at)?;
+            let settled = equal
+                .and_then(|equal| equal.settled_constant(key.value.clone()).ok())
+                .map(|value| Constant {
+                    text: key.text.clone(),
+                    value,
+                });
+            let key = settled.as_ref().unwrap_or(key);
             let fault_here = match &key.value {
                 ConstantValue::Str(_) | ConstantValue::Int(_) => {
                     let found = if by_position {
@@ -426,21 +485,7 @@ impl<'p> PackTypes<'p> {
             }
             Some(pack.expanded_types())
         };
-        // Only a tuple expansion spends the sequence's combined weight;
-        // a lookup of one reflected member keeps its existing bound.
-        let expands = ty.any_part(
-            &|part| {
-                self.packs
-                    .iter()
-                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
-            },
-            &|_| false,
-        );
-        let bound = if expands {
-            self.heaviest.max(self.sequence_weight)
-        } else {
-            self.heaviest
-        };
+        let bound = self.heaviest_in(ty);
         let mut ty =
             substitute_storage_members(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
         if !self.packs.is_empty() {

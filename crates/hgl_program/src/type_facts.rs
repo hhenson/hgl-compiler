@@ -1637,20 +1637,20 @@ impl Type {
                     .map_or_else(|| Some(maximum.clone()), |v| v.value.key())?;
                 format!("rolling_window<{},{maximum},{minimum}>", one(value)?)
             }
+            // The form is not compared with `self`: a type with a part that is
+            // not known is not equal to itself (ERR-9).
             Type::Atomic(payload) => {
-                let normalized = Type::atomic((**payload).clone());
-                if &normalized != self {
-                    return one(&normalized);
-                }
-                format!("atomic<{}>", one(payload)?)
+                let own = one(payload)?;
+                let wraps = !matches!(**payload, Type::Atomic(_))
+                    && matches!(Type::atomic((**payload).clone()), Type::Atomic(_));
+                // TYPE-9: it is its payload, or an atomic of it.
+                if wraps { format!("atomic<{own}>") } else { own }
             }
-            Type::Delta(payload) => {
-                let normalized = Type::delta((**payload).clone());
-                if &normalized != self {
-                    return one(&normalized);
-                }
-                format!("delta<{}>", one(payload)?)
-            }
+            Type::Delta(payload) => match Type::delta((**payload).clone()) {
+                // TYPE-16: what `Type::delta` gives is not formed again.
+                Type::Delta(of) => format!("delta<{}>", one(&of)?),
+                normalized => return one(&normalized),
+            },
             Type::Nullable(payload) => format!("{}?", one(payload)?),
             Type::Endpoint(payload) => format!("endpoint<{}>", one(payload)?),
             Type::Result { value, error } => format!("result<{},{}>", one(value)?, one(error)?),

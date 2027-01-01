@@ -23,7 +23,9 @@ use hgl_diagnostics::Location;
 
 use crate::pack_types::{PackTypes, project_signature};
 use crate::program::Program;
-use crate::substitution::{EqualConstants, bind_result, note_size_failure, size_failures};
+use crate::substitution::{
+    EqualConstants, Specialization, WEIGHT, bind_result, note_size_failure, size_failures,
+};
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 
 /// An application past the weight that a type may have (GEN-10, GEN-13d).
@@ -143,10 +145,7 @@ impl<'a> Bindings<'a> {
     /// The one order of the steps: arguments and packs, then the `type(e)`
     /// that they settle, then the equal constants.
     fn place(&self, ty: &Type, packs: &PackTypes<'_>) -> Type {
-        let ty = match self.program {
-            Some(program) => packs.project_in_instance(program, ty, self.arguments),
-            None => packs.project(ty, self.arguments).unwrap_or(Type::Unknown),
-        };
+        let ty = self.projected(ty, packs);
         match self.equal {
             // Counted as the steps before it count theirs, for `bounded`.
             Some(equal) => equal.settled(ty).unwrap_or_else(|_| {
@@ -157,21 +156,54 @@ impl<'a> Bindings<'a> {
         }
     }
 
+    /// The steps of [`Bindings::place`] before the last. An equal constant
+    /// already settles the key of a pack's member here: what a later step
+    /// gives can name a pack of the place of the use, which is not this one.
+    fn projected(&self, ty: &Type, packs: &PackTypes<'_>) -> Type {
+        let ty = packs.project_equal(ty, self.arguments, self.equal);
+        let ty = ty.unwrap_or(Type::Unknown);
+        match self.program {
+            Some(program) => program.resolve_instance_type(ty),
+            None => ty,
+        }
+    }
+
     /// [`Bindings::place`] of a constant. A window's bound stands for any
-    /// place in a type that holds one.
+    /// place in a type that holds one. Its weight is no part of the type's, so
+    /// it is taken here, before the constant is made (GEN-13d).
     fn place_constant(&self, constant: Constant, packs: &PackTypes<'_>) -> Constant {
+        let refused = |text| {
+            note_size_failure();
+            Constant {
+                text,
+                value: ConstantValue::Unknown,
+            }
+        };
         let text = constant.text.clone();
+        if packs.constant_weight(&constant.value, self.arguments) > WEIGHT {
+            return refused(text);
+        }
         let holding = Type::RollingWindow {
             value: Box::new(Type::Signal),
             maximum: constant,
             minimum: None,
         };
-        match self.place(&holding, packs) {
-            Type::RollingWindow { maximum, .. } => maximum,
-            _ => Constant {
+        let Type::RollingWindow { maximum, .. } = self.projected(&holding, packs) else {
+            // No member that it names, or too much weight, which is counted.
+            return Constant {
                 text,
                 value: ConstantValue::Unknown,
+            };
+        };
+        let Some(equal) = self.equal else {
+            return maximum;
+        };
+        match equal.settled_constant(maximum.value) {
+            Ok(value) => Constant {
+                text: maximum.text,
+                value,
             },
+            Err(_) => refused(maximum.text),
         }
     }
 }
@@ -426,6 +458,19 @@ mod tests {
             let applied = bindings.apply_constant(&written).unwrap();
             assert_eq!(constant(applied), constant(placed));
         }
+    }
+
+    /// GEN-7, GEN-10: an equality that puts a constant in a part of itself has
+    /// no simplest form. It is refused, and not read for ever.
+    #[test]
+    fn an_equal_constant_that_holds_itself_is_an_error() {
+        let own = next(value(2));
+        let mut read = Equalities::new();
+        read.add(own.clone(), point(own.clone()), 10);
+        let equal = read.follow();
+        let bindings = Bindings::of(&[]).with_equal(&equal);
+        assert!(bindings.apply_constant(&own).is_err());
+        assert!(bindings.apply_constant(&value(2)).is_ok());
     }
 
     /// GEN-7, GEN-10: an equal constant that makes a result too heavy is an

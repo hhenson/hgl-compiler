@@ -22,6 +22,8 @@
     allow(dead_code, reason = "the callers move here one by one (#5617)")
 )]
 
+use std::cell::RefCell;
+
 use hgl_diagnostics::Location;
 
 use crate::declared::types_meet_with;
@@ -94,8 +96,8 @@ enum Reading {
 
 /// TYPE-18, GEN-13: whether two types held as values are one constant.
 fn descriptors(left: &Type, right: &Type, facts: &Facts<'_>) -> Same {
-    if !reflects(left)
-        && !reflects(right)
+    if !reflects(&packs_in(left))
+        && !reflects(&packs_in(right))
         && let (Some(one), Some(other)) = (left.identity(), right.identity())
     {
         return if one == other { Same::Yes } else { Same::No };
@@ -125,7 +127,10 @@ pub(crate) fn same_constant(left: &Constant, right: &Constant, facts: &Facts<'_>
         return descriptors(left, right, facts);
     }
     let known = known_value(&left.value) && known_value(&right.value);
-    if known && left.value.same(&right.value) == Some(true) {
+    if known
+        && left.value.same(&right.value) == Some(true)
+        && packs_in_value(&left.value) == packs_in_value(&right.value)
+    {
         Same::Yes
     } else if constants_may_meet(left, right, facts) {
         Same::Open
@@ -146,30 +151,70 @@ fn unsettled(written: Same) -> Same {
 }
 
 /// `constant` with the simplest equal one in the place of each in it. `None`
-/// where that would weigh too much. A window's bound stands for any place that
-/// holds a constant.
+/// where that would weigh too much.
 fn settled(equal: &EqualConstants, constant: &Constant) -> Option<Constant> {
-    let holding = Type::RollingWindow {
-        value: Box::new(Type::Signal),
-        maximum: constant.clone(),
-        minimum: None,
+    let value = equal.settled_constant(constant.value.clone()).ok()?;
+    Some(Constant {
+        text: constant.text.clone(),
+        value,
+    })
+}
+
+/// Whether `types` holds of a type at any depth in `ty`, or `leaves` of a
+/// constant there that has no parts. [`Type::any_part`] leaves out the types
+/// that its constants hold and the configuration of a function type (FN-18),
+/// which are compared here as the rest is.
+fn holds(
+    ty: &Type,
+    types: &dyn Fn(&Type) -> bool,
+    leaves: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    ty.any_part(
+        &|part| types(part) || configuration_holds(part, types, leaves),
+        &|constant| value_holds(&constant.value, types, leaves),
+    )
+}
+
+/// [`holds`] of a constant.
+fn value_holds(
+    value: &ConstantValue,
+    types: &dyn Fn(&Type) -> bool,
+    leaves: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    contains_part(
+        value,
+        &|part| types(part) || configuration_holds(part, types, leaves),
+        leaves,
+    )
+}
+
+/// [`holds`] of the configuration inputs of `ty` itself.
+fn configuration_holds(
+    ty: &Type,
+    types: &dyn Fn(&Type) -> bool,
+    leaves: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    let Type::Function(function) = ty else {
+        return false;
     };
-    match equal.settled(holding) {
-        Ok(Type::RollingWindow { maximum, .. }) => Some(maximum),
-        _ => None,
-    }
+    (function.parameters.iter())
+        .filter(|input| input.declared().is_some_and(|input| input.configuration))
+        .any(|input| holds(input.ty(), types, leaves))
 }
 
 /// ERR-9: whether every part of `ty` is known, if only by its name.
 fn known(ty: &Type) -> bool {
-    !ty.any_part(&unknown, &|constant| !known_value(&constant.value))
+    !holds(ty, &unknown, &unknown_leaf)
 }
 
 /// [`known`] of a constant, and of each type that it holds.
 fn known_value(value: &ConstantValue) -> bool {
-    !contains_part(value, &unknown, &|leaf| {
-        matches!(leaf, ConstantValue::Unknown)
-    })
+    !value_holds(value, &unknown, &unknown_leaf)
+}
+
+/// ERR-9: whether a constant with no parts is not known.
+fn unknown_leaf(leaf: &ConstantValue) -> bool {
+    matches!(leaf, ConstantValue::Unknown)
 }
 
 /// ERR-9: whether `ty` itself stands for a type that is not known.
@@ -177,13 +222,38 @@ fn unknown(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Hole)
 }
 
-/// GEN-17: whether `ty` holds a function type with a pack still to be given,
-/// which [`Type::identity`] leaves out.
-fn reflects(ty: &Type) -> bool {
-    ty.any_part(
-        &|part| matches!(part, Type::Function(function) if function.named_pack.is_some()),
-        &|constant| matches!(&constant.value, ConstantValue::Type(ty) if reflects(ty)),
-    )
+/// GEN-17: the pack still to be given of each function type in `ty`, in the
+/// order of its parts, and `None` for one with no such pack.
+/// [`Type::identity`] leaves the packs out, so two types that it makes one are
+/// one only where these are the same too.
+fn packs_in(ty: &Type) -> Vec<Option<Location>> {
+    reflected_packs(|test| holds(ty, test, &|_| false))
+}
+
+/// [`packs_in`] of a constant.
+fn packs_in_value(value: &ConstantValue) -> Vec<Option<Location>> {
+    reflected_packs(|test| value_holds(value, test, &|_| false))
+}
+
+/// The pack of each function type that `walk` shows to the test it is given.
+fn reflected_packs(walk: impl Fn(&dyn Fn(&Type) -> bool) -> bool) -> Vec<Option<Location>> {
+    // The test cannot change what it captures, so the packs are kept in a
+    // `RefCell`, whose contents may change behind a shared reference. It is
+    // never true, so the walk reaches every part.
+    let found = RefCell::new(Vec::new());
+    walk(&|part| {
+        if let Type::Function(function) = part {
+            let pack = function.named_pack.as_ref().map(|pack| pack.at);
+            found.borrow_mut().push(pack);
+        }
+        false
+    });
+    found.into_inner()
+}
+
+/// Whether one of `packs`, as [`packs_in`] gives them, is still to be given.
+fn reflects(packs: &[Option<Location>]) -> bool {
+    packs.iter().any(Option::is_some)
 }
 
 /// Whether two types are written alike in all that `reading` compares.
@@ -192,12 +262,13 @@ fn written_alike(left: &Type, right: &Type, reading: Reading) -> bool {
         Reading::Plain => agree_as(left, right, Agreement::Known),
         Reading::Held => left == right,
     };
-    alike(left, right) || {
+    let written = alike(left, right) || {
         let (mut left, mut right, mut place) = (left.clone(), right.clone(), None);
         keep_compared(&mut left, reading, &mut place);
         keep_compared(&mut right, reading, &mut place);
         alike(&left, &right)
-    }
+    };
+    written && packs_in(left) == packs_in(right)
 }
 
 /// Takes out of `ty` what `reading` does not compare and `==` does. Each
@@ -251,13 +322,36 @@ fn may_meet(left: &Type, right: &Type, facts: &Facts<'_>, reading: Reading) -> b
 
 /// [`may_meet`] of two constants.
 fn constants_may_meet(left: &Constant, right: &Constant, facts: &Facts<'_>) -> bool {
-    match (&left.value, &right.value) {
+    values_may_meet(&left.value, &right.value, facts)
+}
+
+/// [`constants_may_meet`] of their values. TYPE-18, GEN-13: a type in a list,
+/// a tuple or a struct is compared as one by itself is. The members of a set
+/// and the entries of a dictionary have no fixed places, so those are
+/// compared whole.
+fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_>) -> bool {
+    let meet = |left: &ConstantValue, right: &ConstantValue| values_may_meet(left, right, facts);
+    match (left, right) {
         (ConstantValue::Type(left), ConstantValue::Type(right)) => {
             descriptors(left, right, facts) != Same::No
         }
-        (left, right) => left
-            .same(right)
-            .unwrap_or_else(|| !known_apart(left, right, |at| facts.fixed.contains(at))),
+        (ConstantValue::List(left), ConstantValue::List(right))
+        | (ConstantValue::Tuple(left), ConstantValue::Tuple(right)) => {
+            left.len() == right.len()
+                && (left.iter().zip(right)).all(|(left, right)| meet(left, right))
+        }
+        (ConstantValue::Struct(ty, left), ConstantValue::Struct(other, right)) => {
+            descriptors(ty, other, facts) != Same::No
+                && left.len() == right.len()
+                && (left.iter().zip(right))
+                    .all(|((name, left), (other, right))| name == other && meet(left, right))
+        }
+        (left, right) => match left.same(right) {
+            // GEN-17: an identity leaves out a pack that can add inputs.
+            Some(false) => reflects(&packs_in_value(left)) || reflects(&packs_in_value(right)),
+            Some(true) => true,
+            None => !known_apart(left, right, |at| facts.fixed.contains(at)),
+        },
     }
 }
 
@@ -1092,6 +1186,27 @@ mod tests {
                 (
                     tagged(held(reflecting(4))),
                     tagged(held(function(vec![], None))),
+                    Same::Open,
+                ),
+            ],
+            &[held, listed, braced],
+            &Facts::default(),
+        );
+    }
+
+    /// ERR-9: a size that is not known is not equal to itself, and a type that
+    /// is formed again with one is compared all the same.
+    #[test]
+    fn a_held_atomic_of_an_unknown_size_is_open() {
+        let unsized_list = || sized(ConstantValue::Unknown);
+        let braced = |ty| ConstantValue::Set(vec![held(ty)], Vec::new());
+        check_held(
+            &[
+                (atomic(unsized_list()), atomic(unsized_list()), Same::Open),
+                (atomic(unsized_list()), atomic(list()), Same::Open),
+                (
+                    Type::delta(unsized_list()),
+                    Type::delta(unsized_list()),
                     Same::Open,
                 ),
             ],
