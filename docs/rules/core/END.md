@@ -130,6 +130,8 @@ hgraph: partial
   separate connections (MAP-1, EXPR-9, `demo.resized_lists`, #4170). So does a
   list of scalars. A shrink names each position that it drops, with a value or
   not (TYPE-16e.6, #5346).
+  A row that loses its last window value is named also where the only other change
+  is a value that left a window of another row (TIME-7, #5892, `part_writes_tests.cpp`).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
   Two fixed lists in one struct keep their records apart: a first value in one
