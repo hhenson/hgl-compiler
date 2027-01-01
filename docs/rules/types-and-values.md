@@ -891,7 +891,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
+- A graph's `==` or `!=` of a nullable scalar, tuple or struct connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
