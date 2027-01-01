@@ -49,8 +49,8 @@ fn an_application_declares_no_candidate() {
 /// what to do instead (UNIT-14).
 #[test]
 fn an_application_implements_no_dispatch_or_mesh() {
-    let lib = "module lib\nexport abstract struct Item {}\nexport struct Coin : Item {}\nexport dispatch fee(what: atomic<Item>) -> i64 => 1\nexport mesh price(id: str) -> i64\nimpl fn price(id: str) -> i64 => 1\n";
-    let items = "use lib::{Coin, fee, price}\nimpl fn fee(what: atomic<Coin>) -> i64 => 2\nimpl fn price(id: str) -> i64 => 2";
+    let lib = "module lib\nexport abstract struct Item {}\nexport struct Coin : Item {}\nexport dispatch fee(what: atomic<Item>) -> i64 => 1\nexport mesh price(id: str) -> result<i64, error>\nimpl fn price(id: str) -> result<i64, error> => ok(1)\n";
+    let items = "use lib::{Coin, fee, price}\nimpl fn fee(what: atomic<Coin>) -> i64 => 2\nimpl fn price(id: str) -> result<i64, error> => ok(2)";
     let checked = check(&[("lib.hgl", lib), ("p.hgl", &application("p", items))]);
     assert_eq!(
         checked.summary(),
@@ -70,7 +70,7 @@ fn an_application_implements_no_dispatch_or_mesh() {
 /// there too.
 #[test]
 fn an_application_declares_nothing_to_implement() {
-    let items = "abstract struct Item {}\noperator rate(year: i64) -> f64\ndispatch worth(what: atomic<Item>) -> i64 => 1\nmesh price(id: str) -> i64\ntest own {\n    operator kept(x: i64) -> i64\n    assert true\n}";
+    let items = "abstract struct Item {}\noperator rate(year: i64) -> f64\ndispatch worth(what: atomic<Item>) -> i64 => 1\nmesh price(id: str) -> result<i64, error>\ntest own {\n    operator kept(x: i64) -> i64\n    assert true\n}";
     assert_eq!(
         found(items),
         [
@@ -97,23 +97,46 @@ fn only_refused(lib: &str, candidate: &str) {
     }
 }
 
-/// UNIT-13, UNIT-14: no application changes a module's constant, the default of
-/// a struct's generic parameter, a comparison in a type, or what a test's `bind`
-/// reads of them.
+/// A module with an operator, whose one candidate the reader of constants
+/// follows, and a struct; and a candidate of it for an application.
+const HEAD: &str = "module m
+export operator o<T>(x: T) -> i64
+impl const fn o(x: i64?) -> i64 => 3
+export struct Pair {
+    a: i64
+    b: i64
+}
+";
+const DOUBLES: &str = "impl const fn o(x: i64) -> i64 => x * 2";
+
+/// UNIT-13, UNIT-14: no application changes a constant of a module, which a
+/// size reads.
 #[test]
-fn an_application_changes_nothing_of_a_module() {
-    let head = "module m\nexport operator o<T>(x: T) -> i64\nimpl const fn o<T>(x: T) -> i64 => 3\nexport struct Pair { export a: i64, export b: i64 }\n";
-    let doubles = "impl const fn o(x: i64) -> i64 => x * 2";
-    for body in [
-        "const base: i64 = o(3)\nconst fn first(xs: list<i64, base>) -> i64 => xs[0]\ntest own { assert first([7, 8, 9]) == 7 }\n",
-        "struct G<const n: i64 = o(7)> { v: i64 }\nconst fn bare(x: G) -> G<3> => x\ntest own { assert bare(G(v: 1)).v == 1 }\n",
-        "const base: i64 = o(3)\nfeed fee() -> i64\nadaptor desk{rate: i64} serves fee { fee = rate }\ntest own {\n    bind desk{rate: base}\n    assert eval fee() == [3]\n}\n",
-    ] {
-        only_refused(&format!("{head}{body}"), doubles);
-    }
-    let compared = "struct Flag<const same: bool> { v: i64 }\nconst X: Pair = Pair(a: 1, b: 2)\nconst Y: Pair = Pair(a: 1, b: 9)\nconst fn ask(f: Flag<(X == Y)>) -> Flag<false> => f\ntest own { assert ask(Flag<false>(v: 1)).v == 1 }\n";
+fn an_application_changes_no_constant() {
+    let body = "const base: i64 = o(3)\nconst fn first(xs: list<i64, base>) -> i64 => xs[0]\ntest own { assert first([7, 8, 9]) == 7 }\n";
+    only_refused(&format!("{HEAD}{body}"), DOUBLES);
+}
+
+/// GEN-2d, UNIT-14: nor the default of a struct's generic parameter.
+#[test]
+fn an_application_changes_no_struct_default() {
+    let body = "struct G<const n: i64 = o(7)> { v: i64 }\nconst fn bare(x: G) -> G<3> => x\ntest own { assert bare(G(v: 1)).v == 1 }\n";
+    only_refused(&format!("{HEAD}{body}"), DOUBLES);
+}
+
+/// SVC-11, UNIT-14: nor what a test's `bind` reads of a constant.
+#[test]
+fn an_application_changes_no_bind_of_a_test() {
+    let body = "const base: i64 = o(3)\nfeed fee() -> i64\nadaptor desk{rate: i64} serves fee { fee = rate }\ntest own {\n    bind desk{rate: base}\n    assert eval fee() == [3]\n}\n";
+    only_refused(&format!("{HEAD}{body}"), DOUBLES);
+}
+
+/// OPS-2, UNIT-14: nor a comparison of two struct constants in a type.
+#[test]
+fn an_application_changes_no_comparison_in_a_type() {
+    let body = "struct Flag<const same: bool> { v: i64 }\nconst X: Pair = Pair(a: 1, b: 2)\nconst Y: Pair = Pair(a: 1, b: 9)\nconst fn ask(f: Flag<(X == Y)>) -> Flag<false> => f\ntest own { assert ask(Flag<false>(v: 1)).v == 1 }\n";
     only_refused(
-        &format!("{head}{compared}"),
+        &format!("{HEAD}{body}"),
         "impl const fn compare_(l: Pair, r: Pair) -> CmpResult => l.a <=> r.a",
     );
 }
@@ -136,33 +159,32 @@ fn an_endless_default_ends_beside_an_application() {
     assert_eq!(beside, alone);
 }
 
-/// UNIT-13, TST-1: "No candidate that a test declares changes" a constant. Its
-/// value, an entry of it and a field of it are the module's in the test that
-/// declares one, as the sizes of lists show (TYPE-10).
-#[test]
-fn a_tests_candidate_changes_no_constant_of_the_module() {
+/// UNIT-13, TST-1: "No candidate that a test declares changes" a constant.
+/// `read`, which reads one that a call gives, is 3 in the test that declares a
+/// candidate too, as the size of a list shows (TYPE-10).
+fn keeps_its_value(read: &str) {
     let text = |size: usize| {
         let items = vec!["7"; size].join(", ");
         format!(
             "operator pick<T>(x: T) -> i64
-impl const fn pick<T>(x: T) -> i64 => 3
-struct Held {{ v: i64 }}
+impl const fn pick(x: i64?) -> i64 => 3
+struct Held {{
+    v: i64
+}}
 const K: i64 = pick(1)
 const AGAIN: i64 = K
 const PARTS: tuple<i64, i64> = (pick(1), 0)
 const HELD: Held = Held(v: pick(1))
-const fn first(xs: list<i64, K>) -> i64 => xs[0]
+const fn first(xs: list<i64, 3>) -> i64 => xs[0]
 const fn inside() -> i64 {{
-    let xs: list<i64, K> = [7, 7, 7]
+    let xs: list<i64, {read}> = [7, 7, 7]
     return first(xs)
 }}
 test own {{
     impl const fn pick(x: i64) -> i64 => 1
-    let named: list<i64, K> = [{items}]
-    let again: list<i64, AGAIN> = [{items}]
-    let entry: list<i64, PARTS[0]> = [{items}]
-    let field: list<i64, HELD.v> = [{items}]
-    assert first(named) + first(again) + first(entry) + first(field) + inside() == 35
+    let xs: list<i64, {read}> = [{items}]
+    assert inside() == 7
+    assert xs[0] == 7
 }}
 "
         )
@@ -170,5 +192,25 @@ test own {{
     let checked = module(&text(3));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     // The size that the test's own candidate would give.
-    assert!(!module(&text(1)).summary().is_empty());
+    assert!(!module(&text(1)).summary().is_empty(), "{read}");
+}
+
+#[test]
+fn a_tests_candidate_changes_no_constant() {
+    keeps_its_value("K");
+}
+
+#[test]
+fn a_tests_candidate_changes_no_constant_that_names_another() {
+    keeps_its_value("AGAIN");
+}
+
+#[test]
+fn a_tests_candidate_changes_no_entry_of_a_constant() {
+    keeps_its_value("PARTS[0]");
+}
+
+#[test]
+fn a_tests_candidate_changes_no_field_of_a_constant() {
+    keeps_its_value("HELD.v");
 }

@@ -499,8 +499,8 @@ const fn indirect<T>(x: T) -> any => pack(Envelope<T>(item: x))
 }
 
 /// GEN-8, UNIT-14, TYPE-8: the library owns the instance, but only the
-/// requesting application can see Grade and its equality. The run has
-/// no call edge to the instance.
+/// requesting application makes one of Grade, which has an equality. The run
+/// has no call edge to the instance.
 #[test]
 fn imported_standalone_instance_uses_the_requesting_application() {
     let library = r#"module lib
@@ -511,13 +511,14 @@ export const fn wrap<T>(x: T) -> any {
     return value
 }
 "#;
+    let grades = r#"module grades
+export struct Grade { rank: i64 }
+impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
+"#;
     for requester in ["p", "q"] {
         let application = |name: &str| {
             let declarations = if requester == name {
-                r#"use lib::{wrap}
-struct Grade { rank: i64 }
-impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => true
-instantiate wrap<Grade>"#
+                "use lib::{wrap}\nuse grades::{Grade}\ninstantiate wrap<Grade>"
             } else {
                 "use lib::{wrap}\ninstantiate wrap<i64>"
             };
@@ -527,6 +528,7 @@ instantiate wrap<Grade>"#
         };
         let emitted = emit_with(
             &[
+                ("grades.hgl", grades),
                 ("lib.hgl", library),
                 ("p.hgl", &application("p")),
                 ("q.hgl", &application("q")),

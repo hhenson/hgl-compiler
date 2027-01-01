@@ -13,6 +13,7 @@ use hgl_source::{FileId, Span};
 use crate::apart::Table;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
+use crate::limits::{Limit, Limits, Tuning};
 use crate::program_tables::{InstanceSlot, RouteKey, SelectedDemand, StoreRoute};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
@@ -99,14 +100,10 @@ impl ReportedParts {
     }
 }
 
-/// Local work limit per call, independent of the number of declarations
-/// instantiated (GEN-13). All GEN-10b witness groups share it.
-const WITNESS_LIMIT: usize = 65_536;
-
 #[cfg(any(test, feature = "test_hooks"))]
 thread_local! {
-    /// Lower the call limit for a single test thread.
-    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(WITNESS_LIMIT) };
+    /// Lower [`Limit::WitnessPaths`] for a single test thread.
+    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 /// Nested calls have their own allowance. Restore the enclosing search
@@ -118,14 +115,15 @@ pub struct WitnessAllowance<'a> {
 
 impl<'a> WitnessAllowance<'a> {
     /// Give a call or an observational probe a separate bounded search.
+    /// Its limit does not depend on the number of declarations instantiated
+    /// (GEN-13), and all GEN-10b witness groups share it.
     pub fn enter(program: &'a Program) -> Self {
+        let limit = program.limits.of(Limit::WitnessPaths);
         #[cfg(any(test, feature = "test_hooks"))]
-        let limit = TEST_WITNESS_LIMIT.get();
-        #[cfg(not(any(test, feature = "test_hooks")))]
-        let limit = WITNESS_LIMIT;
+        let limit = limit.min(TEST_WITNESS_LIMIT.get());
         // None means outside a call. Reserve zero to distinguish an
         // attempted extra path from exactly using the allowance.
-        let outer = program.witness_paths.replace(Some(limit + 1));
+        let outer = program.witness_paths.replace(Some(limit.saturating_add(1)));
         Self { program, outer }
     }
 }
@@ -292,6 +290,10 @@ type KeyOrders = HashMap<(String, String), Vec<usize>>;
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// The limits of the analysis, set when the program is made.
+    pub limits: Limits,
+    /// What tunes the analysis, set when the program is made.
+    pub tuning: Tuning,
     /// How to undo what a reading made apart writes ([`Program::read_apart`]).
     pub(crate) journal: crate::apart::Journal,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
@@ -1154,6 +1156,9 @@ pub struct Module {
 /// [`Program`] and [`Module`] have a method for each public field of the typing.
 const _: fn(&Program, &Module) = |program, module| {
     let Program {
+        // Declared: set when the program is made.
+        limits: _,
+        tuning: _,
         // Declared.
         module_by_header: _,
         sources: _,

@@ -10,7 +10,7 @@ const MODULE: &str = "module lib
 
 operator o<T>(x: T) -> i64
 
-impl const fn o<T>(x: T) -> i64 => 3
+impl const fn o(x: i64?) -> i64 => 3
 
 const base: i64 = o(1)
 const parts: tuple<i64, i64> = (o(1), 0)

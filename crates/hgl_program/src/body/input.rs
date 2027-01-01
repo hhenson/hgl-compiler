@@ -9,6 +9,7 @@ use hgl_parser::documentation::RunnableExample;
 use hgl_source::{FileId, Span};
 
 use crate::body;
+use crate::limits::Tuning;
 
 /// One parsed file: what the analyser is given for each source file.
 #[derive(Debug, Clone)]
@@ -170,12 +171,13 @@ impl ParsedFile {
 /// costs about 12 KiB and a level of tree depth about 6 KiB. This
 /// allows near three times that, on top of 1 MiB.
 pub fn stack_size(limits: hgl_parser::Limits) -> usize {
-    const KIB: usize = 1024;
+    let tuning = Tuning::DEFAULT;
     // `saturating_*` stops at the largest number instead of wrapping
     // round to a small one when the limits are absurdly large.
-    (1024 * KIB)
-        .saturating_add(limits.nesting.saturating_mul(32 * KIB))
-        .saturating_add(limits.tree_depth.saturating_mul(16 * KIB))
+    tuning
+        .stack_base
+        .saturating_add(limits.nesting.saturating_mul(tuning.stack_per_nesting))
+        .saturating_add(limits.tree_depth.saturating_mul(tuning.stack_per_depth))
 }
 
 impl body::BodyStore {
