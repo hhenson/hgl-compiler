@@ -5,7 +5,7 @@
     "arguments_1_0__list_str_"
   key:
     InstanceKey {
-      declaration: (0, 191),
+      declaration: `impl const core::join{separator: str = ...}(pieces: ...list<str>) -> str [pieces{1}]`,
       generics: [],
       packs: [],
       functions: [],
@@ -54,14 +54,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 198),
+      declaration: `const core::on_or_after<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -89,7 +89,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -105,14 +105,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 199),
+      declaration: `const core::on_or_before<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -140,7 +140,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -156,14 +156,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 206),
+      declaration: `const core::business_days_on<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -203,7 +203,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -219,14 +219,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 207),
+      declaration: `const core::business_days_back<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -266,7 +266,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -282,7 +282,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 208),
+      declaration: `const core::moved_on<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -327,7 +327,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -343,7 +343,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 209),
+      declaration: `const core::moved_back<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -388,7 +388,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -415,12 +415,11 @@
               Expr {
                 kind: Call {
                   callee: Candidate {
-                    operator: (0, 23),
+                    operator: `core::put<S, K, V>(store: S, key: K, value: V)`,
                     operator_defaulted: [],
                     operator_generics: [],
                     operator_type_packs: [],
-                    module: 0,
-                    declaration: 232,
+                    declaration: `impl const core::put<V>(store: GlobalState, const key: str, value: V)`,
                     generics: [Type(Scalar(I64))],
                     type_packs: [],
                     defaulted: [],
@@ -435,8 +434,7 @@
                         kind: Local(4),
                         ty: Named {
                           name: "GlobalState",
-                          module: 0,
-                          declaration: 217,
+                          declaration: `core::GlobalState`,
                           arguments: [],
                           kind: Native,
                         },
@@ -483,12 +481,11 @@
       %0: i64 = lifted core.add_ [0] (p0@0 member#2, p1@1 offset#0) admits [i64, i64] body [1] result i64 @0:223..238
           [0] callee:
             Candidate {
-              operator: (0, 24),
+              operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
               operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
-              module: 0,
-              declaration: 476,
+              declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
               generics: [],
               type_packs: [],
               defaulted: [],
@@ -507,12 +504,11 @@
                     Expr {
                       kind: Call {
                         callee: Candidate {
-                          operator: (0, 24),
+                          operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                           operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
-                          module: 0,
-                          declaration: 476,
+                          declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -561,12 +557,11 @@
       return: i64 = lifted core.add_ [0] (p0@0 %0, p1@1 slot#1) admits [i64, i64] body [1] result i64 @0:223..245
           [0] callee:
             Candidate {
-              operator: (0, 24),
+              operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
               operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
-              module: 0,
-              declaration: 476,
+              declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
               generics: [],
               type_packs: [],
               defaulted: [],
@@ -585,12 +580,11 @@
                     Expr {
                       kind: Call {
                         callee: Candidate {
-                          operator: (0, 24),
+                          operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                           operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
-                          module: 0,
-                          declaration: 476,
+                          declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -802,12 +796,11 @@
                               Expr {
                                 kind: Call {
                                   callee: Candidate {
-                                    operator: (0, 24),
+                                    operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                                     operator_defaulted: [],
                                     operator_generics: [],
                                     operator_type_packs: [],
-                                    module: 0,
-                                    declaration: 476,
+                                    declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                                     generics: [],
                                     type_packs: [],
                                     defaulted: [],
@@ -821,12 +814,11 @@
                                       value: Expr {
                                         kind: Call {
                                           callee: Candidate {
-                                            operator: (0, 24),
+                                            operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                                             operator_defaulted: [],
                                             operator_generics: [],
                                             operator_type_packs: [],
-                                            module: 0,
-                                            declaration: 476,
+                                            declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                                             generics: [],
                                             type_packs: [],
                                             defaulted: [],
@@ -851,12 +843,11 @@
                                               value: Expr {
                                                 kind: Call {
                                                   callee: Candidate {
-                                                    operator: (0, 26),
+                                                    operator: `core::mul_<L, R, O>(lhs: L, rhs: R) -> O`,
                                                     operator_defaulted: [],
                                                     operator_generics: [],
                                                     operator_type_packs: [],
-                                                    module: 0,
-                                                    declaration: 483,
+                                                    declaration: `impl const core::mul_(lhs: i64, rhs: i64) -> i64`,
                                                     generics: [],
                                                     type_packs: [],
                                                     defaulted: [],
@@ -954,12 +945,11 @@
                   %0: i64 = lifted core.mul_ [0] (p0@0 member#1, p1@1 scale#2) admits [i64, i64] body [1] result i64 @0:643..657
                       [0] callee:
                         Candidate {
-                          operator: (0, 26),
+                          operator: `core::mul_<L, R, O>(lhs: L, rhs: R) -> O`,
                           operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
-                          module: 0,
-                          declaration: 483,
+                          declaration: `impl const core::mul_(lhs: i64, rhs: i64) -> i64`,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -978,12 +968,11 @@
                                 Expr {
                                   kind: Call {
                                     callee: Candidate {
-                                      operator: (0, 26),
+                                      operator: `core::mul_<L, R, O>(lhs: L, rhs: R) -> O`,
                                       operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
-                                      module: 0,
-                                      declaration: 483,
+                                      declaration: `impl const core::mul_(lhs: i64, rhs: i64) -> i64`,
                                       generics: [],
                                       type_packs: [],
                                       defaulted: [],
@@ -1032,12 +1021,11 @@
                   %1: i64 = lifted core.add_ [0] (p0@0 acc#0, p1@1 %0) admits [i64, i64] body [1] result i64 @0:637..657
                       [0] callee:
                         Candidate {
-                          operator: (0, 24),
+                          operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                           operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
-                          module: 0,
-                          declaration: 476,
+                          declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -1056,12 +1044,11 @@
                                 Expr {
                                   kind: Call {
                                     callee: Candidate {
-                                      operator: (0, 24),
+                                      operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                                       operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
-                                      module: 0,
-                                      declaration: 476,
+                                      declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                                       generics: [],
                                       type_packs: [],
                                       defaulted: [],
@@ -1110,12 +1097,11 @@
                   return: i64 = lifted core.add_ [0] (p0@0 %1, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:637..664
                       [0] callee:
                         Candidate {
-                          operator: (0, 24),
+                          operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                           operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
-                          module: 0,
-                          declaration: 476,
+                          declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -1136,12 +1122,11 @@
                                 Expr {
                                   kind: Call {
                                     callee: Candidate {
-                                      operator: (0, 24),
+                                      operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                                       operator_defaulted: [],
                                       operator_generics: [],
                                       operator_type_packs: [],
-                                      module: 0,
-                                      declaration: 476,
+                                      declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                                       generics: [],
                                       type_packs: [],
                                       defaulted: [],

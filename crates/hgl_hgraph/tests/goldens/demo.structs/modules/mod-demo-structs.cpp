@@ -251,7 +251,7 @@ struct impl_
         // when, line 78 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(pair_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(pair_hgl));
             return;
         }
     }

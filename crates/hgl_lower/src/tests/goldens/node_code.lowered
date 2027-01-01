@@ -5,7 +5,7 @@
     "i64"
   key:
     InstanceKey {
-      declaration: (0, 117),
+      declaration: `impl const core::gt_<T>(lhs: T, rhs: T) -> bool "requires compare_(T, T) -> CmpResult"`,
       generics: [Type(Whole("i64"))],
       packs: [],
       functions: [],
@@ -13,8 +13,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 39),
-          declaration: (0, 577),
+          operator: `core::compare_<L, R>(lhs: L, rhs: R) -> CmpResult`,
+          declaration: `impl const core::compare_<T>(lhs: T, rhs: T) -> CmpResult "requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"`,
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -61,7 +61,7 @@
     "arguments_1_0__list_str_"
   key:
     InstanceKey {
-      declaration: (0, 191),
+      declaration: `impl const core::join{separator: str = ...}(pieces: ...list<str>) -> str [pieces{1}]`,
       generics: [],
       packs: [],
       functions: [],
@@ -110,14 +110,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 198),
+      declaration: `const core::on_or_after<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -145,7 +145,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -161,14 +161,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 199),
+      declaration: `const core::on_or_before<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -196,7 +196,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -212,14 +212,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 206),
+      declaration: `const core::business_days_on<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -259,7 +259,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -275,14 +275,14 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 207),
+      declaration: `const core::business_days_back<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 193), declaration: (0, 197), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -322,7 +322,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -338,7 +338,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 208),
+      declaration: `const core::moved_on<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -383,7 +383,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -399,7 +399,7 @@
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 209),
+      declaration: `const core::moved_back<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -444,7 +444,7 @@
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 184, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,

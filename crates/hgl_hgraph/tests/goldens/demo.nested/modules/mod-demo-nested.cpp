@@ -89,7 +89,7 @@ struct impl_
         // when, line 48 (TIME-3)
         if (::hglrt::fn_all_valid(pairs_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(pairs_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(pairs_hgl, input_observer_0_, input_held_0_));
             return;
         }
     }
@@ -143,7 +143,7 @@ struct impl_
         // when, line 67 (TIME-3)
         if (::hglrt::fn_all_valid(tagged_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(tagged_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(tagged_hgl));
             return;
         }
     }
@@ -271,7 +271,7 @@ struct impl_
         // when, line 134 (TIME-3)
         if (::hglrt::fn_all_valid(basket_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(basket_hgl));
+            ::hglrt::publish(out_, ::hglrt::fn_delta_value(basket_hgl));
             return;
         }
     }

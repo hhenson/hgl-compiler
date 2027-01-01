@@ -56,7 +56,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // `dict<K, V>`, is expected (#2266).
     // CTRL-10, OPS-1, NUM-1: keep the intermediate operand types of
     // written unary and binary chains when typing a conditional arm.
-    ("constant.rs", 51),
+    // UNIT-13, TYPE-10, TYPE-14: check the written list lengths of
+    // named constants, including present children of a nullable list.
+    ("constant.rs", 53),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),

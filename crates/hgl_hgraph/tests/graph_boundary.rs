@@ -63,7 +63,8 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 // The two files that classified small values and borrowed fields had
 // no expression reads. Track their type matches as well (#3296).
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
-    ("types.rs", 42, 37),
+    // CTRL-10, TST-4, TST-16: a trace choice uses the storage type of its sources.
+    ("types.rs", 42, 38),
     // TYPE-16a: recognize a delta of a template parameter in a delta property.
     ("composites.rs", 60, 50),
     // TYPE-9: whole atomic outputs use the checked output reader. TIME-1: so
