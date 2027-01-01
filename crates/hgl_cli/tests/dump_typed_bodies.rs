@@ -47,6 +47,34 @@ fn the_dump_is_deterministic_and_names_selected_callees() {
     assert!(joined.contains(&callee), "{dump}");
 }
 
+/// FN-17: an instance for a given function is made within the command's
+/// limit on its size, and is not listed past it.
+#[test]
+fn the_size_limit_of_an_instance_is_the_commands() {
+    let root = scratch("dump-size");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "const fn next(x: i64) -> i64 => x + 1\n",
+            "const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "const fn two() -> i64 => applied(next, 1)\n",
+        ),
+    );
+    let root = argument(&root);
+    let made = |limit: &[&str]| {
+        let dumped = hgl(&[&["dump-typed-bodies", root.as_str()], limit].concat());
+        assert_eq!(text(&dumped.stderr), "");
+        assert_eq!(dumped.status.code(), Some(0));
+        text(&dumped.stdout)
+            .lines()
+            .any(|line| line.starts_with("--- app concrete ") && line.contains(" `applied` @"))
+    };
+    assert!(made(&[]));
+    assert!(!made(&["--instance-size-limit", "1"]));
+}
+
 /// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
 /// bounded and preserves the ordered `generic.instance_limit` diagnostic.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]

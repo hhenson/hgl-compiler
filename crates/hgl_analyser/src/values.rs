@@ -265,7 +265,7 @@ pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
-pub(crate) use operator_defaults::{OperatorDefaultReads, omitted_fields};
+pub(crate) use operator_defaults::{InheritedDefault, OperatorDefaultReads, omitted_fields};
 pub use part_equalities::PartEqualities;
 pub use services::InterfaceReads;
 pub(crate) use tables::BranchTables;

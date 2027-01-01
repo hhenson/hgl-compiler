@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use hgl_analyser::Program;
 
-use super::{declaration, program, typed};
-use crate::services::BodyId;
-use crate::services::flow::{Certainty, Flow, Flows, Source, Summary};
+use crate::{declaration, program, typed};
+use hgl_lower::services::BodyId;
+use hgl_lower::services::flow::{Certainty, Flow, Flows, Source, Summary};
 
 /// The interfaces the adaptors below serve and call, and the functions
 /// they wire: `count_of`, `parse` and the rest are nodes, and `first_of`

@@ -1,4 +1,4 @@
-//! The refusals of graph wiring and of runs (`crate::reasons`): a short program
+//! The refusals of graph wiring and of runs (`hgl_lower::reasons`): a short program
 //! that each refuses, and what each says of the issue that tracks it (#4758).
 
 use std::collections::BTreeSet;
@@ -7,9 +7,9 @@ use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::{SourceMap, Span};
 
 use super::{LIMITS, PASSES, program, program_without_core};
-use crate::codes::local::COMPILER_FAULT;
-use crate::print;
-use crate::reasons::{EACH, MAP_KEYS, RULED_OUT, RUNS, SELECTION, WIRE, WIRE_CHILD};
+use hgl_lower::codes::local::COMPILER_FAULT;
+use hgl_lower::print;
+use hgl_lower::reasons::{EACH, MAP_KEYS, RULED_OUT, RUNS, SELECTION, WIRE, WIRE_CHILD};
 
 /// A reason and a program of module `m` that is refused with it.
 const PROGRAMS: &[(&str, &str)] = &[
@@ -179,7 +179,7 @@ fn each_reason_has_a_program_it_refuses() {
     let mut missed = Vec::new();
     for (reason, source) in PROGRAMS {
         let program = program(&[("m.hgl", &format!("module m\n{source}\n"))]);
-        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+        let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
         let printed = print::graphs(&lowered, program.module_index("m"));
         if !printed.contains(&format!("unwritten({reason} ")) {
             let found = printed.lines().filter(|line| line.contains("unwritten("));
@@ -200,7 +200,7 @@ fn same(x: i64) -> i64 => x
 test t { let seen = eval same([1]) }
 ";
     let program = program_without_core(&[("m.hgl", source)]);
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let printed = print::lowered(&lowered);
     assert!(printed.contains("unwritten(EVAL_CORE "), "{printed}");
 }
