@@ -59,6 +59,7 @@ use annotation::{MatchRegion, match_line};
 pub use checked::{Analysis, Checked, check_program, open_calls, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
+pub use owner::unit_path;
 
 /// Why no executable case is run when the run is given no
 /// [`Executor`].
@@ -595,9 +596,8 @@ fn meets(
 mod test_support {
     use hgl_analyser::ParsedFile;
     use hgl_diagnostics::Diagnostics;
-    use hgl_lexer::{lex, literal};
     use hgl_parser::documentation::parse_examples;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     /// A program of one file, `m.hgl`, with its examples' diagnostics
@@ -618,10 +618,8 @@ mod test_support {
             let file = sources.add("m.hgl", text).unwrap();
             let limits = Limits::default();
             let mut front_end = Diagnostics::new();
-            let tokens = lex(&sources, file, &mut front_end);
-            literal::validate_literals(&sources, file, &tokens, &mut front_end);
             let entry = Entry::SourceFile;
-            let tree = parse(&sources, file, &tokens, entry, limits, &mut front_end);
+            let tree = parse_file(&sources, file, entry, limits, &mut front_end);
             let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
             let mut examples = Diagnostics::new();
             parsed.examples = parse_examples(&sources, file, &parsed.root, limits, &mut examples);
