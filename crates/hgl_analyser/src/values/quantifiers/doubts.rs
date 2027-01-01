@@ -3,7 +3,7 @@
 //! may then decide what the `any` binds. Part of [`super`].
 
 use super::*;
-use crate::declared::{substitute_within, types_may_meet};
+use crate::declared::{MemberTypes, substitute_within, types_may_meet};
 use crate::type_facts::mentions_where;
 use crate::values::unification::same_argument;
 
