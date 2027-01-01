@@ -40,7 +40,7 @@ use super::{
     written_type,
 };
 use crate::body::terms::{
-    Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
+    Aggregate, Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
 };
 use crate::body::walk::{self, own};
 use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
@@ -496,10 +496,9 @@ fn entry_of_literal(
     Ok(of)
 }
 
-/// EXPR-7: the first index in the `requires` written at `used` that is known
-/// and outside the tuple written before it.
-pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
-    let root = super::at(scope.program, used).ok()?;
+/// EXPR-7: each read in the `requires` written at `used` that can take an
+/// element of a tuple written in place, or held in a list written in place.
+fn literal_paths(root: At<'_>) -> impl Iterator<Item = (At<'_>, LiteralPath<'_>)> {
     let reads: Vec<_> = walk::written(root.body, [root.used])
         .into_iter()
         .map(|written| {
@@ -518,14 +517,42 @@ pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Opti
         .collect();
     reads
         .into_iter()
-        .filter(|at| !inner.contains(&at.used.at))
-        .filter_map(required_literal)
-        .find_map(|path| {
-            let mut outside = None;
-            // A read that is no constant may hold one that is outside.
-            let _ = entry_of_literal(path, scope, &mut outside);
-            outside
-        })
+        .filter(move |at| !inner.contains(&at.used.at))
+        .filter_map(|at| Some((at, required_literal(at)?)))
+        // The one read of a list takes no element of a tuple.
+        .filter(|(_, (literal, reads))| is_tuple(*literal) || reads.len() > 1)
+}
+
+/// True where `literal` constructs a tuple, and not a list.
+fn is_tuple(literal: At<'_>) -> bool {
+    matches!(
+        literal.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(Aggregate::Product)),
+            ..
+        }
+    )
+}
+
+/// The reads that [`outside_literal_tuple`] judges in the `requires` written
+/// at `used`, each with what it reads from.
+pub(crate) fn literal_tuple_reads(program: &Program, used: (OwnerId, Use)) -> Vec<Use> {
+    let Ok(root) = super::at(program, used) else {
+        return Vec::new();
+    };
+    literal_paths(root).map(|(at, _)| at.used).collect()
+}
+
+/// EXPR-7: the first index in the `requires` written at `used` that is known
+/// and outside the tuple written before it.
+pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    literal_paths(root).find_map(|(_, path)| {
+        let mut outside = None;
+        // A read that is no constant may hold one that is outside.
+        let _ = entry_of_literal(path, scope, &mut outside);
+        outside
+    })
 }
 
 /// True where the expression `at` names a parameter or another local.

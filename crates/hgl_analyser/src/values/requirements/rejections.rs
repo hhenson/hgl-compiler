@@ -126,19 +126,22 @@ impl Typer<'_> {
     }
 
     /// True where `report` is the `tuple.index` of an application that is
-    /// reported already. A construction that writes its generic arguments is
-    /// judged as a type and as a construction, which start at one place. The
-    /// index, its value and the tuple's bounds, which the message gives, tell
-    /// it from another application there.
+    /// reported already, or the limit that leaves it untold (GEN-13). A
+    /// construction that writes its generic arguments is judged as a type and
+    /// as a construction, which start at one place. The index, its value and
+    /// the tuple's bounds, which the message gives, tell it from another
+    /// application there.
     fn tuple_index_repeats(&self, report: &Diagnostic) -> bool {
-        report.code == Code::Catalogued(codes::TUPLE_INDEX)
-            && self.results.diagnostics.as_slice().iter().any(|earlier| {
-                earlier.code == report.code
-                    && earlier.primary.file == report.primary.file
-                    && earlier.primary.span.start == report.primary.span.start
-                    && earlier.message == report.message
-                    && earlier.related == report.related
-            })
+        matches!(
+            report.code,
+            Code::Catalogued(codes::TUPLE_INDEX | codes::INSTANCE_LIMIT)
+        ) && self.results.diagnostics.as_slice().iter().any(|earlier| {
+            earlier.code == report.code
+                && earlier.primary.file == report.primary.file
+                && earlier.primary.span.start == report.primary.span.start
+                && earlier.message == report.message
+                && earlier.related == report.related
+        })
     }
 
     fn record_rejection(
