@@ -36,6 +36,7 @@ use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
+use crate::collections::nested;
 use crate::composites::{Shape, port_type};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
@@ -45,7 +46,11 @@ use crate::{TARGET, codes};
 
 mod branches;
 mod captures;
+mod comprehensions;
+mod fixed_maps;
 mod lifted;
+mod list_traces;
+mod map_forms;
 mod maps;
 mod reductions;
 mod results;
@@ -455,7 +460,9 @@ impl<'a> Writer<'a> {
 
     /// The Rust of what a connection of `ty` carries, which has no parts.
     fn port(&mut self, ty: &Type, at: Location) -> String {
-        port_type(self.lowered.program, ty).unwrap_or_else(|| self.single(ty, at).to_string())
+        port_type(self.lowered.program, ty)
+            .or_else(|| nested(ty))
+            .unwrap_or_else(|| self.single(ty, at).to_string())
     }
 
     /// The Rust of a connection's scalar or enum.
@@ -553,6 +560,10 @@ impl<'a> Writer<'a> {
             Step::Block(block) => (
                 std::mem::take(&mut self.borrowed_temps),
                 block.gives.as_ref(),
+            ),
+            Step::Each(each) => (
+                self.borrowed_temps.clone(),
+                each.entry.as_ref().map(|entry| &entry.gives),
             ),
             // Maps and temporal selections can also read outer operands.
             // CTRL-4. At most one of its results is the value of the expression.
@@ -769,6 +780,12 @@ impl<'a> Writer<'a> {
         // operator, and no other one is written here.
         if let Some(fold) = &call.fold
             && let Some(made) = self.fixed_fold(fold, call, at)
+        {
+            return made;
+        }
+        // MAP-7: nor is core's own map over lists of a fixed size called.
+        if let Some(map) = &call.positions
+            && let Some(made) = self.fixed_map(map, call, at)
         {
             return made;
         }
@@ -1215,7 +1232,10 @@ impl<'a> Writer<'a> {
     fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
         let what = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
-            (_, _, Some(_)) => "a list comprehension in a graph",
+            (Over::Range { lower, upper }, [name], Some(entry)) => {
+                return self.comprehension(each, (lower, upper), *name, entry, depth);
+            }
+            (_, _, Some(_)) => "a list comprehension over a collection in a graph",
             (Over::While(_), _, _) => "a `while` loop in a graph",
             (Over::Positions { .. } | Over::Children { .. }, _, _) => {
                 "a `for` loop over a list connection in a graph"
@@ -1230,15 +1250,8 @@ impl<'a> Writer<'a> {
         String::new()
     }
 
-    /// The single binding and body of a half-open range loop (CTRL-15).
-    fn range(
-        &mut self,
-        (lower, upper): (&Ordinary, &Ordinary),
-        name: usize,
-        pass: &[Statement],
-        depth: usize,
-        ends: bool,
-    ) -> String {
+    /// The Rust of the two ends of a range (EXPR-16).
+    fn bounds(&mut self, lower: &Ordinary, upper: &Ordinary) -> (String, String) {
         let mut bound = |bound: &Ordinary| {
             let simple = bound.simple();
             let written = self.value(simple, bound.value.at);
@@ -1250,6 +1263,19 @@ impl<'a> Writer<'a> {
         if let Some(Simple::Int(_)) = first {
             lower.push_str("_i64");
         }
+        (lower, upper)
+    }
+
+    /// The single binding and body of a half-open range loop (CTRL-15).
+    fn range(
+        &mut self,
+        (lower, upper): (&Ordinary, &Ordinary),
+        name: usize,
+        pass: &[Statement],
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        let (lower, upper) = self.bounds(lower, upper);
         let name = self.locals[name].clone();
         let pass = self.statements(pass, depth + 1, false);
         let indent = indent(depth);

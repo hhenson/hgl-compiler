@@ -26,7 +26,7 @@ pub(crate) enum Walked {
 /// What the answer tells to a job that wakes nobody.
 fn answer(flow: Flow<'_>) -> Result<(), Box<Failure>> {
     match flow {
-        Flow::Idle | Flow::Ran(_) => Ok(()),
+        Flow::Idle | Flow::Ran(_) | Flow::Keyed(_) => Ok(()),
         Flow::Fail(failure) => Err(failure),
         Flow::Waits => unreachable!("only an evaluation waits"),
     }
@@ -149,6 +149,11 @@ pub(crate) fn walk(
                             plan.levels.add(due, reader);
                         }
                     });
+                }
+                Flow::Keyed(readers) => {
+                    for &reader in &readers[..plan.splitters(seq)] {
+                        plan.levels.add(frame.due(), reader);
+                    }
                 }
                 Flow::Fail(failure) => return Err(failure),
                 Flow::Waits => {

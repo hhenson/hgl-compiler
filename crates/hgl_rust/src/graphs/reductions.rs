@@ -269,7 +269,8 @@ impl Writer<'_> {
                 inputs.push(name.clone());
             }
         }
-        let made = self.child_call(child, inputs, result, &mut text, depth + 1);
+        let left = format!("return wiring.silent::<{result}>();");
+        let made = self.child_call(child, inputs, left, &mut text, depth + 1);
         let _ = write!(text, "{tab}{made}\n{}}}", indent(depth));
         text
     }

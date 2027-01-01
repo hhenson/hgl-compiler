@@ -21,7 +21,7 @@ use crate::wiring::{Selector, Wire, Wiring};
 
 mod result;
 pub(crate) use result::Told;
-pub use result::{BranchResult, BranchWires};
+pub use result::{BranchResult, BranchWires, Single};
 
 /// One fully linked child. A default has no label.
 pub(crate) struct Branch<K, V: BranchResult> {

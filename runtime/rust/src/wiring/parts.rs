@@ -30,6 +30,11 @@ pub struct PartWires {
 }
 
 impl PartWires {
+    /// Those of the nodes from `next` on, one for each leaf.
+    pub(super) fn of(wiring: LayoutId, next: u32) -> Self {
+        PartWires { wiring, next }
+    }
+
     /// The next leaf, which the caller knows to hold a `T`.
     pub(crate) fn next<T>(&mut self) -> Wire<T> {
         let index = self.next;
@@ -121,7 +126,7 @@ impl Wiring {
 }
 
 /// The number of a leaf among those of its entry.
-struct Nth(u32);
+pub(super) struct Nth(pub(super) u32);
 
 registered! {
     [] Nth { Self(nth) }

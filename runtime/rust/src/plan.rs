@@ -49,6 +49,9 @@ pub struct Plan {
     pub(crate) begins: Box<[u32]>,
     /// The `seq` of each wired node, or [`UNUSED`].
     seqs: Box<[u32]>,
+    /// How many readers of a node, the first ones, hear also of keys without a value
+    /// (MAP-10), each with the `seq` of that node, rising. Most nodes have none.
+    splitters: Box<[(u32, usize)]>,
     result: Option<AnyLink>,
     pub(crate) mesh_alias: bool,
     /// The readers of each port, in the order in which the ports were wired.
@@ -188,6 +191,13 @@ impl Plan {
         (seq != UNUSED).then_some(seq)
     }
 
+    /// How many of the readers of the node at `seq`, the first ones, hear also of keys
+    /// that come or go without a value.
+    pub(crate) fn splitters(&self, seq: u32) -> usize {
+        let found = self.splitters.binary_search_by_key(&seq, |(seq, _)| *seq);
+        found.map_or(0, |at| self.splitters[at].1)
+    }
+
     /// A mesh result may instead be a designation of another member.
     pub(crate) fn result_is<T: Stored>(&self) -> bool {
         self.result
@@ -259,7 +269,7 @@ impl<P: Piece> Record<P> {
         resolution: Option<(Link<()>, Link<()>)>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
-        let (mut changed, mut phase) = (false, Phase::Run);
+        let (mut changed, mut keyed, mut phase) = (false, false, Phase::Run);
         let done = match job {
             Job::Init(start) => {
                 phase = Phase::Init;
@@ -323,8 +333,11 @@ impl<P: Piece> Record<P> {
                 }
                 let done = own.run(consts, inputs, &mut out, cx);
                 changed = out.changed();
+                keyed = !changed && out.keyed;
                 if changed {
                     cx.record(at.link(), News::Value);
+                } else if keyed {
+                    cx.record(at.link(), News::Keys);
                 }
                 after(own, &done, cx.now() + 1, cx);
                 done
@@ -380,6 +393,7 @@ impl<P: Piece> Record<P> {
         match done {
             Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, phase))),
             Ok(()) if changed => Flow::Ran(readers),
+            Ok(()) if keyed => Flow::Keyed(readers),
             Ok(()) => Flow::Idle,
         }
     }
@@ -469,16 +483,19 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let mut records = Records::new(&room);
     // The place in memory of each node, by its `seq`.
     let mut places = vec![0; count];
-    let mut woken = Vec::new();
+    let (mut woken, mut splitters) = (Vec::new(), Vec::new());
     for (&node, place) in order.iter().zip(0..) {
         let mut heard = readers.hear(node, &seqs, &mut woken);
         if let Some(lists) = parts.of(node) {
             heard.all = lists;
+        } else if heard.splitters > 0 {
+            splitters.push((seqs[node as usize], heard.splitters));
         }
         kinds.record(&graph, node, heard, &mut records);
         places[seqs[node as usize] as usize] = place;
     }
     records.sort(&places);
+    splitters.sort_unstable();
 
     starts.sort_unstable();
     stops.sort_unstable();
@@ -511,6 +528,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         starts: starts.into(),
         stops: stops.into(),
         seqs: seqs.into(),
+        splitters: splitters.into(),
         mesh_alias,
         result,
         ports,
