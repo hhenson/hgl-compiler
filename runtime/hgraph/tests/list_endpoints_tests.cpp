@@ -1173,16 +1173,33 @@ struct GapEmptyRow {
     }
 };
 
-template <std::size_t Index>
-struct SaveEmptyRow {
-    static constexpr auto name = Index == 0 ? "test::save_empty_row_0" : "test::save_empty_row_1";
+/// A reference to the position `Index` of a list of `C`, which stays on that child.
+template <class C, std::size_t Index>
+struct SaveRow {
+    static constexpr auto name = Index == 0 ? "test::save_row_0" : "test::save_row_1";
 
     static void eval(hgraph::In<"once", hgraph::TS<i64>>,
-                     hgraph::In<"rows", EmptyRows, hgraph::InputActivity::Passive> rows,
-                     hgraph::Out<hgraph::REF<EmptyRow>> out_) {
+                     hgraph::In<"rows", hgraph::TSL<C>, hgraph::InputActivity::Passive> rows,
+                     hgraph::Out<hgraph::REF<C>> out_) {
         out_.set(rows.base().indexed_child_at(Index).reference());
     }
 };
+
+/// `SaveRow` of the position `Index` of `rows`, saved in the first cycle.
+template <std::size_t Index, class C>
+hgraph::Port<C> saved_row(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<C>>& rows) {
+    return hgraph::wire<SaveRow<C, Index>>(wiring, replayed(wiring, Dense<i64>{1}), rows).template as<C>();
+}
+
+/// Wires the readers `Saved0` and `Saved1` to saved references to the first two
+/// positions of `rows`.
+template <class Saved0, class Saved1, class C>
+void watch_saved_rows(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<C>>& rows) {
+    const auto saved0 = saved_row<0>(wiring, rows);
+    const auto saved1 = saved_row<1>(wiring, rows);
+    hgraph::wire<Saved0>(wiring, saved0);
+    hgraph::wire<Saved1>(wiring, saved1);
+}
 
 struct WatchEmptyRowsDelta {
     static constexpr auto name = "test::watch_empty_rows_delta";
@@ -1229,8 +1246,7 @@ struct WatchInnerEmptyRow {
 void drop_empty_rows_in_another_executor() {
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 2}));
-        const auto saved =
-            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+        const auto saved = saved_row<0>(wiring, rows);
         hgraph::wire<WatchInnerEmptyRow>(wiring, saved);
     });
 }
@@ -1281,8 +1297,7 @@ TEST_CASE("capture clears a failed writer's empty tail before a later evaluation
     hgraph::Wiring wiring;
     const auto captured = hglrt::capture<CapturedEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2}));
     const auto rows = hglrt::captured_value(captured);
-    const auto saved =
-        hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+    const auto saved = saved_row<0>(wiring, rows);
     hgraph::wire<WatchEmptyRow0Saved>(wiring, saved);
     hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
     InterruptExit interrupt;
@@ -1349,14 +1364,9 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     inner_row_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
-        const auto saved0 =
-            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
-        const auto saved1 =
-            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
         hgraph::wire<WatchEmptyRow0Direct>(wiring, hglrt::element_port(rows, 0));
-        hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
-        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
+        watch_saved_rows<WatchEmptyRow0Saved, WatchEmptyRow1Saved>(wiring, rows);
     });
     REQUIRE(empty_rows_deltas.size() == 2);
     // Step 1: only position 1 and the size changed; no false updated[0].
@@ -1374,13 +1384,8 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     empty_row1_saved.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<GapEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
-        const auto saved0 =
-            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
-        const auto saved1 =
-            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
-        hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
-        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
+        watch_saved_rows<WatchEmptyRow0Saved, WatchEmptyRow1Saved>(wiring, rows);
     });
     REQUIRE(empty_rows_deltas.size() == 2);
     CHECK(empty_rows_deltas[1].second == EmptyRowsDelta{.removed = {0}});
@@ -1470,17 +1475,6 @@ struct RestoreGroup {
     }
 };
 
-template <std::size_t Index>
-struct SaveGroup {
-    static constexpr auto name = Index == 0 ? "test::save_group_0" : "test::save_group_1";
-
-    static void eval(hgraph::In<"once", hgraph::TS<i64>>,
-                     hgraph::In<"groups", Groups, hgraph::InputActivity::Passive> groups,
-                     hgraph::Out<hgraph::REF<Group>> out_) {
-        out_.set(groups.base().indexed_child_at(Index).reference());
-    }
-};
-
 template <auto* Seen>
 struct WatchGroup {
     static constexpr auto name = Seen == &group0_direct  ? "test::watch_group_0_direct"
@@ -1502,14 +1496,9 @@ const auto& restored_groups(i64 step) {
     group1_saved.clear();
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
         const auto groups = hgraph::wire<RestoreGroup>(wiring, replayed(wiring, Dense<i64>{0, step}));
-        const auto saved0 =
-            hgraph::wire<SaveGroup<0>>(wiring, replayed(wiring, Dense<i64>{1}), groups).as<Group>();
-        const auto saved1 =
-            hgraph::wire<SaveGroup<1>>(wiring, replayed(wiring, Dense<i64>{1}), groups).as<Group>();
         hgraph::wire<ObserveChanges<Groups>>(wiring, groups);
         hgraph::wire<WatchGroup<&group0_direct>>(wiring, hglrt::element_port(groups, 0));
-        hgraph::wire<WatchGroup<&group0_saved>>(wiring, saved0);
-        hgraph::wire<WatchGroup<&group1_saved>>(wiring, saved1);
+        watch_saved_rows<WatchGroup<&group0_saved>, WatchGroup<&group1_saved>>(wiring, groups);
     });
     return changes;
 }

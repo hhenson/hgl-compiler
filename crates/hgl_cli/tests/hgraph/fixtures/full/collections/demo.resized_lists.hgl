@@ -349,6 +349,33 @@ fn empty_changed(xs: list<Empty>) -> bool { when modified(xs) { return modified(
 fn restored_empty_changed(step: i64) -> bool => empty_changed(restore_empty(step))
 test restored_fieldless_struct { assert eval restored_empty_changed([0, 1]) == [true, false] }
 
+# TIME-7, END-5: giving back a set with the members it had changes the size of
+# the list alone, and wakes no reader of the position.
+fn restore_set(step: i64) -> list<set<i64>> {
+    inject out
+    when {
+        if step == 0 { out = [{7,}, {9,}] }
+        if step == 1 {
+            out = []
+            out = [{7,}]
+        }
+        if step == 2 {
+            out = []
+            out = delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {7,})})
+        }
+    }
+}
+fn set_updated(xs: list<set<i64>>) -> bool { when modified(xs) { return modified(xs[0]) } }
+fn set_woken(xs: list<set<i64>>) -> bool { when modified(xs[0]) { return valid(xs[0]) } }
+fn restored_set_updated(step: i64) -> bool => set_updated(restore_set(step))
+fn restored_set_woken(step: i64) -> bool => set_woken(restore_set(step))
+test restored_set {
+    assert eval restored_set_updated([0, 1]) == [true, false]
+    assert eval restored_set_updated([0, 2]) == [true, false]
+    assert eval restored_set_woken([0, 1]) == [true, _]
+    assert eval restored_set_woken([0, 2]) == [true, _]
+}
+
 # TIME-3, TIME-7, END-7: empty fields publish on first arrival, also
 # inside a dictionary entry. A vacant sibling changing size stays quiet.
 struct Parts {
@@ -390,7 +417,7 @@ test fixed_update_bounds {
     assert raises("value.size_mismatch") { eval resize([-1]) }
 }
 
-# eval-run: compiler, 18 tests: generated guards and deltas when hgraph reuses, clears or drops positions or writes empty children (#2744, #2757, #4407, #5346)
+# eval-run: compiler, 19 tests: generated guards and deltas when hgraph reuses, clears or drops positions or writes empty children (#2744, #2757, #4407, #5346)
 
 # A position that held nothing before the cycle lost nothing, whatever the cycle
 # gave it and took again (TYPE-16e.1, TIME-7).
