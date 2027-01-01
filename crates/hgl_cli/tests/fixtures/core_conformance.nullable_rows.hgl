@@ -21,3 +21,5 @@ test fixed_nullable_reduction_takes_list_members {
         delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
     ]) == [[11, 11], [9, 10], [11, 11]]
 }
+
+# eval-run: compiler, 1 test: Check nullable fixed-list wiring with pinned Core folds until Core includes the #2351 trace.
