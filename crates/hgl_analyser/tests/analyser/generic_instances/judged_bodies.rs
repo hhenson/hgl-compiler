@@ -1092,9 +1092,10 @@ fn declared_plain_value_type_proves_callee_requirements_without_requires() {
 }
 
 /// GEN-3d and GEN-7c: only written plain alternatives supply a domain.
-/// A type function contributes no equality or finite membership.
+/// GEN-3d, GEN-7c, GEN-13b: a type function is read as the type it gives, and
+/// an equality in either order. Each alternative has to meet the callee.
 #[test]
-fn type_trials_require_written_plain_alternatives() {
+fn type_trials_read_each_written_alternative() {
     let checked = module(concat!(
         "const fn only_str<M>() -> bool requires type(M) == str => true\n",
         "const fn equal<N>() -> bool requires type(N) == strip_null(str?) => only_str<N>()\n",
@@ -1102,18 +1103,16 @@ fn type_trials_require_written_plain_alternatives() {
         "const fn narrows<N>() -> bool requires type(N) == strip_null(str?) && type(N) in {i64, str} => only_str<N>()\n",
         "const fn reversed<N>() -> bool requires str == type(N) => only_str<N>()\n",
         "const fn direct<N>() -> bool requires type(N) == str && type(N) in {strip_null(i64?), str} => only_str<N>()\n",
-        "test written_types { assert direct<\"a\">() }\n",
+        "const fn wider<N>() -> bool requires type(N) in {str, strip_null(i64?)} => only_str<N>()\n",
+        "const fn other<N>() -> bool requires strip_null(i64?) == type(N) => only_str<N>()\n",
+        "test written_types { assert direct<\"a\">() && equal<\"a\">() && reversed<\"a\">() }\n",
     ));
     let findings = checked.summary();
-    assert_eq!(findings.len(), 4, "{}", checked.report);
-    for (finding, line) in findings.iter().zip([3, 4, 5, 6]) {
+    assert_eq!(findings.len(), 2, "{}", checked.report);
+    for (finding, line) in findings.iter().zip([8, 9]) {
         assert!(
-            finding.starts_with(&format!("m.hgl:{line}:")),
-            "{}",
-            checked.report
-        );
-        assert!(
-            finding.ends_with("constraint/requires.unmet GEN-7"),
+            finding.starts_with(&format!("m.hgl:{line}:"))
+                && finding.ends_with("constraint/requires.unmet GEN-7"),
             "{}",
             checked.report
         );

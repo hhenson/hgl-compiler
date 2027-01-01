@@ -631,7 +631,7 @@ if only.sequence() && only.view().entries().next().is_none());
             }
         }
         if input.ty.is_untold() {
-            Type::Unknown
+            input.ty.clone()
         } else {
             delta
         }

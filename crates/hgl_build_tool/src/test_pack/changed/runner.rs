@@ -514,6 +514,29 @@ mod tests {
         }
     }
 
+    /// Run a plan whose every case passes. Give the names of each launched
+    /// batch, in launch order.
+    fn launches_when_all_pass<'a>(
+        plan: &'a [PlannedCase],
+        pack: &'a Pack,
+        jobs: usize,
+        out: impl Write,
+    ) -> Result<Vec<Vec<&'a str>>> {
+        let scratch = tempfile::tempdir()?;
+        let mut launched = Vec::new();
+        let (failed, deferred) =
+            run_batches(plan, pack, jobs, scratch.path(), out, |_, names, _, _| {
+                let count = names.len();
+                launched.push(names);
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count].into()))
+                }))
+            })?;
+        assert!(!failed);
+        assert!(deferred.is_empty());
+        Ok(launched)
+    }
+
     #[test]
     fn analyser_batches_keep_edit_priority() -> Result<()> {
         let mut pack = two_programs();
@@ -530,26 +553,8 @@ mod tests {
             planned(0, "kept_b", false),
             planned(1, "total::kept", false),
         ];
-        let scratch = tempfile::tempdir()?;
-        let mut launched = Vec::new();
-        let (failed, deferred) = run_batches(
-            &plan,
-            &pack,
-            2,
-            scratch.path(),
-            io::sink(),
-            |_, names, _, _| {
-                let count = names.len();
-                launched.push(names);
-                Ok(Some(move || {
-                    (Ok(()), move |_: &mut File| Ok(vec![Some(0); count].into()))
-                }))
-            },
-        )?;
-        assert!(!failed);
-        assert!(deferred.is_empty());
         assert_eq!(
-            launched,
+            launches_when_all_pass(&plan, &pack, 2, io::sink())?,
             [
                 vec!["total::edited"],
                 vec!["a", "b"],
@@ -640,7 +645,6 @@ mod tests {
     fn adjacent_analyser_unit_cases_are_spread_over_small_batches() -> Result<()> {
         let mut pack = two_programs();
         pack.programs[0].crate_dir = "crates/hgl_analyser".into();
-        let scratch = tempfile::tempdir()?;
         let mut plan = vec![
             planned(0, "edited_a", true),
             planned(0, "edited_b", true),
@@ -649,24 +653,8 @@ mod tests {
         plan.extend((0..130).map(|index| of_crate(&format!("slow_{index:03}"), 0)));
         plan.extend((0..5).map(|index| of_crate(&format!("far_{index}"), usize::MAX)));
         for jobs in [4, 6] {
-            let mut launched = Vec::new();
             let mut log = Vec::new();
-            let (failed, deferred) = run_batches(
-                &plan,
-                &pack,
-                jobs,
-                scratch.path(),
-                &mut log,
-                |_, names, _, _| {
-                    let count = names.len();
-                    launched.push(names);
-                    Ok(Some(move || {
-                        (Ok(()), move |_: &mut File| Ok(vec![Some(0); count].into()))
-                    }))
-                },
-            )?;
-            assert!(!failed);
-            assert!(deferred.is_empty());
+            let launched = launches_when_all_pass(&plan, &pack, jobs, &mut log)?;
             let sizes: Vec<_> = launched.iter().map(Vec::len).collect();
             let mut expected = vec![2, 1];
             expected.extend([8; 16]);

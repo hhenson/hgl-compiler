@@ -35,7 +35,7 @@ use crate::{codes, error};
 
 use super::Env;
 use super::calls::DependentValues;
-use super::candidates::{Implementation, Read, TakenDefault};
+use super::candidates::{Implementation, Read, TakenDefault, bind_written_types};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
 use super::inference::{
@@ -463,7 +463,7 @@ fn fit_operator_values(
         fixed,
         mut type_packs,
     } = Closed::written(signature, arguments);
-    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.contains(&Type::Unknown));
+    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.iter().any(Type::is_untold));
     let mut held = Vec::new();
     let mut found: Vec<_> = (signature.generics.iter().enumerate())
         .map(|(index, generic)| {
@@ -1789,11 +1789,11 @@ fn candidate_pairs<'a>(
     Some(pairs)
 }
 
-/// GEN-6, GEN-8: start with the generic values shared with the operator.
-fn shared_value_arguments(
-    kind: DeclarationKind,
+/// GEN-6, GEN-8: start with the generic arguments shared with the operator.
+fn shared_arguments(
+    program: &Program,
     cand_sig: &Signature,
-    public: &Signature,
+    (operator, public): (&Declaration, &Signature),
     request: &Requested<'_>,
 ) -> Vec<Option<Argument>> {
     let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
@@ -1803,7 +1803,7 @@ fn shared_value_arguments(
             // GEN-40: the key and result bind their own sizes, even
             // when the implementation swaps two public names. Only
             // independent options are shared by name (GEN-39b).
-            if kind == DeclarationKind::Mesh
+            if operator.kind == DeclarationKind::Mesh
                 && cand_sig
                     .parameters
                     .iter()
@@ -1819,6 +1819,13 @@ fn shared_value_arguments(
             *slot = theirs.and_then(|(_, given)| given.clone());
         }
     }
+    bind_written_types(
+        program,
+        cand_sig,
+        (operator, public),
+        &request.found,
+        &mut found,
+    );
     found
 }
 
@@ -1896,7 +1903,7 @@ fn bind_candidate_generics(
 ) -> Option<CandidateBinding> {
     let ((_, cand_sig), (operator, public)) = implementation;
     let open = request.open.as_slice();
-    let mut found = shared_value_arguments(operator.kind, cand_sig, public, request);
+    let mut found = shared_arguments(typer.env.program, cand_sig, (operator, public), request);
 
     // 2. GEN-5: match the requested output before the inputs. What it
     // leaves open is the inputs' to say, and so is whether a candidate that

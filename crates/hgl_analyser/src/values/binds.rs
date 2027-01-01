@@ -4,9 +4,10 @@
 //! stands is the declaration walk's (`declare`), and what two of them
 //! serve is admission's (hgl-compiler#1997).
 
+use crate::near_names::{among_call, among_unwritten};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Location, Section};
 
 use super::Typer;
 use super::operands::SourceUse;
@@ -195,7 +196,16 @@ impl Typer<'_> {
                         format!("`bind` has no option `{word}`"),
                         "SVC-20",
                     )
-                    .with_note("an adaptor's own options follow its name"),
+                    .with_note("an adaptor's own options follow its name")
+                    .seeking(
+                        word,
+                        among_unwritten(
+                            "`bind`",
+                            "an option",
+                            BOUNDS.iter().map(|(name, _)| *name),
+                            (node.owner, node.used),
+                        ),
+                    ),
                 );
             }
             let first = place.and_then(|place| read[place].as_ref().map(|(_, first)| *first));
@@ -310,13 +320,17 @@ impl Typer<'_> {
                     .map(|(_, first)| *first)
             });
             if place.is_none() {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{}` has no option `{word}`", name.text),
-                    "SVC-11",
-                ));
+                let call = (target.owner, target.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{}` has no option `{word}`", name.text),
+                        "SVC-11",
+                    )
+                    .seeking(word, among_call(&name.text, None, call, Section::Options)),
+                );
             }
             if let Some(first) = first {
                 self.given_twice(word, at, first);

@@ -3135,10 +3135,20 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::Range {
                 lower: left,
                 upper: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 self.collect_hir_expr(left, None, None, locals, result_type, false, demand);
                 self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                let options = within.iter().map(|entry| &entry.value);
+                for part in std::iter::once(&**left).chain(options).chain([&**right]) {
+                    self.collect_hir_expr(part, None, None, locals, result_type, false, demand);
+                }
             }
             ExprKind::Construct { arguments, .. } | ExprKind::Delta { arguments } => {
                 for argument in arguments {
