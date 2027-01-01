@@ -127,8 +127,11 @@ The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
 - **Build.** `cargo build --offline --target host-tuple --target-dir DIR/target`,
   with `--jobs` passed on. The driver forces panic unwinding and sets
   `CARGO_ENCODED_RUSTFLAGS` to an empty value to mask ambient Rust flags.
-  Generated crates use `opt-level` 0, 2 or 3 for `none`, `normal` or `full`.
-  Carried crates use level 3.
+  The workspace's manifest states the whole profile. `none` and `normal` are
+  Cargo's `dev` profile with generated crates at `opt-level` 0 or 2 and carried
+  crates at 3. `full` is a `release` build: level 3 for every crate, link-time
+  optimisation, one codegen unit and no debug assertions. Overflow checks,
+  unwinding and line tables are on at each level.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 

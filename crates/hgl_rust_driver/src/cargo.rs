@@ -11,6 +11,8 @@ use hgl_rust::runtime::OLDEST_RUST;
 use hgl_rust::{PROGRAM, TARGET};
 use serde_json::Value;
 
+use crate::profile::Profile;
+
 /// A successful build.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Built {
@@ -21,10 +23,14 @@ pub(crate) struct Built {
 }
 
 /// Builds the workspace in `directory`, with `jobs` at once where that is
-/// given.
-pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Built, String> {
+/// given. `profile` is the one that the workspace's manifest has.
+pub(crate) fn build(
+    directory: &Path,
+    jobs: Option<NonZeroUsize>,
+    profile: Profile,
+) -> Result<Built, String> {
     progress::begin(Phase::Compiling);
-    let output = command(directory, jobs)
+    let output = command(directory, jobs, profile)
         .output()
         .map_err(|error| not_started(&error))?;
     let said = Said::read(&output.stdout, &output.stderr);
@@ -63,8 +69,8 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
 /// absolute one Cargo would read a `{` as the start of a variable.
 pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
 
-/// `cargo build` of the workspace in `directory`.
-pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
+/// `cargo build` of the workspace in `directory` with `profile`.
+pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Profile) -> Command {
     let mut command = Command::new("cargo");
     command
         .current_dir(directory)
@@ -75,12 +81,9 @@ pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
         .arg(directory.join("target"))
         .args(OWN_BUILD_DIRECTORY)
         // We run the executable here, and the engine needs unwinding.
-        .args([
-            "--target",
-            "host-tuple",
-            "--config",
-            "profile.dev.panic='unwind'",
-        ])
+        .args(["--target", "host-tuple", "--profile", profile.name])
+        .arg("--config")
+        .arg(format!("profile.{}.panic='unwind'", profile.name))
         // Even empty, the highest-priority flags mask Cargo's build and target flags.
         .env("CARGO_ENCODED_RUSTFLAGS", "");
     if let Some(jobs) = jobs {
@@ -280,6 +283,8 @@ fn numbers(version: &str) -> Option<Vec<u32>> {
 mod tests {
     use std::fs;
 
+    use hgl_driver::target::Optimisation;
+
     use super::*;
 
     /// The first two rows of the issue's table, and an old Cargo that reads no
@@ -418,26 +423,34 @@ mod tests {
     /// number of jobs does reach Cargo.
     #[test]
     fn cargo_is_started_offline_with_the_jobs_and_without_the_flags() {
-        let command = command(Path::new("/w"), NonZeroUsize::new(3));
-        let arguments: Vec<_> = command.get_args().map(|part| part.to_str()).collect();
-        let arguments: Vec<_> = arguments.into_iter().flatten().collect();
-        assert_eq!(arguments[..2], ["build", "--offline"]);
-        assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
-        assert!(arguments.windows(2).any(|two| two == OWN_BUILD_DIRECTORY));
-        assert!(
-            arguments
-                .windows(2)
-                .any(|two| two == ["--target", "host-tuple"])
-        );
-        assert!(
-            arguments
-                .windows(2)
-                .any(|two| two == ["--config", "profile.dev.panic='unwind'"])
-        );
-        assert!(command.get_envs().any(|(key, value)| {
-            key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|flags| flags.is_empty())
-        }));
-        assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+        for (optimisation, name) in [
+            (Optimisation::None, "dev"),
+            (Optimisation::Normal, "dev"),
+            (Optimisation::Full, "release"),
+        ] {
+            let profile = Profile::of(optimisation);
+            let command = command(Path::new("/w"), NonZeroUsize::new(3), profile);
+            let arguments: Vec<_> = command.get_args().map(|part| part.to_str()).collect();
+            let arguments: Vec<_> = arguments.into_iter().flatten().collect();
+            assert_eq!(arguments[..2], ["build", "--offline"]);
+            assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
+            let unwinding = format!("profile.{name}.panic='unwind'");
+            for expected in [
+                OWN_BUILD_DIRECTORY,
+                ["--target", "host-tuple"],
+                ["--profile", name],
+                ["--config", unwinding.as_str()],
+            ] {
+                assert!(
+                    arguments.windows(2).any(|two| two == expected),
+                    "{expected:?}"
+                );
+            }
+            assert!(command.get_envs().any(|(key, value)| {
+                key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|flags| flags.is_empty())
+            }));
+            assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+        }
     }
 
     #[test]
@@ -485,16 +498,25 @@ rustflags = ["--invalid-target-flag"]
 
 [profile.dev]
 panic = "abort"
+
+[profile.release]
+panic = "abort"
 "#,
         )
         .unwrap();
-        for by_variable in [false, true] {
-            let mut command = command(&directory, None);
+        for (by_variable, optimisation) in [
+            (false, Optimisation::None),
+            (true, Optimisation::None),
+            (false, Optimisation::Full),
+            (true, Optimisation::Full),
+        ] {
+            let mut command = command(&directory, None, Profile::of(optimisation));
             if by_variable {
                 command
                     .env("CARGO_BUILD_TARGET", "also-not-a-target")
                     .env("CARGO_BUILD_RUSTFLAGS", "--invalid-env-build-flag")
                     .env("CARGO_PROFILE_DEV_PANIC", "abort")
+                    .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
                     .env("RUSTFLAGS", "--invalid-env-flag");
             }
             let output = command.output().unwrap();
@@ -542,7 +564,7 @@ panic = "abort"
                 (name, directory)
             });
             let build = |directory: &Path| {
-                let mut command = command(directory, None);
+                let mut command = command(directory, None, Profile::of(Optimisation::None));
                 if by_variable {
                     command.env("CARGO_BUILD_BUILD_DIR", &shared);
                 } else {
