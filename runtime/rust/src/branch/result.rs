@@ -15,7 +15,7 @@ use std::any::Any;
 use super::*;
 use crate::beyond::{self, Beyond, Reach, Seen};
 use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
-use crate::memory::Spot;
+use crate::memory::{Side, Spot};
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;
@@ -574,10 +574,9 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
     }
 
     fn give((first, rest): &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
-        if at.first().holds(output) {
-            A::give(first, at.first(), output, into);
-        } else {
-            B::give(rest, at.rest(), output, into);
+        match at.side(output) {
+            Side::First(at) => A::give(first, at, output, into),
+            Side::Rest(at) => B::give(rest, at, output, into),
         }
     }
 
@@ -588,10 +587,9 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
         output: u32,
         into: &mut dyn Any,
     ) {
-        if at.first().holds(output) {
-            A::seek(&links.first, from, at.first(), output, into);
-        } else {
-            B::seek(&links.rest, from, at.rest(), output, into);
+        match at.side(output) {
+            Side::First(at) => A::seek(&links.first, from, at, output, into),
+            Side::Rest(at) => B::seek(&links.rest, from, at, output, into),
         }
     }
 
@@ -630,8 +628,8 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
     }
 
     fn give(held: &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
-        if let Some(nth) = at.element(output) {
-            P::give(&held[nth], at.nth(nth), output, into);
+        if let Some((nth, at)) = at.element(output) {
+            P::give(&held[nth], at, output, into);
         }
     }
 
@@ -642,8 +640,8 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
         output: u32,
         into: &mut dyn Any,
     ) {
-        if let Some(nth) = at.element(output) {
-            P::seek(&links[nth], from, at.nth(nth), output, into);
+        if let Some((nth, at)) = at.element(output) {
+            P::seek(&links[nth], from, at, output, into);
         }
     }
 

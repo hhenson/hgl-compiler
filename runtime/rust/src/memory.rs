@@ -40,7 +40,7 @@ mod slab;
 mod tests;
 
 pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
-pub(crate) use link::{Link, Node, Spot};
+pub(crate) use link::{Link, Node, Side, Spot};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 

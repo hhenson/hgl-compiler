@@ -63,8 +63,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/left_out.rs", 2),
     // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
     // constants, including when an enclosing expression groups the braces.
-    // EXPR-7, GEN-3: an index is judged by the sequence or the tuple written
-    // before it, also before the argument that it names is known.
+    // TYPE-9, TYPE-14: a part is found through the written type of its place.
+    // EXPR-7, GEN-3: a `requires` reads an entry of a literal written there.
     ("constant/parts.rs", 25),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
@@ -79,6 +79,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
+    // GEN-16g: a modifier is written before a requirement's argument.
     ("read.rs", 4),
     // GEN-14: a rejected application is the first comparison of a
     // written run, stopping at a grouped operand.
@@ -100,6 +101,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
+    // GEN-16g: the modifier written before a requirement's argument.
     ("values/written.rs", 3),
 ];
 
@@ -130,6 +132,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
     ("src/values/operands.rs", 1),
+    // GEN-16g: the `var` or `const` before a requirement's argument.
     ("src/values/requirements/options.rs", 2),
     ("src/values/results.rs", 1),
     ("src/values/written.rs", 5),
@@ -244,6 +247,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     // TYPE-7 replays a case label. EXPR-18 locates the read of a compound place.
     ("values/graph_instance.rs", [2, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
+    // GEN-7, GEN-19: kept brackets and a kept member are read again at their use.
     ("values/members.rs", [2, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.
     ("values/operands.rs", [1, 0, 0, 0]),

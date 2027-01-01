@@ -1154,7 +1154,8 @@ fn a_comparison_without_a_candidate_is_selected_again() {
     };
     let declared = "struct Own { rank: i64 }\nconst fn held(x: Own) -> Own => x\n";
     let early = read_with_core(declared, || (), |program, _| program.clone());
-    assert!(matches!(compared(&early), Comparison::Deferred));
+    // OPS-14: as a part it is ordered by its fields.
+    assert!(matches!(compared(&early), Comparison::Ordered));
     // The type has the same place where the candidate is declared after it.
     let candidate = "impl const fn compare_(lhs: Own, rhs: Own) -> CmpResult => .less\n";
     let mut later = read_with_core(
