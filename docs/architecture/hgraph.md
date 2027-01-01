@@ -413,8 +413,8 @@ library" below): its CMake project, configured with `HGL_HGRAPH_SDK`,
 `hglrt/hglrt.h`, the fixed include set, and `hglrt/host.h`, the test
 host's light header, which an entry unit includes alone; core's natives
 in `hglrt`, a native being defined where its name followed by `(` is in a
-header under `include/`, and core's enums its natives take where it
-declares an `enum class` of the name; and its test host,
+header under `include/`, and core's enums its natives take, which
+`runtime.rs` lists and a test holds to the headers; and its test host,
 `hglrt::testing`. An executable is run as `EXE RESULTS NAME...`, and the
 results are `start N`, `passed N`, `failed N LINE TEXT` and `unloaded N
 TEXT` (`hglrt/host.h`), read by `hgl_driver::results`, with LINE a line of
@@ -436,7 +436,9 @@ writes only what opens, serves, calls and closes it.
 
 A run that reaches a service composes in this order (SVC-11, SVC-22):
 
-1. The options of each `bind`, evaluated before the graph is built.
+1. The options of each `bind`, evaluated before the graph is built. The
+   graphs of a generic binding share them, and one that nothing uses has
+   them evaluated all the same.
 2. `Composing`, the run's set of instances. Each instance is opened with its
    types, its name and what crosses a feedback, as the plan says
    (SVC-23, SVC-24). `keys`, `requests` or the
@@ -970,7 +972,7 @@ edited and unrecorded databases.
 An export checks the database path against the sources on both cold and
 reused builds (#3550).
 
-The providers of the program's own native functions and adaptors
+The providers of the program's own native functions, adaptors and types (NATIVE-6)
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
 assembler writes `modules/check-MODULE.cpp` for each, which takes the address
 of each function its author defines, an adaptor's `make` and a native type's

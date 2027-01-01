@@ -147,7 +147,8 @@ fn an_endpoint_operation_with_a_generic_argument_is_the_same_form() {
 /// the enclosing node by its name, or `out`, and nothing else ... Every
 /// other function takes the payload". TYPE-12: "`endpoint<T>` is the
 /// endpoint of a temporal value of T, for a function that takes the
-/// endpoint and not its payload".
+/// endpoint and not its payload". Core's LIFT-15 keeps the view borrowed:
+/// a held payload cannot supply the endpoint.
 #[test]
 fn an_endpoint_parameter_takes_an_input_by_its_name() {
     let checked = module(concat!(

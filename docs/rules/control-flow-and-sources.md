@@ -323,6 +323,9 @@ lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values.
+- A branch takes each connection that it uses and that has a value where the branch is
+  written, also a `let` that an anonymous function around it captures (FN-14, #5276). Tested by
+  `each_graph_has_one_place` and `review.branch_lets`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
