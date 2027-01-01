@@ -281,6 +281,19 @@ impl Operand {
         }
     }
 
+    /// TYPE-14: the `T` itself, where this ordinary `T` is taken as a `T?`. `None` for
+    /// any other operand.
+    pub fn payload(&self) -> Option<Operand> {
+        let mut payload = self.clone();
+        let value = match &mut payload {
+            Operand::Value { value } => &mut value.value,
+            Operand::Default { value, .. } => &mut value.value,
+            _ => return None,
+        };
+        // `take` leaves `false` and gives what the flag was.
+        std::mem::take(&mut value.widened).then_some(payload)
+    }
+
     /// A literal option after numeric fitting (EXPR-5).
     pub fn fitted_literal(&self) -> Option<Simple> {
         match self {

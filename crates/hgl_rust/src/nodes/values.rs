@@ -9,8 +9,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Function, Hold, Otherwise, Over, Pass,
-    Raises, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Function, Hold, Otherwise,
+    Over, Pass, Raises, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -21,7 +21,7 @@ use crate::natives::{self, Native};
 use crate::program::place;
 
 use super::repr::Repr;
-use super::{Writer, indent};
+use super::{CLEARED, Writer, indent};
 
 impl Writer<'_> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
@@ -168,7 +168,16 @@ impl Writer<'_> {
                     };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
+                    let _ = writeln!(text, "{tab}let temp2 = {value};");
+                    if self.clears {
+                        // END-4. It fails at the write, once the value is evaluated.
+                        let at = place(self.lowered, self.module, statement.at);
+                        let _ = writeln!(
+                            text,
+                            "{tab}if {CLEARED}.get() {{ return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", {at})); }}"
+                        );
+                    }
+                    let _ = writeln!(text, "{tab}temp0.{publish};");
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
@@ -1123,25 +1132,21 @@ pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower
         .chain(args.filter(|(_, a)| a.last))
 }
 
-/// EXPR-18. A loop or conditional may append to a variable of its enclosing
-/// block. Visit each lowered statement once, including planned hook actions.
-fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+/// Visits each lowered statement of `block` once, and of the blocks in it: those of loops,
+/// branches and switches. Where a statement has a plan, it is the plan that is visited. A
+/// block inside a value is not.
+fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
-        match statement.plan.as_deref().unwrap_or(&statement.kind) {
-            StatementKind::Append {
-                local,
-                kind: Append::Text,
-                ..
-            } => {
-                targets.insert(*local);
-            }
+        let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
+        visit(kind);
+        match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
-                append_targets(body, targets);
+                each_statement(body, visit);
             }
             StatementKind::If(choice) => {
-                append_targets(&choice.then, targets);
+                each_statement(&choice.then, visit);
                 if let Some(other) = &choice.otherwise {
-                    append_targets(other, targets);
+                    each_statement(other, visit);
                 }
             }
             StatementKind::Switch {
@@ -1150,15 +1155,45 @@ fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
                 otherwise,
                 ..
             } => {
-                append_targets(reserve, targets);
+                each_statement(reserve, visit);
                 for (_, arm) in cases {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
                 if let Otherwise::Default(arm) = otherwise {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// END-4. Whether a statement of `block`, or of a block in it, is an `invalidate(out)`.
+/// One inside a value is not looked for: where no other stands beside it, the writer
+/// then refuses it.
+pub(super) fn clears_whole(block: &Block) -> bool {
+    let mut clears = false;
+    each_statement(block, &mut |kind| {
+        clears |= matches!(
+            kind,
+            StatementKind::Do { value, .. }
+                if matches!(value.collection.as_deref(), Some(Collection::Invalidate(None)))
+        );
+    });
+    clears
+}
+
+/// EXPR-18. A loop or conditional may append to a variable of its enclosing
+/// block. Planned hook actions count too.
+fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+    each_statement(block, &mut |kind| {
+        if let StatementKind::Append {
+            local,
+            kind: Append::Text,
+            ..
+        } = kind
+        {
+            targets.insert(*local);
+        }
+    });
 }

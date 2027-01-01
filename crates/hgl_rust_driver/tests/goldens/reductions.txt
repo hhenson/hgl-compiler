@@ -56,7 +56,7 @@ cell 2 2
 ended
 passed
 test demo.reductions::a_step_fails
-eval 90
+eval 89
 cell 0 2
 broke numeric.division_by_zero
 passed
