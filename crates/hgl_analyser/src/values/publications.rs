@@ -138,7 +138,6 @@ impl Typer<'_> {
         result: &Type,
         whole: &Type,
     ) -> Expr {
-        hgl_program::probe::count("read_publication");
         // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
         // the declared children. It does not read a whole abstract value.
         let source = node.ungrouped();

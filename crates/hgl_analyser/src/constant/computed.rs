@@ -245,7 +245,6 @@ fn follow_calls(
         constants: &constants,
         ..*scope
     };
-    hgl_program::probe::count("follow_calls");
     let read = if dictionary {
         super::braced(at.own(), super::Keyed::Key, None, &calling)
     } else {

@@ -1190,8 +1190,6 @@ impl Typer<'_> {
         expected: Option<&crate::Type>,
         fit: ExpressionFit,
     ) -> crate::hir::Expr {
-        hgl_program::probe::tick();
-        hgl_program::probe::count("read_source_with_fit");
         self.read_source_use(node, expected, fit).0
     }
 

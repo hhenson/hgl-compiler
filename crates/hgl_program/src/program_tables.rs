@@ -14,9 +14,9 @@ use std::sync::{Arc, OnceLock, RwLock};
 use hgl_diagnostics::Location;
 
 use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use, walk};
-use crate::hir::{self, Callee, Expr, Form, PackInput};
+use crate::hir::{self, Answer, BinaryOperator, Callee, Expr, Form, PackInput};
 use crate::program::{Binding, OperatorRef};
-use crate::types::{Argument, Detail, FunctionType, Type};
+use crate::types::{Argument, ConstantValue, Detail, FunctionType, Type};
 
 // Const inputs (FN-1, TIME-12 proposed): filled by `const_inputs`.
 
@@ -584,6 +584,124 @@ pub struct StoredTypes {
 pub struct TypeStorage {
     /// Each struct's summary.
     pub structs: HashMap<(usize, usize), StoredTypes>,
+}
+
+// Comparisons of constants (OPS-2, OPS-12): selected by `values::part_equalities`.
+
+/// OPS-2, OPS-12: the typing pass supplies scoped selection and evaluation.
+pub type CompareConstants = fn(
+    &Program,
+    &Type,
+    Option<crate::TestCandidateScope>,
+    BinaryOperator,
+    [&ConstantValue; 2],
+    &ComparisonSelections,
+) -> Comparison;
+
+/// A scoped selection reused by all comparisons of one type.
+#[derive(Clone, Debug)]
+pub enum ComparisonSelection {
+    /// Core structural equality compares each part.
+    Structural,
+    /// A selected compare_ candidate and the site of the comparison probe.
+    Selected(Answer, Location),
+}
+
+/// A cached answer, including an unsuccessful selection.
+pub type ComparisonEntry = (Type, BinaryOperator, Option<Arc<ComparisonSelection>>);
+
+/// The selections of one structural comparison, unsuccessful ones too.
+/// Each pair evaluates with its own operands.
+#[derive(Default)]
+pub struct ComparisonSelections {
+    /// The answer for each operand type and operator in the caller's view.
+    pub answers: RefCell<Vec<ComparisonEntry>>,
+}
+
+/// The result of checking a constant comparison in its candidate scope.
+pub enum Comparison {
+    /// Core equality may compare the fields directly.
+    Structural,
+    /// The selected candidate returned a value.
+    Value(ConstantValue),
+    /// The selected candidate failed during evaluation (ERR-9).
+    Failed,
+    /// The selection or its value is still unknown.
+    Deferred,
+}
+
+/// One selection of [`ConstantComparisons`], with the candidates in view.
+type KeptComparison = (
+    Option<crate::TestCandidateScope>,
+    BinaryOperator,
+    Type,
+    Arc<ComparisonSelection>,
+);
+
+/// How the program compares two constants. What is selected for a type is
+/// kept for every later comparison once the signatures are read.
+#[derive(Clone, Debug, Default)]
+pub struct ConstantComparisons {
+    /// Given by the pipeline, so that a constant's reader names no later pass.
+    pub compare: Option<CompareConstants>,
+    /// The signatures are read: what is selected from now on stays so.
+    settled: bool,
+    selected: RefCell<Vec<KeptComparison>>,
+    /// Whether a view has a candidate outside core for an operator.
+    declared: RefCell<Vec<(Option<crate::TestCandidateScope>, BinaryOperator, bool)>>,
+}
+
+impl ConstantComparisons {
+    /// Keep what is selected from now on.
+    pub fn settle(&mut self) {
+        self.settled = true;
+    }
+
+    /// What was selected for two values of `ty` in `view`.
+    pub fn selected(
+        &self,
+        view: Option<crate::TestCandidateScope>,
+        operator: BinaryOperator,
+        ty: &Type,
+    ) -> Option<Arc<ComparisonSelection>> {
+        (self.selected.borrow().iter())
+            .find(|(of, by, compared, _)| *of == view && *by == operator && compared == ty)
+            .map(|(.., selection)| selection.clone())
+    }
+
+    /// Keep a successful selection. A later reading can still settle a
+    /// comparison for which none was found, so that is not kept.
+    pub fn keep(
+        &self,
+        view: Option<crate::TestCandidateScope>,
+        operator: BinaryOperator,
+        ty: &Type,
+        selection: &Arc<ComparisonSelection>,
+    ) {
+        if self.settled {
+            (self.selected.borrow_mut()).push((view, operator, ty.clone(), selection.clone()));
+        }
+    }
+
+    /// Whether `view` has a candidate outside core for `operator`, which
+    /// `find` looks for through every module the first time.
+    pub fn declared(
+        &self,
+        view: Option<crate::TestCandidateScope>,
+        operator: BinaryOperator,
+        find: impl FnOnce() -> bool,
+    ) -> bool {
+        let kept = (self.declared.borrow().iter())
+            .find(|(of, by, _)| *of == view && *by == operator)
+            .map(|(.., found)| *found);
+        kept.unwrap_or_else(|| {
+            let found = find();
+            if self.settled {
+                self.declared.borrow_mut().push((view, operator, found));
+            }
+            found
+        })
+    }
 }
 
 // Typing's retained sources and sites (GEN-7): filled by `values`.

@@ -535,6 +535,7 @@ pub(crate) fn check(
 ) -> HeaderConstants {
     let mut headers = HeaderConstants::new();
     let tree = program.body_tree.clone();
+    program.comparisons.settle();
     if reports.is_some() {
         program.instance_set.get_mut().test_equalities = Some(Box::default());
     }

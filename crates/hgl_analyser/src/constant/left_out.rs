@@ -60,8 +60,6 @@ pub(super) fn reads_left_out_offset(
     mut short_of: &[TermId],
     followed: &Followed,
 ) -> bool {
-    hgl_program::probe::tick();
-    hgl_program::probe::count("reads_left_out");
     let keyed = match body_of(program, owner) {
         Some(body) => structs_of_type(program, owner, body),
         None => return false,

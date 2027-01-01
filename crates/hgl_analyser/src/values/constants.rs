@@ -250,14 +250,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::typed(used, expected, scope).map(|read| {
-                crate::constant::compared_read(
-                    read,
-                    scope.program,
-                    scope.constants,
-                    super::part_equalities::compare_constants,
-                )
-            })
+            crate::constant::typed(used, expected, scope)
+                .map(|read| crate::constant::compared_in(read, scope))
         })
     }
 
@@ -288,14 +282,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::computed(used, expected, scope).map(|read| {
-                crate::constant::compared_read(
-                    read,
-                    scope.program,
-                    scope.constants,
-                    super::part_equalities::compare_constants,
-                )
-            })
+            crate::constant::computed(used, expected, scope)
+                .map(|read| crate::constant::compared_in(read, scope))
         })
     }
 
@@ -355,7 +343,6 @@ impl<'a> Typer<'a> {
     /// GEN-8c: both explicit arguments and resolved generic slots given
     /// by name or configuration take the same lexical evaluation path.
     pub(super) fn read_generic_argument(&mut self, node: &SourceUse, expected: &Type) -> Expr {
-        hgl_program::probe::count("read_generic_argument");
         let skipped = if self.env.instance().is_empty() {
             None
         } else {
@@ -382,7 +369,6 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() || !whole(ty) {
             return None;
         }
-        hgl_program::probe::count("computed_instance_key");
         let read = self
             .in_constant_scope(node, &|at| self.value_parameter(at), &[], |scope| {
                 crate::constant::computed((node.owner, node.used), Some(ty), scope)
@@ -710,7 +696,6 @@ impl<'a> Typer<'a> {
         arguments: &[(Location, &Argument)],
         read: impl FnOnce(&Scope<'_>) -> R,
     ) -> R {
-        hgl_program::probe::count("in_constant_scope");
         read(&Scope {
             program: self.env.program,
             file: node.at().file,

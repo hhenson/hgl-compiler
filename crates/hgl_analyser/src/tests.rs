@@ -857,6 +857,68 @@ fn cold_pack_queries_do_not_rebuild_the_callee_index() {
     assert_eq!(crate::values::INDEX_BUILDS.get(), program.modules.len());
 }
 
+/// The selections made, and the programs copied, for comparisons of constants
+/// in `modules` modules with `uses` of each comparison. Each module compares
+/// a type of its own and one that all of them share.
+fn constant_selections(modules: usize, uses: usize) -> [usize; 2] {
+    use crate::values::part_equalities::SELECTIONS;
+
+    let ranked = |name: &str| {
+        format!(
+            "struct {name} {{ rank: i64 }}\n\
+             impl const fn compare_(lhs: {name}, rhs: {name}) -> CmpResult => \
+             compare_(lhs.rank, rhs.rank)\n"
+        )
+    };
+    let shared = format!(
+        "module shared\n{}",
+        ranked("Shared").replacen("struct", "export struct", 1)
+    );
+    let mut files = vec![("shared.hgl".to_string(), shared)];
+    for module in 0..modules {
+        let mut text = format!(
+            "module m{module}\nuse shared as s\n{}\
+             struct Flag<const B: bool> {{ value: i64 }}\n\
+             native const fn flag<const B: bool>() -> Flag<B>\n\
+             const low: Own = Own(rank: 1)\n\
+             const high: Own = Own(rank: 2)\n\
+             const less: s::Shared = s::Shared(rank: 1)\n\
+             const more: s::Shared = s::Shared(rank: 2)\n",
+            ranked("Own")
+        );
+        for used in 0..uses {
+            text += &format!(
+                "const fn own{used}() -> Flag<true> => flag<(low < high)>()\n\
+                 const fn same{used}() -> Flag<false> => flag<(low == high)>()\n\
+                 const fn both{used}() -> Flag<true> => flag<(less < more)>()\n"
+            );
+        }
+        files.push((format!("m{module}.hgl"), text));
+    }
+    read_files_with_core(
+        files,
+        || SELECTIONS.set([0; 2]),
+        |_, diagnostics| {
+            assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+            SELECTIONS.get()
+        },
+    )
+}
+
+/// GEN-7l, OPS-12: a comparison of constants selects its candidate once for
+/// its type, however many places compare it, and copies no program for it.
+#[test]
+fn selections_for_constants_grow_no_faster_than_the_program() {
+    let [once, copied] = constant_selections(3, 2);
+    assert!(once > 0, "the comparisons select nothing");
+    assert_eq!(copied, 0);
+    let [doubled, copied] = constant_selections(6, 2);
+    assert!(doubled <= 2 * once, "{once} selections became {doubled}");
+    assert_eq!(copied, 0);
+    // More uses of the same types select nothing more.
+    assert_eq!(constant_selections(3, 4), [once, 0]);
+}
+
 /// Include runnable fences and Core, keeping diagnostics in publication order.
 fn typed_diagnostics(source: &str) -> Diagnostics {
     let mut sources = SourceMap::new();
@@ -1356,6 +1418,15 @@ pub(crate) fn read_with_core<R: Send + 'static>(
     read: impl FnOnce(&Program, Diagnostics) -> R + Send + 'static,
 ) -> R {
     let source = format!("module m\n{body}");
+    read_files_with_core(vec![("m.hgl".into(), source)], reset, read)
+}
+
+/// [`read_with_core`] of whole files, each given by its name and its text.
+fn read_files_with_core<R: Send + 'static>(
+    files: Vec<(String, String)>,
+    reset: fn(),
+    read: impl FnOnce(&Program, Diagnostics) -> R + Send + 'static,
+) -> R {
     let limits = Limits {
         nesting: 512,
         tree_depth: 1024,
@@ -1366,7 +1437,8 @@ pub(crate) fn read_with_core<R: Send + 'static>(
             let mut sources = SourceMap::new();
             let mut diagnostics = Diagnostics::new();
             let mut trees = Vec::new();
-            for (name, text) in crate::CORE_FILES {
+            let given = files.iter().map(|(name, text)| (&**name, &**text));
+            for (name, text) in crate::CORE_FILES.into_iter().chain(given) {
                 let file = sources.add(name, text).unwrap();
                 let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
                 let tree = parse(
@@ -1379,17 +1451,6 @@ pub(crate) fn read_with_core<R: Send + 'static>(
                 );
                 trees.push((file, tree));
             }
-            let file = sources.add("m.hgl", &source).unwrap();
-            let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-            let tree = parse(
-                &sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                limits,
-                &mut diagnostics,
-            );
-            trees.push((file, tree));
             let parsed: Vec<_> = trees
                 .iter()
                 .map(|(file, tree)| {

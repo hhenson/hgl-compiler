@@ -60,7 +60,7 @@
 
 use crate::substitution::Specialization;
 use easy_ext::ext;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -78,7 +78,7 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
-use crate::hir::{Answer, BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -145,47 +145,9 @@ pub(crate) enum QueryType {
     Unresolved,
 }
 
-/// OPS-2, OPS-12: the typing pass supplies scoped selection and evaluation.
-pub(crate) type CompareConstants = fn(
-    &Program,
-    &Type,
-    Option<crate::TestCandidateScope>,
-    BinaryOperator,
-    [&ConstantValue; 2],
-    &ComparisonSelections,
-) -> Comparison;
-
-/// A scoped selection reused by all positions of one structural comparison.
-pub(crate) enum ComparisonSelection {
-    /// Core structural equality compares each part.
-    Structural,
-    /// A selected compare_ candidate and the site of the comparison probe.
-    Selected(Answer, Location),
-}
-
-/// A cached answer, including an unsuccessful selection.
-pub(crate) type ComparisonEntry = (Type, BinaryOperator, Option<Rc<ComparisonSelection>>);
-
-/// Only selection is shared. Each pair evaluates with its own operands.
-#[derive(Default)]
-pub(crate) struct ComparisonSelections {
-    /// An isolated program for synthetic answers, created only on demand.
-    pub(crate) program: Rc<OnceCell<Program>>,
-    /// The answer for each operand type and operator in the caller's view.
-    pub(crate) answers: RefCell<Vec<ComparisonEntry>>,
-}
-
-/// The result of checking a constant comparison in its candidate scope.
-pub(crate) enum Comparison {
-    /// Core equality may compare the fields directly.
-    Structural,
-    /// The selected candidate returned a value.
-    Value(ConstantValue),
-    /// The selected candidate failed during evaluation (ERR-9).
-    Failed,
-    /// The selection or its value is still unknown.
-    Deferred,
-}
+pub(crate) use crate::program_tables::{
+    CompareConstants, Comparison, ComparisonSelection, ComparisonSelections,
+};
 
 /// What following the constants of modules keeps (UNIT-13: "The
 /// constant has that one value wherever it is read").
@@ -929,8 +891,6 @@ pub(crate) fn typed(
     expected: Option<&Type>,
     scope: &Scope,
 ) -> Result<Typed, Fault> {
-    hgl_program::probe::tick();
-    hgl_program::probe::count("constant::typed");
     let expected = expected.filter(|expected| !unknown(expected));
     placed_value(at(scope.program, used)?, expected, scope)
 }
@@ -5113,6 +5073,15 @@ pub(crate) fn compared_read(
         read.value = value;
     }
     read
+}
+
+/// [`compared_read`] with the comparison that the typing pass gave the
+/// program. Before it has given one, no comparison is selected.
+pub(crate) fn compared_in(read: Typed, scope: &Scope) -> Typed {
+    match scope.program.comparisons.compare {
+        Some(select) => compared_read(read, scope.program, scope.constants, select),
+        None => read,
+    }
 }
 
 /// GEN-8c: an operation on a named constant's field or entry can

@@ -203,6 +203,7 @@ impl Program {
             float_key_storage: _,
             rejected_recursive_fields: _,
             key_orders: _,
+            comparisons: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
             dispatch_tables: _,
@@ -429,6 +430,8 @@ pub struct Program {
     /// TYPE-25.6: member indices resolved by the analyser for a concrete
     /// struct application and selector. Shared across speculative reads.
     pub(crate) key_orders: std::cell::RefCell<KeyOrders>,
+    /// How two constants are compared, and what was selected for it (OPS-12).
+    pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
