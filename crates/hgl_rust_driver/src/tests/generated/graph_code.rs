@@ -47,7 +47,7 @@ fn edited(x: i64, const sizes: list<i64>) -> i64 {
 }
 fn booked(x: i64) -> i64 {
     var total = x
-    for name, size in {"a": 1, "bb": 2} { total = total + size * len(name) }
+    for name, size in ({"a": 1, "bb": 2}) { total = total + size * len(name) }
     return total
 }
 fn counted(x: i64) -> i64 {

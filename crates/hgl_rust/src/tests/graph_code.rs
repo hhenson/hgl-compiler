@@ -73,7 +73,7 @@ enum Side { buy, sell }
 fn graph(x: i64, const sizes: list<i64>, const book: dict<str, i64>, const side: Side, const top: i64?) -> i64 => x
 fn calls(x: i64, const n: i64) -> i64 =>
     graph(x, top: n + 1, side: .sell, book: {\"a\": n}, sizes: [n, 3])
-fn empty(x: i64) -> i64 => graph(x, [], {}, .buy, null)
+fn empty(x: i64) -> i64 => graph(x, [], {:}, .buy, null)
 ",
     );
     assert_eq!(said, [""; 0]);
@@ -136,7 +136,7 @@ fn listed(x: i64, const sizes: list<i64>) -> i64 {
 }
 fn booked(x: i64) -> i64 {
     var total = x
-    for name, size in {\"a\": 1, \"b\": 2} { total = total + size }
+    for name, size in ({\"a\": 1, \"b\": 2}) { total = total + size }
     return total
 }
 fn wired(xs: list<i64, 3>) -> i64 {

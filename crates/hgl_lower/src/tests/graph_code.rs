@@ -4,7 +4,7 @@
 use hgl_diagnostics::Diagnostics;
 
 use super::{LIMITS, PASSES, body, declaration, program};
-use crate::code::{Append, Effect, StatementKind, Step as PartStep};
+use crate::code::{Effect, StatementKind, Step as PartStep};
 use crate::selection::Step;
 use crate::services::BodyId;
 
@@ -74,13 +74,13 @@ fn graph(x: i64, const n: i64) -> i64 {
             add,
             StatementKind::Do { effect: Effect::Store(to), .. } if to == local
         ));
-        assert!(matches!(text, StatementKind::Var { .. }));
+        let StatementKind::Var { local: text, .. } = text else {
+            panic!("a `var` of text: {text:?}");
+        };
+        // The statement stands alone, so it is the call and not an append in place.
         assert!(matches!(
             append,
-            StatementKind::Append {
-                kind: Append::Text,
-                ..
-            }
+            StatementKind::Do { effect: Effect::Store(to), .. } if to == text
         ));
         let StatementKind::SetPart { path, .. } = part else {
             panic!("an assignment to a part: {part:?}");
