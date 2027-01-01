@@ -447,7 +447,9 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ("compound_add_in_a_graph_builds_an_ordinary_value", None),
         (
             "constant_map_reads_a_missing_entry",
-            Some("the hgl-rust target does not write a `Typed` statement yet"),
+            Some(
+                "the hgl-rust target does not write a core specialization that calls back into the program yet",
+            ),
         ),
         ("debug_print_distinguishes_a_written_default", None),
         ("debug_print_is_silent_if_construction_fails", None),

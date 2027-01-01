@@ -22,7 +22,7 @@ use hgl_diagnostics::Location;
 use super::dependent_packs::PackTypes;
 use super::fit::whole;
 use super::unification::{bare_parameter, infer};
-use crate::declared::{names_parameter, same_type};
+use crate::declared::{names_parameter, same_type, substitute_with_members};
 use crate::hir::{PackKey, TypePackArgument};
 #[cfg(test)]
 use crate::program::TEST_WITNESS_LIMIT;
@@ -1602,8 +1602,18 @@ fn first_possible_alternative(
             };
             right.parts().position(|part| {
                 // GEN-10b.5: same_type opens type parameters, so a
-                // list<K> can still be ruled out for an integer.
-                projected(&part).is_none_or(|alt| same_type(&l, &alt) != Some(false))
+                // list<K> can still be ruled out for an integer. It opens
+                // no member of a pack, and one of a pack that is still to be
+                // found may be any type: the `Ps[a]` of a callback not read.
+                projected(&part).is_none_or(|alt| {
+                    let alt = substitute_with_members(
+                        &alt,
+                        &[],
+                        &|pack, _, _| own.contains(&pack).then_some(Type::Unknown),
+                        1,
+                    );
+                    same_type(&l, &alt) != Some(false)
+                })
             })
         }
         _ => Some(0),
