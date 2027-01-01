@@ -17,17 +17,16 @@ fn example(module: &str) -> String {
     source
 }
 
-/// GEN-21c.7: the complete module, which writes a connection of a `Quote?`.
+/// GEN-21c.7: the fixture `examples.composition_through`, which its suite runs
+/// on the SDK, is the pinned module, which writes a connection of a `Quote?`.
 #[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn composition_through_runs_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("composition-through");
-    let source = example("examples.composition_through");
-    write(&root, "examples.composition_through.hgl", &source);
-    super::fixtures::run(&root, false);
+fn the_composition_through_fixture_is_the_pinned_module() {
+    let fixture = include_str!("fixtures/full/places/examples.composition_through.hgl");
+    let start = fixture.find("module ").expect("the module declaration");
+    assert_eq!(
+        fixture[start..].trim_end(),
+        example("examples.composition_through").trim_end()
+    );
 }
 
 /// Execute the complete module from GEN-20g against the native runtime.
