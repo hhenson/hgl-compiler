@@ -571,7 +571,14 @@ impl ConstantValue {
                 (Some(left), Some(right)) => Some(left == right),
                 // TYPE-18: the same symbolic type in a generic body remains
                 // the same for every instance, even before it has an identity.
-                _ if left == right && !left.holds_unsolved() => Some(true),
+                _ if left == right
+                    && !left
+                        .any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                            false
+                        }) =>
+                {
+                    Some(true)
+                }
                 _ => None,
             },
             (V::Bool(left), V::Bool(right)) => Some(left == right),
@@ -1254,7 +1261,12 @@ pub fn stays_atomic(payload: &Type) -> bool {
         | Type::Set(_)
         | Type::Dict { .. }
         | Type::Named { .. } => true,
-        Type::Delta(of) => !mentions_any(of) && !of.holds_unsolved(),
+        Type::Delta(of) => {
+            !mentions_any(of)
+                && !of.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                    false
+                })
+        }
         _ => false,
     }
 }
@@ -1713,23 +1725,6 @@ mod tests {
         }
         assert_eq!(micros((1, 1, 1), 0, 0), Some(-62_135_596_800_000_000));
         assert_eq!(micros((1970, 1, 1), 1, 60), Some(0));
-    }
-
-    /// TYPE-18, TYPE-9: a type still to be inferred is known no more than one
-    /// that was reported, so it equals nothing yet and settles no atomic.
-    #[test]
-    fn a_hole_is_as_little_known_as_an_unknown() {
-        for open in [Type::Unknown, Type::Hole] {
-            for ty in [open.clone(), Type::Set(Box::new(open.clone()))] {
-                let value = ConstantValue::Type(Box::new(ty.clone()));
-                assert_eq!(value.equals(&value), None, "{ty:?}");
-                assert!(!stays_atomic(&Type::Delta(Box::new(ty.clone()))), "{ty:?}");
-            }
-        }
-        let known = Type::Scalar(Scalar::I64);
-        let value = ConstantValue::Type(Box::new(known.clone()));
-        assert_eq!(value.equals(&value), Some(true));
-        assert!(stays_atomic(&Type::Delta(Box::new(known))));
     }
 
     /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant

@@ -26,7 +26,7 @@ hgl-rust: partial
 analyser: partial
 
 - A comparison of constants in a generic argument, a size or a guard compares a nullable part's payload, and a dictionary's values, by the `compare_` selected for the type (GEN-8c, `constant_comparisons`, #5275). Left: a set, an `any` or a result that holds a struct, where the program declares a comparison. It has no value there, and an argument reports `generic.argument_constant`. Nor have two dictionaries where one entry differs and the comparison of another fails, as a dictionary has no order (CTRL-12).
-- A constant `==` or `!=` of two lists or two tuples asks each position's own equality, in a generic argument and a `requires`: also where a `null` or an empty list leaves a position's type open, and where only a test declares the `compare_` of a position that an instance then selects (OPS-12, OPS-14, TST-1). A dictionary at such a position compares its values. Left: where the type is open and a declared comparison in view may take the whole, there is no value, and an argument reports `generic.argument_constant`; so too where an empty list leaves it open whether the whole has an order and the program declares a `compare_` of a number at a position; and two dictionaries compared directly whose value type a `null` leaves open. Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons` (#5686).
+- A constant `==` or `!=` of two lists, tuples or dictionaries whose type a `null` or an empty list leaves open asks each part's own equality, as one of a known type does (#5485, #5703). So does one in a `requires` (GEN-3, #5769), and one where only a test declares the `compare_` of a part that an instance then selects (TST-1). Left: where a declared comparison in view may take the whole of an open type, there is no value, and an argument reports `generic.argument_constant`; so too where an empty list leaves it open whether the whole has an order and the view has a `compare_` of a number at a position (OPS-12, OPS-14). Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons` (#5686).
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
 - Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
@@ -92,7 +92,9 @@ hgl-rust: partial
   and zoned equality remain open.
 - Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
   members part by part, each by the `==` that its type selects (#4683).
-- Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
+- The lifted `==` and `!=` of two nullable scalars compare them whole, where no program
+  declares an `==` of the payload (#5311).
+- Left: the lifted `==` of the others, a result, an abstract struct, and a comparison in an
   instance of another module's generic function, core's `!=` among them, that would have to
   call an `==` of a module whose crate uses its own.
 
@@ -272,7 +274,10 @@ analyser: partial
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
 - A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
-- Left: two cases where a test or an application declares the `compare_` (TST-1, UNIT-14). A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates. So is one of two known values in the body of a function that the test calls, `flag<(1 < 2)>()`.
+- A constant `==` or `!=` of two lists, tuples or dictionaries compares each position, or each dictionary value, by the candidate selected for its type, also in a written type and after an instance supplies a part (OPS-2, GEN-7). A set's member and a dictionary's key keep their own equality (COLL-11). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5485, #5703).
+- A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
+- Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
+- Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial

@@ -84,7 +84,9 @@ pub(super) fn settled_by_instance(label: &Expr, value: Option<&Label>) -> bool {
         names |= match &part.kind {
             ExprKind::GenericValue { .. } => true,
             ExprKind::Literal(hir::Value::Type(ty)) => {
-                mentions_any(ty) || type_has_instance_query(ty) || ty.holds_unsolved()
+                mentions_any(ty)
+                    || type_has_instance_query(ty)
+                    || ty.any_part(&Type::is_untold, &|_| false)
             }
             _ => false,
         };

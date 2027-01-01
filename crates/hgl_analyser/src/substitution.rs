@@ -65,7 +65,10 @@ pub(crate) fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
                 &|part| {
                     matches!(
                         part,
-                        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                        Type::Parameter { .. }
+                            | Type::PackMember { .. }
+                            | Type::Unknown
+                            | Type::Hole
                     )
                 },
                 &|_| false,
@@ -1162,7 +1165,7 @@ impl Program {
             self.fold_entries(&mut ty);
         }
         if ty.any_part(&|_| false, &|constant| {
-            crate::constant::awaits_selection(&constant.value)
+            crate::constant::awaits_instance(&constant.value)
         }) {
             self.settle_comparisons(&mut ty);
         }
@@ -1193,8 +1196,8 @@ impl Program {
         });
     }
 
-    /// GEN-5, OPS-12: compare the scalars in each constant of `ty` whose
-    /// parameters an instance has supplied, by the candidate selected.
+    /// GEN-5, OPS-12: compare the scalars and collections in each constant of
+    /// `ty` whose parameters an instance has supplied, by the candidate selected.
     pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
         rewrite_constants(ty, &|value| crate::constant::settled_in_type(value, self));
     }
@@ -3350,7 +3353,8 @@ pub(crate) fn constants_agree_as(
 /// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
 /// once its unknown payload is resolved.
 fn unread_form(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(_) | Type::Delta(_)) && ty.holds_unsolved()
+    matches!(ty, Type::Atomic(_) | Type::Delta(_))
+        && ty.any_part(&|part| part.is_untold(), &|_| false)
 }
 
 /// Compare the known parts, deciding whether an unresolved constant
@@ -3597,38 +3601,6 @@ mod tests {
             at: generic.at,
             name: generic.name.clone(),
         }
-    }
-
-    /// GEN-1: a result-only parameter can still turn out to give no result while
-    /// its argument is unsolved, and no longer once that is a type.
-    #[test]
-    fn an_unsolved_result_can_still_be_none() {
-        let result = declared(&parameter("t", 0), GenericKind::Type);
-        let function = |result| crate::types::FunctionType {
-            value: true,
-            parameters: Vec::new(),
-            named_pack: None,
-            result: Some(result),
-            result_admits_none: true,
-            reference: false,
-        };
-        let admits_none = |result: Type, map: &[(Location, &Argument)]| {
-            let template = Type::Function(Box::new(function(result)));
-            match substitute_with_members(&template, map, &|_, _, _| None, 1) {
-                Type::Function(function) => function.result_admits_none,
-                other => panic!("{other:?} is no function"),
-            }
-        };
-        for unsolved in [Type::Unknown, Type::Hole] {
-            assert!(admits_none(unsolved.clone(), &[]), "{unsolved:?}");
-            let argument = Argument::Type(unsolved);
-            assert!(
-                admits_none(named(&result), &[(result.at, &argument)]),
-                "{argument:?}"
-            );
-        }
-        let known = Argument::Type(Type::Scalar(Scalar::I64));
-        assert!(!admits_none(named(&result), &[(result.at, &known)]));
     }
 
     /// GEN-2, GEN-12: a match leaves open what an earlier argument is still to

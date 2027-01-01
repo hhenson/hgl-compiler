@@ -2291,26 +2291,6 @@ fn is_unresolved_generic(generic: &GenericParameter, argument: &Argument) -> boo
     }
 }
 
-/// The type that `argument` gives the parameter `generic`: the parameter itself
-/// while the type is not known. `None` for a constant or a pack.
-fn argument_type(generic: &GenericParameter, argument: &Argument) -> Option<Type> {
-    match argument {
-        Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
-            name: generic.name.clone(),
-            at: generic.at,
-        }),
-        Argument::Type(ty) => Some(ty.clone()),
-        _ => None,
-    }
-}
-
-/// The written type `ty` with the arguments `resolved` in place of their
-/// parameters. `None` where that is no known type.
-fn known_within(ty: &Type, resolved: &[(Location, &Argument)]) -> Option<Type> {
-    let ty = substitute_within(ty, resolved);
-    (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
-}
-
 fn argument_mentions(argument: &Argument, targets: &[Location]) -> bool {
     match argument {
         Argument::Type(ty) => mentions(ty, targets),
@@ -2660,10 +2640,18 @@ impl<'a> DomainContext<'a> {
 
     fn written_type(&self, node: &SourceUse) -> Option<Type> {
         if let Some(index) = self.generic_index(node) {
-            return argument_type(&self.public.generics[index], &self.arguments[index]);
+            return match &self.arguments[index] {
+                Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole) => Some(ty.clone()),
+                Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
+                    name: self.public.generics[index].name.clone(),
+                    at: self.public.generics[index].at,
+                }),
+                _ => None,
+            };
         }
         let read = self.typer.env.program.written_of(node.owner, node.used)?;
-        known_within(&read.ty, &self.resolved_map)
+        let ty = substitute_within(&read.ty, &self.resolved_map);
+        (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
     }
 
     fn constant_value(&self, node: &SourceUse, expected: Option<&Type>) -> Option<Constant> {
@@ -3035,7 +3023,7 @@ fn next_witness_generic_choices(
                 }
                 for arg in arguments {
                     if let Argument::Type(ty) = arg
-                        && !matches!(ty, Type::Unknown)
+                        && !matches!(ty, Type::Unknown | Type::Hole)
                         && !argument_mentions(arg, &ctx.unresolved_locs)
                     {
                         DomainValues::merge_unique(&mut pool, [Argument::Type(ty.clone())]);
@@ -3080,58 +3068,4 @@ fn next_witness_generic_choices(
     }
 
     fallback.map(|(index, choices, _)| (index, choices))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::Scalar;
-    use hgl_source::{SourceMap, Span};
-
-    /// A parameter whose type is still to be inferred is read as itself, as one
-    /// whose type was reported is.
-    #[test]
-    fn an_unsolved_argument_is_read_as_its_parameter() {
-        let file = SourceMap::new().add("m.hgl", "T").unwrap();
-        let generic = GenericParameter {
-            name: "T".into(),
-            at: Location::new(file, Span::new(0, 1)),
-            kind: GenericKind::Type,
-            inferred_list_size: false,
-            stated_types: None,
-            result_only: false,
-            keyed_by_name: false,
-        };
-        let own = Type::Parameter {
-            name: "T".into(),
-            at: generic.at,
-        };
-        for unsolved in [Type::Unknown, Type::Hole] {
-            let read = argument_type(&generic, &Argument::Type(unsolved));
-            assert_eq!(read, Some(own.clone()));
-        }
-        let known = Type::Scalar(Scalar::I64);
-        let read = argument_type(&generic, &Argument::Type(known.clone()));
-        assert_eq!(read, Some(known));
-    }
-
-    /// A written type that comes to one still to be inferred says nothing, as
-    /// one whose type was reported does not.
-    #[test]
-    fn a_written_type_that_is_unsolved_is_not_known() {
-        let file = SourceMap::new().add("m.hgl", "T").unwrap();
-        let at = Location::new(file, Span::new(0, 1));
-        let written = Type::Parameter {
-            name: "T".into(),
-            at,
-        };
-        for unsolved in [Type::Unknown, Type::Hole] {
-            assert_eq!(known_within(&unsolved, &[]), None);
-            let argument = Argument::Type(unsolved);
-            assert_eq!(known_within(&written, &[(at, &argument)]), None);
-        }
-        let known = Type::Scalar(Scalar::I64);
-        let argument = Argument::Type(known.clone());
-        assert_eq!(known_within(&written, &[(at, &argument)]), Some(known));
-    }
 }

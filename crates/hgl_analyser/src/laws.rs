@@ -225,7 +225,7 @@ pub(crate) fn holds(
     }
     if operands
         .iter()
-        .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown))
+        .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown | Type::Hole))
     {
         return None;
     }

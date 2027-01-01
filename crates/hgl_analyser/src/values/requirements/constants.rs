@@ -77,6 +77,7 @@ fn known_type(ty: &Type) -> bool {
                     | Type::PackMember { .. }
                     | Type::Expansion { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|constant| !known_constant(&constant.value),

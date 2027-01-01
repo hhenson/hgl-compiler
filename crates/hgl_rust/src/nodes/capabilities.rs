@@ -31,6 +31,7 @@ use super::{Cycle, Writer};
 use crate::composites::{OUTCOME, PATH};
 use crate::graphs::{enum_member, scalar_type};
 use crate::program::place;
+use crate::reasons;
 
 /// The run, as the body of a hook asks it. `names` keeps this name and the next three from
 /// those of a program.
@@ -150,13 +151,11 @@ impl Writer<'_> {
             let binding = &self.bindings[supplied.local];
             let kind = Capability::of(program, &binding.ty);
             if matches!(kind, None | Some(Capability::Config)) {
-                let what = format!("the capability `{}`", binding.name);
-                self.decline(supplied.at, what);
+                self.decline_for(supplied.at, &reasons::CAPABILITY, Some(&binding.name));
             }
             // TIME-7. The output has a timer of its own there.
             if (self.inline_time || self.exits) && supplied.kind.is_timer() {
-                let what = format!("`{}` beside a window of a duration", binding.name);
-                self.decline(supplied.at, what);
+                self.decline_for(supplied.at, &reasons::TIMER_WINDOW, Some(&binding.name));
             }
             // CAP-6, FN-1. Such a key is checked as the graph is built.
             if supplied.kind == Injectable::GlobalState {
@@ -173,7 +172,7 @@ impl Writer<'_> {
                 let keys = body
                     .map(|body| Keys::of(program, instances, module, declaration, signature, body));
                 if keys.is_some_and(|keys| keys.recorder || !keys.values.is_empty()) {
-                    self.decline(supplied.at, "a store key that the node's settings give");
+                    self.decline_for(supplied.at, &reasons::STORE_KEY, None);
                 }
             }
         }
@@ -182,8 +181,8 @@ impl Writer<'_> {
             && node.locals.iter().any(|local| local.role == Role::Out)
             && scalar_type(&output.ty).is_none()
         {
-            let what = format!("a `stop` hook beside an injected `{}`", output.ty);
-            self.decline(stop.source.at, what);
+            let ty = output.ty.to_string();
+            self.decline_for(stop.source.at, &reasons::STOP_OUTPUT, Some(&ty));
         }
     }
 
@@ -354,9 +353,7 @@ impl Writer<'_> {
                     && let Some(node) = self.node =>
             {
                 if self.starting {
-                    return Some(
-                        self.missing(value.at, "`is_active` in the first value of a cell"),
-                    );
+                    return Some(self.missing_for(value.at, &reasons::CELL_IS_ACTIVE, None));
                 }
                 let slot = node.inputs.iter().position(|input| input.local == *local)?;
                 if switches(node) {
@@ -402,28 +399,28 @@ impl Writer<'_> {
     /// TIME-9, END-5.
     fn waking(&mut self, waking: &Waking, at: Location) -> String {
         let Some(node) = self.node else {
-            return self.missing(at, "an endpoint question outside a node");
+            return self.missing_for(at, &reasons::QUESTION_OUTSIDE, None);
         };
         // TIME-5. It is evaluated before the node has an evaluation.
         if self.starting {
             let asks = match waking {
-                Waking::Scheduled => "`scheduled()` in the first value of a cell",
-                Waking::Switch(..) => "a switched input in the first value of a cell",
+                Waking::Scheduled => &reasons::CELL_SCHEDULED,
+                Waking::Switch(..) => &reasons::CELL_SWITCH,
             };
-            return self.missing(at, asks);
+            return self.missing_for(at, asks, None);
         }
         match waking {
             Waking::Scheduled if node.timer.is_some() && self.within == Within::Handler => {
                 TIMER_WOKE.to_owned()
             }
-            Waking::Scheduled => self.missing(at, "`scheduled()` without a timer"),
+            Waking::Scheduled => self.missing_for(at, &reasons::SCHEDULED_TIMER, None),
             Waking::Switch(on, inputs) => {
                 let method = if *on { "activate" } else { "passivate" };
                 let mut text = String::from("{ ");
                 for local in inputs {
                     let mut all = node.inputs.iter();
                     let Some(slot) = all.position(|input| input.local == *local) else {
-                        return self.missing(at, format_args!("`{method}` of no input"));
+                        return self.missing_for(at, &reasons::SWITCH_INPUT, Some(method));
                     };
                     let _ = write!(text, "self.{ACTIVITY}.{method}({slot}); ");
                 }
@@ -436,14 +433,14 @@ impl Writer<'_> {
     /// The name of the capability that `value` is, where it can be used.
     fn capability_name(&mut self, value: &Value) -> Option<String> {
         if self.starting {
-            self.decline(value.at, "a capability in the first value of a cell");
+            self.decline_for(value.at, &reasons::CELL_CAPABILITY, None);
             return None;
         }
         let local = value
             .local()
             .filter(|&local| self.node.is_none() || self.bindings[local].role == Role::Injected);
         if local.is_none() {
-            self.decline(value.at, "a capability under another name");
+            self.decline_for(value.at, &reasons::CAPABILITY_ALIAS, None);
         }
         Some(self.locals[local?].clone())
     }
@@ -484,7 +481,7 @@ impl Writer<'_> {
     fn run_property(&mut self, kind: Capability, of: &Member, ty: &Type, at: Location) -> String {
         let program = self.lowered.program;
         let Step::Member(index) = of.step else {
-            return self.missing(at, "a property that is not named");
+            return self.missing_for(at, &reasons::PROPERTY_UNNAMED, None);
         };
         let name = property(program, &of.of.ty, index).unwrap_or_default();
         if kind.is_timer() {
@@ -496,7 +493,7 @@ impl Writer<'_> {
                     "{timer}.next_scheduled_time().map(|time| {DATETIME}::from_micros(time).unwrap())"
                 ),
                 "is_scheduled" | "is_scheduled_now" => format!("{timer}.{name}()"),
-                _ => self.missing(at, format_args!("the property `{name}`")),
+                _ => self.missing_for(at, &reasons::PROPERTY, Some(name)),
             };
         }
         let from = self.lent(kind, &of.of);
@@ -519,7 +516,7 @@ impl Writer<'_> {
             (Capability::Clock, "cycle_time") => {
                 format!("::hgl_value_rules::temporal::Duration::from_micros({from}.cycle_time())")
             }
-            _ => self.missing(at, format_args!("the property `{name}`")),
+            _ => self.missing_for(at, &reasons::PROPERTY, Some(name)),
         }
     }
 
@@ -539,7 +536,7 @@ impl Writer<'_> {
                 .collect();
             return format!("[{}][{from}.level() as usize]", members.join(", "));
         }
-        self.missing(at, "the property `level`")
+        self.missing_for(at, &reasons::PROPERTY, Some("level"))
     }
 
     /// A call of one of core's operations on a capability, or of a conversion between a
@@ -619,7 +616,7 @@ impl Writer<'_> {
         };
         let given = self.given(call, depth);
         let Some(subject) = given.subject else {
-            return self.missing(call.site, "a `get` of no store");
+            return self.missing_for(call.site, &reasons::STORE_GET, None);
         };
         let store = self.lent(Capability::Store, subject);
         let key = given.named("key");
@@ -642,7 +639,7 @@ impl Writer<'_> {
     fn stored_type(&mut self, call: &Call) -> Option<(String, Option<String>)> {
         let program = self.lowered.program;
         let [Argument::Type(ty)] = call.generics.as_slice() else {
-            self.decline(call.site, "a stored value of no known type");
+            self.decline_for(call.site, &reasons::STORED_UNTYPED, None);
             return None;
         };
         let inner = match ty {
@@ -651,7 +648,7 @@ impl Writer<'_> {
         };
         let key = TypeKey::of(program, ty);
         let (Some(repr), Some(name)) = (self.repr(ty), key.whole()) else {
-            self.decline(call.site, format_args!("a stored value of the type `{ty}`"));
+            self.decline_for(call.site, &reasons::STORED_TYPE, Some(&ty.to_string()));
             return None;
         };
         let name = scalar_type(inner).is_none().then(|| name.to_owned());
@@ -673,7 +670,7 @@ impl Writer<'_> {
                 continue;
             }
             let Some(parameter) = signature.parameters.get(argument.parameter) else {
-                self.decline(call.site, "an argument of no parameter");
+                self.decline_for(call.site, &reasons::ARGUMENT_PARAMETER, None);
                 continue;
             };
             let name = &parameter.name;
@@ -700,8 +697,8 @@ impl Writer<'_> {
             let text = text.unwrap_or_else(|| {
                 let ty = argument.fits.as_ref().unwrap_or(&argument.held);
                 let Some(repr) = self.repr(ty) else {
-                    let what = format!("the argument type `{ty}` of `{name}`");
-                    return self.missing(argument.value.at, what);
+                    let of = format!("`{ty}` of `{name}`");
+                    return self.missing_for(argument.value.at, &reasons::ARGUMENT_TYPE, Some(&of));
                 };
                 let operand = self.argument(argument, &repr, depth);
                 let held = format!("temp{}", index + 3);

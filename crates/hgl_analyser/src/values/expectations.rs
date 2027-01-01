@@ -400,7 +400,10 @@ impl Typer<'_> {
         };
         // A part not known has been reported. One that stays open is judged
         // in each instance ([`has_dependent_failure`]).
-        let undecided = may_be_error(failure) || failure.holds_unsolved();
+        let undecided = may_be_error(failure)
+            || failure.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                false
+            });
         if undecided || **failure == Type::Error {
             return;
         }
