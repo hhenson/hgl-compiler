@@ -1376,7 +1376,7 @@ test fixed { eval direct() }
     );
 }
 
-/// TIME-12: "Where a function calls itself, directly or through other
+/// TIME-15: "Where a function calls itself, directly or through other
 /// functions, and the key can differ between the calls on the way round",
 /// the key is the run's. A candidate that calls its own operator closes
 /// such a cycle, and a key two `const` parameters exchange in a function
