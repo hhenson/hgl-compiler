@@ -176,7 +176,11 @@ fn the_packed_rust_driver_tests_run_as_cargo_runs_them() {
     let packed = "tree/target/debug/tests/hgl_rust_driver-lib-hgl_rust_driver";
     program(
         packed,
-        r#"echo "$* $CARGO_BUILD_JOBS $RUST_TEST_THREADS $(cargo)"
+        r#"if [ "$1" = --list ]; then
+  echo "$LISTED"
+  exit 0
+fi
+echo "$* $CARGO_BUILD_JOBS $RUST_TEST_THREADS $(cargo)"
 pwd
 echo "$CARGO_MANIFEST_DIR"
 exit "$RESULT""#,
@@ -190,7 +194,7 @@ exit "$RESULT""#,
         assert!(status.success());
     };
     let path = std::env::var("PATH").unwrap();
-    let run = |result: &str| {
+    let run = |listed: &str, result: &str| {
         shell()
             .arg(workspace().join("scripts/pack/run-rust-driver-tests"))
             .current_dir(&root)
@@ -198,26 +202,34 @@ exit "$RESULT""#,
             .env("CARGO_BUILD_JOBS", "6")
             .env("PATH", format!("{}:{path}", at("tools").display()))
             .env("ROOT", &root)
+            .env("LISTED", listed)
             .env("RESULT", result)
             .output()
             .unwrap()
     };
+    let listed = "one: test\ntwo: test\n\n2 tests, 0 benchmarks";
     pack("tree");
-    let output = run("0");
+    let output = run(listed, "0");
     assert!(output.status.success(), "{output:?}");
     let folder = at("crates/hgl_rust_driver").display().to_string();
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("--ignored 1 6 pinned\n{folder}\n{folder}\n")
+        format!("run-rust-driver-tests: 2 tests\n--ignored 1 6 pinned\n{folder}\n{folder}\n")
     );
     let fetched = std::fs::read_to_string(at("fetched")).unwrap();
     assert_eq!(fetched, "fetch --locked\n");
 
+    // A program without such a test would pass.
+    let output = run("0 tests, 0 benchmarks", "0");
+    assert_eq!(output.status.code(), Some(1));
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains("lists no ignored test"), "{errors}");
+
     // The program of the run that failed is still there, and is not taken again.
-    assert_eq!(run("101").status.code(), Some(101));
+    assert_eq!(run(listed, "101").status.code(), Some(101));
     assert!(at("build/rust-driver-tests").join(packed).exists());
     pack("tools");
-    assert!(!run("0").status.success());
+    assert!(!run(listed, "0").status.success());
 }
 
 /// #5317: a pull request builds the C++ test files that it adds or edits, and

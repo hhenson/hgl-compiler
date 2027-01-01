@@ -19,6 +19,12 @@ cargo fetch --locked
 PATH="$(rustc --print sysroot)/bin:$PATH"
 export PATH CARGO_MANIFEST_DIR="$root/crates/hgl_rust_driver"
 cd "$CARGO_MANIFEST_DIR"
+# A test program that selects no test passes. Here that is a failure (#5285).
+count=$("$work/$program" --list --ignored | grep -c ': test$') || {
+  echo "run-rust-driver-tests: the packed program lists no ignored test" >&2
+  exit 1
+}
+echo "run-rust-driver-tests: $count tests"
 # Each test's Cargo has one job.
 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs "$work/$program" --ignored
 rm -rf "$work"
