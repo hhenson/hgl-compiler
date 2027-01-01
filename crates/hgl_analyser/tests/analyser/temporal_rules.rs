@@ -229,10 +229,16 @@ fn a_test_of_modified_guards_the_read_of_its_input() {
 
 /// TIME-4, TIME-1: each path must admit the same read. A parent's
 /// all_valid and a guard of the child can admit that child together.
+/// TIME-7: forwarding needs ordinary admission on each path. Copying
+/// the quote needs all_valid on each path.
 #[test]
 fn guards_on_every_path_admit_the_read() {
     let read = |before: &str, given: &str| {
-        let result = if given == "quote" { "Quote" } else { "i64" };
+        let result = if matches!(given, "quote" | "copy") {
+            "Quote"
+        } else {
+            "i64"
+        };
         module(&format!(
             "struct Quote {{\nbid: i64\nask: i64\n}}\n\
              enum Side {{ buy, sell, hold }}\n\
@@ -249,7 +255,8 @@ fn guards_on_every_path_admit_the_read() {
         (both("valid(parts[1])", "all_valid(parts)"), "parts[1]"),
         (both("all_valid(parts)", "modified(parts[1])"), "parts[1]"),
         (both("valid(quote.bid)", "valid(quote.bid)"), "quote.bid"),
-        (both("all_valid(quote)", "all_valid(quote)"), "quote"),
+        (both("all_valid(quote)", "valid(quote)"), "quote"),
+        (both("all_valid(quote)", "all_valid(quote)") + "\nvar copy = quote", "copy"),
         ("{ if !valid(value) { return } }".to_string(), "value"),
         ("while !valid(value) { return }".to_string(), "value"),
         (
@@ -270,7 +277,7 @@ fn guards_on_every_path_admit_the_read() {
         (both("valid(value)", "modified(value, xs)"), "value", "TIME-4"),
         (both("valid(parts[1])", "valid(parts[0])"), "parts[1]", "TIME-1"),
         (both("valid(parts[1])", "valid(parts)"), "parts[1]", "TIME-1"),
-        (both("all_valid(quote)", "valid(quote)"), "quote", "TIME-1"),
+        (both("all_valid(quote)", "valid(quote)") + "\nvar copy = quote", "copy", "TIME-1"),
         (
             "for x in xs { if !valid(value) { return } }".to_string(),
             "value",

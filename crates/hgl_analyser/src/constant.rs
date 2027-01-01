@@ -933,6 +933,19 @@ pub(crate) fn typed(
     placed_value(at(scope.program, used)?, expected, scope)
 }
 
+/// EXPR-9: find literals by their aggregate term, including inside call arguments.
+fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+    walk::reached(body, [root]).into_iter().any(|part| {
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(kind)),
+                ..
+            } if *kind == wanted
+        )
+    })
+}
+
 /// EXPR-9: the warning for each set and dictionary that the constant `used`
 /// writes in brackets, read as a value of `expected`, the type its place
 /// expects. What a constant that it names writes is that one's own. They are
@@ -945,16 +958,7 @@ pub(crate) fn bracket_warnings(
     let mut found = Vec::new();
     let store = &scope.program.body_tree;
     let body = store.owner(used.0);
-    let written = walk::reached(body, [used.1]).into_iter().any(|part| {
-        matches!(
-            body.term(part.term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
-                ..
-            }
-        )
-    });
-    if !written {
+    if !contains_aggregate(body, used.1, Aggregate::Sequence) {
         return found;
     }
     let constants = Constants {

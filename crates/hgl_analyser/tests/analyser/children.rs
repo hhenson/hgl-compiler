@@ -2273,7 +2273,7 @@ fn change<...Ts>(items: ...Ts) -> i64 {
     )]);
 }
 
-/// ERR-14, TYPE-12: a field or index through a whole-input alias
+/// TIME-1, TIME-7, ERR-14, TYPE-12: a field or index through a whole-input alias
 /// selects a child of the same input (#3062).
 #[test]
 fn whole_window_input_aliases_keep_their_children() {
@@ -2281,7 +2281,8 @@ fn whole_window_input_aliases_keep_their_children() {
         "m.hgl",
         r#"module m
 struct Recent { w: rolling_window<i64, 3> }
-struct Outer { r: Recent }
+struct Outer { r: Recent
+    tag: i64 }
 fn relay(d: Outer) -> Recent {
     when all_valid(d) && all_valid(d.r) {
         let v = d
@@ -2296,8 +2297,15 @@ fn indexed(d: list<Recent, 2>) -> Recent {
         return b
     }
 }
-fn missing(d: Outer) -> Recent {
+fn admitted(d: Outer) -> Recent {
     when all_valid(d) {
+        let v = d
+        let b = v.r
+        return b
+    }
+}
+fn missing(d: Outer) -> Recent {
+    when valid(d) {
         let v = d
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
@@ -2363,13 +2371,14 @@ fn known<...Ts>(items: ...Ts) -> i64 {
     )]);
 }
 
-/// FN-19, ERR-14, TYPE-12: a homogeneous pack already gives the element
+/// TIME-1, TIME-7, FN-19, ERR-14, TYPE-12: a homogeneous pack gives the element
 /// type needed to follow an alias through its field (#3062).
 #[test]
 fn a_homogeneous_window_input_keeps_its_origin_before_fitting() {
     let source = r#"module m
 struct Recent { w: rolling_window<i64, 3> }
-struct Outer { r: Recent }
+struct Outer { r: Recent
+    tag: i64 }
 fn relay(d: ...Outer) -> Recent {
     when all_valid(d[0]) && all_valid(d[0].r) {
         let v = d[0]
@@ -2378,8 +2387,15 @@ fn relay(d: ...Outer) -> Recent {
     }
 }
 fn wired(a: Outer) -> Recent => relay(a)
-fn missing(d: ...Outer) -> Recent {
+fn admitted(d: ...Outer) -> Recent {
     when all_valid(d[0]) {
+        let v = d[0]
+        let b = v.r
+        return b
+    }
+}
+fn missing(d: ...Outer) -> Recent {
+    when valid(d[0]) {
         let v = d[0]
         let b = v.r
         return b #! phase/payload.unguarded TIME-1

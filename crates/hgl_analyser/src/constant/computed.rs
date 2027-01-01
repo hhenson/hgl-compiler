@@ -187,12 +187,7 @@ fn compute(
 
 /// EXPR-9: look inside calls too, even if the callee discards the argument.
 pub(crate) fn contains_braces(body: &OwnerBody, root: Use) -> bool {
-    walk::written(body, [root]).into_iter().any(|entry| {
-        matches!(
-            body.origin(entry.site).form,
-            super::WrittenForm::Set | super::WrittenForm::Keyed
-        )
-    })
+    super::contains_aggregate(body, root, super::Aggregate::Braces)
 }
 
 /// GEN-8c, CTRL-10, EXPR-6: follow the whole argument so guards see
