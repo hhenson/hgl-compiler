@@ -39,7 +39,7 @@ registered! {
 
 /// The failure of one operation in a node. The engine adds the node and what
 /// it was doing: see [`Failure`](crate::Failure).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     /// The execution code.
     pub code: &'static str,
@@ -47,6 +47,13 @@ pub struct Fault {
     pub message: Option<&'static &'static str>,
     /// The operation that failed (ERR-17).
     pub at: Place,
+    /// FN-20, ERR-17.3. The line of the failed expectation, once the call it is checked
+    /// of has given its own place.
+    pub expected: Option<Place>,
+    /// ERR-5. The `error` that the program raised here, where it is one that the program
+    /// made or that failed before. Then `code` does not say all of it: see
+    /// [`reported_code`](Self::reported_code).
+    pub raised: Option<Box<crate::CapturedError>>,
 }
 
 impl Fault {
@@ -56,12 +63,24 @@ impl Fault {
             code,
             at,
             message: None,
+            expected: None,
+            raised: None,
         }
+    }
+
+    /// ERR-17.3. A false expectation fails at the call it is checked of, which is at
+    /// `at`. Any other failure, and one that has its call, stays as it is.
+    pub fn called_at(mut self, at: Place) -> Self {
+        if self.message.is_some() && self.expected.is_none() {
+            self.expected = Some(self.at);
+            self.at = at;
+        }
+        self
     }
 
     /// FN-20. Include the condition in the failure report. A reference to
     /// the static string slice keeps the extra field to one machine word.
-    pub const fn with_message(mut self, message: &'static &'static str) -> Self {
+    pub fn with_message(mut self, message: &'static &'static str) -> Self {
         self.message = Some(message);
         self
     }
@@ -298,6 +317,20 @@ impl<'r> Cx<'r> {
     /// `global_state`: the store of the run.
     pub fn global_state(&self) -> &'r Store {
         &self.given().store
+    }
+
+    /// The same run for the same node, for what only asks it: its times, its log and a
+    /// wake. A body that edits an output in parts lends its own `Cx` to that, and has this
+    /// one beside it.
+    pub fn aside(&self) -> Cx<'r> {
+        Cx {
+            node: self.node,
+            says: self.says,
+            in_cycle: self.in_cycle,
+            walk: self.walk,
+            of: self.of,
+            ..Cx::ending(self.now)
+        }
     }
 
     /// The node asks for a wake with `at`, which can be dropped.

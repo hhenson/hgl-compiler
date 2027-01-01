@@ -9,17 +9,18 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Hold, Otherwise, Over, Pass,
-    ResultOp, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Function, Hold, Otherwise,
+    Over, Pass, Raises, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
-use crate::composites::Shape;
+use crate::composites::{OUTCOME, Shape, failure_type};
 use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
+use super::capabilities::Capability;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
@@ -32,8 +33,8 @@ impl Writer<'_> {
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
         if self.node.is_none()
-            // ERR-14. The error arm is an engine fault, never an ordinary local.
-            || matches!(repr, Repr::Checked(_))
+            // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
+            || matches!(repr, Repr::Checked(_) | Repr::Error)
             || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
         {
             return Some(repr);
@@ -111,6 +112,13 @@ impl Writer<'_> {
                         let _ = write!(text, " else {{\n{other}{tab}}}");
                     }
                     text.push('\n');
+                }
+                // TIME-7, TYPE-11. Only an input passed on has the type of a window.
+                StatementKind::Publish {
+                    change: Change::Whole(value),
+                    ..
+                } if matches!(value.ty, Type::RollingWindow { .. }) => {
+                    self.decline(statement.at, "a window that is passed on");
                 }
                 StatementKind::Publish {
                     to,
@@ -197,18 +205,6 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
-                    // SOURCE-4. One that outlives a stage of a source is a field already.
-                    if self.is_field(*local) {
-                        // CTRL-11. In a loop it has what the pass before left. A nullable
-                        // starts each pass as null, and no other is read before it is given.
-                        let from = match value {
-                            Some(value) => self.fitted(value, repr.as_ref(), depth),
-                            None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
-                            None => continue,
-                        };
-                        let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
-                        continue;
-                    }
                     // EXPR-18. Keep mutable text in one allocation across appends.
                     if ty == crate::graphs::STR && appended.contains(local) {
                         self.buffers.insert(*local);
@@ -259,6 +255,13 @@ impl Writer<'_> {
                     let to = (*local, path.as_slice(), *updates);
                     let set = self.set_part(to, value, statement.at, depth);
                     text.push_str(&set);
+                }
+                // CTRL-5. A block that stands as a statement keeps its own scope.
+                StatementKind::Do { value, .. }
+                    if let ValueKind::Do(block, None, _) = &value.kind =>
+                {
+                    let inside = self.statements(block, depth + 1, appended);
+                    let _ = writeln!(text, "{tab}{{\n{inside}{tab}}}");
                 }
                 StatementKind::Do { value, .. } => {
                     let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
@@ -442,6 +445,7 @@ impl Writer<'_> {
             intrinsic.or(expected)
         };
         let rust = match &value.kind {
+            _ if let Some(made) = self.of_run(value, depth) => made,
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
@@ -512,7 +516,7 @@ impl Writer<'_> {
             K::Take(Taken::Nullable, of) => {
                 // ERR-12. The operand carries the optional type, even if it folded to null.
                 let read = self.value(of, depth);
-                self.take(read, "value.null", at)
+                self.take_present(read, at)
             }
             K::TestNull(of, equal, tested) => self.test_null(of, *equal, *tested, depth),
             K::Not(of) => format!("!({})", self.value(of, depth)),
@@ -553,60 +557,14 @@ impl Writer<'_> {
             }
             K::Call(call) => self.call(call, value, depth),
             K::Format(Ok(plan)) => self.format(plan, at, depth),
-            // END-3, END-9, ERR-14. Only the plain form propagates a
-            // missing change. A result place keeps it for the caller.
-            K::Typed(_) if let Some(op) = value.result_op.as_ref() => match op {
-                // ERR-3. Inspect the tag without raising a stored failure.
-                ResultOp::Test(success, of) => {
-                    let method = if *success { "is_ok" } else { "is_err" };
-                    format!("({}).{method}()", self.value(of, depth))
-                }
-                ResultOp::Arrival(local) | ResultOp::Departure(local) => {
-                    let method = if matches!(op, ResultOp::Arrival(_)) {
-                        "delta_value"
-                    } else {
-                        "removed_value"
-                    };
-                    let checked = matches!(value.ty, Type::Result { .. });
-                    let at = place(self.lowered, self.module, at);
-                    let read = format!("{}.{method}({at}).cloned()", self.view(*local));
-                    if checked { read } else { format!("{read}?") }
-                }
-                // ERR-2, ERR-4. The payload of a result that is made here.
-                ResultOp::Success(_) | ResultOp::Failure { .. } => {
-                    let Some(&Repr::Checked(ty)) = intrinsic else {
-                        return self.missing(at, "a result of this type");
-                    };
-                    match op {
-                        ResultOp::Success(of) => {
-                            let held = self.fitted(of, Some(&Repr::Scalar(ty)), depth);
-                            format!("Ok::<{ty}, ::hgl_engine::Fault>({held})")
-                        }
-                        ResultOp::Failure { code, message } => {
-                            let at = place(self.lowered, self.module, at);
-                            format!(
-                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}).with_message(&{message:?}))"
-                            )
-                        }
-                        _ => unreachable!("the two that are matched"),
-                    }
-                }
-            },
-            K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({})?", self.value(of, depth))
+            K::Typed(_) if let Some(op) = value.result_op.as_ref() => {
+                self.result_op(op, value, depth)
             }
-            // ERR-3, ERR-5. Another function than one that gives a result itself fails
-            // where the result is read.
-            K::Take(Taken::Result, of)
-                if matches!(self.repr(&of.ty), Some(Repr::Checked(_)))
-                    && !matches!(self.result, Some(Type::Result { .. })) =>
-            {
-                let read = self.value(of, depth);
-                let at = place(self.lowered, self.module, at);
-                format!("({read}).map_err(|fault| ::hgl_engine::Fault {{ at: {at}, ..fault }})?")
+            K::Take(taken, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
+                self.take_result(*taken, of, at, depth)
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({}).ok()", self.value(of, depth))
+                format!("({}).or_null()", self.value(of, depth))
             }
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
@@ -809,6 +767,15 @@ impl Writer<'_> {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
             nested.testing = self.testing;
+            nested.gives_result = self.gives_result;
+            // ERR-5. hgraph has no catch in the caller for such a failure, so the two
+            // targets would disagree.
+            if let Some(read) = scope
+                .raises
+                .filter(|read| read.unsettled(self.gives_result))
+            {
+                return self.missing(read.at, crate::graphs::RAISING_DEFAULT);
+            }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
@@ -872,10 +839,21 @@ impl Writer<'_> {
             return self.missing(call.site, "an incomplete value call");
         }
         let mut before = String::new();
+        let mut lent = Vec::new();
+        let mut lends_timer = false;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
             };
+            // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
+            if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
+                // A node has one timer, and Rust lends it once at a time.
+                if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
+                    return self.missing(argument.value.at, "a timer given twice in one call");
+                }
+                lent.push((index, self.lent(kind, &argument.value)));
+                continue;
+            }
             let Some(ty) = self.repr(&parameter.ty) else {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
                 return self.missing(call.site, what);
@@ -886,7 +864,10 @@ impl Writer<'_> {
         let args = call
             .order
             .iter()
-            .map(|index| format!("temp{}", index + 3))
+            .map(|index| {
+                let lent = lent.iter().find(|(place, _)| place == index);
+                lent.map_or_else(|| format!("temp{}", index + 3), |(_, text)| text.clone())
+            })
             .collect::<Vec<_>>()
             .join(", ");
         if natives::boolean_equality(
@@ -908,7 +889,14 @@ impl Writer<'_> {
             call.site,
             self.names.core,
         );
-        format!("{{ {before}{path}({args})? }}")
+        let placed = self.placed_call(function, call.site);
+        format!("{{ {before}{path}({args}){placed}? }}")
+    }
+
+    /// ERR-17.3. What follows a call at `at` of `function`, for the place of an `expect`
+    /// of it that is false.
+    pub(super) fn placed_call(&self, function: &Function, at: Location) -> String {
+        called_at(function, &place(self.lowered, self.module, at))
     }
 
     /// EXPR-2, EXPR-13. Lowering chooses when to hold operands.
@@ -1011,6 +999,9 @@ impl Writer<'_> {
             "result<str, error>" => result.push_str(".map(::hgl_engine::types::Str::from)"),
             _ => {}
         }
+        if native.gives_result() {
+            result = format!("{OUTCOME}::from({result})");
+        }
         format!("{{ {before}{result} }}")
     }
 
@@ -1063,11 +1054,9 @@ impl Writer<'_> {
                     return read;
                 }
                 let view = self.view(local);
-                let how = if crate::graphs::text_payload(&binding.ty) {
-                    "cloned"
-                } else {
-                    "copied"
-                };
+                let owns =
+                    crate::graphs::text_payload(&binding.ty) || failure_type(&binding.ty).is_some();
+                let how = if owns { "cloned" } else { "copied" };
                 self.take(format!("{view}.value().{how}()"), "value.unset_read", at)
             }
             Role::Setting | Role::Plain | Role::Cell => {
@@ -1139,6 +1128,15 @@ impl Writer<'_> {
     }
 }
 
+/// ERR-17.3. What follows a call at the place `at` of `function`: a false `expect` of it
+/// fails at the call, and the report names its own line too.
+pub(crate) fn called_at(function: &Function, at: &str) -> String {
+    if function.checks.is_empty() || function.raises != Raises::Fails {
+        return String::new();
+    }
+    format!(".map_err(|fault| fault.called_at({at}))")
+}
+
 /// EXPR-5, NUM-1. Whether a value of the form `from` is an i64 where an f64 is expected.
 fn widens(from: &Repr, to: &Repr) -> bool {
     matches!((from, to), (Repr::Scalar("i64"), Repr::Scalar("f64")))
@@ -1153,8 +1151,8 @@ pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower
 }
 
 /// Visits each lowered statement of `block` once, and of the blocks in it: those of loops,
-/// branches and switches. Where a statement has a plan, it is the plan that is visited. A
-/// block inside a value is not.
+/// branches, switches and blocks that stand as statements. Where a statement has a plan, it
+/// is the plan that is visited. A block inside another value is not.
 fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
         let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
@@ -1162,6 +1160,11 @@ fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
         match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
                 each_statement(body, visit);
+            }
+            StatementKind::Do { value, .. } => {
+                if let ValueKind::Do(inside, None, _) = &value.kind {
+                    each_statement(inside, visit);
+                }
             }
             StatementKind::If(choice) => {
                 each_statement(&choice.then, visit);

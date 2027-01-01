@@ -523,10 +523,10 @@ impl Wiring {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
         self.globals = std::mem::take(&mut child.globals);
-        if let Some(fault) = child.fault
+        if let Some(fault) = &child.fault
             && child.late == 0
         {
-            self.fail(fault);
+            self.fail(fault.clone());
         }
     }
 

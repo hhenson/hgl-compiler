@@ -28,10 +28,11 @@ runner: planned
 
 hgl-rust: partial
 
-- Checks literal simulation bounds before wiring. A length gives an exclusive end and conflicts with a supplied end.
+- Checks simulation bounds, literal or computed, before wiring. A length gives an exclusive end and conflicts with a supplied end.
   The engine and test host share the exclusive ceiling even with no end (#3797).
-  The hand-wired real-time driver waits until the explicit end before stopping (#4825).
-  Inheritance, computed bounds and emitted real-time runs remain unsupported.
+  An integration test's bare `run` uses the wall clock. Omitted bounds come from the
+  `run_config` injected by the integration test (RUN-6).
+  The real-time driver waits for an explicit end even when no cycle can run (#4825).
 
 ## CRUN-3
 
@@ -50,7 +51,7 @@ runner: planned
 hgl-rust: partial
 
 - A start at or after `latest_end` with no end runs startup and shutdown without a cycle.
-- Checks the range of literal bounds and stops before the latest end even without a stated end. Computed bounds remain unsupported.
+- Checks the range of bounds and stops before the latest end even without a stated end. A trace with an instant needs a start that is written out (TST-7).
 - A duration window schedules its oldest arrival's exit one microsecond
   past the maximum age, excluding deadlines at or beyond `forever` (#3798).
 
@@ -78,8 +79,9 @@ hgraph: done
 
 hgl-rust: partial
 
-- An explicit end keeps the real-time driver waiting after the last legal cycle. Overdue wakes before the end still run (#4825).
-- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578). No emitted real-time host yet.
+- By hand, `hgl_io::Loop` waits once for the next wake or TCP completion. An absolute wall timer shares the socket wait on Linux and macOS. `Driver::RealTime` catches up one cycle a turn (#3578).
+- The test host runs a generated `run` in real time and sleeps until each wake.
+- The driver waits for an explicit end after the last legal cycle. Overdue wakes scheduled before the end still run (#4825).
 
 ## CRUN-6
 

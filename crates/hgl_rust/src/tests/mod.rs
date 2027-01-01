@@ -3,6 +3,7 @@
 //! of them with Cargo.
 
 mod branches;
+mod captures;
 mod collections;
 mod composites;
 mod format;
@@ -243,6 +244,124 @@ fn turned(side: Side) -> Side {
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
+}
+
+/// CAP-8, OPS-4, TYPE-7: the level of a log is a member of core's enum, and the number of a
+/// member comes of its place.
+#[test]
+fn a_level_and_a_number_are_of_a_member() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell = 7 }
+fn told(x: i64) -> i64 {
+    inject logger
+    when {
+        log_message(logger, logger.level, \"at the level\")
+        return x + convert<i64>(logger.level)
+    }
+}
+fn numbered(side: Side) -> i64 { when { return convert<i64>(side) } }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "::hgl_engine::types::Member::new(3, \"LogLevel.error\")][",
+        ".level() as usize]",
+        "i64::from(([",
+        "([4, 7] as [i64; 2])[(",
+        ").index() as usize]",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// FN-7, CTRL-5, CTRL-6: a hook runs a call for its effect, in a branch and in a block
+/// too, and a block that stands as a statement keeps its own scope.
+#[test]
+fn a_hook_runs_calls_and_blocks_as_statements() {
+    let (text, said) = module(
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"first\")
+        { let y = x + 1
+            write(format(\"second {}\", y))
+            42 }
+        if x > 1 { write(\"third\")
+            12 // x }
+        switch x {
+            case 1: { write(\"fourth\") }
+            default: { return 0 }
+        }
+        return x
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "first",
+        "second",
+        "third",
+        "let _ = 42_i64;",
+        "12_i64",
+        "fourth",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// ERR-2, ERR-5, ERR-15, CAP-6: a `get` of the store is a `result` where one is held, gives
+/// its failure as that of a function which gives a `result`, and ends a node otherwise.
+#[test]
+fn a_get_of_the_store_is_a_result() {
+    let (text, said) = module(
+        "module m
+const fn found(store: GlobalState) -> result<i64, error> {
+    let n: i64 = get<i64>(store, \"a\")
+    return ok(n + 1)
+}
+fn held(x: i64) -> bool {
+    inject global_state
+    when {
+        let seen = get<i64>(global_state, \"a\")
+        return is_ok(seen)
+    }
+}
+fn taken(x: i64) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, \"a\") }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        ".get::<i64>(\"a\", crate::at(3)) }) { Ok(temp3) => temp3, \
+         Err(temp3) => return Ok(::hgl_engine::Outcome::Err(temp3.into())) })",
+        "::hgl_engine::Outcome::from({ ",
+        ".get::<i64>(\"a\", crate::at(15)) })?",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// TIME-5, TIME-9: the first value of a cell is made before any evaluation, where nothing
+/// says what woke the node. That is named where it stands, and no Rust is written for it.
+#[test]
+fn a_first_value_does_not_ask_what_woke_the_node() {
+    let (text, said) = module(
+        "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+fn doubled(x: i64) -> i64 { when { return x + x } }
+",
+    );
+    assert_eq!(said, ["4: `scheduled()` in the first value of a cell"]);
+    assert!(text.contains("fn doubled("), "{text}");
+    assert!(!text.contains("_timer_woke"), "{text}");
 }
 
 /// TIME-6: a cell is a field of the piece, made at each start from the settings and the
@@ -968,10 +1087,6 @@ fn a_trace_of_another_form_is_named() {
             "a trace that is not written out",
         ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        (
-            "eval{length: 1us + 1us} passed(x: [1])",
-            "a nonliteral `length` bound",
-        ),
         ("let seen = eval passed([1])", "a `let` of a trace"),
         (
             "assert eval passed([1]) == [N]",
@@ -996,6 +1111,93 @@ fn a_trace_of_another_form_is_named() {
         .map(|((_, what), line)| format!("{line}: {what}"))
         .collect();
     assert_eq!(said, expected.iter().collect::<Vec<_>>());
+}
+
+/// CAP-6, ERR-15. A read of the store can start a block, where Rust takes a bare block for a
+/// statement: a `?` or a method after it needs the parentheses.
+#[test]
+fn a_store_read_can_start_a_block() {
+    let (text, said) = module(
+        "module m
+fn saved(probe: i64) -> i64 {
+    inject global_state
+    when {
+        let last: i64? = get<i64>(global_state, \"last\")
+        return if has(global_state, \"a\") { get<i64>(global_state, \"a\") } else { -1 }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for read in [
+        r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
+        r#"{ ({ _run.global_state().get::<i64>("a", crate::at(6)) })? }"#,
+    ] {
+        assert!(text.contains(read), "{read}\n{text}");
+    }
+}
+
+/// TIME-8, TIME-3, END-9. The engine lends a node's timer once at a time. An exit of a window
+/// that the node keeps itself asks which inputs are active now.
+#[test]
+fn a_timer_is_lent_once_and_an_exit_asks_the_activity() {
+    let (_, said) = module(
+        "module m
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+",
+    );
+    assert_eq!(said, ["6: a timer given twice in one call"]);
+    let (text, said) = module(
+        "module m
+fn recent(x: i64) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { passivate(x)
+        out = x }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let left = "if !(self._activity.input_woke()) { return Ok(()); }";
+    assert!(text.contains(left), "{text}");
+}
+
+/// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
+/// is counted from a start that is written out.
+#[test]
+fn a_bound_of_a_run_is_worked_out_in_the_test() {
+    let (tests, said) = evals(
+        "module m
+fn passed(x: i64) -> i64 => x
+test computed { eval{length: 1us + 1us} passed(x: [1]) }
+test named {
+    let begins = @2026-01-05T09:30:00Z
+    eval{start: begins} passed(x: [1])
+}
+test instant { let begins = @2026-01-05T09:30:00Z
+    eval{start: begins} passed(x: [@2026-01-05T09:30:00Z: 1]) }
+",
+    );
+    assert_eq!(
+        said,
+        ["9: an instant in a trace of a run with a computed start"]
+    );
+    assert!(tests[0].starts_with("test.reach(1);\n"), "{}", tests[0]);
+    assert!(
+        tests[0].contains("length: (Some(") && tests[0].contains(")).map(|time| time.micros())"),
+        "{}",
+        tests[0]
+    );
+    assert!(
+        tests[1].contains("start: (Some(begins)).map("),
+        "{}",
+        tests[1]
+    );
 }
 
 /// TIME-3, TIME-4. Only the common requirements are tested before the
@@ -1076,11 +1278,11 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
         return b
     }
 }
-fn with_math(x: i64) -> bool {
-    when { return x > 0 }
-    stop { }
+fn with_math(x: i64) -> i64 {
+    inject out
+    when valid(x, out) { out += x }
 }
-fn calls_math(x: i64) -> bool => with_math(x)
+fn calls_math(x: i64) -> i64 => with_math(x)
 test uses_math { eval calls_math([1]) }
 fn with_sum(x: i64) -> i64 {
     inject out
@@ -1092,12 +1294,15 @@ fn with_sum(x: i64) -> i64 {
         said,
         [
             "5: a `ref` result",
-            "13: a `stop` hook",
+            "13: a `Typed` statement",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
-    assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
+    assert_eq!(
+        report.unsupported_form.as_deref(),
+        Some("a `Typed` statement")
+    );
     // TYPE-14, TST-14. The supported node remains in the module.
     assert!(
         output

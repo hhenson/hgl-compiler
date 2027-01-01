@@ -56,6 +56,22 @@ struct PartCell<'a> {
     delta: bool,
 }
 
+/// A node with one input that gives something of each value of it.
+pub(super) struct Projection<'a> {
+    /// What the name of its Rust type begins with.
+    pub(super) name: &'a str,
+    /// The Rust type of what the input carries.
+    pub(super) from: &'a str,
+    /// That of what it gives.
+    pub(super) to: &'a str,
+    /// The Rust of what it gives of `whole`, a reference to the input's value.
+    pub(super) value: &'a str,
+    /// The Rust of what it does where the input has no value.
+    pub(super) lost: &'a str,
+    /// What two equal ones have in common.
+    pub(super) key: &'a str,
+}
+
 /// The Rust type of a struct's connection.
 pub(crate) const WIRE: &str = "::hgl_engine::StructWire";
 
@@ -414,32 +430,55 @@ impl Writer<'_> {
         (place, leaf): (&str, &str),
         at: Location,
     ) -> String {
+        self.projection(
+            of,
+            &Projection {
+                name: "Part",
+                from: whole,
+                to: leaf,
+                value: &format!("whole{place}.clone()"),
+                lost: "out.invalidate()",
+                key: &format!("part{place}"),
+            },
+            at,
+        )
+    }
+
+    /// The node at `at` that publishes what `made` says of each publication of the
+    /// connection `of`. Two of one key over one connection are one node (FN-3).
+    pub(super) fn projection(&mut self, of: &str, made: &Projection<'_>, at: Location) -> String {
+        let Projection {
+            name,
+            from,
+            to,
+            value,
+            lost,
+            key,
+        } = made;
         self.piece.engine.extend(natives::ENGINE);
         let at = place_of(self, at);
         let n = self.node_count;
         self.node_count += 1;
+        let said = name.to_lowercase();
         let _ = writeln!(
             self.nodes,
-            "    stored! {{ struct Part{n} {{}} }}
-    impl Piece for Part{n} {{
-        const DESC: &'static NodeDesc = &NodeDesc {{ name: \"part\", at: {at} }};
+            "    stored! {{ struct {name}{n} {{}} }}
+    impl Piece for {name}{n} {{
+        const DESC: &'static NodeDesc = &NodeDesc {{ name: {said:?}, at: {at} }};
         type Consts = ();
-        type In = ({whole},);
-        type Out = {leaf};
+        type In = ({from},);
+        type Out = {to};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {whole}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {from}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
             match whole.value() {{
-                Some(whole) => out.write(whole{place}.clone()),
-                None => out.invalidate(),
+                Some(whole) => out.write({value}),
+                None => {lost},
             }}
             Ok(())
         }}
     }}"
         );
-        format!(
-            "wiring.value_call::<Part{n}, _, _>({:?}, (), ({of},), [{of}.node()], ())",
-            format!("part{place}")
-        )
+        format!("wiring.value_call::<{name}{n}, _, _>({key:?}, (), ({of},), [{of}.node()], ())")
     }
 
     /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a

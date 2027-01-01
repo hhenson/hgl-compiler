@@ -13,7 +13,8 @@ use crate::nodes::is_out;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
 
-/// What a typed value of a set, a dictionary or a change of one is.
+/// What a typed value of a set, a dictionary or a change of one is, and an `invalidate` of
+/// an `out` that is one of these or a scalar.
 #[derive(Debug, Clone)]
 pub enum Collection {
     /// The members of a set written out, in the order of evaluation (EXPR-2). Two

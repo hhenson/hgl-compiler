@@ -91,6 +91,11 @@ pub struct Gave<'a> {
 }
 
 impl Gave<'_> {
+    /// The same, for a host that says itself whether all of the result is to be copied.
+    pub(crate) fn entering(&self, first: bool) -> Gave<'_> {
+        Gave { first, ..*self }
+    }
+
     /// The output at `link`, and what happened to it on this walk.
     pub(crate) fn of<T: Stored>(&self, link: Link<T>) -> (In<'_, T>, News) {
         let input = self.lower.input(link, self.now);
