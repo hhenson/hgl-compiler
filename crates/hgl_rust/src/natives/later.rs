@@ -1,10 +1,20 @@
-//! Core natives with no Rust body in the table: they wait for engine or emitter
-//! work beyond the four value families, or are written elsewhere (`nodes`).
+//! Core natives beyond the four value families. Those of a slice have a body here. Most
+//! others have none in the table: they wait for engine or emitter work, or are written
+//! elsewhere (`nodes`).
 
 use super::Native;
 
 /// The declarations with Rust bodies.
-pub(super) const WRITTEN: &[Native] = &[];
+#[rustfmt::skip]
+pub(super) const WRITTEN: &[Native] = &[
+    // IDX-10: a step of 0 fails. The emitter gives the length of the list as `values`.
+    Native::new("slice_str", &["str", "i64", "ClosedEnds", "i64?", "i64?"], "str",
+        "hgl_value_rules::slices::slice_str(&text, step, closed, begin, end)").raises(),
+    Native::new("slice_bytes", &["bytes", "i64", "ClosedEnds", "i64?", "i64?"], "bytes",
+        "hgl_value_rules::slices::slice_bytes(&data, step, closed, begin, end)").raises(),
+    Native::new("slice_walk", &["list<T>", "i64", "ClosedEnds", "i64?", "i64?"], "tuple<i64, i64>",
+        "hgl_value_rules::slices::slice_walk(values, step, closed, begin, end)").raises(),
+];
 
 #[cfg(test)]
 const CAPABILITIES: &str = "Written in value code (`nodes::capabilities`)";
@@ -20,8 +30,6 @@ const CHANGES: &str = "Written in value code for a local (`nodes::changes`)";
 const KEYS: &str = "Written in value code (`nodes::changes`)";
 #[cfg(test)]
 const HELD: &str = "Written in value code (`nodes::keyed`) and lifted (`graphs::lifted`)";
-#[cfg(test)]
-const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)";
 #[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
 #[cfg(test)]
@@ -44,11 +52,14 @@ const EQUALITY: &str = "Written in value code (`nodes::ordinary`). A lifted call
 #[cfg(test)]
 const STRUCTURAL: &str = "The order of abstract structs (3a, 3c)";
 #[cfg(test)]
-const TYPES: &str = "Enum and Type representation (3c)";
+const TYPES: &str = "Type representation (3c)";
 #[cfg(test)]
-const NUMBER: &str = "Written in value code (`nodes::capabilities`). A lifted call waits";
+const NUMBER: &str = "Written in value code (`nodes::enums`) and lifted (`graphs::lifted`)";
 #[cfg(test)]
-const MEMBER_TEXT: &str = "Written by the name of the member (`nodes::texts`). A lifted call waits";
+const MEMBER_TEXT: &str =
+    "Written by the name of the member (`nodes::texts`) and lifted (`graphs::lifted`)";
+#[cfg(test)]
+const LOOKUP: &str = "Written in value code (`nodes::keyed`). A lifted call waits";
 #[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
 
@@ -85,8 +96,8 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("export native const fn reset(scheduler: Scheduler)", CAPABILITIES),
     ("native impl const fn schedule(capability: Alarm, at: duration)", CAPABILITIES),
     ("native impl const fn schedule(capability: Alarm, at: datetime)", CAPABILITIES),
-    ("native impl const fn get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", COLLECTIONS),
-    ("native const fn _dict_get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", COLLECTIONS),
+    ("native impl const fn get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", LOOKUP),
+    ("native const fn _dict_get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", LOOKUP),
     ("native impl const fn get<V>(store: GlobalState, const key: str) -> result<V, error>", CAPABILITIES),
     ("native impl const fn has(store: GlobalState, const key: str) -> bool", CAPABILITIES),
     ("native impl const fn put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
@@ -123,9 +134,6 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
     ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
     ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
-    ("native const fn slice_str(text: str, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> str", SLICES),
-    ("native const fn slice_bytes(data: bytes, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> bytes", SLICES),
-    ("native const fn slice_walk<T>(values: list<T>, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> tuple<i64, i64>", SLICES),
     ("export native const fn append<V>(var values: list<V>, item: V)", CHANGES),
     ("export native const fn extend<V>(var values: list<V>, items: list<V>)", CHANGES),
     (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
@@ -260,9 +268,9 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     (r#"native impl const fn convert<E>(value: E) -> i64
     requires E in enum"#, NUMBER),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy = .error>(value: i64) -> result<E, error>
-    requires E in enum && invalid == .error"#, TYPES),
+    requires E in enum && invalid == .error"#, NUMBER),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy>(value: i64) -> E
-    requires E in enum && invalid == .fail"#, TYPES),
+    requires E in enum && invalid == .fail"#, NUMBER),
     ("native impl const fn convert(value: requestor_id) -> str", SERVICES),
     ("native impl const fn convert(value: request_id) -> str", SERVICES),
 ];

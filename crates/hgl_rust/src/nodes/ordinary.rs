@@ -87,12 +87,24 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
-        // EXPR-9. Index immutable parameters on demand. The entries stay in
+        let lookup = self.lookup(&of.of, key.changes, &held);
+        let key = self.fitted(key, Some(&*held), depth);
+        let found = self.take(lookup, "value.missing_key", value.at);
+        format!(
+            "{{ let temp3 = &{from}; let temp4: {} = {key}; {found} }}",
+            held.text()
+        )
+    }
+
+    /// EXPR-9. The value of the key `temp4`, of the form `held`, in the dictionary `of`,
+    /// which `temp3` borrows: an `Option`. The key's own evaluation can `change` a local.
+    pub(super) fn lookup(&mut self, of: &Value, changes: bool, held: &Repr) -> String {
+        // Index immutable parameters on demand. The entries stay in
         // iteration order, and collecting positions retains the last value.
-        let lookup = if let ValueKind::Read(local) = of.of.kind
+        if let ValueKind::Read(local) = of.kind
             && self.dictionaries.contains(&local)
-            && !key.changes
-            && !matches!(*held, Repr::Scalar("f64"))
+            && !changes
+            && !matches!(held, Repr::Scalar("f64"))
         {
             self.indexed.insert(local);
             format!(
@@ -102,13 +114,7 @@ impl Writer<'_> {
             )
         } else {
             "temp3.iter().find(|temp5| temp5.0 == temp4).map(|temp5| temp5.1.clone())".to_owned()
-        };
-        let key = self.fitted(key, Some(&*held), depth);
-        let found = self.take(lookup, "value.missing_key", value.at);
-        format!(
-            "{{ let temp3 = &{from}; let temp4: {} = {key}; {found} }}",
-            held.text()
-        )
+        }
     }
 
     /// The Rust place of a value whose part is read: a local by its name, and a part of

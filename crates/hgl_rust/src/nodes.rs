@@ -24,6 +24,7 @@ mod cells;
 mod changes;
 mod checks;
 mod entries;
+mod enums;
 mod format;
 mod functions;
 mod keyed;
@@ -38,6 +39,7 @@ mod statements;
 mod texts;
 mod values;
 pub(crate) use checks::takes_its_call;
+pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
     Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,

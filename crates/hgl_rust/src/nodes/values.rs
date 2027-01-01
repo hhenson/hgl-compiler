@@ -15,14 +15,17 @@ use hgl_lower::code::{
 use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
-use crate::composites::{OUTCOME, failure_type};
-use crate::graphs::MEMBER;
+use crate::composites::{ERROR, OUTCOME, failure_type, together};
+use crate::graphs::{MEMBER, STR};
 use crate::natives::{self, Native};
 use crate::program::place;
 
 use super::capabilities::Capability;
 use super::repr::Repr;
 use super::{Writer, indent};
+
+/// The result type of a native that gives two numbers, which Rust has as a pair.
+const PAIR: &str = "tuple<i64, i64>";
 
 /// Why [`Writer::selected`] gives no call.
 pub(super) enum Uncalled {
@@ -42,9 +45,13 @@ impl<'a> Writer<'a> {
     /// two Rust types. A composite that [`converts`] has its ordinary form here too.
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
+        // ERR-2. A connection carries a result as an ordinary value has it.
+        if let (Some(_), Type::Result { value, .. }) = (self.node, ty) {
+            return self.repr(value).map(|_| repr);
+        }
         if self.node.is_none()
-            // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
-            || matches!(repr, Repr::Checked(_) | Repr::Error)
+            // ERR-4. So it does an error.
+            || repr == Repr::Error
             || repr.is_leaf_list()
             || self.converts(ty)
         {
@@ -232,7 +239,12 @@ impl<'a> Writer<'a> {
                 self.take_result(*taken, of, at, depth)
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({}).or_null()", self.value(of, depth))
+                // TYPE-14. A null that is a success is the null of the place.
+                let flat = match self.repr(&of.ty) {
+                    Some(Repr::Checked(of)) if matches!(*of, Repr::Optional(_)) => ".flatten()",
+                    _ => "",
+                };
+                format!("({}).or_null(){flat}", self.value(of, depth))
             }
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
@@ -375,6 +387,9 @@ impl<'a> Writer<'a> {
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
             return self.membership(call, depth);
         }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_dictionary_get(*id)) {
+            return self.dictionary_get(call, depth);
+        }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
             return self.key_set(call, value, depth);
         }
@@ -413,6 +428,8 @@ impl<'a> Writer<'a> {
         let held = match self.repr(&value.ty) {
             Some(Repr::Scalar(_)) => true,
             Some(Repr::Checked(_)) => native.gives_result(),
+            Some(Repr::Optional(_)) => native.result.ends_with('?'),
+            Some(Repr::Parts(_)) => native.result == PAIR,
             _ => false,
         };
         if !held {
@@ -639,17 +656,11 @@ impl<'a> Writer<'a> {
             {
                 continue;
             }
-            let ty = argument.fits.as_ref().unwrap_or(&argument.held);
-            let Some(Repr::Scalar(rust_ty)) = self.repr(ty) else {
-                return self.missing(
-                    at,
-                    format_args!("the argument type `{ty}` of `{}`", native.name),
-                );
+            let Some((rust_ty, mut operand)) =
+                self.native_operand(argument, (native, &parameter.ty), at, depth)
+            else {
+                return String::new();
             };
-            if rust_ty == MEMBER {
-                return self.missing(at, "an enum argument without a native representation");
-            }
-            let mut operand = self.argument(argument, &Repr::Scalar(rust_ty), depth);
             if hold {
                 let temporary = format!("temp{}", index + 3);
                 let _ = write!(before, "let {temporary}: {rust_ty} = {operand}; ");
@@ -688,6 +699,14 @@ impl<'a> Writer<'a> {
             let at = place(self.lowered, self.module, at);
             result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))?");
         }
+        // OPS-7. The rules say in words why one of these two fails.
+        if matches!(native.name, "int_in_bytes" | "bytes_of_int") {
+            return format!(
+                "{{ {before}match {result} {{ Ok(temp3) => {OUTCOME}::Ok(temp3), \
+                 Err(temp3) => {OUTCOME}::Err({ERROR}::made({STR}::from(temp3.message()), \
+                 Some({STR}::from(temp3.code())))) }} }}"
+            );
+        }
         if native.gives_result() {
             // OPS-7, NUM-10. The failure that is a value keeps the place of its operation.
             self.piece.fails = true;
@@ -697,12 +716,58 @@ impl<'a> Writer<'a> {
         match native.result {
             "str" => result = format!("::hgl_engine::types::Str::from({result})"),
             "result<str, error>" => result.push_str(".map(::hgl_engine::types::Str::from)"),
+            PAIR => {
+                let both = together(["temp1", "temp2"].map(str::to_owned).into_iter());
+                result = format!("{{ let (temp1, temp2) = {result}; {both} }}");
+            }
             _ => {}
         }
         if native.gives_result() {
             result = format!("{OUTCOME}::from({result})");
         }
         format!("{{ {before}{result} }}")
+    }
+
+    /// The type of the parameter `declared` of `native`, and the Rust of its `argument`: a
+    /// scalar, the null or the value of a `T?`, a member of one of core's enums, or of a
+    /// list its length. `None` where it is declined, at `at`.
+    fn native_operand(
+        &mut self,
+        argument: &hgl_lower::code::Argument,
+        (native, declared): (&Native, &Type),
+        at: Location,
+        depth: usize,
+    ) -> Option<(String, String)> {
+        let ty = match declared {
+            Type::Nullable(_) => declared,
+            _ => argument.fits.as_ref().unwrap_or(&argument.held),
+        };
+        match (self.repr(ty), declared) {
+            (Some(member @ Repr::Scalar(MEMBER)), _) => {
+                let member = self.argument(argument, &member, depth);
+                let ruled = self.ruled_member(declared, &member);
+                if ruled.is_none() {
+                    self.decline(at, "an enum argument without a native representation");
+                }
+                ruled
+            }
+            (Some(scalar @ Repr::Scalar(_)), _) => {
+                Some((scalar.text(), self.argument(argument, &scalar, depth)))
+            }
+            (Some(optional @ Repr::Optional(_)), Type::Nullable(_)) if optional.copied() => {
+                Some((optional.text(), self.argument(argument, &optional, depth)))
+            }
+            // IDX-10. The walk of a slice reads no entry.
+            (Some(Repr::Elements(_)), Type::List { .. }) if native.name == "slice_walk" => {
+                let list = self.list(&argument.value, false, depth);
+                Some(("usize".to_owned(), format!("({list}).len()")))
+            }
+            _ => {
+                let what = format!("the argument type `{ty}` of `{}`", native.name);
+                self.decline(at, what);
+                None
+            }
+        }
     }
 
     /// LEX-7, TYPE-1, TYPE-14. Write decoded literals with their Rust types.

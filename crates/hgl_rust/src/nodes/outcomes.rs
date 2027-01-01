@@ -52,13 +52,14 @@ impl Writer<'_> {
                 let Some(Repr::Checked(held)) = self.repr(&value.ty) else {
                     return self.missing(value.at, format!("a value of the type `{}`", value.ty));
                 };
+                let ty = held.text();
                 let (tag, expected) = if *success {
-                    ("Ok", Repr::Scalar(held))
+                    ("Ok", *held)
                 } else {
                     ("Err", Repr::Error)
                 };
                 let payload = self.fitted(payload, Some(&expected), depth);
-                format!("{OUTCOME}::<{held}>::{tag}({payload})")
+                format!("{OUTCOME}::<{ty}>::{tag}({payload})")
             }
             ResultOp::Error {
                 message,

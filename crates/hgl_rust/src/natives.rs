@@ -380,6 +380,13 @@ pub(crate) fn is_membership(id: OperationId) -> bool {
     }
 }
 
+/// IDX-4. Whether `id` is core's read of a dictionary that gives a `result`: `get`, or the
+/// private function that core calls for it. `nodes::keyed` writes it.
+pub(crate) fn is_dictionary_get(id: OperationId) -> bool {
+    let row = id.get();
+    matches!(row.name, "get" | "_dict_get") && row.parameters == ["dict<K, T>", "K"]
+}
+
 /// A core native that changes the collection in its first argument, a `var` place
 /// (FN-15). `nodes::changes` writes each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

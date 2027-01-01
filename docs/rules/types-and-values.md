@@ -297,6 +297,8 @@ hgl-rust: partial
 - A member is its place and its name, on a connection and in value code. A node takes, keeps and
   gives one, a branch gives one, and a test's trace and record have one (#5200).
 - A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
+- A member converts from and to its number, and to its name, in value code and lifted
+  (OPS-6, OPS-7). A lifted function takes a member as a setting.
 - Left: a member as a key, and as a `const` argument of a node or a
   graph; and a construction from a number or a name.
 

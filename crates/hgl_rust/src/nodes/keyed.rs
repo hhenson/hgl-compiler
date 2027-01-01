@@ -18,6 +18,7 @@ use hgl_lower::nodes::Role;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 use crate::collections::{Keyed, PATH, hashed};
+use crate::composites::OUTCOME;
 use crate::program::place;
 
 impl Writer<'_> {
@@ -109,8 +110,34 @@ impl Writer<'_> {
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
     }
 
+    /// IDX-4. The value that the dictionary in `call` has for a key, a held null too, or
+    /// for a key that is not there a failure as data.
+    pub(super) fn dictionary_get(&mut self, call: &Call, depth: usize) -> String {
+        let [held, key] = call.arguments.as_slice() else {
+            return self.missing(call.site, "this call of `get`");
+        };
+        if (held.parameter, key.parameter) != (0, 1) {
+            return self.missing(call.site, "this call of `get`");
+        }
+        let Some(Repr::Entries(ty, _)) = self.repr(&held.value.ty) else {
+            let what = format!("the argument type `{}` of `get`", held.value.ty);
+            return self.missing(call.site, what);
+        };
+        // EXPR-2. The dictionary, and then the key.
+        let changes = key.value.changes;
+        let from = self.list(&held.value, changes, depth);
+        let found = self.lookup(&held.value, changes, &ty);
+        let key = self.argument(key, &ty, depth);
+        let at = place(self.lowered, self.module, call.site);
+        format!(
+            "{{ let temp3 = &{from}; let temp4: {} = {key}; {OUTCOME}::from(({found})\
+             .ok_or_else(|| ::hgl_engine::Fault::new(\"value.missing_key\", {at}))) }}",
+            ty.text()
+        )
+    }
+
     /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body
-    /// goes through a `result`, which has no form here.
+    /// goes through a `result`, which is not needed here.
     pub(super) fn gets(&self, (module, declaration): (usize, usize)) -> bool {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];

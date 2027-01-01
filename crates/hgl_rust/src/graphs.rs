@@ -938,6 +938,11 @@ impl<'a> Writer<'a> {
             if selected.is_some_and(natives::is_write) {
                 return self.write_call(lifted);
             }
+            if let Some(id) = selected
+                && let Some(made) = self.enum_conversion(lifted, id)
+            {
+                return made;
+            }
             if selected.is_some_and(natives::is_length)
                 && let Some(made) = self.window_length(lifted)
             {
@@ -1186,6 +1191,17 @@ impl<'a> Writer<'a> {
             {
                 comparison_member(index)
             }
+            // TYPE-7. A member that is written or is a default, for a setting.
+            Operand::Value { value, .. }
+                if let Some(member) = self.member_literal(&value.value) =>
+            {
+                member
+            }
+            Operand::Default { value, .. }
+                if let Some(member) = self.member_literal(&value.value) =>
+            {
+                member
+            }
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
                 .and_then(scalar_literal)
                 .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
@@ -1315,13 +1331,22 @@ pub(crate) fn indent(depth: usize) -> String {
     "    ".repeat(depth)
 }
 
-/// TYPE-2, LEX-8, LEX-11. Constructors for checked literal parts.
+/// TYPE-2, TYPE-17, LEX-8, LEX-11. Constructors for checked literal parts.
 pub(crate) fn scalar_literal(value: &hgl_analyser::hir::Value) -> Option<String> {
-    use hgl_analyser::hir::Value;
+    use hgl_analyser::hir::{Tenor, Value};
     let temporal = "::hgl_value_rules::temporal";
     Some(match value {
         Value::Str(text) => format!("{STR}::from({text:?})"),
         Value::Duration(us) => format!("{temporal}::Duration::from_micros({us})"),
+        Value::Tenor(tenor) => {
+            let form = match tenor {
+                Tenor::Moves { months, days } => {
+                    format!("Moves {{ months: {months}, days: {days} }}")
+                }
+                Tenor::BusinessDays(count) => format!("BusinessDays({count})"),
+            };
+            format!("::hgl_value_rules::tenors::Tenor::{form}")
+        }
         Value::Temporal(parts) if parts.zone.is_none() => {
             match (parts.date, parts.time, parts.offset) {
                 (Some(d), None, _) => format!(

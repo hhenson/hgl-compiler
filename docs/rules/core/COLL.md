@@ -73,6 +73,12 @@ hgraph: done
 - Uses the selected core function in value code and lifted calls (EXPR-21, FN-6). The values cheat sheet tests collection membership and ticks from either operand.
 - The pinned core scans the set in `in_` pending hgl_core#950.
 
+hgl-rust: partial
+
+- Value code asks a list, a set, and a dictionary by its key and by its entry. Tests:
+  `a_dictionary_read_gives_a_result`.
+- Left: a lifted `in_`.
+
 ## COLL-7
 
 analyser: done
