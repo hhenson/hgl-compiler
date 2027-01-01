@@ -36,7 +36,15 @@ hgraph: partial
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233).
-- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, and a result with one of these in it). Until then two arrivals at the same window in a part of the result in one evaluation fail inside hgraph, where the last one alone should arrive. A V written is an arrival, and so is an input passed on that received one. An input with no arrival in the cycle writes nothing and does not count.
+- A list that grows, alone or in a part or an entry, holds the writes of each position and its length until the
+  handlers finish, including on failure (TYPE-16e, END-3 to END-6, ERR-8, #5262). The length moves once, also where
+  the list begins and ends with no value, which wakes no reader. A position cut off and given again is one update, and
+  one regrown with nothing in it one removal. Tests: `demo.cancelled_lists`, `part_writes_tests.cpp`.
+- A window in a part or an entry holds the last value that arrives, and takes one arrival in an evaluation (TYPE-11,
+  END-9, #5262). One that the evaluation dropped and filled again starts anew, with no old exit to come. A cancelled
+  write leaves an exit by age as it is. A V written is an arrival, and so is an input passed on that received one. An
+  input with no arrival in the cycle writes nothing and does not count. Tests: `demo.cancelled_windows`,
+  `demo.window_sampled`, `demo.window_exits`, `demo.window_refills`.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
@@ -56,13 +64,11 @@ hgraph: partial
 - A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
   This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
 - A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1).
-- Where the evaluation can hold the writes, a read of `out["a"]` or `out["a"]["b"]`
-  sees the latest write or retained entry (#4702, #5198). A missing or removed key
-  fails with `value.unset_read`.
-- A field of such an entry sees the writes so far, including a delta, or its retained
-  value even with a sibling unset (#5360, `demo.out_entry_fields`).
-- Left: reads of a list result's element, `out[0]`, and of a dictionary entry
-  that is or holds a growing list or a window (#2026).
+- A read of an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, sees the latest write
+  or the retained entry (#4702, #5198, #5262). A missing or removed key fails with `value.unset_read`.
+- A field or a position of such an entry sees the writes so far, including a delta, or its retained
+  value even with a sibling unset (#5360, #5262, `demo.out_entry_fields`, `demo.cancelled_lists`).
+- Left: a read of a list result's element, `out[0]`.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - A null assigned to a field `V?` of `out`, V an atomic (`atomic<list<i64>>?`), takes the field's value, as it leaves the field out of a whole struct. It adds no list position and no key, and gives an unset dictionary no value. A field with no value stays as it is: a list keeps its size (END-4, TYPE-16). It is no `invalidate`: a later write may give a value (TYPE-14, #5278). Tests: `demo.left_out_places`, `emit/out_places.rs`.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
@@ -80,7 +86,7 @@ hgraph: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including in a cycle after an invalidation. A repeat while valid is quiet.
-- A set, or a dictionary, but for one with a growing list or a window in its entries, that one evaluation can write more than once holds its writes, and gives
+- A set or a dictionary that one evaluation can write more than once holds its writes, and gives
   hgraph their net change once, when the handlers have ended, before a failure is passed on (END-5, ERR-8, #4702).
   What it holds follows the keys written, not the number of writes.
 - The count is the static maximum along one evaluation path through the selected `when` handlers: `return`,
@@ -90,11 +96,10 @@ hgraph: partial
   return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
   parameter is `var` (FN-15).
 - A node with fewer than two publishes at the write, but for one that asks `last_modified` of a part of `out` (TIME-9, #4602).
-- An entry that is a struct, a tuple or a fixed list holds the writes of each part. Removed
+- An entry that is a struct, a tuple or a list holds the writes of each part. Removed
   and set again with fewer fields, its key is in `updated` alone, and the entry's delta has the lost fields in
   `removed` (TYPE-16i, #5198). The target writes no dictionary of nullable structs, tuples or lists yet (TYPE-9).
   A write that fails for what its delta names leaves the writes before it as they were (ERR-8, TYPE-16f).
-- Left for #2026, and written directly: a dictionary with growing lists or windows in its entries (A4).
 - A key removed and set again in one evaluation starts a new entry, held or written directly: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
@@ -106,8 +111,10 @@ hgraph: partial
   in validity checks and whole reads. Restoring it in the same evaluation
   preserves both publication times (#2586).
 - A list delta names a composite position that lost its last value through
-  a nested delta (#2813). A shrink or regrowth omits positions that held no
-  value on entry, even after a temporary write (#2757, #2816, #2907).
+  a nested delta (#2813). `removed` leaves out a position in bounds that held no
+  value on entry and ends with none, even after a temporary write, in a list of
+  scalars too (#2757, #2816, #5346). One that ends with a value is in `updated`.
+  A shrink names each position that it drops (TYPE-16e.6).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
 - `invalidate(out)` drops the writes held. The handlers read `out` as not valid from there, and hgraph is told

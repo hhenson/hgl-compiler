@@ -103,8 +103,6 @@ pub(crate) fn write(
         names,
         bindings: &node.locals,
         buffers: Default::default(),
-        dictionaries: Default::default(),
-        indexed: Default::default(),
         result: None,
         propagates: Default::default(),
         gives_result: false,
@@ -261,7 +259,7 @@ pub(crate) fn write(
     }
 
     let mut text = String::new();
-    let public = declared.exported || names::writes_text(names.core, module, declared);
+    let public = names::is_public(lowered.program, (module, declaration));
     let visibility = if public { "pub " } else { "" };
     parameters.insert(0, "wiring: &mut Wiring".into());
     let function = names.function((module, declaration), instance);
@@ -449,10 +447,6 @@ struct Writer<'a> {
     locals: Vec<String>,
     /// Mutable text locals held as growable strings until read.
     buffers: std::collections::HashSet<LocalId>,
-    /// Ordinary dictionary parameters that cannot change (FN-15).
-    dictionaries: std::collections::HashSet<LocalId>,
-    /// Those for which the body requests an index, in declaration order.
-    indexed: std::collections::BTreeSet<LocalId>,
     piece: Piece,
 }
 

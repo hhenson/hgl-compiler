@@ -936,17 +936,17 @@ fn an_input_that_binds_a_type_leaves_the_result_checked() {
     }
 }
 
-/// FN-15: an operator cannot declare var. That syntax has one
-/// declaration error before any candidate configuration is considered.
+/// FN-15, GEN-6c: an operator may declare `var`, and a candidate that
+/// leaves it out is reported where it does.
 #[test]
-fn a_public_var_is_reported_only_on_the_operator() {
+fn a_public_var_is_kept_by_the_candidate() {
     let checked = module(concat!(
         "operator store_value(var target: i64, value: i64)\n",
         "impl const fn store_value(target: i64, value: i64) {}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:22 function-kind/parameter.var FN-15"],
+        ["m.hgl:3:27 operator/impl.parameter GEN-6"],
         "{}",
         checked.report
     );

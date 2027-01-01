@@ -109,6 +109,22 @@ impl Typer<'_> {
         found
     }
 
+    /// GEN-7b, GEN-15: whether the body states a requirement of `operator` that
+    /// holds wherever its `requires` does, alone or for each entry of a pack. Not
+    /// whether that states a given call.
+    pub(in crate::values) fn may_state_call(&self, operator: OperatorRef) -> bool {
+        let program = self.env.program;
+        let Some(condition) = self.env.declaration.written_condition(program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        required_calls(&condition, &mut calls);
+        for each in self.pack_predicates(&condition) {
+            required_calls(&each.body, &mut calls);
+        }
+        (calls.iter()).any(|call| named_operator(program, call) == Some(operator))
+    }
+
     /// GEN-7, GEN-10: the named operator requirements that the enclosing
     /// declaration states of a member of its own packs that `types` name, by
     /// an `each` over the pack's types or keys. Of a member the pack may not
@@ -192,6 +208,9 @@ impl Typer<'_> {
                 .is_some_and(|(stated, types, arrow, stated_asking)| {
                     stated == operator
                         && stated_asking.options == asking.options
+                        // GEN-16g: `!bump(var T)` says nothing of a
+                        // candidate that takes a T as a value.
+                        && asking.covers(&stated_asking)
                         && types.iter().eq(operands.iter().map(|(_, ty)| ty))
                         && arrow.as_ref() == result
                 })
@@ -277,7 +296,7 @@ impl Typer<'_> {
                 let at = Location::new(self.env.file, bound.span);
                 self.stated_guarantees(&body, &[(at, Argument::Type(field.clone()))])
             },
-            &Tested::eq,
+            &same_guarantee,
         )
     }
 
@@ -296,7 +315,7 @@ impl Typer<'_> {
                     Vec::new()
                 }
             },
-            &Tested::eq,
+            &same_guarantee,
         )
     }
 
@@ -829,6 +848,12 @@ fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
     } else {
         Err(())
     }
+}
+
+/// Whether two requirements are one, the modifiers they state among what
+/// they ask (GEN-16g).
+fn same_guarantee(left: &Tested, right: &Tested) -> bool {
+    left == right && left.3.marks == right.3.marks
 }
 
 /// GEN-6d, GEN-16: the result that every candidate which meets a

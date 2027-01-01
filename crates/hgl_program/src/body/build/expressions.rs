@@ -122,7 +122,9 @@ impl Lower<'_> {
             | K::NativeContractBody
             | K::NativeHook => self.statement(node),
             kind if is_type(kind) => self.type_term(node),
-            K::ReturnType | K::RequiresClause | K::TypeExpansion => self.annotation(node),
+            K::ReturnType | K::RequiresClause | K::TypeExpansion | K::ConstraintArg => {
+                self.annotation(node)
+            }
             K::ConstraintBinary
             | K::ConstraintNot
             | K::ConstraintRelation
