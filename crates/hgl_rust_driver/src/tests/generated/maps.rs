@@ -248,8 +248,8 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
 }
 
 /// FN-14, CTRL-7: a branch in a function given to `map` or `reduce` takes a `let` of the
-/// graph around it. The suite `captures` of `hgl_cli` runs the same file on hgraph. Here
-/// the two cases with an ordinary `let` in the graph are not run: see the test after this.
+/// graph around it, a connection or an ordinary value. The suite `captures` of `hgl_cli`
+/// runs the same file on hgraph.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_branch_takes_a_captured_let() {
@@ -257,38 +257,20 @@ fn a_branch_takes_a_captured_let() {
         "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"
     );
     let directory = scratch();
-    let (status, record) = ran(directory.path(), &[("review.branch_lets.hgl", source)]);
-    assert_eq!(
-        format!("{status:?}"),
-        format!("{:?}", ExitCode::from(EXIT_FAILED))
-    );
-    let reduced = "test review.branch_lets::a_reduced_branch\n";
-    let (_, reduced) = record.split_once(reduced).expect(&record);
-    let reduced = reduced.split("test ").next().unwrap();
-    assert!(reduced.ends_with("\npassed\n"), "{record}");
+    let record = record(directory.path(), &[("review.branch_lets.hgl", source)]);
+    for case in ["a_mapped_branch", "a_mapped_switch", "a_reduced_branch"] {
+        let name = format!("test review.branch_lets::{case}\n");
+        assert!(record.contains(&name), "{record}");
+    }
 }
 
-/// EXPR-3. The target does not write a `let` of an ordinary value in a graph yet (#5310),
-/// which two of the three cases have. The change that writes it takes them off here.
+/// EXPR-3, FN-14. The target writes each case, also the two with a `let` of an ordinary
+/// value in the graph (#5310).
 #[test]
-fn an_ordinary_let_in_a_graph_is_refused() {
+fn an_ordinary_let_in_a_graph_is_written() {
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
-    let refused = unwritten(&file).unwrap_or_else(|text| panic!("{text}"));
-    let names: Vec<_> = refused.iter().map(|(test, _)| test.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "review.branch_lets::a_mapped_branch",
-            "review.branch_lets::a_mapped_switch"
-        ]
-    );
-    for (_, reason) in &refused {
-        assert!(
-            reason.contains("an ordinary statement in a graph"),
-            "{reason}"
-        );
-    }
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
 
 /// The tests of the pricing example that its README says run on both targets.

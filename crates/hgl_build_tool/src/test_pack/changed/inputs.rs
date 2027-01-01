@@ -42,7 +42,7 @@ pub(crate) const READERS: &[Reader] = &[
     },
     Reader {
         program: DRIVER,
-        test: "tests::generated::maps::an_ordinary_let_in_a_graph_is_refused",
+        test: "tests::generated::maps::an_ordinary_let_in_a_graph_is_written",
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
     },
 ];

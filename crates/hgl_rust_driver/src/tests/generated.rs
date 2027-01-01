@@ -389,7 +389,7 @@ fn record_fixtures_match_hgraph() {
         // function that a graph lifts, lifted itself, in a written node and beside a
         // `null`, of values of parts, and what a process writes. The test
         // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        ("format.hgl", "desk.text", "format.txt"),
+        ("format.hgl", "desk.text", "format/format.txt"),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test
         // `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.

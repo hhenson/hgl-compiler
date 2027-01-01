@@ -40,7 +40,7 @@ const FIXTURES: &[Fixture] = &[
     fixture("deltas/deltas.txt", "tests/goldens/deltas/deltas.hgl"),
     fixture("desk.txt", "tests/goldens/desk.hgl"),
     fixture("entries.txt", "tests/goldens/entries.hgl"),
-    fixture("format.txt", "tests/goldens/format.hgl"),
+    fixture("format/format.txt", "tests/goldens/format/format.hgl"),
     fixture(
         "hooks/hooks.txt",
         "../hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
