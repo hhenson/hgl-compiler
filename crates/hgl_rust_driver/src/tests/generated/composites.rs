@@ -9,10 +9,7 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn nullables_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/nullables.hgl"),
-        include_str!("../../../tests/goldens/nullables.txt"),
-    );
+    matches_its_record("nullables.txt");
 }
 
 /// TYPE-9, TYPE-15, TIME-7, END-6: a nullable that is given on to a result which held another
@@ -71,7 +68,7 @@ test a_position { assert eval published([[1], null, [2]]) == [true, false, true]
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_nullable_struct_holds_a_list_and_a_nullable() {
-    let source = include_str!("../../../tests/goldens/book.hgl");
+    let source = hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/book.hgl");
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
 }

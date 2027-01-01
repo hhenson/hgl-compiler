@@ -359,14 +359,22 @@ impl<'a> Typer<'a> {
         // parameter of the declaration being read, what its `requires`
         // states settles it ([`Typer::select_per_instance`]).
         let provisional = (selected.len() == 1).then(|| &mut selected[0]);
-        match self.select_per_instance(
-            operator,
-            &given,
-            (&wanted, requested, &output.generics),
-            (&output.result_sets, &output.type_packs),
-            (Form::Named, list.at(), at),
-            (untold, provisional),
-        ) {
+        let asked = (&wanted, requested, &output.generics[..]);
+        let sets = (&output.result_sets[..], &output.type_packs[..]);
+        let places = (Form::Named, list.at(), at);
+        let settled =
+            self.select_per_instance(operator, &given, asked, sets, places, (untold, provisional));
+        // GEN-7b, condition 2: each side of an `||` can prove the call.
+        let known = selected.len() == 1 && !untold;
+        let settled = self.select_by_sides(
+            (operator, &candidates, &given),
+            asked,
+            sets,
+            places,
+            output.pending_default.as_ref(),
+            (settled, known, past_requiring),
+        );
+        match settled {
             Settled::Deferred(ty) => {
                 self.note_selected((operator, public), &given, &selected, &ty);
                 return self.unselected_waiting(given, ty);

@@ -14,11 +14,51 @@ fn passes(source: &str) {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_incomplete_entry_fails_a_whole_dictionary_read() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!(
-            "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
-        ),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/whole_reads/hgraph.txt"),
+    matches_its_record("whole_reads/hgraph.txt");
+}
+
+/// TIME-7, TIME-1b.6, ERR-14: the dictionary of Core's case
+/// `a_whole_dictionary_distinguishes_unset_and_partial_entries`. A node that returns it as it
+/// is passes on each change, and nothing where an entry was given no part. One that returns
+/// a copy reads it whole, which fails where an entry is there in part. `passing_cases.toml`
+/// lists the mismatch of that case, which ends at its first assertion (hgl_core#726).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_dictionary_is_passed_on_by_its_change() {
+    passes(
+        "module m
+fn publish_book(step: i64) -> dict<str, tuple<i64, i64>> {
+    when {
+        if step == 0 { return {\"ready\": (7, 8)} }
+        let unset: delta<tuple<i64, i64>> = (null, null)
+        if step == 1 { return delta<dict<str, tuple<i64, i64>>>(updated: {\"unset\": unset}) }
+        let partial: delta<tuple<i64, i64>> = (3, null)
+        return delta<dict<str, tuple<i64, i64>>>(updated: {\"partial\": partial})
+    }
+}
+fn relay_book(probe: i64, book: dict<str, tuple<i64, i64>>) -> dict<str, tuple<i64, i64>> {
+    when modified(probe) && valid(book) { return book }
+}
+fn copy_book(probe: i64, book: dict<str, tuple<i64, i64>>) -> dict<str, tuple<i64, i64>> {
+    when modified(probe) && valid(book) {
+        let whole: dict<str, tuple<i64, i64>> = book
+        return whole
+    }
+}
+fn relayed(step: i64) -> dict<str, tuple<i64, i64>> => relay_book(step, publish_book(step))
+fn copied(step: i64) -> dict<str, tuple<i64, i64>> => copy_book(step, publish_book(step))
+test changes {
+    assert eval relayed([0, 1, 2]) == [
+        {\"ready\": (7, 8)},
+        _,
+        delta<dict<str, tuple<i64, i64>>>(updated: {\"partial\": (3, null)})
+    ]
+}
+test wholes {
+    assert eval copied([0, 1]) == [{\"ready\": (7, 8)}, {\"ready\": (7, 8)}]
+    assert raises(\"value.unset_read\") { eval copied([0, 1, 2]) }
+}
+",
     );
 }
 

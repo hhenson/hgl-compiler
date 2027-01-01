@@ -44,10 +44,7 @@ fn publish(output: &mut Output, name: &str) {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.txt"),
-    );
+    matches_its_record("maps.txt");
 }
 
 /// The other places of one: an input that a member gives on as it is (MAP-10), the key
@@ -150,10 +147,7 @@ test failures {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn map_forms_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.txt"),
-    );
+    matches_its_record("map_forms.txt");
 }
 
 /// MAP-6, MAP-7, MAP-9, MAP-10, TYPE-16: over lists that grow and shrink, with state by
@@ -162,10 +156,7 @@ fn map_forms_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_over_lists_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.hgl"),
-        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.txt"),
-    );
+    matches_its_record("map_lists.txt");
 }
 
 /// TYPE-10, TYPE-16e, TYPE-16f, TIME-1, TIME-7, FN-12, CTRL-13: a list that grows as the
@@ -174,10 +165,7 @@ fn maps_over_lists_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn lists_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/lists.hgl"),
-        include_str!("../../../tests/goldens/lists.txt"),
-    );
+    matches_its_record("lists.txt");
 }
 
 /// The other places of these forms: what a member gives on as it is, a captured struct and
