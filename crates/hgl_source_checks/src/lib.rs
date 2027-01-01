@@ -21,8 +21,6 @@ mod analyser_layers;
 #[cfg(test)]
 mod cli_targets;
 #[cfg(test)]
-mod engine_memory;
-#[cfg(test)]
 mod format_dependencies;
 #[cfg(test)]
 mod hgraph_boundary;

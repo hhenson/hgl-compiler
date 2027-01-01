@@ -56,6 +56,15 @@ struct Check {
 const STATIC: &[Check] = &[
     Check {
         krate: "hgl_engine",
+        program: Program::Lib,
+        tests: &[
+            "memory::tests::the_module_is_at_most_1070_lines",
+            "memory::tests::registrations_are_at_most_150_lines",
+            "memory::tests::unsafe_stays_in_memory_and_stored",
+        ],
+    },
+    Check {
+        krate: "hgl_engine",
         program: Program::Test("types"),
         tests: &["shared_value_pairs"],
     },
@@ -518,7 +527,7 @@ fn static_tests_are_those_of_the_one_program() {
     assert!(analyser.contains(&"corpus::the_conformance_rejections_are_rejected_as_annotated"));
     let parser = static_tests("hgl_parser-test-corpus");
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
-    assert_eq!(static_tests("rust-test-types"), ["shared_value_pairs"]);
+    assert!(static_tests("rust-lib-hgl_engine").len() > 1);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
 }
 
