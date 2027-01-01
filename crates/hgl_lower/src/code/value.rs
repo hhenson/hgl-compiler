@@ -419,11 +419,14 @@ impl Values<'_> {
                 ..self.typed(expr)
             };
             if self.reads.plans_parts() {
+                let selectors = &self.calls.pending.selectors;
+                let before = selectors.open();
                 value.part = self.part(expr).map(Box::new);
                 value.member = self.member(expr).map(Box::new);
                 value.compare = self.compare(expr).map(Box::new);
                 value.make = self.make(expr).map(Box::new);
                 value.collection = self.collection(expr).map(Box::new);
+                selectors.close(before);
             }
             value
         })

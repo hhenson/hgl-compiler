@@ -150,7 +150,8 @@ and expression statement beside its typed statement (#5247). A node now writes a
 result and passes on an input.
 Each part has its own readers (#4547). A struct can be generic, and a part an enum, a nullable, a struct in a
 tuple or a list, or a list in a struct. An `atomic` of any struct with an ordinary form is one value (#5302).
-Refused are a struct with a list that grows, a set, a dictionary or a window as a part of a connection, a nullable
+A window of scalars is a part too, and an entry of a dictionary (#5316).
+Refused are a struct with a list that grows, a set or a dictionary as a part of a connection, a nullable
 struct as one, and one that holds itself (TYPE-6). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
