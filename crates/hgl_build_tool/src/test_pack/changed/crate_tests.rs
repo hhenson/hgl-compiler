@@ -47,7 +47,8 @@ pub(in crate::test_pack) fn case_limit() -> Result<usize> {
     }
 }
 
-/// Whether a path of the repository is Rust source of a crate's `src`.
+/// Whether a path of the repository is Rust source in `crates/*/src`. A crate
+/// elsewhere, as under `runtime/`, gets no unit tests from this group.
 pub(super) fn in_src(path: &Path) -> bool {
     let mut parts = path.iter();
     parts.next().is_some_and(|part| part == "crates")
@@ -89,25 +90,44 @@ fn before(text: &str, hunks: &[Hunk]) -> Option<String> {
     Some(before)
 }
 
-/// The lines outside test items, without the blank ones.
+/// The lines outside test items, without the blank ones between tokens. A
+/// blank line within a literal is part of its value and stays (#5545). None
+/// where the text is not a sequence of Rust tokens.
 fn source_lines(text: &str) -> Option<Vec<&str>> {
-    let tests = test_lines(text)?;
+    let tokens: TokenStream = text.parse().ok()?;
+    let mut literals = Vec::new();
+    long_literals(tokens.clone(), &mut literals);
+    let mut tests = Vec::new();
+    test_items(tokens, &mut tests);
+    let within = |items: &[RangeInclusive<usize>], line| items.iter().any(|i| i.contains(&line));
     let lines = text.lines().enumerate().filter(|(index, line)| {
-        !line.trim().is_empty() && !tests.iter().any(|item| item.contains(&(index + 1)))
+        let number = index + 1;
+        (!line.trim().is_empty() || within(&literals, number)) && !within(&tests, number)
     });
     Some(lines.map(|(_, line)| line).collect())
 }
 
-/// The lines of each item marked `#[test]` or `#[cfg(test)]`, with its other
-/// attributes. None where the text is not a sequence of Rust tokens.
-fn test_lines(text: &str) -> Option<Vec<RangeInclusive<usize>>> {
-    let mut found = Vec::new();
-    test_items(text.parse().ok()?, &mut found);
-    Some(found)
+/// Find the lines of each literal that spans more than one. The text of a doc
+/// comment is a literal too.
+fn long_literals(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => long_literals(group.stream(), found),
+            TokenTree::Literal(literal) => {
+                let span = literal.span();
+                let (start, end) = (span.start().line, span.end().line);
+                if start != end {
+                    found.push(start..=end);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
-/// Read tokens and not syntax, so that a method or an item in a macro is
-/// found in the same way. An item ends at its first `;` or `{}`.
+/// Find the lines of each item marked `#[test]` or `#[cfg(test)]`, with its
+/// other attributes. Read tokens and not syntax, so that a method or an item in
+/// a macro is found in the same way. An item ends at its first `;` or `{}`.
 fn test_items(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
     let mut tokens = tokens.into_iter().peekable();
     // The first line of the attributes before an item, and whether one of
@@ -333,6 +353,38 @@ mod tests {
         assert!(!replaces(text, 3, 1, "    pub a: u16,\n"));
         assert!(replaces(text, 4, 1, "    b: u16,\n"));
         assert!(!replaces(text, 7, 1, "fn f<A, C>(\n"));
+    }
+
+    /// #5545: a blank line is part of a string's value, but not of the code.
+    #[test]
+    fn a_blank_line_within_a_literal_is_source() {
+        let text = "\
+fn f() -> String {
+    format!(
+        r#\"set -eu
+
+exit 0\"#
+    )
+}
+
+#[cfg(test)]
+const T: &str = \"a
+b\";
+";
+        for (at, count, new, expected) in [
+            // Beside the literal's blank line, without it and in its place.
+            (4, 0, "\n", true),
+            (4, 1, "", true),
+            (4, 1, "  \n", true),
+            // Before the literal, after it and between items.
+            (3, 0, "\n", false),
+            (6, 0, "\n", false),
+            (8, 1, "", false),
+            // Within a literal of a test.
+            (11, 0, "\n", false),
+        ] {
+            assert_eq!(replaces(text, at, count, new), expected, "{at}: {new:?}");
+        }
     }
 
     /// A module that the walk cannot follow leaves the crate its tests, and

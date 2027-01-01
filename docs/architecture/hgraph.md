@@ -781,8 +781,15 @@ precedence in either mode. Both flags work on `hgl build`, `hgl run` and
 until its last executable ends. During testing, an interrupt of `hgl` alone
 stops all running test executables and waits for them before exiting 130.
 No queued test starts during that wait. A stop during preparation exits
-immediately. A first stop while waiting for a native tool
-lets that tool exit before the driver exits. A second stop exits immediately.
+without waiting for any tool. A first stop while waiting for a native tool
+lets that tool exit before the driver exits. `hgl` says so on standard error
+as a best effort: where the tool ends right after the stop, `hgl` can exit
+before the line is written. A second stop exits without waiting for the tool.
+Where a stop exits at once, `hgl` waits for at most one second for a stalled
+reader of standard error to take the reason. A command whose workspace another
+one holds says that it waits for it, also as a best effort: the line does not
+delay the lock, so it can come after the lock is had, or be missing where the
+command ends soon after.
 Ninja inherits the workspace lock, and tools building the SDK runtime and
 precompiled header inherit the toolchain lock. A second descriptor keeps the
 lock available to jobs after Ninja replaces their standard input. On Linux
@@ -1169,11 +1176,17 @@ runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
+After the fixtures, the same step runs the tests that the change adds or
+edits in the sources of the cheat sheet or of an example, and no other test
+or command of the document ([Checked documents](../examples.md)). The packer
+finds them by their lines, and the document's own test in
+`hgraph/documents.rs` runs them by name. A release note is not among them.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, and fails if one does not fit or if the pack has no comparison
-base. Both steps unpack the SDK only if the change leaves them a file, which
-can be a companion module with no case.
+leave out, and the changed tests of the documents that they leave out. It
+fails if one does not fit or if the pack has no comparison base. Both steps
+unpack the SDK only if the change leaves them a file, which can be a
+companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
