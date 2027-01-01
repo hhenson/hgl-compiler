@@ -592,6 +592,42 @@ fn a_part_read_is_admitted_where_a_candidate_takes_every_type() {
     );
 }
 
+/// GEN-7p, condition 3 (#5549): one call leads through two wrappers to two
+/// instances with the same fault. It is reported once, naming both routes.
+#[test]
+fn a_graph_fault_reached_by_two_routes_names_both() {
+    let checked = module(concat!(
+        "operator build<T>() -> T\n",
+        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
+        "fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n",
+        "fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
+        "fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, str>(i)\n",
+        "fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n",
+        "fn probe(i: i64) -> i64 => both<list<bool>>(i)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:28 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    for instance in [
+        "both<list<bool>>",
+        "left<list<bool>>",
+        "right<list<bool>>",
+        "sink<list<bool>, i64>",
+        "sink<list<bool>, str>",
+    ] {
+        let named = format!("this call makes the instance `{instance}`");
+        assert_eq!(
+            checked.report.matches(&named).count(),
+            1,
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-7e, GEN-7p, GEN-19: a call given an element of a `T` has its type in
 /// each instance, and no instance is made where it is declared. One with no
 /// candidate rejects at the call outside, naming both instances (#5549).

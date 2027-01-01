@@ -777,6 +777,10 @@ impl InstanceCallRejections {
                 elsewhere.emit(report.clone());
             }
         }
+        // Most instances have no fault, and a path is as long as the chain.
+        if elsewhere.is_empty() {
+            return;
+        }
         let from: Vec<_> = chain.from.iter().map(|root| root.at).collect();
         // One path for each of `from`, in its order.
         let paths = chain.paths(program, chain.from);

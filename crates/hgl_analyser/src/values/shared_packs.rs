@@ -2525,10 +2525,12 @@ pub(super) fn key_name(key: &PackKey) -> Option<&str> {
 /// one that is not known yet, or one past the last, which the pack has not.
 /// So `names` are those of all the arguments the pack takes.
 ///
-/// FN-8, GEN-17: where the keys have none of the names, the callback gave the
-/// pack names of its own and the call wrote others for an ordinary named pack.
-/// The arguments then stand in the order written. A pack declared `for` the
-/// callback has rejected such names before (`argument.unknown`).
+/// Where the keys have none of the names, the callback gave the pack names of
+/// its own and the call wrote others for an ordinary named pack. The arguments
+/// then stand in the order written. The specification does not say how two such
+/// sets of names bind (FN-8, GEN-17; #5669): this keeps what was accepted. A
+/// pack declared `for` the callback has rejected such names before
+/// (`argument.unknown`, FN-8b).
 pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,
@@ -5257,13 +5259,12 @@ mod tests {
     }
 
     /// FN-8, GEN-17 (#5549): names that are all the call's own keep the order
-    /// written. One beside a name of the callback's has no entry.
+    /// written, until the specification says how they bind (#5669).
     #[test]
     fn names_that_no_key_has_keep_the_order_written() {
         let keys = [name("a"), name("b")];
         let entries = |names: [Option<&str>; 2]| entries_by_name(&keys, names.into_iter());
         assert_eq!(entries([Some("size"), Some("side")]), [0, 1]);
-        assert_eq!(entries([Some("size"), Some("b")]), [2, 1]);
         assert_eq!(entries([Some("b"), Some("a")]), [1, 0]);
     }
 

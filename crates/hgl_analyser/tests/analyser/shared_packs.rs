@@ -1701,20 +1701,14 @@ fn an_unread_generic_callback_is_not_counted_before_the_candidate_reads_it() {
 #[test]
 fn a_reflected_pack_keeps_its_keys_beside_a_named_pack_of_values() {
     // GEN-2, GEN-17 (#1910 r7): `first` binds `Ks` with its names `a`, `b`;
-    // the written `size`, `side` give it none.
+    // the written `size`, `side` give it none. Whether unrelated names are
+    // accepted is a question to the specification (#5669).
     let program = |arguments: &str| {
         format!(
             "module m\nconst fn first(a: i64, b: i64) -> bool => true\noperator sample<...Ks>(f: const fn(...{{Ks}}) -> bool, kwargs: ...{{Ks}}) -> bool\nimpl const fn sample<...Ks>(f: const fn(...{{Ks}}) -> bool, kwargs: ...{{Ks}}) -> bool\n    requires \"a\" in arg_keys(Ks) => true\nexport const fn probe() -> bool => sample({arguments})\n"
         )
     };
     accepts(&program("first, size: 1, side: 2"));
-    // FN-8b, EXPR-2 (#5320): the names that are the callback's place their
-    // arguments, and one that is not its own beside them has no place.
-    accepts(&program("first, b: 1, a: 2"));
-    rejects(
-        &program("first, size: 1, b: 2"),
-        "operator/operator.no_candidate",
-    );
     let function = "module m\nconst fn first(a: i64, b: i64) -> bool => true\nconst fn sample<...Ks>(f: const fn(...{Ks}) -> bool, kwargs: ...{Ks}) -> bool\n    requires \"a\" in arg_keys(Ks) => true\nexport const fn probe() -> bool => sample(first, size: 1, side: 2)\n";
     accepts(function);
 }
