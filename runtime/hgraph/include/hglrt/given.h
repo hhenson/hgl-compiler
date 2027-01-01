@@ -69,8 +69,10 @@ struct GivenSource {
 /// mark and a V: `F`, the fields' own forms. The struct's ordinary bundle holds
 /// such a field as an `Optional`, which no projection of it is (TYPE-9). It is
 /// hgraph's named bundle, of `T`'s own name, so two structs with the same fields
-/// stay apart (TYPE-3).
-template <class T, class... F>
+/// stay apart (TYPE-3). `Parents` is hgraph's `BundleParents` of the forms that the
+/// structs `T` inherits from have as connections, so that a connection of `T` is
+/// one of each (TIME-9a).
+template <class T, class Parents, class... F>
 struct parted {};
 
 namespace detail {
@@ -86,8 +88,8 @@ template <class T, class Parents, class... F>
 struct bundle_origin<hgraph::HeldNominalBundle<T, Parents, F...>> {
     using type = T;
 };
-template <class T, class... F>
-struct bundle_origin<parted<T, F...>> {
+template <class T, class Parents, class... F>
+struct bundle_origin<parted<T, Parents, F...>> {
     using type = T;
 };
 template <class T>

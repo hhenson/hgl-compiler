@@ -468,6 +468,45 @@ fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     Some(format!("::hgraph::BundleParents<{}>", parents.join(", ")))
 }
 
+/// TYPE-3, TIME-9a: the nearest parents of `ty` on each path that have a form
+/// as a plain connection, each in that form. A connection of `ty` is given
+/// where one of them is declared, so these are not the held forms of
+/// [`held_parents`], which no connection of a parent has.
+fn connected_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
+    let program = emitter.program;
+    let mut forms = Vec::new();
+    let mut seen = Vec::new();
+    let mut pending = vec![ty.clone()];
+    while let Some(child) = pending.pop() {
+        let Type::Named {
+            widths,
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &child
+        else {
+            return None;
+        };
+        let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
+            return None;
+        };
+        for parent in &read.parents {
+            let parent =
+                program.checked_struct_type_in(read, arguments, widths.as_deref(), parent)?;
+            if seen.contains(&parent) {
+                continue;
+            }
+            seen.push(parent.clone());
+            match emitter.temporal_schema_of(&parent) {
+                Some(form) => forms.push(form),
+                None => pending.push(parent),
+            }
+        }
+    }
+    Some(format!("::hgraph::BundleParents<{}>", forms.join(", ")))
+}
+
 /// True where the struct has no parent, no child and no generic parameter, so
 /// that no other declaration writes the schema of a field of it.
 fn stands_alone(program: &Program, module: usize, declaration: usize) -> bool {
@@ -1124,8 +1163,9 @@ impl Family for Structs {
                     // TYPE-9: hgraph's held form projects the ordinary bundle,
                     // whose `Optional` of a struct is no mark and struct.
                     if parted {
+                        let parents = connected_parents(emitter, ty)?;
                         return Some(format!(
-                            "::hgraph::NominalTSB<::{ns}::parted<{origin}{parts}>{parts}>"
+                            "::hgraph::NominalTSB<::{ns}::parted<{origin}, {parents}{parts}>{parts}>"
                         ));
                     }
                     // hgraph's held form of the struct (RFC 0046): its
