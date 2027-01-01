@@ -494,6 +494,10 @@ fn since(book: dict<str, i64>, k: str) -> bool {
 }
 fn passed(ids: set<str>) -> atomic<set<str>> { when { return delta_value(ids).added } }
 fn whole(k: str) -> set<str> { when { return {k,} } }
+fn cleared(x: i64) -> i64 {
+    inject out
+    when { invalidate(out) }
+}
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
@@ -538,6 +542,7 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
         }
     };
     assert_eq!(cleared(clear.plan.as_deref()), Some(0));
+    assert_eq!(cleared(statements("cleared")[0].plan.as_deref()), None);
     let StatementKind::If(choice) = &choice.kind else {
         panic!("{choice:?}");
     };

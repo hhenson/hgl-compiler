@@ -16,6 +16,7 @@ use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value,
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
+use super::values::CLEARED;
 use super::{Writer, indent};
 use crate::collections::{Keyed, PATH};
 use crate::program::place;
@@ -227,6 +228,9 @@ impl Writer<'_> {
                 }
                 let view = self.view(*input);
                 self.take(format!("{view}.delta()"), "value.unset_read", value.at)
+            }
+            Collection::Invalidate(None) if self.bars_writes() => {
+                format!("{{ temp0.invalidate(); {CLEARED} = true; }}")
             }
             Collection::Invalidate(None) => "temp0.invalidate()".to_owned(),
             Collection::Invalidate(Some(key)) => {

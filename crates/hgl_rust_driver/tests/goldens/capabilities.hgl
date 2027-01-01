@@ -24,7 +24,7 @@ fn tagged(x: i64, tag: str) -> i64 {
 fn waits(x: i64) -> i64 {
     inject scheduler
     start { schedule(scheduler, 1us) }
-    when scheduled() { schedule(scheduler, 2us)
+    when scheduled() && valid(x) { schedule(scheduler, 2us)
         return x + 1 }
 }
 fn in_a_branch(on: bool, x: i64) -> i64 => if on { waits(x) } else { x }
@@ -43,7 +43,10 @@ fn absent(x: i64) -> i64 {
     return scaled(x, by)
 }
 
-struct Quote { bid: i64, ask: i64 }
+struct Quote {
+    bid: i64
+    ask: i64
+}
 
 /** CAP-6, TIME-12: a struct and a list are stored whole, and an absent key is null. */
 fn kept(x: i64) -> i64 {
@@ -70,6 +73,22 @@ fn logs(x: i64) -> bool {
     when { return noted(logger, x) }
 }
 
+/** END-4, TIME-7: a scalar loses its value, and takes no other in that evaluation. */
+fn cleared(x: i64) -> i64 {
+    inject out
+    when {
+        if x < 0 { invalidate(out) }
+        if x != 0 { return x }
+        invalidate(out)
+    }
+}
+fn told(x: i64) -> bool { when valid([]) { return valid(x) } }
+fn still_there(x: i64) -> bool => told(cleared(x))
+
+test a_scalar_loses_its_value { assert eval still_there(x: [1, 0, 2]) == [true, false, true] }
+test a_write_after_an_invalidate_fails {
+    assert raises("value.write_after_invalidate") { eval cleared(x: [1, -1]) }
+}
 test a_helper_has_the_timer { assert eval helped(x: [1, _, _, 0]) == [1, _, 100, 0] }
 test a_tag_is_any_text { assert eval tagged(x: [3, 1], tag: ["a"]) == [3, 1, -1] }
 test a_branch_has_its_own_timer {

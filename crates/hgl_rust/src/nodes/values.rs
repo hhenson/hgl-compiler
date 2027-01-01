@@ -23,7 +23,23 @@ use super::capabilities::Capability;
 use super::repr::{MEMBER, Repr};
 use super::{Writer, indent};
 
+/// TIME-7. Whether the evaluation invalidated a result that publishes whole. The engine asks
+/// that itself of a collection and of a result with parts.
+pub(super) const CLEARED: &str = "_cleared";
+
 impl Writer<'_> {
+    /// TIME-7, END-4. Whether a hook of the node can invalidate a scalar result, or a nullable
+    /// one, after which no write of the evaluation may give it a value.
+    pub(super) fn bars_writes(&self) -> bool {
+        self.node.is_some_and(|node| {
+            let output = node.output.as_ref().map(|output| match &output.ty {
+                Type::Nullable(inner) => inner.as_ref(),
+                ty => ty,
+            });
+            node.clears && matches!(output, Some(Type::Scalar(_)))
+        })
+    }
+
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
@@ -168,7 +184,16 @@ impl Writer<'_> {
                     };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
+                    let _ = writeln!(text, "{tab}let temp2 = {value};");
+                    if self.bars_writes() {
+                        // TIME-7. The engine keeps no such mark for a scalar.
+                        let site = place(self.lowered, self.module, statement.at);
+                        let _ = writeln!(
+                            text,
+                            "{tab}if {CLEARED} {{ return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", {site})); }}"
+                        );
+                    }
+                    let _ = writeln!(text, "{tab}temp0.{publish};");
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.

@@ -280,6 +280,9 @@ pub(crate) fn write(
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
         );
     }
+    if writer.bars_writes() {
+        let _ = writeln!(text, "            let mut {} = false;", values::CLEARED);
+    }
     text.push_str(&body);
     let mut wired = format!(
         "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{setting_bits}])"

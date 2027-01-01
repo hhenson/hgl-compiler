@@ -12,7 +12,8 @@ use crate::nodes::is_out;
 use hgl_analyser::Type;
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
 
-/// What a typed value of a set, a dictionary or a change of one is.
+/// What a typed value of a set, a dictionary or a change of one is, and an `invalidate` of
+/// an `out` that is one of these or a scalar.
 #[derive(Debug, Clone)]
 pub enum Collection {
     /// The members of a set written out, in the order of evaluation (EXPR-2). Two
@@ -43,6 +44,13 @@ pub enum Changes {
 /// Whether `ty` is a set or a dictionary itself, and not an `atomic` one.
 fn keyed(ty: &Type) -> bool {
     matches!(ty, Type::Set(_) | Type::Dict { .. })
+}
+
+/// END-4. Whether an `out` of `ty` loses its value by one call: a set, a dictionary, a scalar
+/// or a nullable one. A struct, a tuple and a fixed list lose each part (`output_parts`).
+fn clears_whole(ty: &Type) -> bool {
+    let scalar = |ty: &Type| matches!(ty, Type::Scalar(_));
+    keyed(ty) || scalar(ty) || matches!(ty, Type::Nullable(inner) if scalar(inner))
 }
 
 impl Values<'_> {
@@ -87,7 +95,7 @@ impl Values<'_> {
                 },
                 _,
             ) => match inputs.as_slice() {
-                [out] if is_out(self.locals, *out) && keyed(&self.locals[*out].ty) => {
+                [out] if is_out(self.locals, *out) && clears_whole(&self.locals[*out].ty) => {
                     Collection::Invalidate(None)
                 }
                 _ => return None,
