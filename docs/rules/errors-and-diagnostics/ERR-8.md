@@ -20,8 +20,9 @@ hgraph: partial
 - The host stops the failed part before its next sibling runs (TIME-2).
   Later input ticks can wake the initial host. It skips the stopped part
   even when only `.value` is read (`capture_tests.cpp`, #5083).
-  A selector in the enclosing graph starts a fresh part as conditions 3 and
-  4 say. Two distinct live switch branches share one compiled graph so
+  A second host, of the rank of the first (TIME-2, #5347), starts a fresh part as
+  conditions 3 and 4 say. Its two distinct live switch branches share one compiled
+  graph so
   consecutive input ticks can each start a fresh part. For condition 3, an
   ordinary argument counts by its value ticks, not by a move of the
   designation beside it (#2111)
@@ -81,4 +82,5 @@ hgl-rust: partial
   #4736). Test: `generated::captures`. Window expiry, reference and nested
   collection results and service inputs remain open.
 - Generated code has `restart` and fresh parts with any result listed under ERR-7. A part
-  of a struct is held and published alone (`generated::captures`, #5191).
+  of a struct is held and published alone (`generated::captures`, #5191). Its readers and
+  those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
