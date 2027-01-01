@@ -1330,6 +1330,9 @@ impl const fn priced<const rate: f64>(lots: f64) -> f64 => lots * rate
 
 operator scaled<const by: T, T>(x: T) -> T
 impl const fn scaled<const by: f64>(x: f64) -> f64 => x * by
+# GEN-2b, GEN-6b. `by` and `x` give T two types.
+# expect-error(operator, "impl.parameter")
+impl const fn scaled<const by: f64>(x: i64) -> i64 => x
 
 test a_value_after_the_name {
     assert priced<3>(5) == 15.0

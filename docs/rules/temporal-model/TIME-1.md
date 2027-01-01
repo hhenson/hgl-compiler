@@ -57,5 +57,6 @@ hgl-rust: partial
   whole, which fails with `value.unset_read` where a part has no value. So does a loop
   over the entries (#4608).
 - A node can read a struct, tuple or fixed list whole from its leaf views
-  (#4547). A missing leaf fails with `value.unset_read`. Generic and abstract
-  structs and structs in tuples or lists remain open.
+  (#4547), a generic one and one within another too. A missing leaf fails with
+  `value.unset_read`, but for an optional one, which is null there and where it is
+  read under `all_valid` of its parent (#5302). Abstract structs remain open.

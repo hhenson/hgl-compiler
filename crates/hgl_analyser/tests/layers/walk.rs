@@ -883,18 +883,8 @@ impl<'c, 'a> Walker<'c, 'a> {
         while i < toks.len() {
             match &toks[i] {
                 TokenTree::Group(g) => {
-                    // After a name, a `!` or the `>` of generic arguments the group holds
-                    // arguments itself. A `>` that ends `=>` starts an expression.
-                    let starts = match i.checked_sub(1).map(|before| &toks[before]) {
-                        None => true,
-                        Some(TokenTree::Punct(p)) if p.as_char() == '>' => {
-                            i >= 2 && punct(toks.get(i - 2), '=')
-                        }
-                        Some(TokenTree::Punct(p)) => p.as_char() != '!',
-                        Some(_) => false,
-                    };
                     let called = parenthesis(toks.get(i))
-                        && starts
+                        && starts_expression(&toks[..i])
                         && (parenthesis(toks.get(i + 1)) || callee && toks.len() == 1);
                     self.scan_tokens(g.stream(), called);
                     i += 1;
@@ -937,6 +927,53 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
         }
     }
+}
+
+/// Whether parentheses after the tokens `before` start an expression, `a > (path)()`.
+/// After a callee, `f(..)`, `f::<T>(..)` or `m!(..)`, they hold its arguments.
+fn starts_expression(before: &[TokenTree]) -> bool {
+    let keyword = |t: &TokenTree| {
+        matches!(t, TokenTree::Ident(id) if matches!(
+            id.to_string().as_str(),
+            "return" | "break" | "if" | "while" | "match" | "in"
+        ))
+    };
+    let Some((last, rest)) = before.split_last() else {
+        return true;
+    };
+    match last {
+        TokenTree::Punct(p) => match p.as_char() {
+            '>' => !ends_turbofish(before),
+            // A macro's name stands before its `!`; a negation has none.
+            '!' => !matches!(rest.last(), Some(name @ TokenTree::Ident(_)) if !keyword(name)),
+            '?' => false,
+            _ => true,
+        },
+        // The block of a statement before.
+        TokenTree::Group(g) => g.delimiter() == proc_macro2::Delimiter::Brace,
+        other => keyword(other),
+    }
+}
+
+/// Whether the `>` that ends `tokens` closes `::<..>`, the only generic arguments an
+/// expression writes before a call's own. Any other is a comparison, a shift or `=>`.
+fn ends_turbofish(tokens: &[TokenTree]) -> bool {
+    let punct = |i: usize, c: char| matches!(&tokens[i], TokenTree::Punct(p) if p.as_char() == c);
+    let mut open = 0;
+    for i in (0..tokens.len()).rev() {
+        let arrow = i > 0 && (punct(i - 1, '-') || punct(i - 1, '='));
+        if punct(i, '>') && !arrow {
+            open += 1;
+        } else if punct(i, '>') && open == 0 {
+            return false;
+        } else if punct(i, '<') {
+            open -= 1;
+            if open == 0 {
+                return i >= 2 && punct(i - 1, ':') && punct(i - 2, ':');
+            }
+        }
+    }
+    false
 }
 
 /// What a method of a standard container returns, where the guard follows it.
