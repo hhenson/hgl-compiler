@@ -27,6 +27,8 @@ and not the whole book each time.
   and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
   Where an entry is a struct, the change of each says which of its fields moved.
 - A list inside a dictionary, grown in place with `append` ([FN-15][functions]).
+- A list grown from its own last entry, `append(held, held[-1] + quantity)`
+  ([FN-15][functions], [EXPR-2][expressions]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -195,6 +197,18 @@ test a_change_says_what_moved_and_what_left {
         {"AAPL": 10.0, "MSFT": 20.0},
         delta<dict<str, f64>>(removed: {"MSFT",}),
     ]) == [0, 1]
+}
+```
+
+The positions of one instrument through the day are a list, each one the
+last plus a fill. The argument of `append` reads the list before the call
+changes it ([FN-15][functions], [EXPR-2][expressions]):
+
+```hgl
+export const fn running_position(quantities: list<i64>) -> list<i64> {
+    var held = [0]
+    for quantity in quantities { append(held, held[-1] + quantity) }
+    return held
 }
 ```
 

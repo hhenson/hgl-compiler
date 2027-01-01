@@ -264,6 +264,18 @@ test kept {
     assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
 }
 
+# FN-15, LIST-1, LIST-2. Each argument is read before the list grows.
+const fn stepped(first: i64) -> list<i64> {
+    var steps = [first]
+    append(steps, steps[0] + 1)
+    extend(steps, steps)
+    return steps
+}
+
+test a_list_grown_from_itself {
+    assert stepped(4) == [4, 5, 4, 5]
+}
+
 # TIME-3, TIME-5: an implicit selection can give temporal inputs to an operation.
 fn inspected(price: i64) -> bool {
     state seen: bool = false
