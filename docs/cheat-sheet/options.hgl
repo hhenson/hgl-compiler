@@ -100,12 +100,15 @@ fn of_none_from(items: list<i64, 0>, base: i64) -> i64 => reduce(add_, items, ba
 
 # RED-2, RED-4, RED-6, RED-7: the operator supplies both laws.
 fn set_total(items: set<i64>) -> i64 => reduce(add_, items)
+fn set_total_from(items: set<i64>, zero: i64?) -> i64 => reduce(add_, items, zero)
 fn set_product(items: set<i64>) -> i64 => reduce(mul_, items, 1)
 
 test reductions {
     assert eval set_total(items: [
         {,}, {2,}, {2, 3, 7}, delta<set<i64>>(removed: {3,}), {,}, {9,},
     ]) == [_, 2, 12, 9, _, 9]
+    # RED-6: a nullable identity matters only while the set is empty.
+    assert eval set_total_from(items: [{,}, _, {4,}, {,}], zero: [null, 0, null, _]) == [_, 0, 4, _]
     assert eval set_product(items: [{,}, {2, 3}, {5,}, {,}]) == [1, 6, 5, 1]
     assert eval added<3>(items: [[1, 2, 3]]) == [6]
     assert eval stated(items: [[1, 2, 3]]) == [6]

@@ -11,7 +11,9 @@
 #include <hgraph/types/generated.h>
 
 #include <array>
+#include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -209,12 +211,18 @@ struct SetHead {
                 }
                 return;
             }
-            if (zero.valid()) {
-                const std::optional<K> identity = endpoint_read<Zero>::value(zero);
-                if (identity) {
-                    publisher<Member>::whole(out, *identity, where);
-                    return;
-                }
+            // RED-6: the omitted identity is a never-publishing Member.
+            // A nullable port adds a second optional for a published null.
+            const auto held = whole<Zero>::read(zero);
+            std::optional<K> identity;
+            if constexpr (std::is_same_v<Zero, Member>) {
+                identity = held;
+            } else {
+                identity = held.value_or(std::nullopt);
+            }
+            if (identity) {
+                publisher<Member>::whole(out, *identity, where);
+                return;
             }
         }
         if (out.valid()) {

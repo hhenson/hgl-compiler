@@ -33,7 +33,8 @@ hgraph: partial
 
 - A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
 - The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
-- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
+- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871).
+- Scalar set trees with lifted value callbacks group from the left in set iteration order (RED-4). Exact-member growing-list and dictionary trees await #370.
 
 hgl-rust: partial
 
@@ -87,7 +88,8 @@ hgl-rust: partial
 hgraph: partial
 
 - The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity.
-- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10). Other native trees await #370.
+- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10).
+- Scalar set trees with lifted value callbacks use a non-null identity only for an empty set. Without one the empty result is invalid. See `reductions` in `docs/cheat-sheet/options.hgl`. Exact-member growing-list and dictionary trees await #370.
 
 hgl-rust: partial
 
