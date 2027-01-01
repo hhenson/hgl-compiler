@@ -857,6 +857,9 @@ fn cold_pack_queries_do_not_rebuild_the_callee_index() {
     assert_eq!(crate::values::INDEX_BUILDS.get(), program.modules.len());
 }
 
+/// Reads one number of [`Work`].
+type Count = fn(Work) -> usize;
+
 /// What the analysis of a program did that could grow faster than it.
 #[derive(Clone, Copy, Debug)]
 struct Work {
@@ -942,7 +945,7 @@ fn constant_work(modules: usize, uses: usize) -> Work {
 #[test]
 fn selections_for_constants_grow_no_faster_than_the_program() {
     let grows_evenly = |name: &str, [none, once, twice]: [Work; 3]| {
-        let counts: [(&str, fn(Work) -> usize); 3] = [
+        let counts: [(&str, Count); 3] = [
             ("selections", |work| work.selected),
             ("scopes", |work| work.scopes),
             ("reads", |work| work.reads),
