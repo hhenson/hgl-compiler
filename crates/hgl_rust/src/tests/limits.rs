@@ -34,33 +34,38 @@ fn a_node_has_at_most_twelve_inputs() {
     is_refused(&node(13), "a node with more than twelve inputs");
 }
 
-/// FN-3. A text among the settings makes their key a tuple. Without one it is an array.
+/// FN-3. A text or a list among the settings makes their key a tuple. Without one it is an
+/// array.
 #[test]
-fn a_node_with_a_text_has_at_most_twelve_settings() {
+fn a_node_with_a_text_or_a_list_has_at_most_twelve_settings() {
     let node = |first: &str, others| {
         let others = each(others, "const @: i64");
         format!("fn limited(x: i64, {first}, {others}) -> i64 {{ when {{ return x }} }}")
     };
-    is_written(&node("const first: str", 11));
-    is_refused(
-        &node("const first: str", 12),
-        "a node with a text among more than twelve settings",
-    );
+    for first in ["const first: str", "const first: list<i64>"] {
+        is_written(&node(first, 11));
+        is_refused(
+            &node(first, 12),
+            "a node with a text or a list among more than twelve settings",
+        );
+    }
     is_written(&node("const first: i64", 12));
 }
 
 /// FN-3, SOURCE-2. The same of a source.
 #[test]
-fn a_source_with_a_text_has_at_most_twelve_settings() {
+fn a_source_with_a_text_or_a_list_has_at_most_twelve_settings() {
     let source = |first: &str, others| {
         let others = each(others, "const @: i64");
         format!("fn limited({first}, {others}) -> i64 {{ yield 1us: a0 }}")
     };
-    is_written(&source("const first: str", 11));
-    is_refused(
-        &source("const first: str", 12),
-        "a source with a text and more than twelve settings",
-    );
+    for first in ["const first: str", "const first: list<i64>"] {
+        is_written(&source(first, 11));
+        is_refused(
+            &source(first, 12),
+            "a source with a text or a list and more than twelve settings",
+        );
+    }
     is_written(&source("const first: i64", 12));
 }
 
