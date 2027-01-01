@@ -603,8 +603,9 @@ fn a_requirement_asks_for_the_mark_of_the_candidate_selected() {
 }
 
 /// GEN-16g, condition 2: a generic body states that it gives a place, and a
-/// function it calls may ask for the same (GEN-7b). One that states no
-/// modifier says nothing of the mark.
+/// function it calls may ask for the same. What that function asks of an
+/// operator is judged in each instance, and not where the body is declared
+/// (GEN-7c, condition 6): `plain` stands, and its `i64` instance holds.
 #[test]
 fn a_generic_body_passes_on_the_modifier_it_states() {
     let twice = concat!(
@@ -649,6 +650,7 @@ fn a_generic_body_passes_on_the_modifier_it_states() {
             "    var n = 5\n",
             "    twice(n, 1)\n",
             "    through(n, 1)\n",
+            "    plain(n, 1)\n",
             "    var text = \"a\"\n",
             "    twice(text, \"b\")\n",
             "}\n",
@@ -656,10 +658,7 @@ fn a_generic_body_passes_on_the_modifier_it_states() {
     ));
     assert_eq!(
         lines(&unmarked),
-        [
-            "10 constraint/requires.unmet",
-            "16 constraint/requires.unmet"
-        ],
+        ["17 constraint/requires.unmet"],
         "{}",
         unmarked.report
     );
@@ -673,7 +672,10 @@ fn a_modifier_stands_before_a_type_of_an_operator_requirement() {
         "operator bump<T>(value: T, by: T)\n",
         "const fn law<T>(f: const fn(T, T) -> T, x: T) -> i64 requires associative(var f) => 1\n",
         "const fn value<T>(x: T) -> i64 requires bump(var T, const 7) => 1\n",
-        "const fn set<T>(x: T) -> i64 requires bump(var {i64, str}, T) => 1\n",
+        "const fn braced<T>(x: T) -> i64 requires bump(var {i64, str}, T) => 1\n",
+        // GEN-17: a pack's member is a type after a modifier too.
+        "const fn members<...Ps>(values: ...Ps) -> i64\n",
+        "    requires each k in arg_keys(Ps) { bump(var Ps[k], Ps[k]) } => 1\n",
     ));
     assert_eq!(
         lines(&checked),
@@ -697,39 +699,39 @@ fn a_modifier_stands_before_a_type_of_an_operator_requirement() {
 fn a_var_endpoint_parameter_takes_out_or_a_place_in_it() {
     let checked = module(concat!(
         "struct Quote { bid: i64\n ask: i64 }\n",
-        "native const fn put<T>(var target: endpoint<T>, value: T)\n",
+        "native const fn lend<T>(var target: endpoint<T>, value: T)\n",
         "native const fn seen<T>(input: endpoint<T>) -> bool\n",
         "fn whole(x: i64) -> i64 {\n",
         "    inject out\n",
-        "    when { put(out, x) }\n",
+        "    when { lend(out, x) }\n",
         "}\n",
         // Line 10.
-        "fn part(x: i64) -> Quote {\n",
+        "fn piece(x: i64) -> Quote {\n",
         "    inject out\n",
         "    when {\n",
-        "        put(out.bid, x)\n",
-        "        if seen(out.bid) && seen(x) { put(out.ask, x) }\n",
+        "        lend(out.bid, x)\n",
+        "        if seen(out.bid) && seen(x) { lend(out.ask, x) }\n",
         "    }\n",
         "}\n",
         "fn entry(x: i64) -> dict<i64, i64> {\n",
         "    inject out\n",
-        "    when { put(out[x], x) }\n",
+        "    when { lend(out[x], x) }\n",
         "}\n",
         // Line 21: an input and a child of one are read-only, and `start`
         // and `stop` write no output.
         "fn refused(x: i64, q: Quote) -> i64 {\n",
         "    inject out\n",
-        "    start { put(out, 1) }\n",
+        "    start { lend(out, 1) }\n",
         "    when {\n",
-        "        put(x, 1)\n",
-        "        put(q.bid, 1)\n",
-        "        put(3, 1)\n",
+        "        lend(x, 1)\n",
+        "        lend(q.bid, 1)\n",
+        "        lend(3, 1)\n",
         "    }\n",
-        "    stop { put(out, 1) }\n",
+        "    stop { lend(out, 1) }\n",
         "}\n",
         // Line 31: TIME-9, a graph has no output of its own to give.
         "fn wired(x: i64) -> i64 {\n",
-        "    put(x, 1)\n",
+        "    lend(x, 1)\n",
         "    return x\n",
         "}\n",
     ));
@@ -753,11 +755,11 @@ fn a_var_endpoint_parameter_takes_out_or_a_place_in_it() {
 #[test]
 fn a_var_endpoint_parameter_writes_no_ref_result() {
     let checked = module(concat!(
-        "native const fn put<T>(var target: endpoint<T>, value: T)\n",
+        "native const fn lend<T>(var target: endpoint<T>, value: T)\n",
         "fn node(ref low: i64, x: i64) -> ref i64 {\n",
         "    inject out\n",
         "    when {\n",
-        "        put(out, x)\n",
+        "        lend(out, x)\n",
         "        return low\n",
         "    }\n",
         "}\n",

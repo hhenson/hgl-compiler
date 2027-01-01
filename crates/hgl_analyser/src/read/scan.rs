@@ -326,7 +326,7 @@ impl Reader<'_> {
             Around::Edge { parent, .. } if walk::own(body, parent).term == used.term => {
                 self.inside_type(parent)
             }
-            Around::Input { parent, input } if super::direct_input(input) => {
+            Around::Input { parent, input } if super::direct_input(body, input) => {
                 match body.term(parent.term) {
                     Term::Apply {
                         head: Head::Primitive(Primitive::Type(_)),

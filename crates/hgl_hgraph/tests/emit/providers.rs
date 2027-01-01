@@ -201,7 +201,7 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
          native const fn nested(value: list<i64?>) -> i64\n\
          native const fn fails(value: i64) -> result<i64, error>\n\
          native const fn zone(value: timezone) -> i64\n\
-         native const fn put(var target: endpoint<i64>, value: i64)\n",
+         native const fn lend(var target: endpoint<i64>, value: i64)\n",
     )]);
     let of = |place: &str, what: &str| {
         format!(
@@ -236,7 +236,7 @@ fn a_native_not_written_yet_is_reported_and_left_out() {
             ),
             of("16:17", "function `zone` (a value of `timezone`)"),
             // FN-15: an output for the function to write (#1051).
-            of("17:17", "function `put` (a `var` parameter, `target`)"),
+            of("17:17", "function `lend` (a `var` parameter, `target`)"),
         ]
     );
     let [provider] = found.as_slice() else {

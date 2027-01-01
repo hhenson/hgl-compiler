@@ -104,8 +104,8 @@ test inferred_result_keeps_failures {
 
 # ASG-7, EXPR-18, ERR-15. The right operand runs first. The place is then read
 # as an operand, and one that holds an Err raises it.
-const fn divided(start: result<i64, error>, d: i64) -> result<i64, error> {
-    var q = start
+const fn divided(given: result<i64, error>, d: i64) -> result<i64, error> {
+    var q = given
     q //={zero: .error} (1 // d)
     return q
 }
