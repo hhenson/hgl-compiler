@@ -28,6 +28,18 @@ test forward_defaults {
     assert resolved_width(W<3, 2, 2>(v: 7)).v == 7
 }
 
+# GEN-2d, OPS-12: the program's own comparison decides the default.
+enum Session { day, night }
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+struct Close<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> { v: i64 }
+
+const fn resolved_close(c: Close) -> Close<true, Session.night> => c
+
+test compared_defaults {
+    assert resolved_close(Close<true, Session.night>(v: 7)).v == 7
+}
+
 # GEN-2d, GEN-5: the call that leaves the default out chooses its `make`.
 operator make<T>() -> T
 impl const fn make() -> i64 => 1
