@@ -204,8 +204,8 @@ fn calling(statements: &str) -> AdaptorBody {
     graph(&program, "calls").expect("a graph")
 }
 
-/// Read the actual wired calls, including both sides of a hoist and
-/// the alternatives in an ordinary choice (SVC-13, SVC-25, SVC-40).
+/// Read the actual wired calls, those in a child and the alternatives in
+/// an ordinary choice among them (SVC-13, SVC-40).
 fn wiring<const N: usize>(
     lowered: &crate::Lowered,
     name: &str,
@@ -294,14 +294,14 @@ adaptor one_way serves heard {
         assert_eq!(call.site, ChannelSite::Single);
         assert_eq!(call.types.value, int);
         assert_eq!(call.types.result, int);
-        assert!(call.sends && !call.beside);
+        assert!(call.sends);
         assert_eq!((call.reset, received), (reset, form));
     }
     let [(sink, _), (inbound, _)] = wiring(&lowered, "one_way");
     assert_eq!(sink.types.value, int);
-    assert!(sink.types.result.is_none() && sink.sends && !sink.beside);
+    assert!(sink.types.result.is_none() && sink.sends);
     assert_eq!(inbound.types.result, int);
-    assert!(inbound.types.value.is_none() && !inbound.sends && !inbound.beside);
+    assert!(inbound.types.value.is_none() && !inbound.sends);
 }
 
 /// SVC-12, SVC-30, GEN-2: the caller and the native adaptor agree on
@@ -473,67 +473,31 @@ adaptor plain serves heard { heard = told(wire(7), wire.status) }
     assert!(graph(&program, "plain").expect("a graph").chosen.is_empty());
 }
 
-/// SVC-25, SVC-40: what is made outside the child a call stands in is sent
-/// beside it, before the outermost child, and a call that makes it sends it.
+/// SVC-40 item 6: a call in a temporal child is given all it has there,
+/// wherever what it sends is made.
 #[test]
-fn what_is_made_outside_a_child_is_sent_beside_it() {
-    let beside = vec![vec![SEND, CALLED]];
-    let taken = vec![vec![CALLED, WAKE]];
-    let whole = vec![vec![SEND, CALLED, WAKE]];
-    let shapes = |statements: &str| -> Vec<Vec<Vec<usize>>> {
-        let calls = calling(statements);
-        let all = calls.body.statements.iter().map(given);
-        all.filter(|calls| !calls.is_empty()).collect()
-    };
-    for (statements, expected) in [
-        (
-            "let x = more(1)\nheard = more(if gate() { wire(x) })",
-            [beside.clone(), taken.clone()].to_vec(),
-        ),
-        // A field of a struct is its own connection.
-        (
-            "let p = pairs()\nheard = more(if gate() { wire(p.b) })",
-            [beside.clone(), taken.clone()].to_vec(),
-        ),
-        // Before the outermost child.
-        (
-            "let x = more(1)\nlet g = gate()\nheard = more(if g { if g { wire(x) } })",
-            [beside.clone(), taken.clone()].to_vec(),
-        ),
-        // Made in the child, or a constant of it.
-        (
-            "let x = more(1)\nheard = more(if gate() { wire(more(x)) })",
-            [whole.clone()].to_vec(),
-        ),
-        (
-            "heard = more(if gate() { let x = more(1)\nwire(x) })",
-            [whole.clone()].to_vec(),
-        ),
-        (
-            "heard = more(if gate() { wire(7) })",
-            [whole.clone()].to_vec(),
-        ),
-        // ERR-12: what the child narrows may be null outside it.
-        (
-            "let x = maybe()\nheard = more(if x != null { wire(x) })",
-            [whole.clone()].to_vec(),
-        ),
-        // The child is the value of a block, which `x` is made in.
-        (
-            "heard = more({ let x = more(1)\nif gate() { wire(x) } })",
-            [vec![vec![SEND, CALLED], vec![CALLED, WAKE]]].to_vec(),
-        ),
+fn a_call_in_a_child_keeps_what_it_sends() {
+    for statements in [
+        "let x = more(1)\nheard = more(if gate() { wire(x) })",
+        "let p = pairs()\nheard = more(if gate() { wire(p.b) })",
+        "let x = more(1)\nlet g = gate()\nheard = more(if g { if g { wire(x) } })",
+        "let x = more(1)\nheard = more(if gate() { wire(more(x)) })",
+        "heard = more(if gate() { wire(7) })",
+        "let x = maybe()\nheard = more(if x != null { wire(x) })",
+        "heard = more({ let x = more(1)\nif gate() { wire(x) } })",
         // In no child.
-        ("let x = more(1)\nheard = wire(x)", [whole.clone()].to_vec()),
+        "let x = more(1)\nheard = wire(x)",
     ] {
-        assert_eq!(shapes(statements), expected, "{statements}");
+        let body = calling(statements).body;
+        let calls: Vec<_> = body.statements.iter().flat_map(given).collect();
+        assert_eq!(calls, [[SEND, CALLED, WAKE]], "{statements}");
     }
 }
 
-/// SVC-25, SVC-40, SVC-47: the call beside a child sends once. Only
-/// the call in the child takes a wake and the written reset.
+/// SVC-40, SVC-47: the one call in a child has its send and the written
+/// reset.
 #[test]
-fn a_hoisted_send_leaves_the_reset_with_the_wake() {
+fn a_call_in_a_child_has_its_send_and_its_reset() {
     let program = program(&[(
         "m.hgl",
         "module m
@@ -548,13 +512,9 @@ adaptor calls serves heard {
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
-    let [(send, _), (take, _)] = wiring(&lowered, "calls");
-    assert_eq!(send.site, ChannelSite::Single);
-    assert_eq!(send.site, take.site);
-    assert!(send.beside && send.sends && !send.reset);
-    assert!(!take.beside && !take.sends && take.reset);
-    assert_eq!(send.types.value, take.types.value);
-    assert_eq!(send.types.result, take.types.result);
+    let [(call, _)] = wiring(&lowered, "calls");
+    assert_eq!(call.site, ChannelSite::Single);
+    assert!(call.sends && call.reset);
 }
 
 /// SVC-9, SVC-32, SVC-49: the graph is given what is sent on a channel that

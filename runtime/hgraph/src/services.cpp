@@ -512,12 +512,6 @@ CallSite* site_of(std::string_view name, std::size_t site) {
     return sites == nullptr ? nullptr : &sites->all.at(site);
 }
 
-void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send) {
-    if (current && current->building) {
-        current->sent_beside[{std::string{name}, site}] = send;
-    }
-}
-
 CallSite* composed_site(std::string_view name, std::size_t site) {
     CallSites* sites = sites_of(name, site);
     if (sites == nullptr) {
@@ -532,15 +526,6 @@ CallSite* composed_site(std::string_view name, std::size_t site) {
     here.composed = true;
     choose(here);
     return &here;
-}
-
-Shared<Chosen> the_one_site() {
-    return {std::make_shared<Chosen>(Chosen{.call = true})};
-}
-
-Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
-    const CallSite* const at = site_of(name, site);
-    return at == nullptr ? the_one_site() : Shared<Chosen>{at->chosen};
 }
 
 /// SVC-39 item 4 judges even a call whose result is unused.
@@ -674,7 +659,7 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
     }
 }
 
-void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
+void holds(const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
     // ERR-8: both hosts can contain clients. The result follows both
     // hosts, so service books can close after it regardless of activation.
     const auto* result = child;
@@ -692,14 +677,6 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
             // An ordinary value left it out, or another is the call (CTRL-15).
             continue;
         }
-        // SVC-40 item 6: only the composed site contributes its send.
-        // Follow it for SVC-23 without ranking the child after the send.
-        if (set && child && !set->sent_beside.empty()) {
-            const auto send = set->sent_beside.find({std::string{name}, place});
-            if (send != set->sent_beside.end()) {
-                set->arguments[child].push_back(send->second);
-            }
-        }
         if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
             set && channel != set->channels.end() && child != nullptr) {
             detail::ChannelSite& site = channel->second;
@@ -711,11 +688,6 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::ini
                     detail::misused(name, "is called before its graph says how it receives");
                 }
                 site.called();
-            }
-            // The child does not read what is sent beside it, and says
-            // whether the call is live.
-            for (const auto* beside : site.beside) {
-                wiring.add_rank_dependency(beside, result);
             }
             continue;
         }
@@ -835,9 +807,8 @@ void end_adaptor(hgraph::Wiring& wiring) {
     auto& set = *detail::composing();
     const auto group = std::exchange(set.group, {});
     set.building.reset();
-    set.sent_beside.clear();
-    // SVC-23: an argument leads to the result of its own request
-    // and a send beside a child leads to the results of that child.
+    // SVC-23: an argument leads to the result of its own request. What a
+    // channel call in a child sends is an input of that child (SVC-40 item 6).
     // Channel arrivals have no such edge. Do not cross into another
     // adaptor's graph by following the ranks installed at close.
     const auto arguments = std::exchange(set.arguments, {});
@@ -901,9 +872,6 @@ void check_cycles() {
             send(child);
             receive(child);
         }
-        for (Node beside : instance.beside) {
-            send(beside);
-        }
         if (instance.kind == detail::Kind::publish && instance.trace) {
             joins[instance.trace].push_back(instance.reads);
         }
@@ -960,13 +928,6 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
             rank(instance.reads, receiver);
         }
     }
-    // It asks whether the call is live once the child has run (SVC-25).
-    for (const auto* beside : instance.beside) {
-        for (const auto* child : instance.children) {
-            rank(child, beside);
-        }
-        rank(beside, instance.entries);
-    }
     rank(instance.clock, instance.entries);
     rank(instance.entries, instance.close);
     if (request || channel) {
@@ -977,7 +938,6 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
     instance.senders.clear();
     instance.receivers.clear();
     instance.children.clear();
-    instance.beside.clear();
 }
 
 } // namespace hglrt::services

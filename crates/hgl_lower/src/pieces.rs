@@ -182,7 +182,7 @@ mod tests {
         let at: Location = program.modules[module].declarations[0].at;
         let mut all: Vec<Reach> = edges.iter().map(|names| naming(names)).collect();
         for &place in broken {
-            let code = Code::Local(crate::codes::local::CHILD_CYCLE);
+            let code = Code::Local(crate::codes::local::COMPILER_FAULT);
             let message = format!("piece {place}");
             all[place].broken = Some(Diagnostic::error(Category::Build, code, at, message));
         }

@@ -23,12 +23,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use hgl_analyser::hir::Expr;
 use hgl_analyser::{InterfaceKind, Program};
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use super::admission::{Told, failure};
 use super::bodies::{BodyId, Sites, Table};
 use super::connections::{Connections, cycles};
-use super::flow::{Certainty, Children, Flow, Flows, Source, Summary};
+use super::flow::{Certainty, Flow, Flows, Source, Summary};
 use super::{
     Composition, Delivery, Id, ServicePlan, Services, bind_of, instance_of, options, runs, short,
 };
@@ -38,7 +38,7 @@ use crate::work::{Work, note};
 
 /// Gives each plan of `services` its timing. One that fails is taken out,
 /// and `diagnostics` says why. The first report of it is kept for the
-/// target too ([`Services::refused`]): one of admission, where it has one.
+/// target too ([`Services::refused`]).
 pub(super) fn settle(
     services: &mut Services,
     program: &Program,
@@ -51,8 +51,7 @@ pub(super) fn settle(
         instances,
         table: &services.table,
         sites: &services.bodies,
-        flows: Flows::new(program, instances, Children::Followed),
-        whole: Flows::new(program, instances, Children::Whole),
+        flows: Flows::new(program, instances),
     };
     let refused = &mut services.refused;
     let mut told = Told::of(diagnostics);
@@ -62,7 +61,6 @@ pub(super) fn settle(
         .collect();
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
         timing.flows.set_view((module, test));
-        timing.whole.set_view((module, test));
         if let Some(run) = meshes.run((module, test), plan.at) {
             plan.hosts.clone_from(&run.groups);
         }
@@ -70,10 +68,7 @@ pub(super) fn settle(
         let call = runs.get(&(module, test, plan.at));
         let reports = call.map_or_else(Vec::new, |call| timing.plan(module, call, plan));
         let passed = reports.is_empty();
-        // What is only not written yet is a report of the build.
-        let mut failures = reports.iter();
-        let failure = failures.find(|one| one.category != Category::Build);
-        if let Some(report) = failure.or(reports.first()) {
+        if let Some(report) = reports.first() {
             refused.push((plan.at, report.clone()));
         }
         told.tell(reports);
@@ -94,8 +89,6 @@ struct Timing<'a, 's> {
     table: &'s Table,
     sites: &'s BTreeMap<BodyId, Sites>,
     flows: Flows<'a>,
-    /// The same with each outermost temporal child as one vertex.
-    whole: Flows<'a>,
 }
 
 /// MESH-8: hosts follow the adaptor graphs in the vertex numbering.
@@ -118,17 +111,20 @@ impl<'a> Timing<'a, '_> {
     /// Gives what it fails on: the first kind of thing alone, as the next
     /// is judged on what that one leaves.
     fn plan(&mut self, module: usize, entry: &Expr, plan: &mut ServicePlan) -> Vec<Diagnostic> {
-        let summaries = self.summaries(module, plan, Children::Followed);
-        let calls = self.calls(plan, &summaries);
-        let reports = self.call_cycles(plan, &calls);
-        // SVC-23 item 1, SVC-24, TIME-2: every input of a temporal
-        // child reaches every result, even across separate assignments.
-        let whole = self.summaries(module, plan, Children::Whole);
-        for (graph, summary) in whole.iter().enumerate() {
+        // SVC-23 item 1, SVC-24, SVC-39 item 6: one summary of each graph
+        // says where the feedbacks stand and what is left on a cycle. Every
+        // input of a temporal child in it reaches every result, even across
+        // separate assignments.
+        let summaries: Vec<Option<Summary>> = (0..plan.graphs.len())
+            .map(|graph| self.summary(module, plan, graph))
+            .collect();
+        for (graph, summary) in summaries.iter().enumerate() {
             if let Some(summary) = summary {
                 self.feedbacks(plan, graph, summary);
             }
         }
+        let calls = self.calls(plan, &summaries);
+        let reports = self.call_cycles(plan, &calls);
         if !reports.is_empty() {
             return reports;
         }
@@ -137,7 +133,13 @@ impl<'a> Timing<'a, '_> {
         let undecided = !self.rejected(&all).is_empty();
         plan.check_wiring = undecided;
         let called = self.flows.entry(entry);
-        let connections = self.connections(plan, &self.flows);
+        let connections = Connections {
+            program: self.program,
+            table: self.table,
+            sites: self.sites,
+            plan,
+            flows: &self.flows,
+        };
         let steps = connections.steps(&called, &summaries);
         let reports = connections.rejected(&steps);
         if !reports.is_empty() {
@@ -145,68 +147,27 @@ impl<'a> Timing<'a, '_> {
         }
         let check = connections.has_cycle(&steps);
         plan.check_wiring |= check;
-        let called = self.whole.entry(entry);
-        let connections = self.connections(plan, &self.whole);
-        let steps = connections.steps(&called, &whole);
-        let reports = connections.unwritten(&steps);
-        let check = connections.has_cycle(&steps);
-        plan.check_wiring |= check;
-        if reports.is_empty() {
-            let count = plan.graphs.len() + plan.hosts.len();
-            let composition = order(count, &calls, |call| {
-                self.ranks(call) && (!undecided || call.certainty == Certainty::Certain)
-            });
-            for graph in composition {
-                if graph < plan.graphs.len() {
-                    plan.order.push(graph);
-                    plan.composition.push(Composition::Adaptor(graph));
-                } else {
-                    plan.composition
-                        .push(Composition::Host(graph - plan.graphs.len()));
-                }
+        let count = plan.graphs.len() + plan.hosts.len();
+        let composition = order(count, &calls, |call| {
+            self.ranks(call) && (!undecided || call.certainty == Certainty::Certain)
+        });
+        for graph in composition {
+            if graph < plan.graphs.len() {
+                plan.order.push(graph);
+                plan.composition.push(Composition::Adaptor(graph));
+            } else {
+                plan.composition
+                    .push(Composition::Host(graph - plan.graphs.len()));
             }
         }
-        reports
-    }
-
-    /// The connections of `plan`, whose summaries are of `flows`.
-    fn connections<'r>(
-        &'r self,
-        plan: &'r ServicePlan,
-        flows: &'r Flows<'a>,
-    ) -> Connections<'r, 'a> {
-        Connections {
-            program: self.program,
-            table: self.table,
-            sites: self.sites,
-            plan,
-            flows,
-        }
-    }
-
-    /// [`Timing::summary`] of each graph of `plan`.
-    fn summaries(
-        &mut self,
-        module: usize,
-        plan: &ServicePlan,
-        children: Children,
-    ) -> Vec<Option<Summary>> {
-        (0..plan.graphs.len())
-            .map(|graph| self.summary(module, plan, graph, children))
-            .collect()
+        Vec::new()
     }
 
     /// What the graph at `graph` does, with the options its `bind` gives.
     /// `None` for a native adaptor. An unmade HGL adaptor has no monomorphised
     /// body, so its declared body supplies its input-to-output flow (SVC-23,
     /// SVC-39).
-    fn summary(
-        &mut self,
-        module: usize,
-        plan: &ServicePlan,
-        graph: usize,
-        children: Children,
-    ) -> Option<Summary> {
+    fn summary(&mut self, module: usize, plan: &ServicePlan, graph: usize) -> Option<Summary> {
         let binding = plan.bindings[plan.graphs[graph].binding];
         if binding.native {
             return None;
@@ -229,11 +190,7 @@ impl<'a> Timing<'a, '_> {
         let written = bind_of(self.program, module, binding.bind);
         let bind = plan.graphs[graph].applied.as_deref().or(written)?;
         let options = options(self.program, bind, locals);
-        let flows = match children {
-            Children::Followed => &mut self.flows,
-            Children::Whole => &mut self.whole,
-        };
-        flows.graph_with_generics(body, &options, generics)
+        self.flows.graph_with_generics(body, &options, generics)
     }
 
     fn kind(&self, instance: usize) -> InterfaceKind {

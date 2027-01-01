@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Expr, LocalId};
+use hgl_diagnostics::Location;
 
-use super::shape::{Certainty, Flow, Join, Shape, Source};
+use super::shape::{Certainty, Child, Construct, Flow, Join, Shape};
 use super::{CallId, Id};
 
 /// An ordinary value that is known before the graph is built.
@@ -64,6 +65,8 @@ pub(super) struct Exit {
     pub(super) record: Record,
     /// What the child open at that end reads.
     reads: Flow,
+    /// The first `return` that ends it here, while the body is walked.
+    at: Option<Location>,
 }
 
 impl Exit {
@@ -72,6 +75,7 @@ impl Exit {
             result: join.shape(self.result, other.result),
             record: self.record.join(other.record, join),
             reads: join.flow(self.reads, other.reads),
+            at: either(self.at, other.at, earlier),
         }
     }
 
@@ -85,8 +89,15 @@ impl Exit {
             result: self.result.map(&|flow| flow.close(&reads)),
             record: self.record.close(&reads),
             reads: Flow::default(),
+            at: None,
         }
     }
+}
+
+/// The one of two places that is written first.
+fn earlier(a: Location, b: Location) -> Location {
+    let key = |at: Location| (at.file, at.span);
+    if key(b) < key(a) { b } else { a }
 }
 
 /// Joins what two paths give, where one that is not there says nothing.
@@ -97,14 +108,14 @@ pub(super) fn either<T>(a: Option<T>, b: Option<T>, join: impl FnOnce(T, T) -> T
     }
 }
 
-/// The temporal child being composed, the outermost one, where children
-/// are judged whole.
+/// The temporal child being composed, the outermost one: it is one node
+/// (SVC-23 item 1, SVC-39 item 6).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Opened {
     /// What it reads of what is made outside it.
-    pub(super) reads: Flow,
-    /// The locals bound outside it.
-    pub(super) outside: BTreeSet<LocalId>,
+    reads: Flow,
+    /// What makes it, or the `return` that what is composed here follows.
+    child: Child,
 }
 
 /// A point of a body that is reached.
@@ -119,7 +130,7 @@ pub(super) struct State {
     /// given and sent from here (SVC-23 item 1: a temporal `if` reads its
     /// condition as a node reads an argument).
     pub(super) gate: Flow,
-    pub(super) child: Option<Opened>,
+    child: Option<Opened>,
     /// What the other branches of the selections this point stands in
     /// have returned (CTRL-5). They are composed beside it.
     beside: Option<Exit>,
@@ -137,9 +148,6 @@ impl State {
     pub(super) fn assign(&mut self, local: LocalId, shape: Shape, known: Option<Known>) {
         self.bind(local, shape, known);
         self.assigned.insert(local);
-        if let Some(child) = &mut self.child {
-            child.outside.remove(&local);
-        }
     }
 
     /// The value of `local` is not known from here on.
@@ -162,12 +170,13 @@ impl State {
             .collect()
     }
 
-    /// The body's end here, where it gives `result`.
-    fn exit(self, result: Option<Shape>) -> Exit {
+    /// The body's end here, where it gives `result` at the `return` `at`.
+    fn exit(self, result: Option<Shape>, at: Option<Location>) -> Exit {
         let exit = Exit {
             result: result.unwrap_or_default().gated(&self.gate),
             record: self.record,
             reads: self.child.map(|child| child.reads).unwrap_or_default(),
+            at,
         };
         match self.beside {
             Some(beside) => exit.join(beside, Join::Both),
@@ -186,7 +195,7 @@ impl State {
             // CTRL-1, SVC-39: only the composed ordinary arm contributes
             // its captures. Temporal siblings still join with Both.
             a.reads = join.flow(a.reads, b.reads);
-            a.outside.retain(|local| b.outside.contains(local));
+            a.child = a.child.min(b.child);
             a
         });
         let beside = match (self.beside, other.beside) {
@@ -222,10 +231,12 @@ impl Path {
         }
     }
 
-    /// CTRL-5: the body ends here with `result`.
-    pub(super) fn leave(&mut self, result: Option<Shape>) {
+    /// CTRL-5: the body ends here with `result`, at the `return` `at` where
+    /// one is written.
+    pub(super) fn leave(&mut self, result: Option<Shape>, at: Option<Location>) {
         if let Some(state) = self.state.take() {
-            self.exits = either(self.exits.take(), Some(state.exit(result)), |a, b| {
+            let exit = state.exit(result, at);
+            self.exits = either(self.exits.take(), Some(exit), |a, b| {
                 a.join(b, Join::Choice)
             });
         }
@@ -233,7 +244,7 @@ impl Path {
 
     /// What the whole body does. `None` where no path ends.
     pub(super) fn finish(mut self) -> Option<Exit> {
-        self.leave(None);
+        self.leave(None, None);
         self.exits.map(Exit::close)
     }
 
@@ -264,19 +275,24 @@ impl Path {
     }
 
     /// Begins a temporal selection by `selector`, whose children read
-    /// `reads` too, and gives the point each branch starts from. `whole`
-    /// where a child is one vertex: then the outermost opens here.
-    pub(super) fn select(&mut self, selector: &Flow, reads: &Flow, whole: bool) -> Option<Entered> {
+    /// `reads` too, and gives the point each branch starts from. They are
+    /// `child` where no child is open yet: the outermost opens here.
+    pub(super) fn select(
+        &mut self,
+        selector: &Flow,
+        reads: &Flow,
+        child: Child,
+    ) -> Option<Entered> {
         let entry = self.state.take()?;
         let mut start = entry.clone();
         start.assigned.clear();
         start.gate.add(selector);
-        if whole && start.child.is_none() {
+        if start.child.is_none() {
             start.child = Some(Opened {
                 reads: Flow::default(),
-                outside: start.bindings.keys().copied().collect(),
+                child,
             });
-            start.gate.add(&Flow::of(Source::Child));
+            start.gate.add(&Flow::inside(child));
         }
         start.read(selector);
         start.read(reads);
@@ -312,6 +328,11 @@ impl Path {
                 .is_some_and(|at| at.beside != entry.beside);
             arm.exits.is_some() || nested
         });
+        let left = arms.iter().flat_map(|(_, arm)| {
+            let beside = arm.state.as_ref().and_then(|at| at.beside.as_ref());
+            arm.exits.iter().chain(beside)
+        });
+        let left = left.filter_map(|end| end.at).reduce(earlier);
         if !arms.is_empty() && arms.iter().all(|(_, arm)| arm.exits.is_some()) {
             let ends = arms.iter().filter_map(|(_, arm)| arm.exits.clone());
             let ends = ends.reduce(|a, b| a.join(b, Join::Both));
@@ -350,8 +371,8 @@ impl Path {
         };
         state.beside = either(state.beside, beside, |a, b| a.join(b, Join::Both));
         let mut gate = selector;
-        if start.child.is_some() {
-            gate.add(&Flow::of(Source::Child));
+        if let Some(opened) = &start.child {
+            gate.add(&Flow::inside(opened.child));
         }
         for local in &state.assigned {
             if let Some(shape) = state.bindings.remove(local) {
@@ -387,6 +408,7 @@ impl Path {
                     result: end.result.map(&close),
                     record: end.record.close(&child.reads),
                     reads: end.reads,
+                    at: end.at,
                 });
                 state.bindings = state
                     .bindings
@@ -394,6 +416,16 @@ impl Path {
                     .map(|(local, shape)| (local, shape.map(&close)))
                     .collect();
             }
+        } else if entry.child.is_none()
+            && let (Some(at), Some(opened)) = (left, &mut state.child)
+        {
+            // CTRL-5: no `if` or `switch` stands around what follows here.
+            // The `return` is what puts it in the child.
+            opened.child = Child {
+                construct: Construct::Return,
+                at,
+            };
+            state.gate.name_child(opened.child);
         }
         self.state = Some(state);
         value

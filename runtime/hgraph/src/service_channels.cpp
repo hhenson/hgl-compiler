@@ -13,7 +13,6 @@ void LinkBook::receives(Form form) {
 
 std::uint64_t LinkBook::live(Wake take, datetime now) {
     live_ = Live{++calls_, take, now};
-    beside_.at(now);
     return calls_;
 }
 

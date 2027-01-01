@@ -187,13 +187,8 @@ void Instance::close(const Lock&) {
 }
 
 void Instance::live(bool is_live, datetime now) {
-    {
-        const Lock held = locked();
-        live_since_ = is_live ? std::optional{now} : std::nullopt;
-    }
-    if (is_live) {
-        beside_.at(now);
-    }
+    const Lock held = locked();
+    live_since_ = is_live ? std::optional{now} : std::nullopt;
 }
 
 bool Instance::sends(bool ticked, datetime now) {

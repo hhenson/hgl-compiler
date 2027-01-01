@@ -218,7 +218,7 @@ Ran run_request(Row row, const Clients& clients, duration length = 1s) {
                 services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Inward>(wiring));
             }
             for (const WiringInstance* child : clients(wiring)) {
-                services::holds(wiring, child, {doubled});
+                services::holds(child, {doubled});
             }
             services::close(wiring, doubled);
         },

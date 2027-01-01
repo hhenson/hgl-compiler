@@ -40,10 +40,6 @@ pub mod local {
     /// Connections of a run in a cycle that no feedback breaks (SVC-39).
     pub const CONNECTION_CYCLE: &str = "admission.connection_cycle";
 
-    /// A run with a cycle only where a temporal child is ranked as one
-    /// node: not written yet, and no failure of admission.
-    pub const CHILD_CYCLE: &str = "services.child_cycle";
-
     /// A `path` that is a constant the compiler does not work out, of a
     /// `bind` or of a call the run reaches (SVC-3 item 2, UNIT-13).
     pub const PATH_UNREAD: &str = "admission.path_unread";
@@ -63,7 +59,7 @@ pub mod local {
     pub const COMPILER_FAULT: &str = "compiler.fault";
 
     /// Every local code of this stage.
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 11] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
@@ -71,7 +67,6 @@ pub mod local {
         NATIVE_SIMULATED,
         CALL_CYCLE,
         CONNECTION_CYCLE,
-        CHILD_CYCLE,
         PATH_UNREAD,
         ARGUMENTS_UNREAD,
         GRAPH_UNMADE,

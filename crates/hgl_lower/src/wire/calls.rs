@@ -411,7 +411,7 @@ impl Builder<'_, '_> {
         let defaults = held_defaults(held.defaults);
         for (index, parameter) in parameters.iter().enumerate() {
             // What a channel call leaves out it does not have: a `reset`
-            // (SVC-47), or what is sent beside the child it stands in.
+            // (SVC-47).
             if interface == Some(InterfaceKind::Channel) {
                 break;
             }

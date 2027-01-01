@@ -101,7 +101,7 @@ TEST_CASE("a call in a child sends as it starts, and while it is live (SVC-40, C
           Ran{{"0: sent 1", "1: sent 2", "4: sent 5"}, 5});
 }
 
-TEST_CASE("an argument made outside the child is sent beside it (SVC-25, SVC-40, CSVC-20)") {
+TEST_CASE("a call in a child takes what waited as it sends again (SVC-25, SVC-40, CSVC-20)") {
     CHECK(run<Integer, Integer>(
               [](Wiring& wiring, const auto& ports) {
                   say(wiring, "sent", ports.sent);
@@ -110,9 +110,9 @@ TEST_CASE("an argument made outside the child is sent beside it (SVC-25, SVC-40,
               },
               [](Wiring& wiring, const auto&) {
                   const auto argument = replayed(wiring, Dense<i64>{1, 2, 3, 4, 5});
-                  services::send_beside<Integer, Integer>(wiring, wire, argument);
                   say(wiring, "heard",
-                      selected<TakesOnly, Integer>(wiring, replayed(wiring, Dense<i64>{1, _, 0, _, 1}), argument));
+                      selected<CallsWith<Form::plain, Integer, Integer>, Integer>(
+                          wiring, replayed(wiring, Dense<i64>{1, _, 0, _, 1}), argument));
               }) == Ran{{"0: sent 1", "1: heard 10", "1: sent 2", "4: heard 20", "4: sent 5", "5: heard 50"}, 6});
 }
 

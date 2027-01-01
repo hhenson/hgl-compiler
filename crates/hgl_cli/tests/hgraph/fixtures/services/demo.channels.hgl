@@ -152,7 +152,7 @@ test arrivals_that_gathered_in_one {
     assert eval hears() == [_, _, _, _, 3]
 }
 
-# SVC-25, SVC-40: an argument made outside the child is sent from beside it.
+# SVC-40: an argument made outside the child is sent by the child.
 fn numbers() -> i64 {
     yield 0us: 1
     yield 1us: 2

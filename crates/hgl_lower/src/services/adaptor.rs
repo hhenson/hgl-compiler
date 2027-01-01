@@ -59,7 +59,6 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 
-use super::beside;
 use super::{ChannelCall, Id, Received, Sites};
 use crate::wire::Call;
 use crate::work::{Work, note, note_all};
@@ -156,20 +155,18 @@ impl Sites {
     }
 }
 
-/// A wired channel call after lowering separates a send made outside
-/// a temporal child (SVC-25, SVC-40).
+/// A wired channel call (SVC-13). One in a temporal child is whole there:
+/// what it sends, the child sends (SVC-40 item 6).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ChannelWiring {
     /// The channel's declared ends, even when this call only takes arrivals.
     pub types: ServiceTypes,
-    /// The original site, shared by a hoisted send and its receiving call.
+    /// Its place in the adaptor.
     pub site: ChannelSite,
-    /// True for the send beside the child, which has no wake.
-    pub beside: bool,
-    /// Whether this part of the call has the send input (SVC-14).
+    /// Whether it has the send input (SVC-14).
     pub sends: bool,
-    /// Whether this part of the call has the reset input (SVC-47).
+    /// Whether it has the reset input (SVC-47).
     pub reset: bool,
 }
 
@@ -194,14 +191,9 @@ impl ChannelWiring {
             .parameters
             .iter()
             .position(|p| p.configuration && p.name == CHANNEL_RESET);
-        // SVC-12: name_instance appends these inputs in ChannelInput::ALL order.
-        let wake = (signature.parameters.len()..)
-            .zip(ChannelInput::ALL)
-            .any(|(place, input)| input == ChannelInput::Wake && given(place));
         Some(Self {
             types,
             site,
-            beside: !wake,
             sends: channel_send(&signature).is_some_and(given),
             reset: reset.is_some_and(given),
         })
@@ -265,8 +257,7 @@ pub struct ChosenMember {
 pub enum ChannelInput {
     /// The name of the instance.
     Called,
-    /// Its wake. A call with none takes nothing and is not the call
-    /// itself: it sends beside the temporal child that the call stands in.
+    /// Its wake.
     Wake,
 }
 
@@ -485,7 +476,6 @@ impl AdaptorBody {
         bind_channel_captures(&mut body, &members);
         read_parameters(&mut body.statements, &members);
         let mut named = HashMap::new();
-        let mut sending = Vec::new();
         for called in &calls {
             let call = &sites.channels[called.call];
             let (module, declaration) = call.channel;
@@ -496,15 +486,8 @@ impl AdaptorBody {
             let inputs = signature.parameters.len();
             let name = called.name;
             named.insert(call.at, Instance { call, name, inputs });
-            let sends = signature.parameters.first();
-            if sends.is_some_and(|sent| !sent.configuration) {
-                sending.push((call, inputs));
-            }
         }
         name_instances(&mut body.statements, &named);
-        for (call, inputs) in sending {
-            beside::hoist(&mut body.statements, call, sites, inputs);
-        }
         let assigned = Assigned::of(&body.statements);
         let serves = serves
             .into_iter()
