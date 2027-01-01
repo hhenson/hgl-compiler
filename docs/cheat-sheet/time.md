@@ -62,6 +62,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `earliest_start`, `latest_end`, `smallest_step` | A run's bounds, and the least time between two cycles; `never` and `forever` are just outside | `MIN_ST`, `MAX_ET`, `MIN_TD`; `MIN_DT`, `MAX_DT` | [CRUN-2][crun], [CRUN-3][crun] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
