@@ -4,12 +4,12 @@
 use hgl_diagnostics::Diagnostics;
 
 use super::{PASSES, declaration, program};
-use crate::Lowered;
-use crate::instances::CallableLimits;
-use crate::selection::{Graph, Step};
-use crate::services::BodyId;
-use crate::statement::Statement;
-use crate::wire::Wired;
+use hgl_lower::Lowered;
+use hgl_lower::instances::CallableLimits;
+use hgl_lower::selection::{Graph, Step};
+use hgl_lower::services::BodyId;
+use hgl_lower::statement::Statement;
+use hgl_lower::wire::Wired;
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
@@ -53,7 +53,7 @@ fn calls_in_blocks(body: &[Statement], target: BodyId) -> usize {
 fn with_lowered(source: &str, check: impl FnOnce(&Lowered)) {
     let program = program(&[("probe_sinks.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     check(&lowered);
 }
@@ -440,7 +440,7 @@ fn acknowledged(x: i64) -> i64 {
 "#;
     let program = program(&[("probe_sinks.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
-    crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+    hgl_lower::check_program(&program, LIMITS, PASSES, &mut diagnostics);
     let reports = diagnostics.as_slice();
     assert_eq!(reports.len(), 2, "{reports:?}");
     for (report, call) in reports.iter().zip(["charge(x)", "ticks()"]) {
@@ -617,7 +617,7 @@ fn invoice(x: i64) -> i64 {
 fn discarded_calls(source: &str, expected: &[&str]) {
     let program = program(&[("probe_sinks.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
-    crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+    hgl_lower::check_program(&program, LIMITS, PASSES, &mut diagnostics);
     let reports = diagnostics.as_slice();
     assert_eq!(reports.len(), expected.len(), "{reports:?}");
     for (report, call) in reports.iter().zip(expected) {

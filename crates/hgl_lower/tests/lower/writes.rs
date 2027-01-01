@@ -2,8 +2,8 @@
 
 use hgl_diagnostics::Diagnostics;
 
-use crate::nodes::{Work, is_out};
-use crate::writes::stages_writes;
+use hgl_lower::nodes::{Work, is_out};
+use hgl_lower::writes::stages_writes;
 
 use super::{LIMITS, PASSES, body, declaration, program};
 
@@ -19,7 +19,7 @@ fn stages(handlers: &str) -> bool {
 fn stages_each<const N: usize>(source: &str, names: [&str; N]) -> [bool; N] {
     let program = program(&[("m.hgl", source)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let module = program.module_index("m").unwrap();
     names.map(|name| {

@@ -327,5 +327,9 @@ pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagno
     }
 }
 
+/// The unit tests share files with `tests/lower/`, which name this crate as
+/// another crate does.
+#[cfg(test)]
+extern crate self as hgl_lower;
 #[cfg(test)]
 mod tests;

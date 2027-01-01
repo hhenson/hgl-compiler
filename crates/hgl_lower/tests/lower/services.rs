@@ -5,8 +5,8 @@ use hgl_analyser::hir::{Callee, Expr, ExprKind, walk_statements};
 use hgl_analyser::{DeclarationKind, Program};
 
 use super::{declaration, program, typed};
-use crate::calls::{KeyedMapInput, keyed_map_call};
-use crate::instances::{CallableLimits, Instances};
+use hgl_lower::calls::{KeyedMapInput, keyed_map_call};
+use hgl_lower::instances::{CallableLimits, Instances};
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 1000,

@@ -33,5 +33,5 @@ lowering: partial
 - `store::Keys::of` expresses keys fixed by a node's or source's configuration
   for the proposed attachment check (CAP-6, TIME-8). It follows helper
   arguments through instances and leaves keys that change around a cycle
-  to the operation. Tested in `crates/hgl_lower/src/tests/store.rs`.
+  to the operation. Tested in `crates/hgl_lower/tests/lower/store.rs`.
 - Left: the walk skips helper `expect` conditions (FN-20, #3440).

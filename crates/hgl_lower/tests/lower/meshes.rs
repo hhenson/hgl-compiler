@@ -9,21 +9,21 @@ use hgl_analyser::hir::{ExprKind, Value};
 use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
 
-use super::service_plans::{failures, reports};
+use super::support::services::{failures, reports};
 use super::{LIMITS, PASSES, declaration, program};
-use crate::Lowered;
-use crate::meshes::{Mesh, Stands};
-use crate::print;
-use crate::selection::Step;
-use crate::services::{AskSite, BodyId, Composition, Delivery, Id};
-use crate::statement::Statement;
-use crate::wire::{Ask, Operand, Wired};
+use hgl_lower::Lowered;
+use hgl_lower::meshes::{Mesh, Stands};
+use hgl_lower::print;
+use hgl_lower::selection::Step;
+use hgl_lower::services::{AskSite, BodyId, Composition, Delivery, Id};
+use hgl_lower::statement::Statement;
+use hgl_lower::wire::{Ask, Operand, Wired};
 
 /// Lowers `text` and gives `check` what it makes.
 fn lowered(text: &str, check: impl FnOnce(&Lowered)) {
     let program = program(&[("m.hgl", text)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     check(&lowered);
 }
@@ -384,7 +384,7 @@ fn configured_mesh_options(
     let text = format!("{fixture}{export}");
     let checked = program(&[("m.hgl", &text)]);
     let mut diagnostics = Diagnostics::new();
-    crate::check_program(&checked, LIMITS, PASSES, &mut diagnostics);
+    hgl_lower::check_program(&checked, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     lowered(&text, |lowered| {
         let body = |id| {

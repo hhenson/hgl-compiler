@@ -247,8 +247,12 @@ const STATIC: &[Check] = &[
         tests: &[
             "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
             "operations::tests::every_native_function_is_its_own_operation",
-            "tests::reasons::every_reason_names_its_issue_or_says_why_not",
         ],
+    },
+    Check {
+        krate: "hgl_lower",
+        program: Program::Test("lower"),
+        tests: &["reasons::every_reason_names_its_issue_or_says_why_not"],
     },
     Check {
         krate: "hgl_lexer",
