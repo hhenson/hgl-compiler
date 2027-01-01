@@ -2668,6 +2668,30 @@ impl Reader<'_> {
                 .collect();
             defaults.push((default, value, dependencies));
         }
+        // GEN-2d.8, TST-1: two struct constants are compared once the fields
+        // are read, and with the candidates that the declaration sees. Where the
+        // reader sees others, such a default waits as a type query does, and so
+        // does one that names it. It is read with the arguments before its own,
+        // so none waits where one of them names a later parameter.
+        if apart.is_some() {
+            let mut waits: Vec<bool> = Vec::new();
+            for (_, value, dependencies) in &defaults {
+                let named = dependencies.iter().any(|&of| waits.get(of) == Some(&true));
+                waits.push(named || crate::constant::holds_comparison(value));
+            }
+            let in_order = defaults.iter().enumerate().all(|(index, default)| {
+                let mut named = default.2.iter();
+                named.all(|&of| of < index || !(waits[index] || waits[of]))
+            });
+            for ((default, value, dependencies), waits) in defaults.iter_mut().zip(waits) {
+                if waits && in_order {
+                    self.program.keep_query_source(owner, *default);
+                    let span = body.origin(walk::own(body, *default).at).span;
+                    *value = ConstantValue::DeferredDefaultQuery(Location::new(file, span));
+                    dependencies.clear();
+                }
+            }
+        }
         // GEN-2d, GEN-8: as at a call, a default may name a later
         // parameter. A cycle leaves the dependent slots unresolved.
         let mut arguments = vec![None; forms.len()];

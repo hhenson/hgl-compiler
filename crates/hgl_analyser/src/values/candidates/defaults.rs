@@ -1196,7 +1196,7 @@ impl Typer<'_> {
                 let argument = if fails {
                     Some(Argument::Constant(unsaid()))
                 } else {
-                    defaulted_argument(self, default, index, own, found)
+                    defaulted_argument(self, declaration, default, index, own, found)
                 };
                 if argument.is_some() {
                     defaulted.push(index);

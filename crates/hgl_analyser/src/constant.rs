@@ -4933,16 +4933,16 @@ pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
     comparisons_in(value).next().is_some()
 }
 
-/// The left operand of each comparison in `value` that has a constructed or
-/// named constant on a side.
-fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+/// The operands of each comparison in `value` that has a constructed or named
+/// constant on a side.
+fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = [&ConstantValue; 2]> {
     computed::copied_parts(value).filter_map(|part| match part {
         ConstantValue::Binary(operator, left, right)
             if operator.is_comparison()
                 && *operator != BinaryOperator::Membership
                 && (has_comparison_operand(left) || has_comparison_operand(right)) =>
         {
-            Some(&**left)
+            Some([&**left, &**right])
         }
         _ => None,
     })
@@ -4965,10 +4965,19 @@ fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
 }
 
 /// Whether the reader tells each comparison in `value` of a constructed or
-/// named constant ([`parts::compares_every_part`]).
+/// named constant ([`parts::compares_every_part`]). OPS-2: its operands are of
+/// one type, so the one whose type is known tells it. One that is an operation,
+/// `(A == C) == true`, is worked out first, and the comparisons in it are asked
+/// of by themselves.
 fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
-    comparisons_in(value).all(|operand| {
-        given_type(program, operand).is_some_and(|ty| parts::compares_every_part(program, &ty))
+    let told = |operand: &ConstantValue| match operand {
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) => Some(true),
+        _ => given_type(program, operand).map(|ty| parts::compares_every_part(program, &ty)),
+    };
+    comparisons_in(value).all(|operands| match operands.map(told) {
+        [Some(left), Some(right)] => left && right,
+        [Some(told), None] | [None, Some(told)] => told,
+        [None, None] => false,
     })
 }
 

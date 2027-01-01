@@ -544,7 +544,7 @@ impl<'a> Typer<'a> {
                             continue;
                         }
                         if let Some(Argument::Constant(mut constant)) =
-                            defaulted_argument(self, constant, index, &own, found)
+                            defaulted_argument(self, declaration, constant, index, &own, found)
                         {
                             // GEN-2d.7: a settled default must give a compile-time
                             // constant before the call's requirement is tested.
@@ -4590,9 +4590,12 @@ pub(super) fn unsaid() -> Constant {
 /// parameter before its own, `<const N: i64 = 1, const M: i64 = N>`, is
 /// of what the call gives that one. `None` for one that names its own,
 /// or one the call leaves unresolved, which gives it no value: GEN-8, "A
-/// call rejects when it leaves a generic parameter unresolved".
+/// call rejects when it leaves a generic parameter unresolved". The default
+/// of a struct has the value that the candidates its `declaration` sees give
+/// it, whoever constructs one (GEN-2d.8, TST-1).
 pub(super) fn defaulted_argument(
     typer: &Typer<'_>,
+    declaration: &Declaration,
     mut constant: Constant,
     index: usize,
     own: &[Location],
@@ -4615,9 +4618,17 @@ pub(super) fn defaulted_argument(
         .zip(found)
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
-    constant.value = typer.env.program.specialize_constant(
+    let program = typer.env.program;
+    let declaring = (declaration.owner)
+        .filter(|_| declaration.kind == DeclarationKind::Struct)
+        .and_then(|owner| program.module_of(owner));
+    let apart = declaring.and_then(|module| {
+        let view = crate::TestCandidateScope::of(program, module, declaration.test_only);
+        typer.constants.apart_in(view)
+    });
+    constant.value = program.specialize_constant(
         Some(crate::values::part_equalities::compare_constants),
-        &typer.constants,
+        apart.as_ref().unwrap_or(&typer.constants),
         &constant.value,
         &map,
     );

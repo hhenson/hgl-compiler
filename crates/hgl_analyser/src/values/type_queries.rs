@@ -1214,10 +1214,28 @@ fn evaluate_deferred_declared(
         present: &[],
         constants: &constants,
     };
-    let read = crate::constant::typed((node.owner, node.used), expected, &scope);
+    let used = (node.owner, node.used);
+    // GEN-2d.8, TST-1: a default with no query in it waits for a comparison of
+    // two struct constants, which the candidates of its declaration decide.
+    let compares = instance.is_some() && queries.is_empty();
+    let read = match crate::constant::typed(used, expected, &scope) {
+        Err(Fault::NotConstant) if compares => crate::constant::computed(used, expected, &scope),
+        read => read,
+    };
     let failed = read.as_ref().is_ok_and(Typed::evaluation_failed);
-    let read = read.and_then(|read| crate::constant::fit(read, expected, program));
+    let read = read
+        .and_then(|read| crate::constant::fit(read, expected, program))
+        .map(|value| {
+            compares
+                .then(|| crate::constant::settled_comparison(&value, program, &constants))
+                .flatten()
+                .unwrap_or(value)
+        });
     match read {
+        // The fields that the comparison reads may be resolved by a later pass.
+        Ok(value) if compares && !final_pass && crate::constant::holds_comparison(&value) => {
+            pending
+        }
         Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
             pass.instance_dependent |= depends_on_instance;
             pass.resolved = true;

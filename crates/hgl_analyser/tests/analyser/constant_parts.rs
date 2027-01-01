@@ -2284,10 +2284,12 @@ struct F<const X: f64> { w: i64 }
 /// OPS-14, OPS-2 (#5324): an entry that a comparison of struct constants
 /// selects is taken in an instance only where their fields tell the
 /// comparison. Two that hold an abstract struct can differ in what its parent
-/// does not say, and the entry is then left unread.
+/// does not say, and the entry is then left unread, also within an operation
+/// (#5543).
 #[test]
 fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
-    for (ty, given, other, instances) in [
+    let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
+    for ((ty, given, other, instances), argument) in [
         ("Point", "Point(x: 1)", "Point(x: 2)", 1),
         (
             "Holds",
@@ -2295,7 +2297,10 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
             "Holds(s: Square(area: 1.0, side: 2.0))",
             0,
         ),
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|case| [(case, entry.to_string()), (case, format!("({entry} + 1)"))])
+    {
         let checked = module(&format!(
             "struct Point {{ x: i64 }}\n\
              abstract struct Shape {{ area: f64 }}\n\
@@ -2307,13 +2312,13 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
              const STEPS: dict<i64, i64> = {{1: 10, 2: 20}}\n\
              const fn counted<const n: i64>() -> i64 => n\n\
              const fn step<const at: {ty}>() -> i64 =>\n    \
-             counted<STEPS[(if at == OTHER {{ 1 }} else {{ 2 }})]>()\n\
+             counted<{argument}>()\n\
              const fn called() -> i64 => step<GIVEN>()\n"
         ));
         assert_eq!(
             specializations(&checked, "counted").len(),
             instances,
-            "{ty}\n{}",
+            "{ty} {argument}\n{}",
             checked.report
         );
     }

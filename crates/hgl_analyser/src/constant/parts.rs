@@ -992,11 +992,7 @@ fn compares_parts(
             let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
                 return false;
             };
-            let concrete = program.modules[of.0].declarations[of.1]
-                .owner
-                .and_then(|owner| super::body_of(program, owner))
-                .is_some_and(|body| !body.declaration.abstract_struct);
-            concrete
+            concrete(program, of)
                 && structure.members.iter().all(|member| {
                     member_type(program, of, arguments, &member.name).is_some_and(|ty| {
                         compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
@@ -1004,6 +1000,27 @@ fn compares_parts(
                 })
         }
         ty => plain_value_type(ty),
+    }
+}
+
+/// Whether the struct declared as `of` is no abstract one: a constant of an
+/// abstract type can hold fields that the type does not have (OPS-14).
+fn concrete(program: &Program, of: (usize, usize)) -> bool {
+    program.modules[of.0].declarations[of.1]
+        .owner
+        .and_then(|owner| super::body_of(program, owner))
+        .is_some_and(|body| !body.declaration.abstract_struct)
+}
+
+/// Whether a part of `value`, a field or an entry of no struct type, is held
+/// as a struct: in an `any`, a `T?` or the values of a dictionary. `==` asks the
+/// candidate of that struct (OPS-2), which the value alone does not tell. The
+/// members of a set and the keys of a dictionary have an equality of their own.
+fn holds_a_struct(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Set(..) => false,
+        ConstantValue::Dict(..) => value.entries().any(|(_, held)| holds_a_struct(held)),
+        value => super::has_comparison_operand(value),
     }
 }
 
@@ -1015,6 +1032,8 @@ type FieldSelection<'a> = (
 );
 
 /// GEN-7l, NUM-5: project through nested structs before reading the leaves.
+/// `None` where the fields do not tell the comparison (OPS-14): what they
+/// say of an abstract struct is not all that its constant holds.
 fn equal_fields(
     known: (&Program, &Constants, Option<FieldSelection<'_>>),
     ty: &Type,
@@ -1092,9 +1111,16 @@ fn equal_fields(
             let part = read_from_its_name(field, program, constants)?;
             (!part.failed && !super::needs_evaluation(&part.value)).then_some(part.value)
         };
-        return Some(ConstantValue::Bool(read(pair[0])?.equals(&read(pair[1])?)?));
+        let (left, right) = (read(pair[0])?, read(pair[1])?);
+        if selection.is_some() && holds_a_struct(&left) && holds_a_struct(&right) {
+            return None;
+        }
+        return Some(ConstantValue::Bool(left.equals(&right)?));
     };
     let of = (*module, *declaration);
+    if !concrete(program, of) {
+        return None;
+    }
     let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
         return None;
     };

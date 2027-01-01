@@ -1404,3 +1404,43 @@ fn a_tests_candidate_does_not_change_a_struct_default() {
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// GEN-2d.8, TST-1 (#5543): so has one that compares two struct constants,
+/// which are compared once their fields are read, also where another default
+/// names it. An argument that the test writes sees the test's candidate.
+#[test]
+fn a_tests_compare_does_not_change_a_struct_default() {
+    let shared = concat!(
+        "struct T { x: i64 }\n",
+        "const A: T = T(x: 1)\n",
+        "const B: T = T(x: 2)\n",
+        "struct G<const b: bool = (A == B)> { v: i64 }\n",
+        "struct H<const b: bool = (A == B), const c: bool = !b> { v: i64 }\n",
+        "struct W<const b: bool> { v: i64 }\n",
+    );
+    let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
+    for (ty, given, findings) in [
+        ("G", "G<false>(v: 1)", 0),
+        ("G", "G<true>(v: 1)", 1),
+        ("G<false>", "G(v: 1)", 0),
+        ("G<true>", "G(v: 1)", 1),
+        ("H", "H<false, true>(v: 1)", 0),
+        ("H", "H<true, false>(v: 1)", 1),
+        ("H<false, true>", "H(v: 1)", 0),
+        ("H<true, false>", "H(v: 1)", 1),
+        ("W<(A == B)>", "W<true>(v: 1)", 0),
+        ("W<(A == B)>", "W<false>(v: 1)", 1),
+    ] {
+        // GEN-2: a place would give a construction its arguments.
+        let checked = module(&format!(
+            "{shared}test t {{\n    {compare}\n    let made = {given}\n    \
+             let x: {ty} = made\n    assert x.v == 1\n}}\n"
+        ));
+        assert_eq!(
+            checked.summary().len(),
+            findings,
+            "{ty} = {given}\n{}",
+            checked.report
+        );
+    }
+}
