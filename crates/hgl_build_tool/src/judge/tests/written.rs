@@ -229,6 +229,53 @@ fn a_record_does_not_become_a_source() -> crate::Result<()> {
     Ok(())
 }
 
+/// Nor does it give one by a directory that is made for it, or by a link from
+/// the sources to the directory that it is in.
+#[test]
+fn a_record_gives_no_source_by_a_link() -> crate::Result<()> {
+    for (link, end, expected) in [
+        (
+            "demo/new.hgl",
+            "../missing/../missing/ref.txt",
+            "missing/ref.txt",
+        ),
+        ("demo/new.hgl", "../missing/../notes.txt", "missing/ref.txt"),
+        ("demo/more", "../missing/../records", "missing/ref.txt"),
+        ("demo/more", "../missing", "missing/deep/ref.hgl"),
+        ("demo/more", "../records", "records/ref.hgl"),
+    ] {
+        let pack = Workspace::new()?;
+        pack.write("notes.txt", "notes")?;
+        fs::create_dir(pack.at("records"))?;
+        symlink(end, pack.at(link))?;
+        pack.write("conformance/pack.toml", &PACK.replace("demo.txt", expected))?;
+        let said = pack.unreadable(&WRITE);
+        assert!(said.contains("would become a source"), "{end}: {said}");
+        assert!(!pack.at("missing").exists() && !pack.at(expected).exists());
+    }
+    Ok(())
+}
+
+/// Outside the directories of the sources a record can have the name of one,
+/// and a link that still leads nowhere does not hinder it.
+#[test]
+fn a_record_outside_the_sources_has_any_name() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let layout = PACK.replace("demo.txt", "records/reference.hgl");
+    pack.write("conformance/pack.toml", &layout)?;
+    symlink("../gone/../records/reference.hgl", pack.at("demo/new.hgl"))?;
+    // It is new at first, and then there.
+    for _ in 0..2 {
+        assert_eq!(pack.run(&WRITE)?, 0);
+        assert!(
+            pack.read("records/reference.hgl")?
+                .starts_with("expected\n")
+        );
+        assert_eq!(pack.run(&["--target", "hgraph"])?, 0);
+    }
+    Ok(())
+}
+
 /// The sources are in a directory of the workspace, also through a link, and
 /// can be the workspace itself.
 #[test]

@@ -13,7 +13,7 @@ use super::{
     Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases, pending_of, recorded,
 };
 use crate::Result;
-use crate::core_gate::{exit_code, inventory_problems, run_tests, sources};
+use crate::core_gate::{Sources, exit_code, inventory_problems, run_tests, sources};
 use crate::records::Unreadable;
 
 /// The pack's own file, from the workspace's root.
@@ -166,18 +166,19 @@ impl Options {
     /// Where the records of `folders` go. Refuses one that may not be written.
     /// The sources are those of every folder: each is as lost as another.
     fn places(&self, layout: &Layout, folders: &[&Folder]) -> Result<Vec<PathBuf>> {
-        let (mut named, mut dangling) = (Vec::new(), Vec::new());
+        let mut all = Sources::default();
         for folder in &layout.folder {
-            let (found, links) = sources(&self.root.join(&folder.root))
+            let found = sources(&self.root.join(&folder.root))
                 .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
-            named.extend(found.into_iter().map(|source| source.path));
-            dangling.extend(links);
+            all.files.extend(found.files);
+            all.trees.extend(found.trees);
+            all.dangling.extend(found.dangling);
         }
         let records = folders
             .iter()
             .map(|folder| self.root.join(&folder.expected));
         let records: Vec<_> = records.collect();
-        writable(&self.root, &records, &named, &dangling)
+        writable(&self.root, &records, &all)
             .map_err(|error| Unreadable(format!("{PACK}: {error}")).into())
     }
 
