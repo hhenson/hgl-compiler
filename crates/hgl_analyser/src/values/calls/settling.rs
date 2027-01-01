@@ -66,10 +66,23 @@ impl<'a> Typer<'a> {
     /// GEN-2 and GEN-12: settled argument types can complete a named
     /// call that the source pass could not infer. Keep arguments already
     /// decided by the source and apply the usual checks when all are known.
-    /// A construction settles the fields it kept, and a dictionary its keys and values.
+    /// A construction settles the fields it kept, and a collection its entries.
     pub(in crate::values) fn settle_function_call(&mut self, call: &mut Expr) -> bool {
         if let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&mut call.kind, &call.ty) {
             return self.replay_entries(entries, &key.without_key_parts(), value);
+        }
+        if let ExprKind::Sequence(entries) = &mut call.kind {
+            let place = match &call.ty {
+                Type::List { element, .. } => (**element).clone(),
+                // TYPE-25.7: the set keeps its key, entries are values.
+                Type::Set(element) => element.without_key_parts(),
+                _ => return false,
+            };
+            let mut changed = false;
+            for entry in entries.iter_mut().filter(|entry| waiting_entry(entry)) {
+                changed |= self.replay_entry(entry, &place, "an element");
+            }
+            return changed;
         }
         if matches!(call.kind, ExprKind::Construct { .. }) {
             return self.settle_fields(call);
@@ -926,10 +939,9 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, EXPR-5, EXPR-9: reads each kept key or value again in the
-    /// settled type of its column. Even when the original type fits, the
-    /// column can decide a call's generic arguments. A connection that a
-    /// dictionary with a connected key reads stays as it is (EXPR-33, FN-12).
-    /// Returns whether any entry changed type.
+    /// settled type of its column. A connection that a dictionary with a
+    /// connected key reads stays as it is (EXPR-33, FN-12). Returns whether
+    /// any entry changed type.
     fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], key: &Type, value: &Type) -> bool {
         let mut changed = false;
         let called = entries.iter().any(|(key, _)| self.composes(key));
@@ -938,33 +950,41 @@ impl<'a> Typer<'a> {
                 (entry_key, key, "a dictionary's key"),
                 (entry_value, value, "a dictionary's value"),
             ] {
-                if entry.ty == *place || !whole(&entry.ty) && !waiting_entry(entry) {
-                    continue;
-                }
                 if called && self.lifted_entry(entry, place) {
                     continue;
                 }
-                let Some(node) = self.contextual_source(entry.at) else {
-                    continue;
-                };
-                let read = |typer: &mut Self| {
-                    let read = typer.read_source(&node, Some(place));
-                    typer.fit_parts(read, place, label)
-                };
-                let Some((mark, read)) = self.replay_kept(entry.at, place, read) else {
-                    continue;
-                };
-                // One whose type does not turn on the place, as what `id<i64>(1)`
-                // gives, stays as it is: each pass would read it again.
-                if read.ty == entry.ty || !whole(&read.ty) {
-                    self.take_back(mark, false);
-                } else {
-                    *entry = read;
-                    changed = true;
-                }
+                changed |= self.replay_entry(entry, place, label);
             }
         }
         changed
+    }
+
+    /// GEN-2b, EXPR-5, EXPR-9: reads the kept `entry` of a collection again in
+    /// the type that its siblings settled as. Even when the original type fits,
+    /// that `place` can decide a call's generic arguments. Returns whether the
+    /// entry changed type.
+    fn replay_entry(&mut self, entry: &mut Expr, place: &Type, label: &str) -> bool {
+        if entry.ty == *place || !whole(&entry.ty) && !waiting_entry(entry) {
+            return false;
+        }
+        let Some(node) = self.contextual_source(entry.at) else {
+            return false;
+        };
+        let read = |typer: &mut Self| {
+            let read = typer.read_source(&node, Some(place));
+            typer.fit_parts(read, place, label)
+        };
+        let Some((mark, read)) = self.replay_kept(entry.at, place, read) else {
+            return false;
+        };
+        // One whose type does not turn on the place, as what `id<i64>(1)`
+        // gives, stays as it is: each pass would read it again.
+        if read.ty == entry.ty || !whole(&read.ty) {
+            self.take_back(mark, false);
+            return false;
+        }
+        *entry = read;
+        true
     }
 
     /// GEN-2, GEN-7, EXPR-9: reads each retained argument whose graph values

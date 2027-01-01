@@ -973,8 +973,7 @@ fn parts_declare(
 mod tests {
     use hgl_analyser::{CORE_FILES, NamedKind, ParsedFile, Type, analyse};
     use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     use super::parts_declare;
@@ -1000,11 +999,9 @@ mod tests {
         let mut trees = Vec::new();
         for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
             let file = sources.add(name, text).expect("add a file");
-            let tokens = lex(&sources, file, &mut diagnostics);
-            let tree = parse(
+            let tree = parse_file(
                 &sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::default(),
                 &mut diagnostics,

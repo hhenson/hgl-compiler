@@ -201,6 +201,7 @@ pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &Const
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
             | ConstantValue::BoxRead(_, of)
+            | ConstantValue::Compared(of)
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
@@ -256,7 +257,7 @@ fn compute(
     default_owner: Option<OwnerId>,
     dictionary: bool,
 ) -> Result<Typed, Fault> {
-    Ok(follow_calls(
+    let read = follow_calls(
         used,
         expected,
         scope,
@@ -267,7 +268,8 @@ fn compute(
         },
         dictionary,
     )?
-    .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+    .unwrap_or_else(|| Typed::unevaluated(expected.cloned()));
+    Ok(super::selected_in(read, scope))
 }
 
 /// EXPR-9: look inside calls too, even if the callee discards the argument.
@@ -963,11 +965,13 @@ enum End {
 }
 
 /// Whether evaluating `value`, which waits for a generic value parameter, may
-/// fail. To compare what cannot fail cannot either. The arm of a choice that
+/// fail. To compare what cannot fail cannot either, but by a `compare_` that
+/// the program declares (OPS-12). The arm of a choice that
 /// does fail is held as [`failing`], which waits for nothing.
 fn may_fail(value: &ConstantValue) -> bool {
     match value {
         _ if is_failure(value) => true,
+        ConstantValue::Compared(_) => true,
         ConstantValue::Binary(operator, left, right) => {
             !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
         }
@@ -1017,6 +1021,7 @@ fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
         ConstantValue::Unary(_, of)
         | ConstantValue::Boxed(_, of, _)
         | ConstantValue::BoxRead(_, of)
+        | ConstantValue::Compared(of)
         | ConstantValue::Field(of, _, _)
         | ConstantValue::Octets { read: of, .. }
         | ConstantValue::Constructed { from: of, .. } => evaluates(of, part),
@@ -1680,6 +1685,9 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     if scope.constants.followed.is_none() {
         return Err(Fault::NotConstant);
     }
+    if let Some(read) = core_comparison(at, scope) {
+        return Ok(read);
+    }
     let (mut function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
     let ended = function.bind_values(at, inputs, scope)?;
     let result = function
@@ -1701,6 +1709,31 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
             .transpose()?;
         Ok((ty, read))
     })
+}
+
+/// OPS-3, OPS-12: `compare_(a, b)` of two known scalars, as `a <=> b` is.
+/// Core's candidates for them are native, and have no body to follow.
+fn core_comparison(at: At, scope: &Scope) -> Option<Typed> {
+    scope.constants.followed.as_ref()?;
+    let call = named_call(at, scope)?;
+    let declared = &scope.program.modules[call.id.0].declarations[call.id.1];
+    if Some(call.id.0) != scope.program.core()
+        || declared.kind != DeclarationKind::Operator
+        || declared.name != "compare_"
+    {
+        return None;
+    }
+    let [left, right] = call.inputs else {
+        return None;
+    };
+    if [left, right]
+        .iter()
+        .any(|input| input.role != Role::Positional)
+    {
+        return None;
+    }
+    let read = |input: &Input| value(at.to(input.value), None, scope).ok();
+    super::scalar_outcome(&read(left)?.value, &read(right)?.value, scope)
 }
 
 /// Bind the explicit and omitted parameters and charge the same budget
@@ -1991,7 +2024,11 @@ fn decided(
     let mut arms = arms.iter();
     while let Some(arm) = arms.next() {
         let guard = match &arm.test {
-            Match::Boolean(guard) => held(at.to(*guard), Some(&boolean), scope)?,
+            // GEN-5, OPS-12: what two known scalars come to, by the candidate
+            // selected, decides the way to go on.
+            Match::Boolean(guard) => {
+                super::selected_in(held(at.to(*guard), Some(&boolean), scope)?, scope)
+            }
             Match::Default => return follow(Some(arm.body)),
             _ => return Err(Fault::NotConstant),
         };
@@ -2014,6 +2051,16 @@ fn decided(
                 if let Some(calls) = &scope.constants.followed {
                     calls.skip(at.to(arm.body), scope.file);
                 }
+            }
+            // Nothing is selected while the declarations are read. What the
+            // function gives waits with its guard, and is read again then.
+            guard if super::has_deferred_type_query(&guard) => {
+                let waiting = |ty: &Type| Typed::of(guard.clone(), Some(ty.clone()));
+                return match types {
+                    (_, Some(result)) => Ok(End::Return(waiting(result))),
+                    (Some(expected), None) => Ok(End::Tail(waiting(expected))),
+                    _ => Err(Fault::NotConstant),
+                };
             }
             guard if symbolic(&guard) && worked_out(&guard) => {
                 if let Some(calls) = &scope.constants.followed {

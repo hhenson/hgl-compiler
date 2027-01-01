@@ -1609,7 +1609,7 @@ impl<'a> Typer<'a> {
                             .then(|| pair.operand(operand))
                             .flatten();
                         part.is_some_and(|part| match columns[side] {
-                            None | Some(Type::Unknown) => {
+                            None | Some(Type::Unknown | Type::Hole) => {
                                 !(waits[side]
                                     && generic
                                     && super::inference::contextual_result(self.env.program, &part))
@@ -2297,25 +2297,37 @@ impl<'a> Typer<'a> {
         // type. Otherwise read it now so the missing type is reported
         // at the empty collection, including in `[[]]`.
         let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
-        let has_typed_sibling = items.iter().any(|item| !needs_context(item));
-        let mut read: Vec<Option<Expr>> = items
-            .iter()
-            .map(|item| {
-                if item.null
-                    || branch_takes_its_type(&item.tail)
-                    || has_typed_sibling && needs_context(item)
-                {
-                    return None;
+        let typed = items.iter().filter(|item| !needs_context(item)).count();
+        let has_typed_sibling = typed > 0;
+        // GEN-2, GEN-8, EXPR-9: so for a call that leaves its result open. It
+        // supplies no type, and takes that of the entries that have one.
+        let may_defer = if typed > 1 && !misplaced {
+            self.hold_generic_calls(node, items.iter().map(|item| &item.node))
+        } else {
+            vec![false; items.len()]
+        };
+        let mut deferred = vec![false; items.len()];
+        let mut read: Vec<Option<Expr>> = Vec::with_capacity(items.len());
+        for (position, item) in items.iter().enumerate() {
+            if item.null
+                || branch_takes_its_type(&item.tail)
+                || has_typed_sibling && needs_context(item)
+            {
+                read.push(None);
+                continue;
+            }
+            let entry = self.first_reading(item, of_entry, (may_defer[position], ordered));
+            deferred[position] = entry.is_none();
+            read.push(entry);
+        }
+        if read.iter().all(Option::is_none) {
+            // No entry has a type to give: each such call reports its own.
+            for (position, item) in items.iter().enumerate() {
+                if std::mem::take(&mut deferred[position]) {
+                    read[position] = self.first_reading(item, of_entry, (false, ordered));
                 }
-                if !ordered {
-                    return Some(self.read_entry(item, of_entry));
-                }
-                let mark = self.mark();
-                let entry = self.read_entry(item, of_entry);
-                self.take_back(mark, false);
-                Some(entry)
-            })
-            .collect();
+            }
+        }
         // EXPR-9: an entry that is a connection of `signal` rejects as a
         // tuple's does (EXPR-8). The sequence then has no type, and its
         // entries are not judged against one another (ERR-9).
@@ -2421,6 +2433,9 @@ impl<'a> Typer<'a> {
             .map(|(position, item)| {
                 let entry = match read[position].take() {
                     Some(entry) if !ordered => entry,
+                    _ if deferred[position] && (pending || !whole(&of)) => {
+                        self.read_deferred(item, (&of, pending, has_null), of_entry)
+                    }
                     // EXPR-9: an unknown inferred element adds no
                     // context to the original place during replay.
                     // GEN-7, TYPE-7: one that waits for the instance can
@@ -2528,6 +2543,77 @@ impl<'a> Typer<'a> {
             false
         });
         missing_null
+    }
+
+    /// GEN-2, GEN-8, EXPR-9: the first reading of `item`, which says what type
+    /// it has with no sibling. `None`, with the reading taken back, for one
+    /// that holds a call whose result only its place can decide. `may_defer`
+    /// says that it holds a generic call, and that another entry may give that
+    /// place. An `ordered` sequence reads every entry again where it is written.
+    fn first_reading(
+        &mut self,
+        item: &ListEntry,
+        place: Option<&Type>,
+        (may_defer, ordered): (bool, bool),
+    ) -> Option<Expr> {
+        // The entries of a loop form are read in their passes, and not deferred.
+        let may_defer = may_defer && item.pass.is_none();
+        if !may_defer && !ordered {
+            return Some(self.read_entry(item, place));
+        }
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        let entry = self.read_entry(item, place);
+        let reported = self.results.diagnostics.len() != before;
+        if !may_defer || !reported && !self.needs_sibling(&entry) || !self.may_reread() {
+            if ordered {
+                self.take_back(mark, false);
+            }
+            return Some(entry);
+        }
+        self.take_back(mark, false);
+        if !reported {
+            return None;
+        }
+        // What was reported may be the open result alone, or a fault of the
+        // entry's own, which no sibling repairs.
+        let mark = self.mark();
+        let open = self.read_entry(item, Some(&Type::Unknown));
+        let waits = self.needs_sibling(&open);
+        self.take_back(mark, false);
+        if waits {
+            return None;
+        }
+        self.first_reading(item, place, (false, ordered))
+    }
+
+    /// GEN-8, EXPR-9: reads `item`, which is or holds a call that takes its
+    /// result from the other entries, where those do not say a whole type now.
+    /// While the sequence is `pending` the entry is kept whole for the type that
+    /// the instance settles. An aggregate with a block that declares or assigns
+    /// is read here instead (CTRL-10).
+    fn read_deferred(
+        &mut self,
+        item: &ListEntry,
+        (of, pending, has_null): (&Type, bool, bool),
+        place: Option<&Type>,
+    ) -> Expr {
+        if pending
+            && !self.env.signature.generics.is_empty()
+            && (super::inference::contextual_result(self.env.program, &item.node)
+                || !item.node.stateful_block())
+            && self.retain_entry(&item.node)
+        {
+            let open = if has_null {
+                Type::Nullable(Box::new(Type::Unknown))
+            } else {
+                Type::Unknown
+            };
+            return self.read_waiting(&item.node, Self::needs_sibling, |typer| {
+                typer.read_entry(item, Some(&open))
+            });
+        }
+        self.read_entry(item, if whole(of) { Some(of) } else { place })
     }
 
     /// Reads one entry with `expected` of it, in its own pass where it has one.

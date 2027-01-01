@@ -324,7 +324,7 @@ impl<'a> Typer<'a> {
         // (`Typer::graph`), any other as the instance reads its body
         // again (GEN-7, I3).
         let expected = match result {
-            Some(Type::Unknown) => given.as_ref(),
+            Some(Type::Unknown | Type::Hole) => given.as_ref(),
             _ => result,
         };
         if let Some(result) = expected
@@ -1170,7 +1170,8 @@ impl<'a> Typer<'a> {
     }
 
     /// The options that `config`, a compound assignment with configuration,
-    /// gives, as [`Typer::symbol`] takes them (EXPR-18).
+    /// gives, as [`Typer::symbol`] takes them (EXPR-18, core's ASG-2). They are
+    /// the symbol's until core declares the compound identities (#1051).
     fn compound_options(
         &mut self,
         operator: BinaryOperator,

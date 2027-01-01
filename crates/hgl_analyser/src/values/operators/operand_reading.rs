@@ -2063,8 +2063,8 @@ fn mask_literals(ty: &Type, values: &[&Expr]) -> Type {
 /// The caller checks the bracket syntax and list length (EXPR-9, TYPE-10).
 pub(super) fn types_literals(decided: &Type, probed: &Type, mask: &Type) -> bool {
     match (decided, probed, mask) {
-        (Type::Unknown, _, _) | (_, Type::Unknown, _) => true,
-        (Type::Scalar(Scalar::I64 | Scalar::F64), _, Type::Unknown) => true,
+        (Type::Unknown | Type::Hole, _, _) | (_, Type::Unknown | Type::Hole, _) => true,
+        (Type::Scalar(Scalar::I64 | Scalar::F64), _, Type::Unknown | Type::Hole) => true,
         (Type::Nullable(decided), Type::Nullable(probed), Type::Nullable(mask)) => {
             types_literals(decided, probed, mask)
         }

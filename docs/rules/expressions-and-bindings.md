@@ -160,6 +160,7 @@ analyser: partial
 
 - The Boolean connectives and `!` take bools, reading a fallible or nullable operand where a bool is expected (ERR-12, ERR-15).
 - In value code, `!`, `&&`, `||` and a chain report the tie of their operator's candidates, `operator.ambiguous`, where a program declares one (GEN-5, #1279). Those of a `when` header join its forms and select none (TIME-3). Tests: `operator_symbols`.
+- In a constant, a right operand that fails is held where the left one names a generic parameter: each instance decides whether `&&` or `||` skips it (GEN-7l, GEN-8c). Tests: `scalar_comparisons` (#5429).
 - Composition selects core's Boolean operators, with unparenthesized chains selecting `all_` or `any_` over their operands. A graph instance selects after any deferred operands settle (FN-6, GEN-7, OPS-5).
 - Boolean category probes defer nested scalar-flow retries to the real read, so 24 nested guards can each read the binding they refine without exponential rereading. Scalar subtrees retain their own short-circuit facts inside a temporal outer form (ERR-12, FN-6).
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
@@ -318,6 +319,7 @@ parser: done
 analyser: partial
 
 - EXPR-9, GEN-2: a sibling can supply the type of an empty collection nested in a tuple, dictionary entry or list. A list that settles its own empty entries can supply the type of a sibling. A nested conditional needs context when neither arm supplies a type (CTRL-10, #4148).
+- Left: the passes of a loop form do not supply one another with the type of a generic call whose result alone is open, `empty()` in `[empty(), [x]]`. Beside an entry that waits for the graph instance, a tuple, a collection or a construction that holds such a call and a block that declares or assigns is not kept for the instance (GEN-7, GEN-8, CTRL-10, #5295).
 - An inferred list reports `null.context_type` when a tuple position has no context for its null, including through a block or conditional. Where the callee's `requires` gives the list its type by an equality, that type is the context (GEN-3c). Other tuple positions keep their inferred context. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). A list that waits for the graph instance reports the same code, and leaves a position that the instance can still settle to it (GEN-7, #5237). Left: where the sibling is typed already and only the null's own tuple waits, the instance reports `type.mismatch` (#5380). Tested in `analyser_values` and `analyser_generic_instances`.
 - A local or ordinary parameter read in braces can coincide with a constant when generic arguments settle. A set keeps one member and a dictionary keeps the last value in source order. Earlier values still evaluate, including ones that fail (EXPR-2, EXPR-9, ERR-9, GEN-7l, UNIT-13). Before substitution, matching set members in any order or matching dictionary writes in source order establish identity (GEN-7a, UNIT-13).
 - A block tail or conditional arm with braces rules out scalar operands before choosing a field schema (CTRL-10, TYPE-5, #5085).
@@ -659,7 +661,7 @@ lowering: done
 hgraph: partial
 
 - Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).
-- Left: the members and keys that EXPR-9 declines, and the nullable value types. The analyser types a window at a `list<V>?` and an `atomic<V>` at a `V?`, and no such dictionary is emitted.
+- Left: the members and keys that EXPR-9 declines, and a dictionary that the analyser types with a window at a `list<V>?` or an `atomic<V>` at a `V?`. One of another nullable value, `dict<str, f64?>`, is emitted, a null entry too.
 
 ## EXPR-34
 

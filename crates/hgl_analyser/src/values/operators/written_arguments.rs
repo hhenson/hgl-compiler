@@ -385,9 +385,7 @@ impl<'a> Typer<'a> {
             {
                 // ERR-9: an expression read can already have checked the
                 // very same pair of set members.
-                if !self.results.diagnostics.as_slice().contains(&report) {
-                    self.results.diagnostics.emit(report);
-                }
+                self.results.diagnostics.emit(report);
             } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
                 self.report_named_failure(node, expected, why, &format!("`{}`", generic.name));
             }

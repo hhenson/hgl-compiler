@@ -156,9 +156,17 @@ pub(super) fn each_holds(
         } else {
             scope
         };
+        let stands_for = ty;
         let (source, ty) = pack.element_source(ty);
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
+            continue;
+        }
+        // GEN-7c.2: the caller's `requires` answers for a pack of its own.
+        if stated_of(node, scope, (source, stands_for)) {
+            if existential {
+                return Some(true);
+            }
             continue;
         }
         let entry = pack_at.map(|pack| (pack, position));
@@ -190,6 +198,18 @@ pub(super) fn each_holds(
                 .forwarded_from
                 .is_some_and(|source| (scope.caller_pack)(source).is_empty())
     })
+}
+
+/// GEN-7c.2: whether the caller states what the quantifier `node` asks of the
+/// entries of its pack `source`, for which `marker` stands in the callee's. A
+/// pattern written for the pack gives types that the caller does not speak of.
+fn stated_of(
+    node: &SourceUse,
+    scope: &PackScope<'_>,
+    (source, marker): (Option<Location>, &Type),
+) -> bool {
+    matches!(marker, Type::Parameter { .. })
+        && source.is_some_and(|source| scope.stated_entries.contains(&(node.site(), source)))
 }
 
 /// GEN-10a, GEN-17a: an enclosing pass over either view witnesses this
@@ -254,7 +274,14 @@ fn keys_hold(
     for (position, key) in pack.keys.iter().enumerate() {
         // GEN-17a: fixed callback inputs keep their positions. A written
         // argument beside a spread has a known key only if named.
-        let source = (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
+        let marker = pack.types.get(position);
+        let source = marker.and_then(|ty| pack.element_source(ty).0);
+        if marker.is_some_and(|marker| stated_of(node, scope, (source, marker))) {
+            if existential {
+                return Some(true);
+            }
+            continue;
+        }
         let written = source.is_none()
             && !pack.keys_from_arguments
             && (matches!(key, hir::PackKey::Name(_)) || position < fixed);

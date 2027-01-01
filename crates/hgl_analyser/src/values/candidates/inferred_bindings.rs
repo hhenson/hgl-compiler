@@ -88,6 +88,7 @@ pub(super) fn instance<'s>(
     // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
     let call = (declaration, signature, given, bound, wanted);
     packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
+    typer.give_struct_fields(generics, &mut found);
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);

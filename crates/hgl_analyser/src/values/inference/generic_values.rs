@@ -217,9 +217,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
+        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected) {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
@@ -332,7 +330,9 @@ impl<'a> Typer<'a> {
             // Store the constant in its fitted type (EXPR-5).
             if whole(&expected) {
                 let read = self.computed_constant(node, Some(&expected));
-                let known = matches!(&read, Ok(value) if crate::constant::worked_out(value));
+                let known = matches!(&read, Ok(value)
+                    if crate::constant::worked_out(value)
+                        && !crate::constant::unsettled_comparison(value, self.env.program, &self.constants));
                 let quiet = self.results.diagnostics.len() == reported;
                 let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {
                     self.resolve_deferred_constant(
@@ -357,10 +357,7 @@ impl<'a> Typer<'a> {
                     }
                     read.unwrap_or(ConstantValue::Unknown)
                 };
-                found[*index] = Some(Argument::Constant(Constant {
-                    text: constant_text(node),
-                    value,
-                }));
+                found[*index] = Some(self.fitted_named_value(node, value, &expected));
             }
         }
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
@@ -374,6 +371,21 @@ impl<'a> Typer<'a> {
                 }),
             );
         }
+    }
+
+    /// UNIT-13: the argument that `node`, written by the parameter's name,
+    /// gives as `value` of the type `expected`: the one that the same constant
+    /// written after the callee's name gives.
+    fn fitted_named_value(
+        &self,
+        node: &SourceUse,
+        value: ConstantValue,
+        expected: &Type,
+    ) -> Argument {
+        Argument::Constant(Constant {
+            text: constant_text(node),
+            value: self.normalize_struct_argument(node.view(), value, Some(expected)),
+        })
     }
 
     /// TYPE-11: use declared parameter types for both written and inferred arguments.
@@ -597,7 +609,7 @@ impl<'a> Typer<'a> {
         let mut said: Vec<_> = found
             .iter()
             .map(|given| match given {
-                Some(Argument::Constant(_) | Argument::Type(Type::Unknown)) => None,
+                Some(Argument::Constant(_) | Argument::Type(Type::Unknown | Type::Hole)) => None,
                 other => other.clone(),
             })
             .collect();

@@ -42,7 +42,6 @@ use super::inference::{
     Misfit, defaulted_argument, generic_value_place, known_arguments, mentions, unsaid,
 };
 use super::operands::{DeclarationOperands, generic_default};
-use super::read_results::has_error_in;
 use super::requests::Unfit;
 use super::requirement_solver::Testing;
 use super::unification::{infer, mentions_any, mentions_open_type};
@@ -93,7 +92,7 @@ fn materialize_module(
     // paired callable consecutively at the same written request.
     for checks in module.instantiation_checks.chunk_by(|a, b| a.at == b.at) {
         let check = &checks[0];
-        if has_error_in(diagnostics, check.at) {
+        if diagnostics.rejected_within(check.at) {
             continue;
         }
         // GEN-8: a paired request keeps its original item through both trials.
@@ -678,7 +677,7 @@ fn admitted_arguments(
         // pending until a call supplies one, even with all generics given.
         // GEN-8a.3, GEN-2d: a binding from requires can close the request.
         // An omitted default can supply an instance but leaves admission open.
-        if !took_default && held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
+        if !took_default && held == Some(false) && !typer.results.diagnostics.rejected_within(at) {
             typer
                 .results
                 .diagnostics

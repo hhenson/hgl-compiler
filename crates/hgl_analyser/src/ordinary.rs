@@ -510,7 +510,8 @@ impl Walk<'_> {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => Goal::MET,
+            | Type::Unknown
+            | Type::Hole => Goal::MET,
         }
     }
 

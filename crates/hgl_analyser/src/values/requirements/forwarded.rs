@@ -157,9 +157,7 @@ impl Typer<'_> {
             };
             found = true;
             let place = format!("`{}` of `{callee}`", slot.name);
-            if let Some(report) = refused.report(at(), &place, &expected)
-                && !self.results.diagnostics.as_slice().contains(&report)
-            {
+            if let Some(report) = refused.report(at(), &place, &expected) {
                 self.results.diagnostics.emit(report);
             }
         }
