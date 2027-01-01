@@ -1692,6 +1692,20 @@ pub(super) fn settle_type(value: &mut Expr, inferred: Type) -> bool {
     changed
 }
 
+/// Visits `value` and the parts whose types it can still wait for (GEN-7).
+/// ERR-7: a whole capture is a value of no type, and so is the `let` that
+/// binds one. Neither ever settles, so once `.value` or `.error` has its type
+/// the capture that it is read of is passed over.
+pub(super) fn walk_settling(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    let _: Result<(), ()> = value.walk_nodes_at(1, &mut |node, _| {
+        let Node::Expression(part) = node else {
+            return Ok(true);
+        };
+        visit(part);
+        Ok(!(matches!(part.kind, ExprKind::Captured { .. }) && whole(&part.ty)))
+    });
+}
+
 /// True when a contextual operand's children have more type information
 /// than its stored type. Settlement visits the outer call before these
 /// children, so its replay must wait for the next type update.
