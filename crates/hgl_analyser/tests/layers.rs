@@ -220,10 +220,19 @@ fn broken(report: &Report) -> Vec<String> {
     broken
 }
 
-/// `check-lists` runs this test by its name, so the whole rule is in it.
+/// `check-lists` runs this test by its name, so the whole rule is in it. The
+/// order of a part asks for equalities, and a constant's equality asks for that
+/// order through the program alone: a call would close a cycle (#5787).
 #[test]
 fn the_analyser_matches_its_layer_table() {
-    let broken = broken(&real());
+    let report = real();
+    let mut broken = broken(&report);
+    let (orders, equalities) = ("values/part_orders", "values/part_equalities");
+    assert!(use_count(&report.uses, orders, equalities) > 0);
+    let back = use_count(&report.uses, equalities, orders);
+    if back > 0 {
+        broken.push(format!("{equalities} uses {orders} {back} times"));
+    }
     assert!(
         broken.is_empty(),
         "crates/hgl_analyser/layers.toml ({} differences)\n{}\n\
