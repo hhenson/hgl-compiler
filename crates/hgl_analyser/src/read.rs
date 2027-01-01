@@ -263,9 +263,9 @@ enum Published<'t> {
 fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>)) {
     use crate::types::GenericKind;
 
-    fn generic_types<'g>(
-        generics: &'g mut [crate::types::GenericParameter],
-    ) -> impl Iterator<Item = &'g mut Type> {
+    fn generic_types(
+        generics: &mut [crate::types::GenericParameter],
+    ) -> impl Iterator<Item = &mut Type> {
         (generics.iter_mut()).filter_map(|generic| match &mut generic.kind {
             GenericKind::Value(ty) => Some(ty),
             _ => None,
