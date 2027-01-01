@@ -2,145 +2,182 @@
 //! makes them more than once (FN-3).
 //!
 //! Each branch of an `if` or a `switch` that goes on after an early `return` is wired
-//! with its own copy of what follows (CTRL-5). In the source that stands once. The
-//! copies give their calls the same values, so they make the same calls in the same
-//! order. The first copy makes each and keeps what it gave. A later copy takes that:
+//! with its own copy of what follows, its tail (CTRL-5). In the source that stands once.
+//! And where the order can show, the engine first wires each branch up to its tail, and
+//! then all of them again, whole. The same statements make the same calls in the same
+//! order each time. So the first time keeps what each call gave, and a later time takes
+//! that:
 //!
 //! ```text
-//! let tail = Tail::new();                       where the selection is wired
-//! { let _around = around(); tail.begin(); .. }  once(write) writes, and is kept
-//! { let _around = around(); tail.begin(); .. }  once(write) takes what was kept
+//! let selection = Selection::new();
+//! { let _around = around(); selection.branch(0); ..; selection.follows(); .. }
+//! { let _around = around(); selection.branch(1); ..; selection.follows(); .. }
 //! ```
+//!
+//! A branch has a log of its own, and all the tails have one. A log also keeps those of
+//! the selections that stand in its statements, for the next time that these are wired.
 //!
 //! [`once`] is for a call that shows, or that may give another value the next time:
 //! [`write`](crate::output::write), the wall clock, and the engine's store. The engine
-//! begins and ends the copies. Outside one, and so in each cycle of a run, `once` only
-//! makes the call.
+//! says what is being wired. Outside any selection, and so in each cycle of a run, `once`
+//! only makes the call.
 
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-/// What the calls of the copies gave, in the order made.
-type Kept = Rc<RefCell<Vec<Box<dyn Any>>>>;
+/// What the statements of one branch or one tail did when they were first wired.
+#[derive(Default)]
+struct Log {
+    /// What each call gave, in the order made.
+    calls: RefCell<Vec<Box<dyn Any>>>,
+    /// The selections among the statements, in their order.
+    selections: RefCell<Vec<Rc<Logs>>>,
+}
 
-/// One copy as it is wired. Its clones are the same copy.
-#[derive(Clone)]
+/// The logs of one selection.
+#[derive(Default)]
+struct Logs {
+    /// Those of its branches, in the order wired.
+    own: RefCell<Vec<Rc<Log>>>,
+    tail: Rc<Log>,
+}
+
+/// The statements being wired: their log, and how far in it they are.
 struct Reading {
-    kept: Kept,
-    /// The place in `kept` of the next call.
-    next: Rc<Cell<usize>>,
+    log: Rc<Log>,
+    call: usize,
+    selection: usize,
 }
 
 impl Reading {
-    /// What its next call gave an earlier copy. `None` where this is the first.
-    fn given<T: Clone + 'static>(&self) -> Option<T> {
-        let kept = self.kept.borrow();
-        let given = kept.get(self.next.get())?;
-        self.next.set(self.next.get() + 1);
-        let given = given.downcast_ref::<T>();
-        Some(given.expect("each copy makes the same calls").clone())
+    fn new(log: Rc<Log>) -> Self {
+        Reading {
+            log,
+            call: 0,
+            selection: 0,
+        }
     }
 
-    /// Keeps what its next call gave, for the later copies.
-    fn keep<T: 'static>(&self, given: T) {
-        self.kept.borrow_mut().push(Box::new(given));
-        self.next.set(self.next.get() + 1);
+    /// What the next call gave before. `None` where this is the first time.
+    fn given<T: Clone + 'static>(&mut self) -> Option<T> {
+        let calls = self.log.calls.borrow();
+        let given = calls.get(self.call)?.downcast_ref::<T>();
+        self.call += 1;
+        Some(
+            given
+                .expect("the same statements make the same calls")
+                .clone(),
+        )
+    }
+
+    /// Keeps what the next call gave.
+    fn keep<T: 'static>(&mut self, given: T) {
+        self.log.calls.borrow_mut().push(Box::new(given));
+        self.call += 1;
+    }
+
+    /// The logs of the next selection, and whether it was wired before.
+    fn selection(&mut self) -> (Rc<Logs>, bool) {
+        let mut selections = self.log.selections.borrow_mut();
+        let before = self.selection < selections.len();
+        if !before {
+            selections.push(Rc::default());
+        }
+        let logs = selections[self.selection].clone();
+        self.selection += 1;
+        (logs, before)
     }
 }
 
 thread_local! {
-    /// The copies that are being wired, the innermost last. A graph is wired on one
-    /// thread, from its start to its end.
-    static COPIES: RefCell<Vec<Reading>> = const { RefCell::new(Vec::new()) };
+    /// The branch or the tail that is being wired, the innermost one. A graph is wired on
+    /// one thread, from its start to its end.
+    static HERE: RefCell<Option<Reading>> = const { RefCell::new(None) };
 }
 
-/// What follows one selection, whose copies share their calls.
+/// An `if` or a `switch` that is being wired. Its clones are the same selection.
 #[derive(Clone)]
-pub struct Tail {
-    kept: Kept,
-    /// The copies that the selection itself stands in.
-    around: Vec<Reading>,
+pub struct Selection {
+    logs: Rc<Logs>,
+    before: bool,
 }
 
-impl Tail {
-    /// For a selection that is wired here.
+impl Selection {
+    /// The next selection of what is being wired.
     #[must_use]
     pub fn new() -> Self {
-        Tail {
-            kept: Rc::default(),
-            around: COPIES.with_borrow(Clone::clone),
-        }
+        let (logs, before) =
+            HERE.with_borrow_mut(|here| here.as_mut().map(Reading::selection).unwrap_or_default());
+        Selection { logs, before }
     }
 
-    /// Begins the next copy. It lasts until the [`Around`] that was taken before it is
-    /// dropped, or until what follows a selection further out begins.
-    pub fn begin(&self) {
-        let mut copies = self.around.clone();
-        copies.push(Reading {
-            kept: self.kept.clone(),
-            next: Rc::default(),
-        });
-        COPIES.set(copies);
+    /// Whether the statements that it stands in were wired before. Its branches then have
+    /// their logs, and the order in which they are wired again shows nowhere.
+    #[must_use]
+    pub fn wired_before(&self) -> bool {
+        self.before
+    }
+
+    /// Begins the own statements of the branch at `index`, where the one before it has
+    /// begun already. They last until [`follows`](Self::follows), or until the [`Around`]
+    /// that was taken before them is dropped.
+    pub fn branch(&self, index: usize) {
+        let mut own = self.logs.own.borrow_mut();
+        if index == own.len() {
+            own.push(Rc::default());
+        }
+        HERE.set(Some(Reading::new(own[index].clone())));
+    }
+
+    /// Begins a copy of the tail. It lasts as long.
+    pub fn follows(&self) {
+        HERE.set(Some(Reading::new(self.logs.tail.clone())));
     }
 }
 
-impl Default for Tail {
+impl Default for Selection {
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// The copies that were being wired when [`around`] was called. They are again when this
-/// is dropped, by a panic too.
+/// What was being wired when [`around`] was called. It is again when this is dropped, by a
+/// panic too.
 #[must_use]
-pub struct Around(Vec<Reading>);
+pub struct Around(Option<Reading>);
 
-/// Remembers which copies are being wired.
+/// Puts what is being wired aside.
 pub fn around() -> Around {
-    Around(COPIES.with_borrow(Clone::clone))
+    Around(HERE.take())
 }
 
 impl Drop for Around {
     fn drop(&mut self) {
-        COPIES.set(std::mem::take(&mut self.0));
+        HERE.set(self.0.take());
     }
 }
 
-/// What `make` gives. In a copy of what follows a selection it is called by the first
-/// copy alone.
-#[inline]
+/// What `make` gives. It is called only the first time that the statement is wired.
 pub fn once<T: Clone + 'static>(make: impl FnOnce() -> T) -> T {
-    if COPIES.with_borrow(Vec::is_empty) {
+    if HERE.with_borrow(Option::is_none) {
         return make();
     }
-    shared(make)
-}
-
-/// [`once`] in a copy. A selection can stand in a copy of what follows another one. A
-/// later copy of that wires the inner selection anew, and finds its calls further out.
-fn shared<T: Clone + 'static>(make: impl FnOnce() -> T) -> T {
-    let copies = COPIES.with_borrow(Clone::clone);
-    let mut first = Vec::new();
-    let mut given = None;
-    for copy in copies.iter().rev() {
-        given = copy.given::<T>();
-        if given.is_some() {
-            break;
+    if let Some(given) = HERE.with_borrow_mut(|here| here.as_mut()?.given()) {
+        return given;
+    }
+    let given = make();
+    HERE.with_borrow_mut(|here| {
+        if let Some(reading) = here {
+            reading.keep(given.clone());
         }
-        first.push(copy);
-    }
-    let given = given.unwrap_or_else(make);
-    for copy in first {
-        copy.keep(given.clone());
-    }
+    });
     given
 }
 
-/// What `make` gives, whose calls are none of the copy being wired. A module constant is
-/// worked out at its first read alone (UNIT-13), so the next copy does not make them.
+/// What `make` gives, whose calls are none of what is being wired. A module constant is
+/// worked out at its first read alone (UNIT-13), so the next time does not make them.
 pub fn apart<T>(make: impl FnOnce() -> T) -> T {
     let _around = around();
-    COPIES.set(Vec::new());
     make()
 }

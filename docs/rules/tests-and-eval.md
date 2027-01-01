@@ -378,7 +378,8 @@ hgl-rust: partial
 - A recording that a `let` keeps is compared with cells or another recording, replayed in
   another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
 - Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a
-  window of any of these is only compared with cells; one of a nullable
+  window of any of these is only compared with cells. A window of `CmpResult` is not written
+  at all (TYPE-11), so no recording has one. One of a nullable
   is given to no `const fn` (#5467); and an `eval` written as an argument.
 
 ## TST-17

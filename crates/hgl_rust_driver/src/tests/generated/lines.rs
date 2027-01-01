@@ -29,8 +29,9 @@ fn streams_and_failures_are_those_of_hgraph() {
 }
 
 /// CTRL-5, FN-3, DBG-2, FN-9: both branches that go on have a copy of what follows the
-/// early `return`. Its text is written once as the graph is built, also by a graph that it
-/// calls, and the store counts one visit of each statement.
+/// early `return`. Its text is written once as the graph is built, after that of each branch,
+/// also by a graph that it calls. The store counts one visit of each statement.
+/// `tests/printed_once.rs` runs such a graph with no Cargo.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn what_follows_a_return_prints_once() {
@@ -45,7 +46,10 @@ fn copied(ended: bool, x: i64) -> i64 {
     if ended {
         last = wired(x)
         if ended { return x }
-    } else { last = wired(last) }
+    } else {
+        last = wired(last)
+        debug_print("other")
+    }
     debug_print("tail")
     let twice = noted(last)
     return twice
@@ -80,6 +84,6 @@ test once {
     let output = streams_of(&made, &workspace, "m::once");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).as_ref(),
-        "tail\nnoted\n"
+        "other\ntail\nnoted\n"
     );
 }

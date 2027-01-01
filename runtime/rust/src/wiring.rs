@@ -20,8 +20,6 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::slice;
 
-use hgl_value_rules::once::Tail;
-
 use crate::branch::{BranchResult, BranchWires};
 use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
 use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
@@ -725,9 +723,8 @@ pub struct Wiring {
     skip_from: u32,
     /// How many selections the first failure follows (CTRL-5).
     pub(crate) late: u32,
-    /// CTRL-5, FN-3. What follows each of the selections around this branch, the
-    /// innermost last. Its copies make their calls once.
-    tails: Vec<Tail>,
+    /// CTRL-5, FN-3. The selections around this branch, the innermost last.
+    selections: Vec<branch::Chosen>,
 }
 
 /// FN-3. The most graph calls wired one inside another, as on hgraph
@@ -812,7 +809,7 @@ impl Wiring {
             follows: 0,
             skip_from: u32::MAX,
             late: 0,
-            tails: Vec::new(),
+            selections: Vec::new(),
         }
     }
 

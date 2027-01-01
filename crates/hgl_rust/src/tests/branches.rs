@@ -191,10 +191,29 @@ fn copied(n: i64, ended: bool, x: i64) -> i64 {
     holds(
         copied,
         &[
+            "wiring.switch_in_order(const {",
             "if !wiring.continues(1) { return ",
             "if !wiring.continues(2) { return ",
         ],
     );
+}
+
+/// CTRL-5, FN-3: the program that `tests/printed_once.rs` of the driver compiles and runs is
+/// what is written for its HGL. Where a later branch has work of its own, the engine wires
+/// the branches in order.
+#[test]
+fn the_program_that_prints_once_is_written_whole() {
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+        .join("../hgl_rust_driver/tests/goldens/printed_once");
+    let read = |name: &str| {
+        let text = std::fs::read_to_string(goldens.join(name)).unwrap();
+        text.replace("\r\n", "\n")
+    };
+    let (text, said) = module(&read("printed_once.hgl"));
+    assert_eq!(said, [""; 0]);
+    // The attributes and the heading can stand only at the start of a crate.
+    let (_, text) = text.split_once("Do not edit.\n").unwrap();
+    assert!(text == read("lib.rs"), "`lib.rs` has to be:\n{text}");
 }
 
 /// CTRL-7, CTRL-13, TYPE-5: a struct comes in with all its fields, leaves its branch as

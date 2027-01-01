@@ -5,10 +5,12 @@
 //! ```text
 //! Selection --[Writer]--> wiring.if_else(.., |wiring| { .. }, |wiring| { .. })
 //!                         wiring.switch(.., |cases| { cases.case(.., |wiring| { .. }); })
+//!                         wiring.switch_in_order(.., |cases| { .. })
 //! ```
 //!
-//! Each branch is a Rust closure that wires a graph of its own, once, as the graph
-//! around it is built (FN-3). In it `wiring` is the branch's, and each connection
+//! Each branch is a Rust closure that wires a graph of its own, as the graph around it is
+//! built (FN-3). The engine calls it once. With `switch_in_order` it calls it up to what
+//! follows the selection first, and then whole ([`in_order`], CTRL-5). In it `wiring` is the branch's, and each connection
 //! that it takes has its name again, for the wire that `outer` or `held` brought in. An
 //! ordinary value is captured as any value of a closure is.
 //!
@@ -45,6 +47,26 @@ pub(super) struct Apart {
 /// The Rust that makes `made` outside the graph's frame, in a box (RUN-4).
 pub(super) fn stored(made: &str) -> String {
     format!("::hgl_engine::composite::stored(|| {made})")
+}
+
+/// FN-3, CTRL-5: whether the work of a later branch of `selection` can show beside what
+/// follows it, which the first branch that goes on has a copy of. The engine then wires
+/// each branch up to that first.
+fn in_order(selection: &Selection) -> bool {
+    let shared = selection.shared.as_ref();
+    shared.is_some_and(|shared| shared.rehearsed)
+}
+
+/// The method of the engine for a `switch` whose closure adds its cases.
+fn switch_method(selection: &Selection, results: &[Type]) -> &'static str {
+    // CTRL-6: one with no label and no `default` has no closure that says what it
+    // gives, and Rust has to be told.
+    match (in_order(selection), results.is_empty()) {
+        (false, false) => "switch",
+        (false, true) => "switch::<_, ::hgl_engine::Wire<()>>",
+        (true, false) => "switch_in_order",
+        (true, true) => "switch_in_order::<_, ::hgl_engine::Wire<()>>",
+    }
 }
 
 impl Writer<'_> {
@@ -103,6 +125,7 @@ impl Writer<'_> {
         let apart = std::mem::replace(&mut self.apart, apart);
         self.around.push(selection.at);
         let (method, branches) = match selection.form {
+            Form::If if in_order(selection) => self.ordered_branches(selection, results, depth),
             Form::If => self.condition_branches(selection, results, depth),
             Form::Switch => self.case_branches(selection, results, depth),
         };
@@ -273,6 +296,26 @@ impl Writer<'_> {
         }
     }
 
+    /// The same for an `if` whose branches are wired [`in_order`]: a case for each.
+    fn ordered_branches(
+        &mut self,
+        selection: &Selection,
+        results: &[Type],
+        depth: usize,
+    ) -> (&'static str, String) {
+        let tab = indent(depth);
+        let mut cases = String::from("|cases| {\n");
+        for branch in &selection.branches {
+            let Key::Condition(holds) = branch.key else {
+                unreachable!("an `if` has a branch for true and one for false");
+            };
+            let body = self.branch(selection, branch, results, depth + 1);
+            let _ = writeln!(cases, "{tab}    cases.case({holds}, {body});");
+        }
+        let _ = write!(cases, "{tab}}}");
+        (switch_method(selection, results), cases)
+    }
+
     /// The method for a `switch`, and the closure that adds its cases.
     fn case_branches(
         &mut self,
@@ -305,14 +348,7 @@ impl Writer<'_> {
             let _ = writeln!(cases, "{tab}    cases.{label}{body});");
         }
         let _ = write!(cases, "{tab}}}");
-        // CTRL-6: one with no label and no `default` has no closure that says what it
-        // gives, and Rust has to be told.
-        let method = if results.is_empty() {
-            "switch::<_, ::hgl_engine::Wire<()>>"
-        } else {
-            "switch"
-        };
-        (method, cases)
+        (switch_method(selection, results), cases)
     }
 
     /// The closure that wires `branch`, whose text goes on at `depth`.

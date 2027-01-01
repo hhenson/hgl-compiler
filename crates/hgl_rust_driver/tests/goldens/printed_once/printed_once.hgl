@@ -1,0 +1,27 @@
+module m
+
+# CTRL-5, FN-3, OUT-1: both branches go on to what follows the early `return`, and the second
+# has work of its own before that. `lib.rs` beside this is what hgl-rust writes for it.
+
+const fn said(text: str) { write(text) }
+
+fn wired(x: i64) -> i64 => x
+
+fn noted(x: i64) -> i64 {
+    said("noted\n")
+    return x
+}
+
+export fn copied(ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = wired(x)
+        if ended { return x }
+    } else {
+        last = wired(last)
+        said("other\n")
+    }
+    said("tail\n")
+    let twice = noted(last)
+    return twice
+}

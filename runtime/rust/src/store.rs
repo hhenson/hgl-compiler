@@ -106,7 +106,7 @@ impl Entries {
 /// type than `i64`. All three operations fail with `store.reserved_key` for
 /// the run's own key `"run.output"` (CAP-6, CRUN-8, TIME-12).
 ///
-/// The copies of what follows a selection make each of these calls once (FN-3, CTRL-5).
+/// A statement that is wired again makes each of these calls once (FN-3, CTRL-5).
 #[derive(Default)]
 pub struct Store {
     /// Nothing is borrowed from it for longer than a call.
