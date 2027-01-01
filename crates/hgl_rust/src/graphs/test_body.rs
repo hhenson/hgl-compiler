@@ -11,6 +11,7 @@ use hgl_lower::runs::{
 };
 use hgl_lower::simple;
 use hgl_lower::statement::statement_at;
+use hgl_lower::wire::Operand;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
@@ -218,9 +219,6 @@ impl Writer<'_> {
         {
             self.decline(plan.at, "a run that reaches a service");
         }
-        if plan.mode == Mode::RealTime {
-            self.decline(plan.at, "`run`");
-        }
         let (config, start) = self.config(plan);
         self.inputs.clear();
         let mut wired = String::new();
@@ -272,7 +270,8 @@ impl Writer<'_> {
             }
             Err(unwritten) => self.refuse(unwritten),
         }
-        let call = if expected.is_none() && !plan.bounds.configured() {
+        let real_time = plan.mode == Mode::RealTime;
+        let call = if expected.is_none() && !plan.bounds.configured() && !real_time {
             format!("test.eval::<{result}>({statement}")
         } else {
             let expected = match expected {
@@ -295,9 +294,19 @@ impl Writer<'_> {
                 }
                 None => "None".to_string(),
             };
-            format!("test.evaluate::<{result}>({statement}, {config}, {expected}")
+            let run = if real_time { "run" } else { "evaluate" };
+            format!("test.{run}::<{result}>({statement}, {config}, {expected}")
         };
         let pad = indent(depth);
+        if plan
+            .bounds
+            .given
+            .iter()
+            .any(|(_, of)| simple::bound(of).is_none())
+        {
+            // ERR-1. A bound that fails is of this statement.
+            let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+        }
         let _ = writeln!(
             self.piece.text,
             "{pad}{call}, |wiring| {{\n{wired}{pad}}})?;"
@@ -308,6 +317,7 @@ impl Writer<'_> {
     fn config(&mut self, plan: &RunPlan) -> (String, i64) {
         // CRUN-3: earliest_start is one microsecond after the epoch.
         let mut start = 1;
+        self.unknown_start = plan.mode == Mode::RealTime;
         if !plan.bounds.configured() {
             return ("None".to_owned(), start);
         }
@@ -325,7 +335,11 @@ impl Writer<'_> {
                     }
                     let _ = write!(fields, "{}: {value:?}, ", field.name());
                 }
-                None => self.decline(plan.at, format!("a nonliteral `{}` bound", field.name())),
+                None => {
+                    self.unknown_start |= *field == Field::Start;
+                    let value = self.computed_bound(operand, plan.at);
+                    let _ = write!(fields, "{}: {value}, ", field.name());
+                }
             }
         }
         // ERR-17.5: bounds are checked before there is a node to report.
@@ -337,6 +351,26 @@ impl Writer<'_> {
             ),
             start,
         )
+    }
+
+    /// RUN-6, UNIT-13. A bound that the test works out, in microseconds or null.
+    fn computed_bound(&mut self, operand: &Operand, at: Location) -> String {
+        let bound = match operand {
+            Operand::Value { value, .. } => value.lowered(self.lowered, &self.written),
+            _ => None,
+        };
+        let Some((locals, value)) = bound else {
+            self.decline(at, "a bound of a run that is no value of the test");
+            return String::new();
+        };
+        let ty = match &value.ty {
+            ty @ Type::Nullable(_) => ty.clone(),
+            ty => Type::Nullable(Box::new(ty.clone())),
+        };
+        let scope = (self.module, locals.as_slice());
+        let piece = crate::nodes::fitted(self.lowered, self.names, scope, &value, &ty);
+        let value = self.piece.expression(piece);
+        format!("({value}).map(|time| time.micros())")
     }
 
     /// One input of an `eval` at `at` (EXPR-2). A trace is wired in `wired`, and
@@ -583,6 +617,14 @@ impl Writer<'_> {
         let Some(time) = &cell.time else {
             return Some(place);
         };
+        // TST-7. An instant in the trace counts from the start of the run.
+        if self.unknown_start && simple::micros(time, 0) != simple::micros(time, 1) {
+            self.decline(
+                time.at,
+                "an instant in a trace of a run with a computed start",
+            );
+            return None;
+        }
         let what = match simple::micros(time, start) {
             // TST-7, ERR-19: given() emits the construction failure.
             // Keep negative offsets here so every cell value is checked.

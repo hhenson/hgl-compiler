@@ -45,6 +45,7 @@ use crate::{TARGET, codes};
 mod branches;
 mod lifted;
 mod maps;
+mod store;
 mod structs;
 mod test_body;
 
@@ -234,6 +235,8 @@ pub(crate) struct Writer<'a> {
     text_locals: Vec<bool>,
     /// The type of each of them.
     types: Vec<Type>,
+    /// Each as it is written, for lowering's value code.
+    written: Vec<Local>,
     /// Where the selections are whose branch is being written, the outermost first.
     around: Vec<Location>,
     /// The `var`s that the branch at hand has of the graph around it.
@@ -244,6 +247,8 @@ pub(crate) struct Writer<'a> {
     apart: Option<branches::Apart>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
+    unknown_start: bool,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -271,11 +276,13 @@ impl<'a> Writer<'a> {
             structs: Vec::new(),
             text_locals: Vec::new(),
             types: Vec::new(),
+            written: Vec::new(),
             around: Vec::new(),
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
             apart: None,
             inputs: Vec::new(),
+            unknown_start: false,
             nodes: String::new(),
             node_count: 0,
             member_count: 0,
@@ -328,6 +335,7 @@ impl<'a> Writer<'a> {
             .map(|local| structs::struct_of(&local.ty).is_some())
             .collect();
         self.types = locals.iter().map(|local| local.ty.clone()).collect();
+        self.written = locals.to_vec();
     }
 
     /// The Rust function of a graph, whose text begins with `name`. Its locals are named.
@@ -545,7 +553,7 @@ impl<'a> Writer<'a> {
             Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
             Step::Block(block) => return self.block(block, depth, ends),
-            Step::Evaluate(_) => self.decline(at, "an ordinary statement in a graph"),
+            Step::Evaluate(evaluate) => return self.evaluated(evaluate, at, depth),
             Step::Reserve(local) => return self.reserved(*local, at, depth),
             // CTRL-14: the result of that path, where there is one, never ticks.
             Step::Leave => return format!("{}{}\n", indent(depth), self.abort),
@@ -780,6 +788,11 @@ impl<'a> Writer<'a> {
             arguments[slot] = match &input.from {
                 Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
                     let value = self.operand(from, at);
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
+                // FN-9. The store is the wiring's, which the call borrows.
+                Ok(from) if let Some(value) = self.stored_argument(from) => {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }

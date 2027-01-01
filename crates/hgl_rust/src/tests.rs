@@ -906,10 +906,6 @@ fn a_trace_of_another_form_is_named() {
             "a trace that is not written out",
         ),
         ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        (
-            "eval{length: 1us + 1us} passed(x: [1])",
-            "a nonliteral `length` bound",
-        ),
         ("let seen = eval passed([1])", "a `let` of a trace"),
         (
             "assert eval passed([1]) == [N]",
@@ -934,6 +930,39 @@ fn a_trace_of_another_form_is_named() {
         .map(|((_, what), line)| format!("{line}: {what}"))
         .collect();
     assert_eq!(said, expected.iter().collect::<Vec<_>>());
+}
+
+/// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
+/// is counted from a start that is written out.
+#[test]
+fn a_bound_of_a_run_is_worked_out_in_the_test() {
+    let (tests, said) = evals(
+        "module m
+fn passed(x: i64) -> i64 => x
+test computed { eval{length: 1us + 1us} passed(x: [1]) }
+test named {
+    let begins = @2026-01-05T09:30:00Z
+    eval{start: begins} passed(x: [1])
+}
+test instant { let begins = @2026-01-05T09:30:00Z
+    eval{start: begins} passed(x: [@2026-01-05T09:30:00Z: 1]) }
+",
+    );
+    assert_eq!(
+        said,
+        ["9: an instant in a trace of a run with a computed start"]
+    );
+    assert!(tests[0].starts_with("test.reach(1);\n"), "{}", tests[0]);
+    assert!(
+        tests[0].contains("length: (Some(") && tests[0].contains(")).map(|time| time.micros())"),
+        "{}",
+        tests[0]
+    );
+    assert!(
+        tests[1].contains("start: (Some(begins)).map("),
+        "{}",
+        tests[1]
+    );
 }
 
 /// TIME-3, TIME-4. Only the common requirements are tested before the
@@ -1016,7 +1045,7 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
 }
 fn with_math(x: i64) -> bool {
     when { return x > 0 }
-    stop { }
+    when { switch x { default: { } } }
 }
 fn calls_math(x: i64) -> bool => with_math(x)
 test uses_math { eval calls_math([1]) }
@@ -1030,12 +1059,15 @@ fn with_sum(x: i64) -> i64 {
         said,
         [
             "5: a `ref` result",
-            "13: a `stop` hook",
+            "13: a `Typed` statement",
             "19: a `Typed` statement",
         ]
     );
     let report = output.tests[0].blocked.as_ref().unwrap();
-    assert_eq!(report.unsupported_form.as_deref(), Some("a `stop` hook"));
+    assert_eq!(
+        report.unsupported_form.as_deref(),
+        Some("a `Typed` statement")
+    );
     // TYPE-14, TST-14. The supported node remains in the module.
     assert!(
         output

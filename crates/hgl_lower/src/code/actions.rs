@@ -1,6 +1,6 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
+use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value, Values, Waking};
 use hgl_analyser::LocalKind;
 use hgl_analyser::hir::{Expr, ExprKind, LocalId, Stmt};
 use hgl_diagnostics::Location;
@@ -55,6 +55,22 @@ pub enum Otherwise {
     Unmatched,
 }
 
+impl Values<'_> {
+    /// The plan of `expr`, which stands in a hook for its effect: a call, such as one
+    /// that asks a scheduler for a wake or writes to the store (FN-7, FN-15, TIME-8),
+    /// and an `activate` or a `passivate` (END-5). `None` for any other expression.
+    pub(super) fn performed(&self, expr: &Expr) -> Option<K> {
+        let gives = match &expr.kind {
+            ExprKind::Call { callee, .. } => callee.has_result(self.program) != Some(false),
+            _ => !matches!(self.waking(expr)?, Waking::Switch(..)),
+        };
+        Some(K::Do {
+            value: self.apart(expr),
+            effect: if gives { Effect::Drop } else { Effect::Void },
+        })
+    }
+}
+
 impl Lower<'_> {
     /// The first value of a `state` or a `cache` (TIME-5, TIME-6). As in
     /// [`hook_action`](Self::hook_action), no call in it is the one that the
@@ -69,7 +85,8 @@ impl Lower<'_> {
     }
 
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
-    /// what assigns it or a cell, and a loop (EXPR-3, CTRL-12, TIME-6), and a write or an
+    /// what assigns it or a cell, a loop (EXPR-3, CTRL-12, TIME-6), and what stands for its
+    /// effect ([`Values::performed`]), and a write or an
     /// `invalidate` of a part of `out` (TIME-7, END-11). `None` for another
     /// assignment of `out`, for a `switch` and for a binding of an
     /// endpoint.
@@ -113,21 +130,11 @@ impl Lower<'_> {
                 value,
                 ..
             } => self.values().part_write(place, value),
-            // FN-15, NATIVE-7. A native that changes a place needs the same
-            // argument plan here as in an ordinary function.
-            Stmt::Expr(value)
-                if let ExprKind::Call { callee, .. } = &value.kind
-                    && let Ok(super::Target::Operation(id)) =
-                        super::Target::of(self.calls.operations, callee)
-                    && id.get().var_parameters.is_some()
-                    && id.get().result.is_none() =>
-            {
-                Some(K::Do {
-                    value: self.values().value(value),
-                    effect: Effect::Void,
-                })
+            Stmt::Expr(value) => {
+                let values = self.values();
+                let cleared = values.invalidation(value);
+                cleared.or_else(|| values.performed(value))
             }
-            Stmt::Expr(value) => self.values().invalidation(value),
             _ => None,
         };
         pending.selected.set(selected);

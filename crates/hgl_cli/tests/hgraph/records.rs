@@ -356,6 +356,16 @@ fn branch_parts_on_the_sdk() {
     }
 }
 
+/// TIME-8, CAP-2, CAP-4, CAP-6, FN-9. Same record as the generated Rust runner's
+/// `capabilities_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn capabilities_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("capabilities", "", 0);
+    }
+}
+
 /// MAP-2, MAP-5, MAP-7, MAP-8, MAP-10. Same record as the generated Rust runner's
 /// `maps_have_one_record_on_both_targets`.
 #[test]

@@ -432,3 +432,31 @@ fn nullable_and_fixed_results_keep_their_publications() {
     );
     assert!(text.contains("passed 0\n"), "{text}");
 }
+
+/// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
+/// time, and ends at its bound by the clock.
+#[test]
+fn a_run_in_real_time_waits() {
+    let tests = [Test {
+        name: "waits",
+        body: |test| {
+            let config = RunConfig {
+                length: Some(30_000),
+                ..RunConfig::default()
+            };
+            let at = Place {
+                file: "waits.hgl",
+                line: 1,
+            };
+            test.run::<i64>(1, Some((config, at)), None, |wiring| {
+                let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (40_000, 3)]);
+                wiring.result(input);
+            })
+        },
+    }];
+    let before = std::time::Instant::now();
+    let text = results_of("waits", Some("--record"), &["waits"], &tests);
+    assert!(before.elapsed() >= std::time::Duration::from_millis(30));
+    let cells = "eval 0 1\ncell 0 0 1\ncell 0 10000 2\nended 0\npassed 0\n";
+    assert!(text.ends_with(cells), "{text}");
+}

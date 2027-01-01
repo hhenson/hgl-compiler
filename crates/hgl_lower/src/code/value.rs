@@ -54,6 +54,18 @@ pub struct Value {
     pub collection: Option<Box<Collection>>,
     /// ERR-3, ERR-14. A result test or a read of this cycle's window change.
     pub result_op: Option<ResultOp>,
+    /// TIME-9, END-5. What a typed value asks or changes of what wakes its node.
+    pub waking: Option<Waking>,
+}
+
+/// TIME-9, END-5. What a hook asks or changes of what wakes its node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waking {
+    /// `scheduled()`: whether the node's timer woke the evaluation, as it was entered
+    /// (TIME-11).
+    Scheduled,
+    /// `activate` where the flag holds, and `passivate`: for these inputs.
+    Switch(bool, Vec<LocalId>),
 }
 
 /// ERR-3, END-9. A result test, or what a window published or lost.
@@ -379,6 +391,7 @@ impl Values<'_> {
         self.lower(expr).unwrap_or_else(|| {
             let mut value = Value {
                 result_op: self.result_op(expr),
+                waking: self.waking(expr),
                 ..self.typed(expr)
             };
             if self.reads.plans_parts() {
@@ -390,6 +403,26 @@ impl Values<'_> {
             }
             value
         })
+    }
+
+    /// What `expr` asks or changes of what wakes its node. `None` for any other
+    /// expression, and for a part of an input.
+    pub(super) fn waking(&self, expr: &Expr) -> Option<Waking> {
+        let ExprKind::Endpoint { operation, inputs } = &expr.kind else {
+            return None;
+        };
+        let inputs = || {
+            inputs.clone().unwrap_or_else(|| {
+                let locals = 0..self.locals.len();
+                locals.filter(|&local| self.reads.input(local)).collect()
+            })
+        };
+        match operation {
+            EndpointOperation::Scheduled => Some(Waking::Scheduled),
+            EndpointOperation::Activate => Some(Waking::Switch(true, inputs())),
+            EndpointOperation::Passivate => Some(Waking::Switch(false, inputs())),
+            _ => None,
+        }
     }
 
     /// ERR-14. Keep the distinction between a checked delta and a bare
@@ -478,6 +511,7 @@ impl Values<'_> {
             make: None,
             collection: None,
             result_op: None,
+            waking: None,
         }
     }
 

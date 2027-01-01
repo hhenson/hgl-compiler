@@ -39,6 +39,8 @@
 //! * [`equality`]: how core's structural `==` compares each part of a value (OPS-2);
 //! * [`meshes`]: the implementations of each mesh as graphs, what each ask is
 //!   for, and which meshes a run joins (MESH-2, MESH-3, MESH-8, MESH-9);
+//! * [`capabilities`]: what a node asks of its run, itself and through the value
+//!   functions it reaches, for a target's marks (TIME-8, CAP-3, CAP-4);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -72,6 +74,7 @@
 pub mod body;
 pub mod calls;
 pub mod canonical;
+pub mod capabilities;
 pub mod check;
 pub mod choice;
 pub mod code;

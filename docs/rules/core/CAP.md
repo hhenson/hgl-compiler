@@ -22,6 +22,11 @@ hgraph: done
 - `log_message` is HGL over core's private native `log`. The runtime library has the
   function under both names, so that core can make `log_message` the native (#2359).
 
+hgl-rust: partial
+
+- Writes core's helpers, its native `log` and `logger.level`. The engine keeps no text: the
+  host of a run takes the records (`Given::log`), and that of the tests keeps none.
+
 ## CAP-3
 
 analyser: done
@@ -35,8 +40,10 @@ hgraph: done
 
 hgl-rust: partial
 
-- The hand-wired engine checks `clock.now` against the datetime domain (TYPE-2).
-  Emitting clock reads remains open.
+- `clock.now` is checked against the datetime domain (TYPE-2). A hook and a value
+  function that is lent the clock read its four properties (`nodes::capabilities`). A
+  node is `CLOCKED` only where it can read `now` or `cycle_time`.
+- Left: a clock bound to a `let`.
 
 ## CAP-4
 
@@ -61,7 +68,11 @@ hgraph: done
 hgl-rust: partial
 
 - After the evaluation-time check (TIME-8), a dated wall-clock request checks the clock and the resulting wake before
-  replacing a pending wake (TYPE-2). Emitting scheduler calls remains open.
+  replacing a pending wake (TYPE-2).
+- Generated nodes call each operation and read each property, in `start`, `when` and a
+  value function. A node has `DROPS` only where it can ask for a wake at a `datetime`
+  (`hgl_lower::capabilities`).
+- Left: a scheduler bound to a `let`.
 
 ## CAP-5
 
@@ -79,6 +90,11 @@ hgraph: done
 - Supplies the alarm adapter and emits duration or datetime scheduling, retaining the
   earliest outstanding wake.
 - Uses the same dated-wake rules and per-node warning as the scheduler (TIME-8).
+
+hgl-rust: partial
+
+- As the scheduler (CAP-4), with one wake, and `scheduled()` only where no active input
+  woke the node.
 
 ## CAP-6
 
@@ -145,6 +161,14 @@ hgraph: partial
   that determine their wiring (FN-9, CRUN-7).
 - Left: not itemised; the target reports each form it does not write.
 
+hgl-rust: partial
+
+- `get`, `has` and `put` in every hook, in a value function, and in a graph as it is built:
+  a `put`, a `let` and an argument of a call (`graphs::store`). Types that share a Rust
+  type keep keys of their own (`Store::get_of`).
+- Left: in a graph, a store read in an `if`, a loop or a lifted call. A key that a node's
+  settings give, as a text setting is not written.
+
 ## CAP-7
 
 analyser: done
@@ -170,7 +194,7 @@ hgl-rust: partial
 
 - The engine reads UTC in real time and adds elapsed cycle time in simulation.
   UTC fractions before 1970 round down to the preceding microsecond.
-  See `graph::given` and `given::tests`. Generated capability access remains open.
+  See `graph::given` and `given::tests`. Generated nodes read each property (CAP-2 to CAP-4).
 
 ## CAP-9
 

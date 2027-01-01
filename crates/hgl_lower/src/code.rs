@@ -28,7 +28,7 @@ pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,
-    null_only, question, struct_operand,
+    Waking, null_only, question, struct_operand,
 };
 
 use crate::copies::Copies;
@@ -110,8 +110,8 @@ pub struct Statement {
     /// The action at this point in the block.
     pub kind: StatementKind,
     /// What a typed statement of a hook does, for a target that reads no typed
-    /// tree: a `var`, its assignment, a mutating native call or a loop
-    /// (CTRL-12, EXPR-3, FN-15), and a write or an
+    /// tree: a `var`, its assignment, a call for its effect, a switched input or a loop
+    /// (CTRL-12, EXPR-3, FN-7, FN-15, END-5), and a write or an
     /// `invalidate` of a collection or part of the result (TIME-7, END-11).
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
@@ -519,7 +519,8 @@ impl Values<'_> {
         let mut block = self.reads.value_block(statements, self.locals);
         if let Some(value) = tail {
             let kind = self.dropped(value);
-            let plan = kind.is_none().then(|| self.invalidation(value)).flatten();
+            let plan = || self.invalidation(value).or_else(|| self.performed(value));
+            let plan = kind.is_none().then(plan).flatten();
             let typed = || StatementKind::Typed(Box::new(Stmt::Expr(value.clone())));
             block.statements.push(Statement {
                 plan: plan.map(Box::new),

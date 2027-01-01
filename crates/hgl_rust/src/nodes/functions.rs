@@ -1,4 +1,6 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
+use super::capabilities::{Capability, Within};
+use super::repr::Repr;
 use super::{Nested, Writer};
 use crate::{
     graphs::Piece,
@@ -36,6 +38,8 @@ impl<'a> Writer<'a> {
             nested: None,
             updated: None,
             starting: false,
+            within: Within::Handler,
+            wiring: false,
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }
@@ -91,6 +95,15 @@ pub(crate) fn function(
         );
     }
     for (local, binding) in function.locals.iter().take(function.parameters).enumerate() {
+        // TIME-8. A capability is lent for the call.
+        if let Some(kind) = Capability::of(lowered.program, &binding.ty) {
+            params.push(format!(
+                "mut {}: {}",
+                writer.locals[local],
+                kind.parameter()
+            ));
+            continue;
+        }
         let Some(ty) = writer.repr(&binding.ty) else {
             return Piece::left_out(
                 function.at,
@@ -214,6 +227,37 @@ pub(crate) fn expression(
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     writer.piece.text = writer.value(holds, 2);
+    writer.finish()
+}
+
+/// The same, as a value of the type `ty` (TYPE-14, EXPR-5).
+pub(crate) fn fitted(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    (module, locals): (usize, &[Local]),
+    value: &Value,
+    ty: &hgl_analyser::Type,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    let Some(repr) = Repr::of(lowered.program, ty) else {
+        return Piece::left_out(value.at, format!("a value of the type `{ty}`"));
+    };
+    writer.piece.text = writer.fitted(value, Some(&repr), 2);
+    writer.finish()
+}
+
+/// FN-9. An ordinary value that a graph works out as it is built, which can use the store
+/// that its wiring has.
+pub(crate) fn in_graph(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    (module, locals): (usize, &[Local]),
+    value: &Value,
+    depth: usize,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.wiring = true;
+    writer.piece.text = writer.value(value, depth);
     writer.finish()
 }
 

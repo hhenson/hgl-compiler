@@ -494,7 +494,7 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
         "crates/hgl_rust/src/maps_tests.rs",
         "examples/pricing/README.md",
         "runtime/rust/net/src/lib.rs",
-        "runtime/rust/tests/baseline/activity.hgl",
+        "runtime/rust/tests/baseline/branches.hgl",
         "runtime/rust/tests/graph/main.rs",
         "scripts/check-doc-browser.mjs",
         "scripts/pack/keep-runtime",

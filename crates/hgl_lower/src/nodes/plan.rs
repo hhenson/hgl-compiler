@@ -10,6 +10,7 @@ use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type}
 use hgl_diagnostics::Location;
 
 use super::{Timer, guard_inputs, is_input, is_reference};
+use crate::capabilities::Uses;
 use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
@@ -52,6 +53,8 @@ pub struct Node {
     pub injected: Vec<Injected>,
     /// Which capability can wake the node, and its local (TIME-9).
     pub timer: Option<(Timer, LocalId)>,
+    /// What its hooks may ask of these, themselves or through a value function.
+    pub uses: Uses,
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
     /// The hook after initialisation, if written (TIME-5).
@@ -615,6 +618,11 @@ impl Node {
                 }
             })
             .collect();
+        let uses = if injected.is_empty() {
+            Uses::default()
+        } else {
+            Uses::of(lower.program, lower.calls.instances, body)
+        };
         Self {
             of,
             at,
@@ -625,6 +633,7 @@ impl Node {
             cells,
             injected,
             timer,
+            uses,
             checks,
             start,
             work: Work::Handlers(handlers),

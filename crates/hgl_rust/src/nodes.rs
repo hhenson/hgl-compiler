@@ -18,6 +18,7 @@ use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
 
+mod capabilities;
 mod entries;
 mod format;
 mod functions;
@@ -27,7 +28,9 @@ mod ordinary;
 mod parts;
 mod repr;
 mod values;
-pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
+pub(crate) use functions::{
+    Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
+};
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
@@ -64,6 +67,8 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        within: capabilities::Within::Handler,
+        wiring: false,
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -90,9 +95,6 @@ pub(crate) fn write(
         if input.reference {
             writer.decline(parameter.at, format_args!("the `ref` input `{name}`"));
         }
-        if input.switched {
-            writer.decline(parameter.at, format_args!("the switched input `{name}`"));
-        }
         if !input.reads.is_empty() {
             writer.decline(
                 parameter.at,
@@ -102,7 +104,7 @@ pub(crate) fn write(
         // The engine implements Inputs for tuples of up to twelve ports.
         if slot >= 12 {
             writer.decline(parameter.at, "a node with more than twelve inputs");
-        } else if !input.active && !input.switched {
+        } else if !input.active {
             passive |= 1 << slot;
         }
         let port = writer.input(input, parameter.at, &format!("input `{name}`"));
@@ -163,10 +165,18 @@ pub(crate) fn write(
     writer.inline_time = inline_time;
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
+    writer.refuse_capabilities(node, instance);
     let body = writer.handlers();
     let edited = writer.edited();
-    let context = if edited.is_some() { "temp2" } else { "_" };
+    let context = if edited.is_some() || !node.injected.is_empty() {
+        "temp2"
+    } else {
+        "_"
+    };
     let mut cells = writer.cells();
+    writer.run_fields(node, &mut cells);
+    let marks = writer.run_marks(node);
+    let entry = writer.run_entry(node, edited.is_some());
     let mut wakes = "";
     let mut expire = String::new();
     if inline_time {
@@ -231,6 +241,10 @@ pub(crate) fn write(
         };
         let _ = writeln!(given, "            let {name} = {from};");
     }
+    let lifecycle = writer.lifecycle(node, &given, &input_names);
+    if writer.piece.reach.broken.is_some() {
+        return writer.piece;
+    }
     // TIME-6. A first value can read a setting.
     let (consts, set) = if cells.first.is_empty() {
         ("_", "")
@@ -243,7 +257,7 @@ pub(crate) fn write(
         "    impl Piece for {piece_type} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {name:?}, at: {desc} }};
         const PASSIVE: u64 = {passive:#b};
-{sink}        type In = {input_types};
+{sink}{marks}        type In = {input_types};
         type Out = {output};
         type Consts = {const_type};
 
@@ -251,7 +265,7 @@ pub(crate) fn write(
 {set}{first}            Ok(Self {{{names}}})
         }}
 
-{wakes}        fn run(
+{wakes}{lifecycle}        fn run(
             &mut self,
             temp1: &Self::Consts,
             {input_names}: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
@@ -261,6 +275,7 @@ pub(crate) fn write(
 "
     );
     text.push_str(&expire);
+    text.push_str(&entry);
     text.push_str(&given);
     if let Some(shape) = edited {
         let leaves = shape.leaves().len();
@@ -351,6 +366,10 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// The hook that is being written.
+    within: capabilities::Within,
+    /// FN-9. The text stands in a graph, whose store is that of the wiring.
+    wiring: bool,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -391,25 +410,8 @@ impl Writer<'_> {
                 format_args!("the `{kind}` cell `{}`", self.bindings[cell.local].name),
             );
         }
-        for supplied in &node.injected {
-            let form = if node.timer.is_some_and(|(_, local)| local == supplied.local) {
-                "timer"
-            } else {
-                "capability"
-            };
-            self.decline(
-                supplied.at,
-                format_args!("the {form} `{}`", self.bindings[supplied.local].name),
-            );
-        }
         for check in &node.checks {
             self.decline(check.line.at, "an `expect` check");
-        }
-        if let Some(start) = &node.start {
-            self.decline(start.source.at, "a `start` hook");
-        }
-        if let Some(stop) = &node.stop {
-            self.decline(stop.source.at, "a `stop` hook");
         }
         if let Some(refusal) = &node.refusal {
             let what = match refusal.reason {
@@ -526,10 +528,7 @@ impl Writer<'_> {
                 Guard::Valid(local) => self.valid(&[*local]),
                 Guard::Modified(inputs) => self.modified(inputs),
                 Guard::Holds(value) => self.value(value, 3),
-                Guard::Woken(_) => {
-                    self.decline(handler.body.source.at, "a timer wake");
-                    continue;
-                }
+                Guard::Woken(wake) => self.woken(*wake),
             };
             guards.push(guard);
         }

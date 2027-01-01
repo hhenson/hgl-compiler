@@ -16,10 +16,11 @@
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
 //!   an `if` or a `switch` over a connection in `graphs::branches`, and a `map` over
-//!   dictionaries in `graphs::maps`.
+//!   dictionaries in `graphs::maps`. What a graph does with the run's store is in
+//!   `graphs::store`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
-//!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
+//!   written in `nodes::format`, what it has of its run in `nodes::capabilities`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
 //!   and published of a set or a dictionary in `nodes::keyed`. `nodes::repr` has the
 //!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares

@@ -11,6 +11,7 @@ use super::*;
 
 mod arithmetic;
 mod branches;
+mod capabilities;
 mod composites;
 mod keyed;
 mod maps;

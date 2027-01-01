@@ -72,6 +72,8 @@ hgl-rust: partial
 - Scalar whole-input queries use `valid`, `modified` and the lowered activity
   of a fixed input. Reads of `out` see the scalar after writes in the current
   evaluation.
+- `scheduled()` is read as the node is entered. `activate`, `passivate` and `is_active` of
+  a whole input use the engine's `Activity`, and a node that switches none has none.
 - The engine confines `is_active` to the node's input positions (TIME-5).
 - `valid`, `all_valid` and `modified` of a struct, a tuple or a fixed list that a
   node is given, and of a part of one at a position that is written out (#4543).
