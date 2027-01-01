@@ -125,6 +125,14 @@ impl Wakes {
         self.pending = NEVER;
     }
 
+    /// END-9. Asks for the wake at which the next value leaves a window, or for none.
+    pub(crate) fn exit_at(&mut self, next: Option<Time>) {
+        match next {
+            Some(next) => self.at(next),
+            None => self.clear(),
+        }
+    }
+
     /// Whether a wake is due in this evaluation, also where an input ticked in
     /// it. It stays so until the body ends, whatever the body asks for
     /// (CAP-4).

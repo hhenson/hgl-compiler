@@ -111,12 +111,32 @@ pub trait Value: Clone + 'static {
         self.write_text(&mut out, false);
         out
     }
+    /// The value as the language writes it, at any depth: what a record and a failed
+    /// trace comparison print (`docs/architecture/runner.md`). By default that is its
+    /// nested text. A type overrides it where its literal is another, as that of a
+    /// `date` is (`@2026-11-22`, and `2026-11-22` in FMT-5), or where it has parts.
+    fn write_literal(&self, out: &mut String) {
+        self.write_text(out, true);
+    }
+    /// [`Value::write_literal`] in a text of its own.
+    fn literal(&self) -> String {
+        let mut out = String::new();
+        self.write_literal(&mut out);
+        out
+    }
     /// Fill the fixed part and append blocks to the tail.
     fn write(&self, writer: &mut Writer<'_>) -> Option<()>;
     /// Check the next value and lend its parts.
     fn read<'a>(reader: &mut Reader<'a>) -> Option<Self::View<'a>>;
     /// Take an independent copy when it must outlive the bytes.
     fn own(view: Self::View<'_>) -> Self;
+}
+
+/// [`Value::write_text`] of a part. Its signature is that of [`Value::write_literal`],
+/// so what writes a composite takes either.
+#[doc(hidden)]
+pub fn write_nested<T: Value>(value: &T, out: &mut String) {
+    value.write_text(out, true);
 }
 
 /// A borrowed layout checked by the erased table. Downcasting checks the

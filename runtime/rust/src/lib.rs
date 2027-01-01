@@ -155,7 +155,7 @@ pub use services::{Feed, Subscription};
 pub use shape::{StructPart, StructType, StructWire, UnknownStruct};
 pub use source::{Source, Yield};
 pub use store::Store;
-pub use table::endpoint::{Dict, Key};
+pub use table::endpoint::{Dict, Exits, Key};
 pub use table::set::Set;
 pub use tolerance::Tolerance;
 pub use views::{In, NEVER, Out, Time};

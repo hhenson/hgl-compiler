@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::Outcome;
 use crate::memory::Stored;
 use crate::piece::{Fault, Place};
 use crate::replay::Publishes;
@@ -31,7 +32,7 @@ mod indexed;
 mod listed;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 pub use indexed::{
-    Entries, Indexed, Members, dict, entry, entry_mut, get, insert_set_member, put, set,
+    Entries, Indexed, Members, dict, entry, entry_mut, get, get_result, insert_set_member, put, set,
 };
 pub use listed::{ListDelta, ListEdit, ListRecord};
 
@@ -119,6 +120,11 @@ fn position(length: usize, index: i64) -> Option<usize> {
 pub fn delta_entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
     let found = entries.iter().find(|(held, _)| held == key);
     found.map(|(_, value)| value)
+}
+
+/// IDX-4, ERR-6. [`get_result`] of what a change of a dictionary updated.
+pub fn delta_get_result<K: PartialEq, V: Clone>(entries: &[(K, V)], key: &K) -> Outcome<V> {
+    indexed::found(delta_entry(entries, key))
 }
 
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).
@@ -239,7 +245,7 @@ impl<K: Key, V, C> Record<DictDelta<K, C>, (K, V)> {
     /// Whether the dictionary holds these entries, as far as it was asked for them.
     fn holds(&self, entries: &[(K, V)], within: &mut Tolerance, close: Close<V>) -> bool {
         let held = self.held.as_ref();
-        held.is_some_and(|held| close_entries(held, entries, within, nested_text, close))
+        held.is_some_and(|held| close_entries(held, entries, within, K::literal, close))
     }
 
     /// Whether it published this change.
@@ -249,7 +255,7 @@ impl<K: Key, V, C> Record<DictDelta<K, C>, (K, V)> {
                 &self.change.updated,
                 &delta.updated,
                 within,
-                nested_text,
+                K::literal,
                 close,
             )
     }
@@ -395,7 +401,8 @@ fn close_entries<K: Eq + Hash, V, O: Ord>(
 
 /// Whether each two entries of one key, the one published and what is expected of it, are
 /// `close` (TST-4). Of those that are not, the tolerance keeps the numbers of the first by
-/// the `order` of its key. Every comparison of dictionaries names its mismatch so.
+/// the `order` of its key, which is that of a dictionary's text. Every comparison of
+/// dictionaries names its mismatch so.
 pub(crate) fn close_pairs<A: Copy, B, O: Ord>(
     pairs: impl IntoIterator<Item = (A, B)>,
     within: &mut Tolerance,
@@ -418,13 +425,6 @@ pub(crate) fn close_pairs<A: Copy, B, O: Ord>(
     };
     within.put_apart(apart);
     false
-}
-
-/// A key as a dictionary's text has it, by which that text is in order.
-fn nested_text<K: Value>(key: &K) -> String {
-    let mut text = String::new();
-    key.write_text(&mut text, true);
-    text
 }
 
 /// The two values of each key of `one`, in its order: for values that Rust's `==` does
@@ -476,20 +476,14 @@ pub(crate) fn dict_literal(entries: &[String]) -> String {
 }
 
 fn members_text<K: Value>(members: &[K]) -> String {
-    let text = |member: &K| {
-        let mut out = String::new();
-        member.write_text(&mut out, true);
-        out
-    };
-    set_literal(&sorted(members.iter().map(text).collect()))
+    set_literal(&sorted(members.iter().map(K::literal).collect()))
 }
 
 fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
     let text = |(key, value): &(K, V)| {
-        let mut out = String::new();
-        key.write_text(&mut out, true);
+        let mut out = key.literal();
         out.push_str(": ");
-        value.write_text(&mut out, true);
+        value.write_literal(&mut out);
         out
     };
     dict_literal(&sorted(entries.iter().map(text).collect()))
@@ -550,6 +544,26 @@ mod tests {
     const BARRED: &str = "value.write_after_invalidate";
 
     type Book = Dict<i64, i64>;
+
+    /// TST-4, LEX-12: members and entries are literals, in the order of the bytes of
+    /// those. `:` comes before `Z`, so a whole minute is after its first second.
+    #[test]
+    fn temporal_members_are_in_the_order_of_their_literals() {
+        use hgl_value_rules::temporal::DateTime;
+        let [minute, second] = [0, 1_000_000].map(|at| DateTime::from_micros(at).unwrap());
+        let members = "{@1970-01-01T00:00:01Z, @1970-01-01T00:00Z}";
+        assert_eq!(SetEdit::Whole(vec![minute, second]).to_text(), members);
+        let delta = DictDelta {
+            updated: vec![(1, minute)],
+            removed: vec![],
+        };
+        assert_eq!(
+            DictEdit::Delta(delta).to_text(),
+            "delta<dict<i64, datetime>>(updated: {1: @1970-01-01T00:00Z})"
+        );
+        let list = ListEdit::Whole(vec![minute]);
+        assert_eq!(list.to_text(), "[@1970-01-01T00:00Z]");
+    }
 
     /// What one evaluation does.
     type Acts<'a, T> = &'a dyn Fn(&mut Out<'_, T>) -> Result<(), Fault>;
@@ -873,6 +887,23 @@ mod tests {
         let mut half = Tolerance::new(0.5, 0.0);
         assert!(!seen.meets(&expected, &mut half));
         assert_eq!(half.take_apart(), Some(("1.0".into(), "4.0".into())));
+
+        // LEX-12. The text of a key is its literal: `09:30:01Z` is before `09:30Z`.
+        let at = |micros| hgl_value_rules::temporal::DateTime::from_micros(micros).unwrap();
+        let (opening, later) = (at(34_200_000_000), at(34_201_000_000));
+        let seen = DictRecord {
+            change: DictDelta {
+                updated: vec![(opening, 1.0), (later, 2.0)],
+                removed: vec![],
+            },
+            held: None,
+        };
+        let expected = DictEdit::Delta(DictDelta {
+            updated: vec![(opening, 4.0), (later, 5.0)],
+            removed: vec![],
+        });
+        assert!(!seen.meets(&expected, &mut half));
+        assert_eq!(half.take_apart(), Some(("2.0".into(), "5.0".into())));
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.

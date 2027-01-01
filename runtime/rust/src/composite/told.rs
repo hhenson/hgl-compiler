@@ -59,10 +59,7 @@ macro_rules! scalars {
     ($($ty:ty),*) => {$(
         impl Told for $ty {
             fn told(&self, _: &Names) -> String {
-                let mut out = String::new();
-                // FMT-5. A text inside another value has quotes.
-                self.write_text(&mut out, true);
-                out
+                self.literal()
             }
 
             fn near(&self, expected: &Self, _: &Names, within: &mut Tolerance) -> bool {

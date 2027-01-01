@@ -293,7 +293,9 @@ pub struct Program {
     /// How to undo what a reading made apart writes ([`Program::read_apart`]).
     pub(crate) journal: crate::apart::Journal,
     /// UNIT-13, UNIT-14: independent typed programs in application path order
-    /// when a module value selects differently. The outer program retains
+    /// when a module value selects differently. Where it does so for the
+    /// modules' own tests, the modules with no application come first, and
+    /// those tests are in that one alone. The outer program retains
     /// the complete source inventory for tools. Each view owns its indices,
     /// including the signatures and instances that depend on that value.
     pub application_views: Vec<Program>,
@@ -1641,7 +1643,7 @@ pub struct Declaration {
     /// The whole written range, recorded before analysis.
     pub(crate) span: Span,
     /// The declaration's owner in the body store (#1254), whose site
-    /// index `Typer::node_at` answers as (#1469). A stand-in has the
+    /// index finds what is written at a span (#1469). A stand-in has the
     /// owner of what it reads: a test's, a store or run statement's, an
     /// `instantiate` item's. `None` for a stand-in for a written query
     /// that no declaration or `instantiate` item holds.

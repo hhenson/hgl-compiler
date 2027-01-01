@@ -9,7 +9,7 @@ mod tests;
 mod timed;
 
 use crate::{FOREVER, NEVER, Time};
-pub use endpoint::{CountWindow, TimeWindow};
+pub use endpoint::{CountWindow, Rolling, TimeWindow};
 use ring::Ring;
 
 #[derive(Clone)]

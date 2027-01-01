@@ -8,5 +8,4 @@ impl const fn cadence(price: f64) -> duration => 500ms
 inject run_config{length: 3s}
 inject global_state
 put(global_state, "venue", "LIVE")
-
 run session(prices: [100.0, 101.0, 102.0])
