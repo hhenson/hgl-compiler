@@ -458,7 +458,7 @@ pub fn keyed_map_call<'e>(
                 .then_some((argument, function))
         })
         && (matches!(call.expected, Some(Type::Dict { .. }))
-            || matches!(call.expected, None | Some(Type::Unknown))
+            || matches!(call.expected, None | Some(Type::Unknown | Type::Hole))
                 && deferred_map_splits_dictionary(arguments, &function.parameters))
     {
         // The checker can defer a forwarded function argument before the
@@ -1139,6 +1139,7 @@ fn may_hold_dynamic_key(ty: &Type) -> bool {
                     | Type::Parameter { .. }
                     | Type::PackMember { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|_| false,

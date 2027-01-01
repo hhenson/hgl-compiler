@@ -8,14 +8,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::num::NonZeroU64;
-use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Ident, TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
@@ -148,20 +147,35 @@ fn resolve_base() -> Result<Option<String>> {
 
 #[derive(Default)]
 struct ChangedFile {
-    lines: Vec<RangeInclusive<usize>>,
+    hunks: Vec<Hunk>,
     /// Whether the change touches source of a crate beyond the file's tests.
     edits_source: bool,
-    /// The name of each edited function by the line that it stands on.
-    edited_functions: OnceCell<BTreeMap<usize, String>>,
+    /// The edited functions by the line that the name stands on.
+    edited_functions: OnceCell<BTreeMap<usize, Edited>>,
+}
+
+/// The edited functions whose names stand on one line.
+#[derive(Default)]
+struct Edited {
+    /// A macro's line can hold more names than that of its test.
+    names: BTreeSet<String>,
+    /// Whether the change writes a line of them, and not only deletes some.
+    written: bool,
 }
 
 impl ChangedFile {
     fn edits_function(&self, path: &Path, line: usize) -> Result<bool> {
+        let edited = self.edited_functions(path)?.get(&line);
+        Ok(edited.is_some_and(|edited| edited.written))
+    }
+
+    /// The same, also where the change only deletes lines of the function.
+    fn edits_or_cuts_function(&self, path: &Path, line: usize) -> Result<bool> {
         Ok(self.edited_functions(path)?.contains_key(&line))
     }
 
-    fn edited_functions(&self, path: &Path) -> Result<&BTreeMap<usize, String>> {
-        if self.lines.is_empty() {
+    fn edited_functions(&self, path: &Path) -> Result<&BTreeMap<usize, Edited>> {
+        if self.hunks.is_empty() {
             return Ok(self.edited_functions.get_or_init(BTreeMap::new));
         }
         if let Some(starts) = self.edited_functions.get() {
@@ -176,7 +190,7 @@ impl ChangedFile {
         Ok(self.edited_functions.get_or_init(|| {
             let mut starts = BTreeMap::new();
             EditedFunctions {
-                lines: &self.lines,
+                hunks: &self.hunks,
                 starts: &mut starts,
             }
             .visit_file(&syntax);
@@ -216,7 +230,7 @@ fn changed_files(
         let hunks = hunks(&patch(path)?)?;
         changed.edits_source |= crate_tests::in_src(path)
             && crate_tests::edits_source(&fs::read_to_string(&source_path)?, &hunks);
-        changed.lines.extend(hunks.iter().filter_map(Hunk::lines));
+        changed.hunks.extend(hunks);
     }
     Ok(files)
 }
@@ -233,11 +247,6 @@ pub(super) struct Hunk {
 }
 
 impl Hunk {
-    /// The lines written, if any.
-    fn lines(&self) -> Option<RangeInclusive<usize>> {
-        (self.count != 0).then(|| self.start..=self.start + (self.count - 1))
-    }
-
     /// Whether it writes a line from `first` to `last`, or deletes one between.
     pub(super) fn changes(&self, first: usize, last: usize) -> bool {
         if self.count == 0 {
@@ -282,8 +291,8 @@ pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
 // Rust's libtest reports the span of the function name. Use that line to
 // join its discovered tests to function bodies, including tests in nested modules.
 struct EditedFunctions<'a> {
-    lines: &'a [RangeInclusive<usize>],
-    starts: &'a mut BTreeMap<usize, String>,
+    hunks: &'a [Hunk],
+    starts: &'a mut BTreeMap<usize, Edited>,
 }
 
 impl<'ast> Visit<'ast> for EditedFunctions<'_> {
@@ -294,15 +303,7 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
             .map_or(item.sig.fn_token.span, |attr| attr.pound_token.span);
         let start = start.start().line;
         let end = item.block.brace_token.span.close().end().line;
-        if self
-            .lines
-            .iter()
-            .any(|range| *range.start() <= end && start <= *range.end())
-        {
-            let name = &item.sig.ident;
-            self.starts
-                .insert(name.span().start().line, name.to_string());
-        }
+        self.take(&item.sig.ident, start, end);
         visit::visit_item_fn(self, item);
     }
 
@@ -314,6 +315,18 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
 }
 
 impl EditedFunctions<'_> {
+    /// Take the name where the change edits a line from `first` to `last`.
+    fn take(&mut self, name: &Ident, first: usize, last: usize) {
+        let mut hunks = self.hunks.iter().filter(|hunk| hunk.changes(first, last));
+        let Some(hunk) = hunks.next() else {
+            return;
+        };
+        let written = hunk.count != 0 || hunks.any(|hunk| hunk.count != 0);
+        let edited = self.starts.entry(name.span().start().line).or_default();
+        edited.names.insert(name.to_string());
+        edited.written |= written;
+    }
+
     /// Take the changed lines on which a name stands in a macro's tokens.
     fn names(&mut self, tokens: TokenStream) {
         for token in tokens {
@@ -321,9 +334,7 @@ impl EditedFunctions<'_> {
                 TokenTree::Group(group) => self.names(group.stream()),
                 TokenTree::Ident(name) => {
                     let line = name.span().start().line;
-                    if self.lines.iter().any(|range| range.contains(&line)) {
-                        self.starts.insert(line, name.to_string());
-                    }
+                    self.take(&name, line, line);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
@@ -332,18 +343,21 @@ impl EditedFunctions<'_> {
 }
 
 impl Case {
+    /// Whether a changed file holds the test, and then whether `edits` says
+    /// that the change edits it.
     fn in_changed_file(
         &self,
         files: &ChangedFiles,
         source: &Path,
         krate: &Path,
+        edits: impl Fn(&ChangedFile, &Path, usize) -> Result<bool>,
     ) -> Result<Option<bool>> {
         let mut matched = None;
         for root in [source, krate] {
             if let Ok(path) = root.join(&self.source_path).canonicalize()
                 && let Some(file) = files.get(&path)
             {
-                if file.edits_function(&path, self.start_line)? {
+                if edits(file, &path, self.start_line)? {
                     return Ok(Some(true));
                 }
                 matched = Some(false);
@@ -354,19 +368,27 @@ impl Case {
 }
 
 /// Whether a changed file of the crate has an edited function of the test's
-/// name. This is for a test whose place libtest did not give.
+/// name. This is for a test whose place libtest did not give. A test of the
+/// same name in another module matches too, so the log marks it ([`BY_NAME`]).
 fn edited_by_name(name: &str, files: &ChangedFiles, krate: &Path) -> bool {
     let function = name.rsplit("::").next().unwrap_or(name);
     files.iter().any(|(path, file)| {
         // A file that does not parse is no source of a compiled test.
         path.starts_with(krate)
-            && file
-                .edited_functions(path)
-                .is_ok_and(|edited| edited.values().any(|name| name == function))
+            && file.edited_functions(path).is_ok_and(|edited| {
+                edited
+                    .values()
+                    .any(|edited| edited.names.contains(function))
+            })
     })
 }
 
-/// The program's edited tests among its `ignored` ones.
+/// Marks a test in the log that may be another than the edited one.
+const BY_NAME: &str =
+    " (perhaps: an edited function has this name, but the test's place is not known)";
+
+/// The program's edited tests among its `ignored` ones. None of them runs, so
+/// one that only lost lines counts as edited too.
 fn ignored_edits(
     tree: &Path,
     program: &Program,
@@ -397,12 +419,16 @@ fn ignored_edits(
     let krate_path = krate.canonicalize()?;
     let mut edits = Vec::new();
     for &name in ignored {
-        let edited = match places.get(name) {
-            Some(case) => case.in_changed_file(files, source, &krate)? == Some(true),
-            None => edited_by_name(name, files, &krate_path),
+        let (edited, mark) = match places.get(name) {
+            Some(case) => {
+                let edits = ChangedFile::edits_or_cuts_function;
+                let edited = case.in_changed_file(files, source, &krate, edits)?;
+                (edited == Some(true), "")
+            }
+            None => (edited_by_name(name, files, &krate_path), BY_NAME),
         };
         if edited {
-            edits.push(format!("{} {name}", program.id()));
+            edits.push(format!("{} {name}{mark}", program.id()));
         }
     }
     Ok(edits)
@@ -461,7 +487,8 @@ fn discover(
         if case.ignore {
             continue;
         }
-        let group = match (case.in_changed_file(files, source, &krate)?, near) {
+        let edited = case.in_changed_file(files, source, &krate, ChangedFile::edits_function)?;
+        let group = match (edited, near) {
             (Some(true), _) => Group::Edited,
             (Some(false), _) => Group::File,
             (None, Some(near)) => Group::Crate(crate_tests::distance(&case.name, near)),
@@ -1260,7 +1287,7 @@ mod tests {
              $row!(two, \"two\");\n    };\n}\nsuite!(three, \"three\");\nsuite!(four, \"four\");\n",
         )?;
         let file = ChangedFile {
-            lines: vec![4..=4, 7..=7],
+            hunks: hunks(b"@@ -4 +4 @@\n@@ -7 +7 @@\n")?,
             ..ChangedFile::default()
         };
         for (line, edited) in [(3, false), (4, true), (7, true), (8, false)] {
@@ -1518,7 +1545,28 @@ mod tests {
         assert!(ignored_case(r#"{ "type": "suite", "event": "completed" }"#).is_none());
     }
 
-    /// #5821: libtest gives no place for `ignored`, whose reason has a newline.
+    /// #5821: each name on a macro's changed line can be that of its test.
+    #[test]
+    fn a_test_without_a_place_matches_each_name_on_a_macros_line() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "ignored_case!(check, helper);\nignored_case!(other);\n",
+        )?;
+        let file = ChangedFile {
+            hunks: hunks(b"@@ -1 +1 @@\n")?,
+            ..ChangedFile::default()
+        };
+        let files = ChangedFiles::from([(path, file)]);
+        for (name, edited) in [("a::check", true), ("helper", true), ("a::other", false)] {
+            assert_eq!(edited_by_name(name, &files, root.path()), edited, "{name}");
+        }
+        Ok(())
+    }
+
+    /// #5821: libtest gives no place for `ignored`, whose reason has a newline,
+    /// nor for the tests after it. So its twin in another module is marked.
     #[test]
     fn an_edited_test_that_is_ignored_is_named_and_not_planned() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -1526,29 +1574,36 @@ mod tests {
         let (pack, source) = pack_of_this_program(&tree)?;
         let path = "crates/hgl_build_tool/src/test_pack/changed/fixture.rs";
         let text = fs::read_to_string(source.join(path))?;
-        for name in ["earlier_ignored", "ignored", "selected"] {
+        let case = |name: &str| format!("fixture-harness test_pack::changed::fixture::{name}");
+        let marked = |name: &str| case(name) + BY_NAME;
+        for (name, expected) in [
+            ("earlier_ignored", vec![case("earlier_ignored")]),
+            ("ignored", vec![marked("ignored"), marked("twin::ignored")]),
+            ("selected", vec![]),
+        ] {
             let function = format!("fn {name}()");
             let line = text
                 .lines()
                 .position(|line| line.starts_with(&function))
                 .ok_or("expected the fixture")?
                 + 1;
-            let hunk = format!("@@ -{line} +{line} @@\n");
-            let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
-            pack_cases_for_diff(&tree, &source, &pack, path.as_bytes(), &files, 0)?;
-            let Plan::Compared {
-                cases,
-                ignored_edits,
-                ..
-            } = Plan::read(&tree)?
-            else {
-                panic!("expected a compared plan");
-            };
-            let planned = cases.iter().any(|case| case.group == Group::Edited);
-            assert_eq!(planned, name == "selected");
-            let named = format!("fixture-harness test_pack::changed::fixture::{name}");
-            let expected = if planned { vec![] } else { vec![named] };
-            assert_eq!(ignored_edits, expected);
+            let written = format!("@@ -{line} +{line} @@\n");
+            let deleted = format!("@@ -{} +{line},0 @@\n", line + 1);
+            for (hunk, writes) in [(written, true), (deleted, false)] {
+                let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
+                pack_cases_for_diff(&tree, &source, &pack, path.as_bytes(), &files, 0)?;
+                let Plan::Compared {
+                    cases,
+                    ignored_edits,
+                    ..
+                } = Plan::read(&tree)?
+                else {
+                    panic!("expected a compared plan");
+                };
+                let planned = cases.iter().any(|case| case.group == Group::Edited);
+                assert_eq!(planned, name == "selected" && writes, "{hunk}");
+                assert_eq!(ignored_edits, expected, "{hunk}");
+            }
         }
         Ok(())
     }

@@ -31,3 +31,11 @@ fn helper() -> usize {
 fn earlier_ignored() {
     panic!("ignored fixture should never run");
 }
+
+mod twin {
+    #[test]
+    #[ignore = "has the name of another ignored test"]
+    fn ignored() {
+        panic!("ignored fixture should never run");
+    }
+}

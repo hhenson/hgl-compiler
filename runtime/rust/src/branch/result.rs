@@ -14,8 +14,8 @@ use std::any::Any;
 
 use super::*;
 use crate::beyond::{self, Beyond, Reach, Seen};
-use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
-use crate::memory::{Side, Spot};
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Side, Touched};
+use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;

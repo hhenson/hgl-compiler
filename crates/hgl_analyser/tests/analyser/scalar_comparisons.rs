@@ -384,3 +384,245 @@ fn a_comparison_with_no_known_outcome_is_no_constant() {
         );
     }
 }
+
+const EQUIVALENT: &str = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
+
+/// Comparisons of collections of literals, and what each comes to where two
+/// `str` are equivalent. A set finds its members, and a dictionary its keys,
+/// by their own equality (COLL-11).
+const COLLECTIONS: [(&str, bool); 13] = [
+    ("[\"a\"] == [\"b\"]", true),
+    ("[\"a\"] != [\"b\"]", false),
+    ("[\"a\"] == [\"b\", \"c\"]", false),
+    ("(\"a\", 1) == (\"b\", 1)", true),
+    ("(\"a\", 1) == (\"b\", 2)", false),
+    ("[(\"a\", 1)] == [(\"b\", 1)]", true),
+    ("([\"a\"], 1) == ([\"b\"], 1)", true),
+    ("{1: \"a\"} == {1: \"b\"}", true),
+    ("{1: \"a\"} != {1: \"b\"}", false),
+    ("{1: \"a\"} == {2: \"a\"}", false),
+    ("{1: [\"a\"]} == {1: [\"b\"]}", true),
+    ("{\"a\": 1} == {\"b\": 1}", false),
+    ("{\"a\",} == {\"b\",}", false),
+];
+
+/// OPS-2, OPS-12 (#5485, #5703): each position of a list or a tuple, and each
+/// value of a dictionary, is equal as its own type's `compare_` has it.
+#[test]
+fn an_argument_compares_each_part_of_a_collection_by_the_declared_candidate() {
+    holds(EQUIVALENT, &COLLECTIONS);
+    // With no candidate the values alone decide.
+    holds(
+        "",
+        &[
+            ("[\"a\"] == [\"b\"]", false),
+            ("(\"a\", 1) == (\"b\", 1)", false),
+            ("{1: \"a\"} == {1: \"b\"}", false),
+            ("{1: \"a\"} == {1: \"a\"}", true),
+        ],
+    );
+    // OPS-14: a list counts a number by its order, and a dictionary by its
+    // `==`, for which core's own of two numbers is the more specific.
+    holds(
+        GREATER,
+        &[("[1] == [1]", false), ("{\"k\": 1} == {\"k\": 1}", true)],
+    );
+}
+
+/// TST-1, OPS-2: a test's candidate decides the parts of a collection in the
+/// test, and not in ordinary code.
+#[test]
+fn a_tests_candidate_compares_the_parts_of_a_collection_in_the_test_alone() {
+    let mut text = String::from(
+        "const fn lists() -> Truth<false> => flag<([\"a\"] == [\"b\"])>()
+const fn tuples() -> Truth<false> => flag<((\"a\", 1) == (\"b\", 1))>()
+const fn dictionaries() -> Truth<false> => flag<({1: \"a\"} == {1: \"b\"})>()
+test scoped {
+",
+    );
+    text += &format!("    {EQUIVALENT}");
+    for (index, (comparison, value)) in COLLECTIONS.iter().enumerate() {
+        text += &format!("    let c{index}: Truth<{value}> = flag<({comparison})>()\n");
+    }
+    text += "    assert true\n}\n";
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+}
+
+/// GEN-2a, GEN-5, OPS-2: a written type compares two collections by the
+/// declared candidate.
+#[test]
+fn a_type_compares_each_part_of_a_collection_by_the_declared_candidate() {
+    let mut text = EQUIVALENT.to_string();
+    for (index, (comparison, value)) in COLLECTIONS.iter().enumerate() {
+        text += &format!("const fn c{index}(x: Truth<({comparison})>) -> Truth<{value}> => x\n");
+    }
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+}
+
+/// GEN-7, GEN-8c, OPS-2: a collection whose part an instance gives compares by
+/// the declared candidate, as an argument.
+#[test]
+fn an_instance_compares_a_collection_it_completes() {
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, 1) == (\"a\", 1)",
+        "{1: N} == {1: \"a\"}",
+    ] {
+        for (declared, expected) in [("", "false"), (EQUIVALENT, "true")] {
+            let checked = case(&format!(
+                "{declared}const fn told<const B: bool>() -> bool => B
+const fn same<const N: str>() -> bool => told<({written})>()
+const fn calls() -> bool => same<\"b\">()
+"
+            ));
+            assert_eq!(checked.summary(), NONE, "{written}{}", checked.report);
+            let keys = told_keys(&checked);
+            assert_eq!(keys.len(), 1, "{declared}{written}: {keys:?}");
+            assert!(keys[0].contains(expected), "{declared}{written}: {keys:?}");
+        }
+    }
+}
+
+/// GEN-2a, GEN-7, OPS-2: so does one in a written type that an instance
+/// completes.
+#[test]
+fn an_instance_completes_a_type_that_compares_a_collection() {
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, 1) == (\"a\", 1)",
+        "{1: N} == {1: \"a\"}",
+    ] {
+        for (declared, value) in [("", false), (EQUIVALENT, true)] {
+            let checked = case(&format!(
+                "{declared}const fn open<const N: str>() -> Truth<({written})> => flag<({written})>()
+const fn given() -> Truth<{value}> => open<\"b\">()
+"
+            ));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{declared}{written}{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// TST-1: an argument that a test's own declaration writes is worked out with
+/// the candidates of tests, and the module's own argument without them.
+#[test]
+fn an_argument_a_test_declares_compares_by_the_tests_candidate() {
+    for (operands, candidate, written) in [
+        ("", "(lhs: i64, rhs: i64) -> CmpResult => .greater", "1 < 2"),
+        (
+            "struct Cell { n: i64 }\nconst ONE: Cell = Cell(n: 1)\n",
+            "(lhs: Cell, rhs: Cell) -> CmpResult => .less",
+            "ONE == ONE",
+        ),
+        (
+            "",
+            "(lhs: str, rhs: str) -> CmpResult => .less",
+            "[\"a\"] == [\"a\"]",
+        ),
+    ] {
+        let text = format!(
+            "{operands}const fn told<const B: bool>() -> bool => B
+const fn ordinary() -> bool => told<({written})>()
+test scoped {{
+    impl const fn compare_{candidate}
+    const fn own() -> bool => told<({written})>()
+    assert !own()
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+        let keys = told_keys(&checked);
+        for value in ["true", "false"] {
+            assert!(
+                keys.iter().any(|key| key.contains(value)),
+                "{value}: {text}{keys:?}"
+            );
+        }
+    }
+}
+
+/// TST-1, GEN-7: a written type that an instance completes compares by the
+/// candidates that its own declaration sees: a test's for what the test
+/// declares, and the ordinary ones for the module's, whatever other candidate
+/// of a collection the module declares.
+#[test]
+fn an_instance_completes_a_type_by_the_candidates_of_its_declaration() {
+    let unrelated =
+        "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less\n";
+    let written = "[N] == [\"a\"]";
+    let open = |name: &str| {
+        format!("const fn {name}<const N: str>() -> Truth<({written})> => flag<({written})>()\n")
+    };
+    for ordinary in ["", unrelated] {
+        let text = format!(
+            "{ordinary}{}const fn given() -> Truth<false> => open<\"b\">()
+test scoped {{
+    {EQUIVALENT}    {}    let x: Truth<true> = own<\"b\">()
+    assert true
+}}
+",
+            open("open"),
+            open("own"),
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// GEN-7, OPS-2, UNIT-13: an enum member and a struct constant that an instance
+/// gives a collection in a written type compare by their own candidates.
+#[test]
+fn an_instance_completes_a_type_that_compares_members_and_structs() {
+    let checked = case(
+        "enum Pool { north, south }
+impl const fn compare_(lhs: Pool, rhs: Pool) -> CmpResult => .equivalent
+struct Price { minor: i64 }
+impl const fn compare_(lhs: Price, rhs: Price) -> CmpResult => lhs.minor <=> rhs.minor
+struct Quote {
+    venue: str
+    price: Price
+}
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
+const NORTH: Quote = Quote(venue: \"north\", price: Price(minor: 1))
+const SOUTH: Quote = Quote(venue: \"south\", price: Price(minor: 1))
+const DEAR: Quote = Quote(venue: \"south\", price: Price(minor: 2))
+const fn pool<const P: Pool>() -> Truth<([P] == [Pool.north])> => flag<([P] == [Pool.north])>()
+const fn tone<const T: Tone>() -> Truth<([T] == [Tone.dark])> => flag<([T] == [Tone.dark])>()
+const fn quote<const Q: Quote>() -> Truth<([Q] == [SOUTH])> => flag<([Q] == [SOUTH])>()
+const fn pools() -> Truth<true> => pool<(Pool.south)>()
+const fn tones() -> Truth<false> => tone<(Tone.light)>()
+const fn quotes() -> Truth<true> => quote<NORTH>()
+const fn dear() -> Truth<false> => quote<DEAR>()
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-1, GEN-7: the type of an inherited field can hold a comparison that the
+/// module wrote beside one that a test wrote. Each keeps its own candidates.
+#[test]
+fn a_type_with_comparisons_of_two_declarations_settles_each_by_its_own() {
+    for field in ["B && ([N] == [\"a\"])", "([N] == [\"a\"]) && B"] {
+        let text = format!(
+            "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less
+abstract struct Base<const B: bool, const N: str> {{ x: Truth<({field})> }}
+test scoped {{
+    {EQUIVALENT}    struct Child<const S: str> : Base<([S] == [\"c\"]), S> {{}}
+    const fn other(child: Child<\"b\">) -> Truth<false> => child.x
+    const fn same(child: Child<\"a\">) -> Truth<true> => child.x
+    assert true
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
