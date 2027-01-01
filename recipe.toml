@@ -218,6 +218,7 @@ paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
     "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
