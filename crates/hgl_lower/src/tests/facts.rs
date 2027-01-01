@@ -131,7 +131,8 @@ fn a_struct_has_its_fields() {
         };
         assert_eq!(member.name, "values");
         assert_eq!(**element, Type::Scalar(Scalar::Str));
-        assert_eq!(size.as_ref().unwrap().value, ConstantValue::Int(2));
+        let size = &size.as_ref().unwrap().value;
+        assert!(matches!(size, ConstantValue::Int(2)), "{size:?}");
         assert!(facts.fields(&Type::Scalar(Scalar::I64)).is_none());
     });
 }
