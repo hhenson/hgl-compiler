@@ -2429,3 +2429,90 @@ const fn inner_taken() -> i64 => inner(1) #! constraint/requires.unmet GEN-3
 "#,
     )]);
 }
+
+/// UNIT-8, TYPE-10: a list's size in such an arm is part of a type, so one that
+/// fails with the call's arguments is told at each call that takes the default,
+/// and not where the default is written.
+#[test]
+fn a_failing_size_in_a_default_is_told_at_each_call_that_leaves_it_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn slots<T, const N: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => slots<i64, 0>(1, 7)
+const fn fitting() -> i64 => slots<i64, 5>(1)
+const fn other_arm() -> i64 => slots<str, 0>("a")
+const fn first() -> i64 => slots<i64, 0>(1) #! type/constant.failure TYPE-10
+const fn second() -> i64 => slots<i64, 0>(2) #! type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// UNIT-8, FN-19, GEN-7p: a default on a pack's keys is read where a forwarded
+/// pack gives them. What the struct in its arm applies is told at the call
+/// outside every generic body.
+#[test]
+fn a_forwarded_pack_tells_a_defaults_struct_at_the_outside_call() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const First: i64 = 0
+struct Text<T> requires T == str { v: T }
+struct Holds<T> { text: Text<T>? }
+const fn unit<T>() -> i64 => 1
+const fn config<T, ...Ps>{n: i64 = if First in arg_keys(Ps) { if T is i64 { unit<Holds<T>>() } else { 0 } } else { 0 }}(x: T, items: ...Ps) -> i64 => n
+const fn gives_on<T, ...Ps>(x: T, items: ...Ps) -> i64 => config{n: 7}(x, ...items)
+const fn leaves_out<T, ...Ps>(x: T, items: ...Ps) -> i64 => config(x, ...items)
+const fn given() -> i64 => gives_on(1, true)
+const fn no_key() -> i64 => leaves_out(1)
+const fn other_arm() -> i64 => leaves_out("a", true)
+const fn taken() -> i64 => leaves_out(1, true) #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-7j, TYPE-1: an `instantiate` makes no call and takes no default,
+/// so a key in an arm of one does not reject it. A key in the body does.
+#[test]
+fn an_instantiate_is_not_judged_for_a_type_test_in_a_default() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn unit<T>() -> i64 => 1
+const fn in_default<T>(x: T, n: i64 = if T is f64 { unit<set<T>>() } else { 0 }) -> i64 => n
+const fn in_body<T>(x: T) -> i64 => if T is f64 { unit<set<T>>() } else { 0 }
+instantiate in_default<f64>
+instantiate in_body<i64>
+instantiate in_body<f64> #! type/key.unstable TYPE-1
+const fn given() -> i64 => in_default(1.5, 7)
+const fn taken() -> i64 => in_default(1.5) #! type/key.unstable TYPE-1
+"#,
+    )]);
+}
+
+/// GEN-6g, UNIT-8: a candidate takes its operator's default only where the call
+/// leaves the argument out, so the arm is judged only there.
+#[test]
+fn a_type_test_in_an_inherited_default_is_judged_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+const fn unit<T>() -> i64 => 1
+operator pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }) -> i64
+impl const fn pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64) -> i64 => n
+const fn given() -> i64 => pick(1, (1,), 7)
+const fn fitting() -> i64 => pick(1, (1, 2))
+const fn other_arm() -> i64 => pick("a", (1,))
+const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}

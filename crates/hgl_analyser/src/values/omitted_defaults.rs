@@ -26,7 +26,7 @@ use super::operator_defaults::{
     ConfigurationDefaults, FieldDefaultReads, OperatorDefaultReads, applied_parameter,
     follows_omitted_default, omitted_fields, provisional_callback, with_configuration_typer,
 };
-use super::requirements::branch_types::InstanceBranches;
+use super::requirements::branch_types::{BranchInstance, InstanceBranches};
 use super::requirements::{
     Made, MakingCall, MakingPath, contains_location, default_arguments_settled,
     default_passes_arguments, emit_labeled_instance_report, past_the_limit,
@@ -174,12 +174,19 @@ struct DefaultUse {
 
 /// A call first resolved in a forwarded pack body can omit a pack-guarded
 /// default. Ordinary default checking retains its existing traversal.
+///
+/// `at` is the call written outside every generic body, and `here` the calls
+/// from it to the body that makes the call `value`. What the default makes is
+/// told at `at`, with the whole path (GEN-7p). The caller gives its own path to
+/// what is added to `diagnostics`.
 pub(super) fn check_forwarded_default(
     program: &Program,
     value: &Expr,
+    (at, here): (Location, &Rc<MakingPath>),
     made: &mut Vec<Made>,
     diagnostics: &mut Diagnostics,
 ) {
+    let first = made.len();
     follow_defaults(
         program,
         value,
@@ -190,6 +197,14 @@ pub(super) fn check_forwarded_default(
             ..Defaults::default()
         },
     );
+    for call in &mut made[first..] {
+        // GEN-7a: one without a path depends on no argument of the call, and
+        // is told where it is written.
+        if let Some(via) = &call.via {
+            call.via = Some(via.inside(here));
+            call.at = at;
+        }
+    }
 }
 
 fn follow_defaults<'a>(
@@ -699,9 +714,12 @@ impl<'a> Defaults<'a> {
     /// GEN-7: the call or the construction that leaves the default out,
     /// with any enclosing instance calls, decides what the default is, so
     /// it is where the default's fault is reported. A `constant.failure`
-    /// keeps the expression that fails (UNIT-8, ERR-9).
+    /// keeps the expression that fails (UNIT-8, ERR-9). The size of a list or a
+    /// window is part of a type and no such expression: where a call's arguments
+    /// make it fail, the call is told (TYPE-10, TYPE-11).
     fn tell(&self, reports: &Diagnostics, omission: &Omission<'_>, diagnostics: &mut Diagnostics) {
         for report in reports.as_slice() {
+            let size = !omission.field && matches!(report.rule, Some("TYPE-10" | "TYPE-11"));
             let same = |earlier: &Diagnostic| {
                 earlier.code == report.code && earlier.primary == report.primary
             };
@@ -719,6 +737,7 @@ impl<'a> Defaults<'a> {
                 // One given to a generic value parameter is told as any other
                 // argument that is refused.
                 && report.rule != Some("GEN-8")
+                && !size
             {
                 if self.reported.iter().chain(diagnostics.as_slice()).any(same) {
                     continue;
@@ -846,18 +865,14 @@ impl<'a> Defaults<'a> {
         if !reports.has_errors()
             && let Some(written) = written
         {
-            // TST-1: a test's own declaration sees the test's candidates.
-            let unit = &program.modules[owner.0];
-            let test_only = unit.declarations[owner.1].test_only;
-            let scope =
-                crate::TestCandidateScope::of(program, unit, test_only).or(given.test_candidates);
+            let callee = (owner, given.test_candidates);
             let given = (generics, type_packs);
             // GEN-7j: a branch that a test of a type selects is judged where it
             // is selected.
             let default = (written, tables::unjudged_branches(program, written.owner));
             check_written_types(program, owner, default, given, &mut reports);
             if !reports.has_errors() {
-                applied = check_selected_arms(program, owner, written, given, scope, &mut reports);
+                applied = check_selected_arms(program, callee, written, given, &mut reports);
                 arm_fault = reports.has_errors();
             }
         }
@@ -965,33 +980,27 @@ fn check_written_types(
 /// structs that they apply, whose `requires` the walk reads (GEN-3).
 fn check_selected_arms(
     program: &Program,
-    owner: (usize, usize),
+    callee: ((usize, usize), Option<crate::TestCandidateScope>),
     written: Written<'_>,
-    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-    scope: Option<crate::TestCandidateScope>,
+    given: (&[Argument], &[hir::TypePackArgument]),
     reports: &mut Diagnostics,
 ) -> Vec<Made> {
     let mut applied = Vec::new();
-    let Detail::Callable(signature) = &program.modules[owner.0].details[owner.1] else {
-        return applied;
-    };
     let default = tables::place(program, written.site());
     let arms = program.unjudged_branch_places(written.owner);
     if !arms.iter().any(|&arm| contains_location(default, arm)) {
         return applied;
     }
-    let map: Vec<(Location, &Argument)> = (signature.generics.iter())
-        .map(|generic| generic.at)
-        .zip(generics)
-        .collect();
-    let packs = PackTypes::new(&signature.generics, type_packs);
-    let branches =
-        InstanceBranches::of(program, owner, &map, &packs, &[]).in_default(program, default);
-    let faults = branches.reports(program, owner, &map, &packs);
+    let Some(instance) = BranchInstance::of(program, callee, given, &[]) else {
+        return applied;
+    };
+    let (map, packs) = (&instance.map[..], &instance.packs);
+    let branches = instance.branches.in_default(program, default);
+    let faults = branches.reports(program, callee.0, map, packs);
     if faults.has_errors() {
         reports.extend(faults.as_slice().iter().cloned());
     } else {
-        branches.applied_in_branches(program, scope, (&map, &packs), &mut applied);
+        branches.applied_in_branches(program, instance.scope, (map, packs), &mut applied);
     }
     applied
 }

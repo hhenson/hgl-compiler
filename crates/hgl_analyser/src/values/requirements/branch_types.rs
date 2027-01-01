@@ -2080,40 +2080,71 @@ impl Typer<'_> {
     }
 }
 
+/// One instance of a callable, set up to read the types that its branches write.
+pub(in crate::values) struct BranchInstance<'a> {
+    pub(in crate::values) branches: InstanceBranches,
+    /// What the instance gives each generic parameter, by its declaration.
+    pub(in crate::values) map: Vec<(Location, &'a Argument)>,
+    pub(in crate::values) packs: PackTypes<'a>,
+    /// The candidates in view of what it writes (TST-1).
+    pub(in crate::values) scope: Option<crate::TestCandidateScope>,
+}
+
+impl<'a> BranchInstance<'a> {
+    /// The instance of `callee` with the given arguments, and whether it
+    /// composes what is written at `places`. A test's own declaration sees the
+    /// test's candidates, and any other those of the call, `test_candidates`
+    /// (TST-1). `None` for what is no callable.
+    pub(in crate::values) fn of(
+        program: &Program,
+        (callee, test_candidates): ((usize, usize), Option<crate::TestCandidateScope>),
+        (generics, type_packs): Given<'a>,
+        places: &[Location],
+    ) -> Option<Self> {
+        let unit = &program.modules[callee.0];
+        let Some(Detail::Callable(signature)) = unit.details.get(callee.1) else {
+            return None;
+        };
+        let test_only = unit.declarations[callee.1].test_only;
+        let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
+            .zip(generics)
+            .collect();
+        let packs = PackTypes::new(&signature.generics, type_packs);
+        Some(Self {
+            branches: InstanceBranches::of(program, callee, &map, &packs, places),
+            map,
+            packs,
+            scope: crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates),
+        })
+    }
+}
+
 /// GEN-3, GEN-7j: adds to `discovered` each struct that `types`, those of the
-/// branches an instance of `declaration` selects, applies. The instance walk
+/// branches an instance of `callee` selects, applies. The instance walk
 /// holds what a struct's own fields apply to its `requires`, at any depth, as
 /// for one written outside a branch. `at` is the call written outside every
 /// generic body, and `here` the calls from it to the instance (GEN-7p).
 pub(in crate::values) fn made_in_branches(
     program: &Program,
-    ((module, declaration), test_candidates): ((usize, usize), Option<crate::TestCandidateScope>),
-    (generics, type_packs): Given<'_>,
+    callee: ((usize, usize), Option<crate::TestCandidateScope>),
+    given: Given<'_>,
     types: &[(Location, Type)],
     (at, here): (Location, &Rc<MakingPath>),
     discovered: &mut Vec<Made>,
 ) {
-    let unit = &program.modules[module];
-    let test_only = unit.declarations[declaration].test_only;
-    let scope = crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates);
-    let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-        return;
-    };
     if types.is_empty() {
         return;
     }
-    let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
-        .zip(generics)
-        .collect();
-    let packs = PackTypes::new(&signature.generics, type_packs);
     let places: Vec<_> = types.iter().map(|(written, _)| *written).collect();
-    let branches = InstanceBranches::of(program, (module, declaration), &map, &packs, &places);
+    let Some(instance) = BranchInstance::of(program, callee, given, &places) else {
+        return;
+    };
     for (written, ty) in types {
-        if !branches.composes(*written) {
+        if !instance.branches.composes(*written) {
             continue;
         }
         let first = discovered.len();
-        applied_in(program, ty, at, scope, discovered);
+        applied_in(program, ty, at, instance.scope, discovered);
         for made in &mut discovered[first..] {
             let call = MakingCall::new(program, made.callee, &made.generics, &[], *written);
             made.via = Some(MakingPath::new(call, Some(Rc::clone(here))));
