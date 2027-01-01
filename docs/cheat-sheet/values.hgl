@@ -464,12 +464,23 @@ test hidden_window {
     assert b.n == 7
 }
 
+# TYPE-10: a node or a graph takes a fixed list as the growing one it declares.
+fn first_price(prices: list<f64>) -> f64 => prices[0]
+fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
+
+test a_fixed_list_at_an_unsized_input {
+    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
+}
+
 # TYPE-9, TIME-9: a null withdraws each child until it publishes again.
 fn optional_first(rows: list<i64>?) -> i64 => rows[0]
 fn optional_entry(book: dict<str, i64>?) -> i64 => book["bid"]
+# TYPE-10, TYPE-14: a fixed list, null or not, is taken as the growing one.
+fn optional_opening(maybe_pair: list<i64, 2>?) -> i64 => optional_first(maybe_pair)
 
 test nullable_collection_children {
     assert eval optional_first(rows: [[3], null, [7]]) == [3, _, 7]
+    assert eval optional_opening(maybe_pair: [[3, 4], null, [7, 8]]) == [3, _, 7]
     assert eval optional_entry(book: [{"bid": 4}, null, {"bid": 9}]) == [4, _, 9]
 }
 
@@ -1003,6 +1014,18 @@ test a_program_member {
     let side: Side = Side.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+# GEN-19. A program's own type has the brackets that its candidate gives.
+struct BidStack { bids: list<i64> }
+impl const fn getitem_(container: BidStack, key: i64) -> i64 => container.bids[key]
+fn best_bid(stack: atomic<BidStack>) -> i64 => stack[0]
+
+test a_program_element {
+    let stack = BidStack(bids: [7, 5])
+    assert stack[0] == 7
+    assert getitem_(stack, 0) == 7
+    assert eval best_bid(stack: [stack]) == [7]
 }
 struct Level {
     side: Side

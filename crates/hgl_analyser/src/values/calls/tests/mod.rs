@@ -524,8 +524,9 @@ fn nested_operator_callbacks_read_each_body_once() {
 
 /// GEN-34, EXPR-5 (#1466): the cost of leaving a `map` callback's input
 /// types out, in readings of anonymous bodies. A candidate whose `requires`
-/// its inferred types do not meet reads no body, so nested callbacks cost
-/// at most twice what the same ones cost with their types written.
+/// the inferred types do not meet reads no body, and a kept reading spends
+/// no allowance. So nested callbacks cost at most twice what the same ones
+/// cost with their types written, and grow with the depth alone.
 #[test]
 fn inferred_map_callbacks_read_no_more_than_twice_the_written_ones() {
     let reads = |depth: usize, annotation: &str| {
@@ -549,6 +550,8 @@ fn inferred_map_callbacks_read_no_more_than_twice_the_written_ones() {
             .all(|(_, written, inferred)| *inferred <= 2 * written),
         "(depth, written, inferred): {counts:?}"
     );
+    let [.., (_, _, half), (_, _, full)] = counts;
+    assert!(full <= 3 * half, "(depth, written, inferred): {counts:?}");
 }
 
 /// FN-4: a non-callback block operand that discards a temporal pair call

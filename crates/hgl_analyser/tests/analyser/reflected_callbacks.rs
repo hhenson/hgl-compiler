@@ -862,11 +862,12 @@ fn a_map_reports_an_anonymous_function_it_cannot_type() {
             "type/generic.unresolved",
             "key",
         ),
-        // GEN-34.7: either list may be the one that is split.
+        // GEN-34.7, GEN-3: the lists split together have one size, so every
+        // candidate refuses the types that either list alone would give.
         (
             "fn g(a: list<i64, 2>, b: list<i64, 3>) -> i64 { let out = map(fn(x, y) => 1, a, b)\nreturn 1 }",
-            "type/generic.unresolved",
-            "x",
+            "operator/operator.no_candidate",
+            "map",
         ),
         // MAP-3: nothing is split.
         (

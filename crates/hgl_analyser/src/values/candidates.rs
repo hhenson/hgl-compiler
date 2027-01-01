@@ -6,6 +6,7 @@
 
 use super::call_terms::{CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
+use super::modes::Modes;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::declared::{
     MemberTypes, agree, bind_result, names_parameter, substitute_within, weight,
@@ -1752,7 +1753,10 @@ impl<'a> Typer<'a> {
             // spends none of the construct's allowance (EXPR-5, #1039).
             let source = given.node.as_ref()?;
             let kept = given.dependent_callback.is_none() && self.keeps_callback(source, &template);
-            if !kept && !self.may_reread() {
+            // One whose inputs the call resolves is counted below, once its
+            // template is complete and the candidate is not refused.
+            let completes = anonymous && given.dependent_callback.is_some();
+            if !completes && !kept && !self.may_reread() {
                 return None;
             }
             let mark = self.mark();
@@ -1867,6 +1871,16 @@ impl<'a> Typer<'a> {
                             (&found, &defaulted),
                         )
                     {
+                        self.take_back(mark, false);
+                        return None;
+                    }
+                    // EXPR-5: as for a callback with its types written, a
+                    // reading that is kept spends nothing. It is looked for
+                    // as `ranking_callback` reads it.
+                    let kept = self.with_position(Modes::DEFER_PARTS, true, |typer| {
+                        typer.keeps_callback(source, &completed)
+                    });
+                    if !kept && !self.may_reread() {
                         self.take_back(mark, false);
                         return None;
                     }
