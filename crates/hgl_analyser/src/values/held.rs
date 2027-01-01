@@ -101,15 +101,12 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             _ => false,
         },
         &|application, (id, slot)| {
-            // GEN-1a, GEN-17, TYPE-16: a pack parameter can occur both
-            // inside and outside delta, at different positions. Ask the
-            // ordinary-type walk about those positions together.
+            // GEN-1a, GEN-17, TYPE-14, TYPE-16: a key selects what a field
+            // shows, at any depth, and a pack can stand both inside and
+            // outside a delta. So ask the ordinary-type walk about the whole
+            // application, as a channel does (SVC-41). It reads one pack.
             if let Some(read) = structure(program, id)
-                && matches!(
-                    read.generics[slot].kind,
-                    crate::types::GenericKind::Pack { .. }
-                )
-                && crate::declared::packs_of(&read.generics).len() == 1
+                && crate::declared::packs_of(&read.generics).len() <= 1
             {
                 return crate::ordinary::never(
                     program,
@@ -863,8 +860,9 @@ impl Reading<'_> {
     }
 }
 
-/// True where a field of a struct has the struct's parameter outside every
-/// `delta`, as [`in_a_delta`] says where one has it inside. A field
+/// True where a field of a struct with several packs has the struct's
+/// parameter outside every `delta`, as [`in_a_delta`] says where one has it
+/// inside. It reads no key. A field
 /// `Box<delta<T>>` has it only inside, and so has a `Box<Only<T>>` where
 /// `Only` has its own only inside.
 ///

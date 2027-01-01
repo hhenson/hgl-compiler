@@ -110,6 +110,15 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table.held != 0)
     }
 
+    /// TIME-2, TIME-3. Whether this walk published the entry, which is there. `told` is
+    /// what the walk says of the whole dictionary. Without it, as on a first walk, the
+    /// stamps alone tell, and this leaves it to them.
+    pub(crate) fn ticked(&self, told: Option<News>, entry: EntryId) -> bool {
+        told.is_none_or(|news| {
+            news == News::Value && self.slots().look(entry.slot).news == News::Value
+        })
+    }
+
     // Capture and mesh snapshots share the distinction between an
     // absent key and an existing member without a published value.
     // `write` gives `target` the entry of a key that has a value here, in this slot.

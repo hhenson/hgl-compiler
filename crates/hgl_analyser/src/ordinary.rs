@@ -28,7 +28,7 @@ mod places;
 
 use hgl_diagnostics::Location;
 
-use self::fields::Fields;
+use self::fields::{Fields, Reach};
 use self::places::{ALL, Area, END, Run};
 use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
@@ -61,11 +61,18 @@ pub(crate) fn never(program: &Program, asked: &[(&Type, Ask<'_>)], beside: &[&Ty
         })
 }
 
-/// A positional i64 key is either a tried index or outside the tried range.
+/// What a walk takes a positional i64 key to be. An index counts from the
+/// front of its pack or, below zero, from the back (GEN-17a), and the untried
+/// ones are told apart by that end: what is beyond an offset from one end
+/// leaves out the types up to it there, and none at the other.
 #[derive(Clone, Copy)]
 enum KeyTrial {
+    /// This index.
     Index(i64),
-    Outside(i64),
+    /// Any index from the front with at least so many types before its own.
+    Front(u64),
+    /// Any index from the back with at least so many types behind its own.
+    Back(u64),
 }
 
 /// Total walks across the branches of one declaration proof (GEN-13).
@@ -123,17 +130,22 @@ fn try_keys(
     }
 
     let mut rejected = false;
-    for offset in 0..KEY_TRIAL_LIMIT as i64 {
-        // GEN-17a: the same offset can count from the front or the back.
-        // Rule out the untried offsets by their required pack lengths.
-        trials.push((key, KeyTrial::Outside(offset)));
-        let outside = try_keys(program, asked, beside, strict, trials, budget);
-        trials.pop();
-        // Establish a fitting key before reporting a channel fault.
-        if outside == Evidence::Impossible || (outside == Evidence::Rejected && rejected) {
-            break;
-        }
-        for index in [offset, -1 - offset] {
+    for from_front in [true, false] {
+        for offset in 0..KEY_TRIAL_LIMIT as u64 {
+            // GEN-17a: rule out the untried indices of this end together, by
+            // the pack lengths they need and the types they leave out.
+            let (beyond, index) = if from_front {
+                (KeyTrial::Front(offset), offset as i64)
+            } else {
+                (KeyTrial::Back(offset), -1 - offset as i64)
+            };
+            trials.push((key, beyond));
+            let beyond = try_keys(program, asked, beside, strict, trials, budget);
+            trials.pop();
+            // Establish a fitting key before reporting a channel fault.
+            if beyond == Evidence::Impossible || (beyond == Evidence::Rejected && rejected) {
+                break;
+            }
             trials.push((key, KeyTrial::Index(index)));
             let evidence = try_keys(program, asked, beside, strict, trials, budget);
             trials.pop();
@@ -495,7 +507,9 @@ impl Walk<'_> {
                                 };
                                 self.past(&length, offset)
                             }
-                            Some(KeyTrial::Outside(offset)) => self.past(&length, offset as u64),
+                            Some(KeyTrial::Front(offset) | KeyTrial::Back(offset)) => {
+                                self.past(&length, offset)
+                            }
                             None => self.past(&length, 0),
                         }
                     }
@@ -569,7 +583,9 @@ impl Walk<'_> {
         }
         if let Ask::Ordinary = ask {
             goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));
-            let mut selected = Vec::new();
+            // The arguments that can be ordinary, for a key to select one,
+            // with what is up to each from either end.
+            let mut members = Vec::new();
             let selects = !shown.selections.is_empty();
             // Each argument that is not ordinary for every length.
             let mut read_places = Vec::new();
@@ -578,24 +594,16 @@ impl Walk<'_> {
                     continue;
                 };
                 let goal = self.element(ty, ask);
-                if selects
-                    && !goal.is_unmet()
-                    && let Some((slot, _)) = shape.pack
-                {
-                    // An ordinary argument is a possible member if its
-                    // segment reaches past the fixed parameters on both
-                    // sides.
-                    let behind = read.generics.len() - slot - 1;
-                    let (front, back) = (place.front.with(place.pack), place.back.with(place.pack));
-                    let mut candidate = vec![
-                        goal.clone(),
-                        self.past(&front, slot as u64),
-                        self.past(&back, behind as u64),
-                    ];
-                    if let Some(pack) = place.pack {
-                        candidate.push(self.past(&Sum::default().with(Some(pack)), 0));
-                    }
-                    selected.push(Goal::all(candidate));
+                if selects && !goal.is_unmet() {
+                    let some = match place.pack {
+                        Some(pack) => self.past(&Sum::default().with(Some(pack)), 0),
+                        None => Goal::MET,
+                    };
+                    members.push((
+                        Goal::all(vec![goal.clone(), some]),
+                        place.front.with(place.pack),
+                        place.back.with(place.pack),
+                    ));
                 }
                 if !goal.is_met() {
                     let areas = shown.places.iter();
@@ -609,7 +617,19 @@ impl Walk<'_> {
                 // it here, and each use of a key needs its own. The concrete
                 // instance still checks its actual key. A member that a field
                 // builds from several arguments is one where each of them is.
-                let of_the_pack = Goal::any(selected);
+                // An argument is a possible member if its segment reaches
+                // past what the key leaves out at both ends, the fixed
+                // parameters among that.
+                let member_in = |reach: Reach| {
+                    let ways = members.iter().map(|(goal, front, back)| {
+                        Goal::all(vec![
+                            goal.clone(),
+                            self.past(front, reach.front),
+                            self.past(back, reach.back),
+                        ])
+                    });
+                    Goal::any(ways.collect())
+                };
                 for selection in &shown.selections {
                     let choices = selection.choices.iter().map(|choice| {
                         let counts = choice.counts.iter();
@@ -624,9 +644,7 @@ impl Walk<'_> {
                                 ]));
                             }
                         }
-                        if choice.member {
-                            asks.push(of_the_pack.clone());
-                        }
+                        asks.extend(choice.member.map(&member_in));
                         Goal::all(asks)
                     });
                     let ordinary_member = Goal::any(choices.collect());

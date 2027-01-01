@@ -69,9 +69,13 @@ mod tests {
     use hgl_diagnostics::{Diagnostics, Location};
     use hgl_driver::source::{CoreBase, ProgramSources, parse_sources_with_core};
 
+    use crate::Kept;
     use crate::codes;
     use crate::program::Program;
     use crate::values::BODY_READS;
+
+    /// Core resolved once for the programs of these tests (UNIT-11).
+    static KEPT: Kept = Kept::new();
 
     const TWO: &str = "switch x { case 1: return case default: return 0 }";
 
@@ -101,7 +105,7 @@ mod tests {
             parse_sources_with_core(&inputs, Default::default(), None, false, CoreBase::shared);
         let files = parsed.unwrap().files;
         let mut diagnostics = Diagnostics::new();
-        let program = crate::analyse(&files, &mut diagnostics);
+        let program = crate::analyse_with(&files, &KEPT, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         (program, diagnostics)
     }

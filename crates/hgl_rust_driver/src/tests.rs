@@ -16,6 +16,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Barrier, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use hgl_analyser::Kept;
 use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
 use hgl_driver::record::TestRecord;
@@ -68,6 +69,9 @@ fn written_by_hand() -> Output {
     }
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 /// A program with its checked HGL, as `hgl test` has them.
 struct Checked {
     output: Output,
@@ -85,7 +89,7 @@ impl Checked {
         let prepared = hgl_runner::prepare_all(
             &sources,
             &parsed.files,
-            &parsed.kept,
+            &KEPT,
             &parsed.diagnostics,
             &Selection::default(),
             &[],

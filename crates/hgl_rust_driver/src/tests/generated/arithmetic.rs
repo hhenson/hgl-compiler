@@ -23,7 +23,7 @@ fn transpiled_program() -> Output {
     let prepared = hgl_runner::prepare_all(
         &parsed.sources,
         &parsed.files,
-        &parsed.kept,
+        &KEPT,
         &parsed.diagnostics,
         &Selection::default(),
         &[],

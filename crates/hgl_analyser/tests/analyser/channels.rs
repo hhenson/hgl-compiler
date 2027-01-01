@@ -772,6 +772,43 @@ channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
     );
 }
 
+/// GEN-17a, GEN-10d, SVC-41: an index that is not near one end of a pack can
+/// be near the other, and never near both in a pack that is long enough. So
+/// fields that need different ends have no common key, whatever the length.
+#[test]
+fn symbolic_pack_keys_do_not_select_both_ends() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Ends<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, ...Us>
+    b: Pick<k, ...Us, atomic<Pair>>
+}
+struct Passed<const k: i64, ...Us> { inner: Ends<k, ...Us> }
+struct TwoEnds<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, atomic<Pair>, ...Us>
+    b: Pick<k, ...Us, atomic<Pair>, atomic<Pair>>
+}
+struct Starts<const k: i64, ...Us> {
+    a: Pick<k, atomic<Pair>, ...Us>
+    b: Pick<k, atomic<Pair>, i64, ...Us>
+}
+struct Stops<const k: i64, ...Us> {
+    a: Pick<k, ...Us, atomic<Pair>>
+    b: Pick<k, ...Us, i64, atomic<Pair>>
+}
+channel conflict<const k: i64, ...Ts{1:*}>(send: Ends<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed<const k: i64, ...Ts{1:*}>(send: Passed<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel two<const k: i64, ...Ts{2:*}>(send: TwoEnds<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel two_overlap<const k: i64, ...Ts{1:*}>(send: TwoEnds<k, ...tuple<Ts, atomic<Pair>>>?)
+channel one_length<const k: i64, ...Ts>(send: Ends<k, ...tuple<Ts, atomic<Pair>>>?)
+channel given_first<const k: i64, ...Ts{1:*}>(send: Ends<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel given_last<const k: i64, ...Ts{1:*}>(send: Ends<k, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel starts<const k: i64, ...Ts{1:*}>(send: Starts<k, ...tuple<Ts, atomic<Pair>>>?)
+channel stops<const k: i64, ...Ts{1:*}>(send: Stops<k, ...tuple<Ts, atomic<Pair>>>?)
+"#,
+    );
+}
+
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
