@@ -82,6 +82,11 @@ impl Native {
         }
     }
 
+    /// ERR-15. Whether a failure is a value of its result, `result<T, error>`.
+    pub(crate) fn gives_result(&self) -> bool {
+        self.result.starts_with("result<")
+    }
+
     /// Whether `rust` names the crate `hgl_value_rules`.
     pub(crate) fn uses_rules(&self) -> bool {
         self.rust.contains("hgl_value_rules::")
@@ -358,6 +363,12 @@ pub(crate) fn is_length(id: OperationId) -> bool {
     }
 }
 
+/// OUT-1. Whether `id` is `write`, which gives nothing and so has no row here
+/// (`nodes::texts`, `graphs::texts`).
+pub(crate) fn is_write(id: OperationId) -> bool {
+    id.get().name == "write" && id.get().parameters == ["str", "Stream", "bool"]
+}
+
 /// COLL-2, COLL-3, CORE-11. The private set lookup and both `has` candidates
 /// use the same value and input paths in `nodes::keyed`.
 pub(crate) fn is_membership(id: OperationId) -> bool {
@@ -421,6 +432,7 @@ pub(crate) fn is_tolerance(parameter: &str) -> bool {
     matches!(parameter, "abs" | "rel")
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "natives_tests.rs"]
+#[path = "tests/natives.rs"]
 mod tests;

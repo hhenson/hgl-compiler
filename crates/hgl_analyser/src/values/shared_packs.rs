@@ -3671,13 +3671,8 @@ impl Typer<'_> {
                     Type::Nullable(_) => nullable(expected.clone()),
                     _ => expected.clone(),
                 };
-                if *inference != IfInference::Otherwise {
-                    fit(then, &ty);
-                }
-                if *inference != IfInference::Then
-                    && let Some(otherwise) = otherwise
-                {
-                    fit(otherwise, &ty);
+                for branch in inference.value_branches(&mut **then, otherwise.as_deref_mut()) {
+                    fit(branch, &ty);
                 }
                 value.ty = ty;
                 return Some(self.fit_input(value, expected, "this value"));

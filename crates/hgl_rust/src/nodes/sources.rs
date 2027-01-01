@@ -33,7 +33,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
 use super::repr::{BYTES, MEMBER, Repr};
-use super::{Cells, Writer, indent};
+use super::{Cells, KEYED_SETTINGS, Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
 use crate::graphs::{Piece, STR};
@@ -47,8 +47,6 @@ const SOURCE: &str = "temp6";
 const STAGE: &str = "temp7";
 /// The number of the first field of a loop. Each loop has two.
 const LOOPS: usize = 8;
-/// The most settings that a key of a shared call holds, where one is a text.
-const KEYED_SETTINGS: usize = 12;
 /// How deep the statements of a stage stand.
 const DEPTH: usize = 6;
 
@@ -392,22 +390,6 @@ impl Writer<'_> {
             result,
             joined: None,
         }
-    }
-
-    /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
-    /// `None` where the bits of the settings are enough.
-    fn shared(&self, settings: &[(LocalId, &str)]) -> Option<String> {
-        settings.iter().any(|(_, ty)| *ty == STR).then(|| {
-            let mut key = String::new();
-            for &(local, ty) in settings {
-                let name = &self.locals[local];
-                let _ = match ty {
-                    STR => write!(key, "{name}.clone(), "),
-                    _ => write!(key, "Wiring::setting_bits({name}), "),
-                };
-            }
-            key
-        })
     }
 
     /// TIME-5, SOURCE-1. `start`, which also asks for the first evaluation, and `stop`.
