@@ -49,6 +49,7 @@ fn assert_settled(instance: &Body, call: &str) {
 }
 
 const MISMATCH: &[&str] = &["type/type.mismatch"];
+const NO_CANDIDATE: &[&str] = &["operator/operator.no_candidate"];
 
 /// GEN-2, GEN-12, EXPR-5: a tuple beside an earlier argument that settles
 /// late decides none of what that one does (#2095).
@@ -2248,10 +2249,10 @@ fn an_operand_in_a_settled_place_is_judged_as_in_a_direct_reading() {
             ("1.5", "same(chosen, id(1) + 2)", &[]),
             ("1.5", "same(chosen, 2 + id(1))", &[]),
             ("1.5", "same(chosen, plus(id(1), 2))", &[]),
-            // NUM-1: a minus keeps the type its operand has alone.
-            ("1.5", "same(chosen, -id(1))", MISMATCH),
-            ("\"a\"", "same(chosen, -id(1))", MISMATCH),
-            ("\"a\"", "same(chosen, id(1) + 2)", MISMATCH),
+            // GEN-5: no candidate gives the type that the place asks for.
+            ("1.5", "same(chosen, -id(1))", NO_CANDIDATE),
+            ("\"a\"", "same(chosen, -id(1))", NO_CANDIDATE),
+            ("\"a\"", "same(chosen, id(1) + 2)", NO_CANDIDATE),
         ],
     );
 }
