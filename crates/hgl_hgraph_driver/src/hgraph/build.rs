@@ -317,11 +317,14 @@ pub(super) fn lock(directory: &Path) -> Result<fs::File, String> {
 /// the wait lasts for as long as that command's build.
 fn lock_workspace(directory: &Path) -> Result<fs::File, String> {
     lock_or_wait(directory, || {
-        let _ = writeln!(
+        // A reader that has stalled does not keep hgl from taking the lock.
+        drop(say_apart(
             io::stderr(),
-            "hgl: waiting for another command that uses {}",
-            directory.display()
-        );
+            format!(
+                "hgl: waiting for another command that uses {}",
+                directory.display()
+            ),
+        ));
     })
 }
 

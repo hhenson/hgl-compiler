@@ -480,11 +480,14 @@ fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
 }
 
 /// EXPR-5, EXPR-9 (#5298): a dictionary whose types are still open reads each
-/// entry once, at any depth.
+/// entry once, at any depth, also where a key is a connection (EXPR-33).
 #[test]
 fn dictionaries_nested_around_a_late_value_are_read_once() {
-    assert_eq!(
-        nested_findings(nesting::LATE_VALUE, ("{1: HELD}", "late"), 40),
-        [""; 0]
-    );
+    for level in ["{1: HELD}", "{k: HELD}"] {
+        assert_eq!(
+            nested_findings(nesting::LATE_VALUE, (level, "late"), 40),
+            [""; 0],
+            "{level}"
+        );
+    }
 }
