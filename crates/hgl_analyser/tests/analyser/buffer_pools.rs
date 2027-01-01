@@ -197,10 +197,14 @@ fn captured(x: i64) -> i64 {
 }
 fn graph(x: i64) -> i64 => x + FEEDS.used_bytes #! injectable/capability.as_value TIME-13
 fn source() -> i64 {
-    inject buffer_pool
+    inject buffer_pool #! phase/source.statement SOURCE-1
     cache n: i64 = 0
     start { n = FEEDS.used_bytes } #! injectable/capability.as_value TIME-13
     { yield 1us: n + buffer_pool.used_bytes } #! injectable/capability.as_value TIME-13
+}
+fn unread() -> i64 {
+    inject clock, buffer_pool #! phase/source.statement SOURCE-1
+    { yield 1us: 1 }
 }
 "#,
     )]);

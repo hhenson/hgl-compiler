@@ -122,3 +122,28 @@ fn only_closed_documentation_needs_an_attachment() {
         assert_eq!(outcome.findings[0].code, code);
     }
 }
+
+#[test]
+fn a_second_read_into_one_sink_says_nothing_new() {
+    // ERR-9: the sink refuses the lexer's repeated report, and the token is
+    // still malformed (LEX-2, SDOC-1, LEX-18).
+    for (text, code) in [
+        ("module m\n/** unfinished", "comment.unclosed"),
+        (
+            "module m\nconst d: date = @2026-02-29x\n",
+            "date_time.malformed",
+        ),
+    ] {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", text).unwrap();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        for read in 1..=2 {
+            let limits = hgl_parser::Limits::DEFAULT;
+            hgl_parser::parse_file(&sources, file, Entry::SourceFile, limits, &mut diagnostics);
+            let codes: Vec<_> = (diagnostics.as_slice().iter())
+                .map(|report| report.code.as_str())
+                .collect();
+            assert_eq!(codes, [code], "read {read} of {text:?}");
+        }
+    }
+}
