@@ -600,11 +600,7 @@ fn transpile_with(
         let mut local = Diagnostics::new();
         let other = emit(view, &format!(".view{}", index + 1), &mut local);
         output.append_view(other);
-        for report in local.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
+        diagnostics.extend(local.as_slice().iter().cloned());
     }
     if !lowered.other_applications.is_empty() {
         output.order_modules();

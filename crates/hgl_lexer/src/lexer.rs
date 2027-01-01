@@ -109,18 +109,19 @@ fn scan(file: FileId, text: &str, diagnostics: &mut Diagnostics) -> Vec<Token> {
         text,
         bytes: text.as_bytes(),
         pos: 0,
+        malformed: false,
         diagnostics,
     };
     let mut tokens = Vec::new();
     while lexer.pos < lexer.bytes.len() {
         let start = lexer.pos;
-        let reports_before = lexer.diagnostics.len();
+        lexer.malformed = false;
         let kind = lexer.next_kind();
         debug_assert!(lexer.pos > start, "every token consumes at least one byte");
         tokens.push(Token {
             kind,
             span: span(start, lexer.pos),
-            malformed: lexer.diagnostics.len() > reports_before,
+            malformed: lexer.malformed,
         });
     }
     tokens
@@ -176,6 +177,9 @@ struct Lexer<'a> {
     bytes: &'a [u8],
     /// Offset of the next unread byte.
     pos: usize,
+    /// True once an error is found in the token being read. The sink cannot
+    /// say so: it refuses an error that an earlier scan reported (ERR-9).
+    malformed: bool,
     /// Where problems are reported.
     diagnostics: &'a mut Diagnostics,
 }
@@ -230,6 +234,12 @@ impl<'a> Lexer<'a> {
             Location::new(self.file, span(start, end)),
             message,
         )
+    }
+
+    /// Reports an error in the token being read, and marks the token.
+    fn report(&mut self, diagnostic: Diagnostic) {
+        self.malformed = true;
+        self.diagnostics.emit(diagnostic);
     }
 
     // ---- Dispatch -------------------------------------------------------
@@ -293,7 +303,7 @@ impl<'a> Lexer<'a> {
                         "comment has no closing `*/`",
                     )
                     .with_rule("LEX-2");
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
         }
         let comment = &self.text[start..self.pos];
@@ -325,7 +335,7 @@ impl<'a> Lexer<'a> {
                         .with_rule("LEX-2")
                         .with_note("a string must close on the line it opens on")
                         .with_note(r#"text over several lines goes in a text block: """ ... """"#);
-                    self.diagnostics.emit(diagnostic);
+                    self.report(diagnostic);
                     break;
                 }
                 Some(b'"') => {
@@ -368,7 +378,7 @@ impl<'a> Lexer<'a> {
                             r#"text block has no closing `"""`"#,
                         )
                         .with_rule("LEX-2");
-                    self.diagnostics.emit(diagnostic);
+                    self.report(diagnostic);
                     return TokenKind::Str;
                 }
                 Some(b'"') if self.at_triple_quote() => break,
@@ -418,7 +428,7 @@ impl<'a> Lexer<'a> {
                     r#"the spaces and tabs before the closing `"""` are removed from every line, so each line with text must start with exactly them"#,
                 ),
         };
-        self.diagnostics.emit(diagnostic.with_rule("LEX-25"));
+        self.report(diagnostic.with_rule("LEX-25"));
         TokenKind::Str
     }
 
@@ -447,7 +457,7 @@ impl<'a> Lexer<'a> {
                         )
                         .with_rule("LEX-2")
                         .with_note(ESCAPES_NOTE);
-                    self.diagnostics.emit(diagnostic);
+                    self.report(diagnostic);
                 }
             }
             Some(_) => {
@@ -467,7 +477,7 @@ impl<'a> Lexer<'a> {
                     )
                     .with_rule("LEX-2")
                     .with_note(ESCAPES_NOTE);
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
         }
     }
@@ -496,7 +506,7 @@ impl<'a> Lexer<'a> {
                     .with_note(
                         "a scalar value is 0 to 10FFFF except the surrogates D800 to DFFF, written with one to six hexadecimal digits",
                     );
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
             None => {
                 self.pos += 2;
@@ -509,7 +519,7 @@ impl<'a> Lexer<'a> {
                     )
                     .with_rule("LEX-2")
                     .with_note(ESCAPES_NOTE);
-                self.diagnostics.emit(diagnostic);
+                self.report(diagnostic);
             }
         }
     }
@@ -680,7 +690,7 @@ impl<'a> Lexer<'a> {
             .error(start, self.pos, codes::NUMBER_MALFORMED, message)
             .with_rule(rule)
             .with_note(note);
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
         kind
     }
 
@@ -727,7 +737,7 @@ impl<'a> Lexer<'a> {
             )
             .with_rule("LEX-18")
             .with_note("write `@[Area/Location]`: components of letters, digits and `_ - + .` separated by `/`");
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
     }
 
     /// Takes a `[` that begins no zone annotation, with the cursor on it,
@@ -831,7 +841,7 @@ impl<'a> Lexer<'a> {
                 .with_note("forms: @YYYY-MM-DD, @YYYY-MM-DDTHH:MM[:SS[.ffffff]] with optional Z or +HH[:MM], @HH:MM[:SS[.ffffff]]")
                 .with_note("a zone, `[Area/Location]`, may follow a time directly, or its offset")
                 .with_note("`T` and `Z` are uppercase; fields have exactly the digits shown");
-            self.diagnostics.emit(diagnostic);
+            self.report(diagnostic);
         }
     }
 
@@ -1002,7 +1012,7 @@ impl<'a> Lexer<'a> {
             .with_note(
                 "`\\` continues a line when only spaces or tabs stand between it and the line break",
             );
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
         TokenKind::Unknown
     }
 
@@ -1022,7 +1032,7 @@ impl<'a> Lexer<'a> {
         let diagnostic = self
             .error(start, self.pos, codes::SYNTAX_UNEXPECTED_CHARACTER, message)
             .with_rule("LEX-16");
-        self.diagnostics.emit(diagnostic);
+        self.report(diagnostic);
         TokenKind::Unknown
     }
 }

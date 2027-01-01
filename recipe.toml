@@ -323,8 +323,8 @@ paths = [
     "crates/hgl_rust/src/*.rs", "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
     "crates/hgl_rust/src/nodes/**",
     "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_test_paths/src/**",
-    "crates/hgl_value_rules/src/**",
+    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_stamp_and_path/src/**",
+    "crates/hgl_test_paths/src/**", "crates/hgl_value_rules/src/**",
     # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
     "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
     "runtime/rust/tests/common/**",
