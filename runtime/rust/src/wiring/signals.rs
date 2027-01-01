@@ -11,7 +11,6 @@
 //! connection would (TIME-2).
 
 use std::any::TypeId;
-use std::collections::HashMap;
 
 use super::{Connection, Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
 use crate::flow::{Flow, Job};
@@ -60,9 +59,6 @@ impl<T: Stored> Ticks for Link<T> {
     }
 }
 
-/// The signals of one graph, each by the nodes that it reads (FN-3).
-type Signals = HashMap<Vec<u32>, u32>;
-
 impl Wiring {
     /// TYPE-12: the connection `of` as a `signal`. It ticks in each cycle in which `of`
     /// does, with an equal value too, and where a branch samples it (CTRL-2). It is valid
@@ -82,36 +78,24 @@ impl Wiring {
             [reads] if reads.signal => return self.wire(nodes[0]),
             _ => {}
         }
-        let kind = TypeId::of::<Signals>();
-        let signals = self
-            .written
-            .entry(kind)
-            .or_insert_with(|| Box::new(Signals::new()));
-        let signals = signals
-            .downcast_mut::<Signals>()
-            .expect("the table of signals");
-        if let Some(&signal) = signals.get(&nodes) {
-            return self.wire(signal);
-        }
-        let edges = nodes.iter().map(|&node| Edge::new(node, 0)).collect();
-        // TIME-2. It is wired after all that it reads, so it runs later inside the rank.
-        let ranks = nodes
-            .iter()
-            .map(|&node| self.graph.nodes[node as usize].rank);
-        let rank = ranks.max().unwrap_or(0);
-        let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<Pending>>();
-        let of_kind = hosts.len() as u32;
-        hosts.push(Pending {
-            parts,
-            place: HostPlace::new(false),
-        });
-        let signal: Wire<Signal> = self.host(kind, of_kind, edges, Uses::default());
-        let index = signal.node.index;
-        self.graph.nodes[index as usize].rank = rank;
-        let signals = self.written.get_mut(&TypeId::of::<Signals>());
-        let signals = signals.and_then(|signals| signals.downcast_mut::<Signals>());
-        signals.expect("made above").insert(nodes, index);
-        signal
+        let edges: Vec<_> = nodes.iter().map(|&node| Edge::new(node, 0)).collect();
+        self.shared(TypeId::of::<Pending>(), nodes, |wiring| {
+            // TIME-2. It is wired after all that it reads, so it runs later inside the rank.
+            let graph = &wiring.graph;
+            let ranks = edges
+                .iter()
+                .map(|edge| graph.nodes[edge.node() as usize].rank);
+            let rank = ranks.max().unwrap_or(0);
+            let (kind, Hosts(hosts)) = wiring.kinds.of::<Hosts<Pending>>();
+            let of_kind = hosts.len() as u32;
+            hosts.push(Pending {
+                parts,
+                place: HostPlace::new(false),
+            });
+            let signal: Wire<Signal> = wiring.host(kind, of_kind, edges, Uses::default());
+            wiring.graph.nodes[signal.node.index as usize].rank = rank;
+            signal
+        })
     }
 }
 

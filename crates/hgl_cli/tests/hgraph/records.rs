@@ -461,13 +461,29 @@ fn results_on_the_sdk() {
     }
 }
 
-/// TYPE-12, TYPE-14, ERR-12, IDX-8. Same record as the generated Rust runner's
-/// `signals_have_one_record_on_both_targets`.
+/// TYPE-12, TYPE-14, ERR-12, IDX-8, DBG-8. Same record as the generated Rust runner's
+/// `signals_have_one_record_on_both_targets`, and the same lines as its
+/// `a_trigger_writes_its_lines`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn signals_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("signals/signals", "", 0);
+        // DBG-8. The lines of a trigger, which no record holds.
+        let goldens = workspace().join("crates/hgl_rust_driver/tests/goldens");
+        let source = fs::read_to_string(goldens.join("signals/signals.hgl")).unwrap();
+        let root = scratch("records_signal_lines");
+        let file = write(&root, "signals.hgl", &source);
+        let kept = root.join("build");
+        let kept_at = argument(&kept);
+        let run = ["test", &file, "--target", "hgraph", "--keep", &kept_at];
+        let output = hgl_in(&run, &[], &[]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let case = "texts_of_a_trigger";
+        let results = root.join("results");
+        let output = super::formatting::run_test_case(&kept, &results, "demo.signals", case);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert_eq!(output.stdout, b"at *2\nat 2\n");
     }
 }
 
