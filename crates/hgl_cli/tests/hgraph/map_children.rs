@@ -2,7 +2,9 @@
 
 use crate::{argument, hgl_in, scratch, text, write};
 
-const ROUTES: &str = include_str!("fixtures/map_children/demo.map_child_routes.hgl");
+const ROUTES: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_child_routes.hgl"
+);
 
 /// MAP-10, SET-1, CTRL-2, FN-3, FN-9: a child's dictionary has a writer that
 /// passes its keys on, as does each branch, also one that reads the store: all
