@@ -886,4 +886,4 @@ test a_generic_struct_behind_an_abstract_key_is_that_of_the_first_split {
         y: [{other: 1}, delta<dict<Parcel, i64>>(updated: {high: 1})]) == [0, 1]
 }
 
-# eval-run: compiler, 26 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
+# eval-run: compiler, 27 tests: The C++ key type of parts in sets, dictionaries, their staged writes, the key choice of a joined map after a switch, and the key book of a subscribe (#3966)
