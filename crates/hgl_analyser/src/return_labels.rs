@@ -169,8 +169,11 @@ mod tests {
                  case 1: return case case -LIMIT: return 5 default: return 0 }} }}\n}}\n\
                  test calls {{ assert eval node([1]) == [7] }}\n"
             );
-            let application =
-                "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 10\n";
+            let application = "application p\n\
+                 use z::{o}\n\
+                 impl const fn o(x: i64) -> i64 => x * 10\n\
+                 fn g() -> i64 => 1\n\
+                 eval g()\n";
             let (_, diagnostics) = analysed_files(vec![
                 ("z.hgl".to_string(), module.into_bytes()),
                 ("p.hgl".to_string(), application.into()),
