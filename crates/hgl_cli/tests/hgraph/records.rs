@@ -40,7 +40,7 @@ fn two_records_of_a_program_are_the_same_on_the_sdk() {
     let file = write(
         &root,
         "demo.recorded.hgl",
-        include_str!("../fixtures/demo.recorded.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.recorded.hgl"),
     );
     let plain = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     assert_eq!(plain.status.code(), Some(0), "{}", text(&plain.stdout));
@@ -52,7 +52,7 @@ fn two_records_of_a_program_are_the_same_on_the_sdk() {
         assert_eq!(text(&output.stdout), text(&plain.stdout));
         assert_eq!(
             fs::read_to_string(&record).unwrap(),
-            include_str!("../fixtures/demo.recorded.txt"),
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.recorded.txt"),
             "{name}"
         );
     }
@@ -186,7 +186,7 @@ fn engine_order_on_the_sdk() {
     let file = write(
         &root,
         "probe.engine_order.hgl",
-        include_str!("../fixtures/probe.engine_order.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/probe.engine_order.hgl"),
     );
     let kept = root.join("build");
     let record = root.join("record.txt");
@@ -249,7 +249,7 @@ fn split_departure_on_the_application_host() {
     write(
         &root,
         "probe.engine_order.hgl",
-        include_str!("../fixtures/probe.engine_order.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/probe.engine_order.hgl"),
     );
     write(
         &root,
