@@ -371,9 +371,12 @@ impl<'a> Typer<'a> {
             };
             let expected = expected.as_ref();
             self.remember_type_queries_in(node);
-            let read = self.source_constant(node, expected);
-            if let (Some(ty @ Type::Set(element)), Err(fault)) = (expected, &read)
-                && **element == Type::Scalar(Scalar::Str)
+            // GEN-8c, CTRL-10: a named option can compute its value with an if.
+            let read = self.computed_constant(node, expected);
+            // EXPR-9: a duplicate leaves no value for the ranking read.
+            if let (Some(ty), Err(fault)) = (expected, &read)
+                && (matches!(fault, crate::constant::Fault::Duplicate { .. })
+                    || matches!(ty, Type::Set(element) if **element == Type::Scalar(Scalar::Str)))
                 && let Some(report) = fault.report(
                     node.at(),
                     &format!("the generic value parameter `{}`", generic.name),
@@ -386,8 +389,7 @@ impl<'a> Typer<'a> {
                     self.results.diagnostics.emit(report);
                 }
             } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
-                let report = why.report(node.at(), &format!("`{}`", generic.name));
-                self.results.diagnostics.emit(report);
+                self.report_named_failure(node, expected, why, &format!("`{}`", generic.name));
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: crate::values::operands::constant_text(node),

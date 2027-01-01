@@ -133,6 +133,10 @@ impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
 abstract struct Base {{ count: i64 }}
 struct Child : Base {{}}
 struct Other : Base {{}}
+abstract struct Wide : Base {{}}
+struct Leaf : Wide {{}}
+abstract struct Unrelated {{ count: i64 }}
+struct Foreign : Unrelated {{}}
 struct Box<V> : Base {{ value: V }}
 struct Three<U> {{
     a: U
@@ -145,17 +149,18 @@ struct NullableThree<U> {{
     c: U
 }}
 const fn as_base() -> Base => Child(count: 2)
+const fn as_wide() -> Wide => Leaf(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T, const outcome: result<i64, error>) -> i64 {{
+fn wide<T>(const input: T, const outcome: result<i64, error>, const flag: bool) -> i64 {{
     let count = 7
     let chosen = if predicate(input) {{ {chosen} }}
     let made = {made}
     return 0
 }}
 
-fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
+fn widened(const outcome: result<i64, error>, const flag: bool) -> i64 => wide(1, outcome, flag)"#
         ));
         let codes: Vec<String> = checked
             .findings
@@ -251,6 +256,87 @@ fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
             "Three(a: Child(count: 1), b: { let n = 3\n n }, c: chosen)",
             "type/type.mismatch",
         ),
+        // CTRL-10: each branch at the block's tail waits for the settled
+        // struct, which can take both (#2533).
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: {\n let n = 3\n if flag { Child(count: n) } else { Other(count: n) }\n }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: {\n let n = 3\n if flag { Other(count: n) } else { Child(count: n) }\n }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(c: chosen, b: { let n = 3\n if flag { Child(count: n) } else { if n > 2 { Other(count: n) } else { Child(count: 4) } } }, a: Child(count: 1))",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: if flag { Child(count: 3) } else { Other(count: 3) }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { Other(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Other(count: n) } else { Child(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { n } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        // Each branch is judged in the settled field: one that fits does not
+        // hide one that has another parent.
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Other(count: n) } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { Other(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { Child(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { if n > 2 { Other(count: n) } else { Foreign(count: n) } } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_wide()",
+            "Three(a: Leaf(count: 1), b: { let n = 3\n if flag { as_wide() } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_wide()",
+            "Three(a: Leaf(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { as_wide() } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        // GEN-2e, TYPE-14: the struct found first gives the tail its generic
+        // argument, and the field keeps that struct.
+        (
+            "no_box()",
+            "Three(a: no_box(), b: { let n = 3\n Box(count: n, value: null) }, c: chosen)",
+            "Three<Box<i64?>>",
+        ),
         // GEN-2e: declared first, the literal decides, and is a dictionary.
         (
             "Child(count: 2)",
@@ -307,6 +393,18 @@ fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
         ),
     ] {
         assert_eq!(found(chosen, made), result, "{chosen}: {made}");
+    }
+    // GEN-2e, TYPE-14: once the field is widened, a tail whose generic argument
+    // came from the earlier struct rejects as under a written `Base` (#2533).
+    for block in [
+        "{\n let n = 3\n Box(count: n, value: null)\n }",
+        "{ let n = 3\n if flag { no_box() } else { Box(count: n, value: null) } }",
+    ] {
+        let given = format!("(a: no_box(), b: {block}, c: chosen)");
+        let inferred = found("as_base()", &format!("Three{given}"));
+        let written = found("as_base()", &format!("Three<Base>{given}"));
+        assert!(written.starts_with("type/"), "{block}: {written}");
+        assert_eq!(inferred, written, "{block}");
     }
 }
 

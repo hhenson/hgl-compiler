@@ -241,6 +241,15 @@ impl Writer<'_> {
             },
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
+            // TYPE-14: a scalar that is never null.
+            Wired::View {
+                of,
+                ty: Type::Nullable(payload),
+                ..
+            } if scalar_type(payload).is_some() => {
+                let of = self.taken(of, at);
+                return Ok(format!("wiring.nullable({of})"));
+            }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
@@ -304,6 +313,15 @@ impl Writer<'_> {
             }
             Wired::Made { .. } => return Err("a connection made of parts"),
             Wired::Silent { ty, .. } => return Ok(self.silent(ty, at)),
+            // UNIT-8: a null default of a `T?` leaves the connection without a value.
+            Wired::Constant {
+                value,
+                ty,
+                silent_null: true,
+                ..
+            } if value.fitted_literal().or_else(|| value.simple()) == Some(Simple::Null) => {
+                return Ok(self.silent(ty, at));
+            }
             Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
             _ => return Err("this connection"),
         };
@@ -550,6 +568,17 @@ impl Writer<'_> {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
         }
         let given = value.fitted_literal().or_else(|| value.simple());
+        // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
+        if let Type::Nullable(payload) = ty
+            && let Some(scalar) = scalar_type(payload)
+        {
+            if given == Some(Simple::Null) {
+                let none = format!("::std::option::Option::<{scalar}>::None");
+                return Ok(format!("wiring.replay(vec![(0, {none})])"));
+            }
+            let made = self.constant(value, payload, at)?;
+            return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
+        }
         if struct_of(ty).is_some() {
             return match given {
                 Some(Simple::Null) => Ok(self.silent(ty, at)),
