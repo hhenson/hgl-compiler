@@ -1,4 +1,4 @@
-module m
+module shared_names
 use a as first
 use b as second
 fn both(x: i64) -> str {

@@ -272,8 +272,9 @@ pub fn monomorphise_with(
     // `set.made`; [`Monomorphised::reaching`] adds those that reach a
     // rejected one through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
-    // GEN-13: each root that was refused one more instance, with its key.
-    let mut refused: Vec<(usize, InstanceKey)> = Vec::new();
+    // GEN-13, FN-17: each request past a limit, as the root, the instance
+    // whose body asks, the place and the key.
+    let mut refused: Vec<(usize, Option<usize>, Location, InstanceKey)> = Vec::new();
     // OPS-14: where each comparison of two values of an abstract struct is
     // made, as its request is: the root, the chain and the instance.
     let mut comparing = Vec::new();
@@ -360,6 +361,7 @@ pub fn monomorphise_with(
             None
         };
         if let Some(limit) = limit {
+            refused.push((root, from, next.at, key.clone()));
             set.limited.insert(key, limit);
             set.declined.borrow_mut().push((next.at, limit));
             continue;
@@ -371,7 +373,7 @@ pub fn monomorphise_with(
             .entry((root, next.module, next.declaration))
             .or_insert(0);
         if *count >= program.most_instances() {
-            refused.push((root, key.clone()));
+            refused.push((root, from, next.at, key.clone()));
             set.unfollowed.insert(key);
             continue;
         }
@@ -476,7 +478,16 @@ pub fn monomorphise_with(
             faults.push((from, fault));
         }
     }
-    set.report_limits(program, (&roots, &reached), &refused, diagnostics);
+    // GEN-13: another request can make an instance after one was refused. The
+    // refused call then resolves to it, for each root that reaches the call, so
+    // it is recorded as any other before they are counted.
+    for (root, from, at, key) in refused {
+        if let Some(&index) = set.by_key.get(&key) {
+            reached[index].insert(root);
+            set.edge(from, at, index);
+        }
+    }
+    set.report_limits(program, (&roots, &reached), diagnostics);
     set.report_faults(program, (&roots, &reached), faults, diagnostics);
     set
 }
@@ -677,22 +688,15 @@ impl Monomorphised {
     /// GEN-13: rejects each root that reaches more instances of one
     /// declaration than the program's limit, whichever root made them. The
     /// search itself counts only what a root asks for directly, as it follows
-    /// an instance made already no further. `refused` holds what it refused a
-    /// root: a call of an instance that another root made later is written, so
-    /// it is told here and not by lowering.
+    /// an instance made already no further.
     fn report_limits(
         &self,
         program: &Program,
         (roots, reached): (&[Root], &[BTreeSet<usize>]),
-        refused: &[(usize, InstanceKey)],
         diagnostics: &mut Diagnostics,
     ) {
         let most = program.most_instances();
-        let mut past: BTreeSet<(usize, (usize, usize))> = refused
-            .iter()
-            .filter(|(_, key)| self.by_key.contains_key(key))
-            .map(|(root, key)| (*root, key.declaration))
-            .collect();
+        let mut past: BTreeSet<(usize, (usize, usize))> = BTreeSet::new();
         let mut declared: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
         for (index, made) in self.made.iter().enumerate() {
             let of = declared.entry(made.key.declaration).or_default();

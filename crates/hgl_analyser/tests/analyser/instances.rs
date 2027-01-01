@@ -51,25 +51,31 @@ fn a_program_limits_the_instances_made_from_one_call() {
     assert_eq!(made(&checked, same), 1);
 }
 
-/// How many calls a target rejects where one call may reach one instance of a
-/// declaration.
-fn rejected_calls(source: &str) -> usize {
-    let mut checked = module(&format!(
-        "const fn same<T>(x: T) -> T => x\n\
+/// The lines of `source`, from zero, with the calls that a target rejects where
+/// one call may reach one instance of a declaration.
+fn rejected_calls(source: &str) -> Vec<usize> {
+    let helpers = "const fn same<T>(x: T) -> T => x\n\
          const fn second<T>(x: i64, y: T) -> i64 => x\n\
          const fn keep(x: i64, y: i64) -> i64 => x\n\
          const fn both<T>(x: T) -> i64 => second(same(1), same(x))\n\
          const fn inner<T>(x: T) -> i64 => second(0, same(x))\n\
          const fn outer<T>(x: T) -> i64 => keep(same(1), inner(x))\n\
-         const fn deep<T>(x: T) -> i64 => inner(x)\n{source}"
-    ));
+         const fn deep<T>(x: T) -> i64 => inner(x)\n";
+    let text = format!("{helpers}{source}");
+    let mut checked = module(&text);
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
     let mut diagnostics = Default::default();
     common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
     let limit = Code::Catalogued(hgl_analyser::codes::INSTANCE_LIMIT);
     let reports = diagnostics.as_slice().iter();
-    reports.filter(|report| report.code == limit).count()
+    let limited = reports.filter(|report| report.code == limit);
+    // `module` writes one line, `module m`, before the text.
+    let before = "module m\n".len() + helpers.len();
+    let line = |start: u32| source[..start as usize - before].matches('\n').count();
+    limited
+        .map(|report| line(report.primary.span.start))
+        .collect()
 }
 
 /// GEN-13: the instances that other calls made count for each call that
@@ -78,18 +84,20 @@ fn rejected_calls(source: &str) -> usize {
 fn a_call_is_held_to_the_limit_by_the_instances_of_others() {
     let apart = "const fn number() -> i64 => same(1)\n\
                  const fn text() -> str => same(\"s\")\n";
-    assert_eq!(rejected_calls(apart), 0);
+    assert!(rejected_calls(apart).is_empty());
     // Both instances are there before `both` asks for them.
     let found = format!("{apart}const fn more() -> i64 => both(\"s\")\n");
-    assert_eq!(rejected_calls(&found), 1);
+    assert_eq!(rejected_calls(&found), [2]);
     // `outer` finds `inner<str>`, whose body calls `same<str>`.
     let through = "const fn text() -> i64 => inner(\"s\")\n\
                    const fn more() -> i64 => outer(\"s\")\n";
-    assert_eq!(rejected_calls(through), 1);
-    // `both` is refused `same<str>` before `deep` makes it.
+    assert_eq!(rejected_calls(through), [1]);
+    // `both` is refused `same<str>` before `deep` makes it. That holds for each
+    // call of `both`, though its body is followed for the first alone.
     let later = "const fn more() -> i64 => both(\"s\")\n\
+                 const fn again() -> i64 => both(\"s\")\n\
                  const fn text() -> i64 => deep(\"s\")\n";
-    assert_eq!(rejected_calls(later), 1);
+    assert_eq!(rejected_calls(later), [0, 1]);
 }
 
 /// TIME-9a.3, TYPE-12, GEN-13: what a struct's fields hold does not depend on

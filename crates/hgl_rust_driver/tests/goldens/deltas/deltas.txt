@@ -115,3 +115,12 @@ cell 0 true
 cell 1 false
 ended
 passed
+test demo.composite_deltas::a_nullable_field
+eval 183
+cell 0 delta<demo.composite_deltas::Row>(count: delta<i64?>(value: 3), seen: 1), holding demo.composite_deltas::Row(count: 3, seen: 1)
+cell 1 delta<demo.composite_deltas::Row>(seen: 2), holding demo.composite_deltas::Row(count: 3, seen: 2)
+cell 2 delta<demo.composite_deltas::Row>(count: delta<i64?>(value: 5), seen: 3), holding demo.composite_deltas::Row(count: 5, seen: 3)
+ended
+passed
+test demo.composite_deltas::a_compared_change
+passed

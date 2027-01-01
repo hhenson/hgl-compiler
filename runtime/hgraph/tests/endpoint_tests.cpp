@@ -166,6 +166,7 @@ TEST_CASE("a nullable scalar's published null is its delta, and no absent one (E
 /// delta<i64?>?. Only a null of the outer optional clears that payload.
 struct PublishOptionalDelta {
     static constexpr auto name = "test::publish_optional_delta";
+    static inline int evaluations = 0;
 
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
                      hgraph::Out<hgraph::TS<hgraph::Optional<NullableDelta>>> out) {
@@ -178,13 +179,27 @@ struct PublishOptionalDelta {
             hglrt::publish(out, std::nullopt);
             CHECK_FALSE(hglrt::checked_whole(out).has_value());
         }
+        ++evaluations;
     }
 };
 
+/// A reader, without which the graph has no use for the writer.
+struct ReadOptionalDelta {
+    static constexpr auto name = "test::read_optional_delta";
+    static inline int wakes = 0;
+
+    static void eval(hgraph::In<"value", hgraph::TS<hgraph::Optional<NullableDelta>>>) { ++wakes; }
+};
+
 TEST_CASE("a nullable delta can be the payload of a nullable endpoint (TYPE-16b, TYPE-15)") {
+    PublishOptionalDelta::evaluations = 0;
+    ReadOptionalDelta::wakes = 0;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<PublishOptionalDelta>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        hgraph::wire<ReadOptionalDelta>(
+            wiring, hgraph::wire<PublishOptionalDelta>(wiring, replayed(wiring, Dense<i64>{0, 1})));
     });
+    CHECK(PublishOptionalDelta::evaluations == 2);
+    CHECK(ReadOptionalDelta::wakes == 2);
 }
 
 /// What `produce` saw of its own result after both its actions, where it
