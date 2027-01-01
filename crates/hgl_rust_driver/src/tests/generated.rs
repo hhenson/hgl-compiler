@@ -451,6 +451,15 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/changes.hgl"),
             include_str!("../../tests/goldens/changes.txt"),
         ),
+        // END-3, ERR-14, TYPE-16c to TYPE-16i, TST-5: what a scalar and a composite published
+        // and lost, and a change of each that is written. The test
+        // `composite_deltas_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "deltas.hgl",
+            "demo.composite_deltas",
+            include_str!("../../tests/goldens/deltas/deltas.hgl"),
+            include_str!("../../tests/goldens/deltas/deltas.txt"),
+        ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
         // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.

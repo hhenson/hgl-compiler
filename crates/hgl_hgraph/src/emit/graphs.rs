@@ -28,12 +28,12 @@ pub(super) use children::Slot;
 use hgl_analyser::hir::{AnonymousFunction, Body, Expr, LocalId, ValueCategory};
 use hgl_analyser::{DeclarationKind, LocalKind, Phase, Role as CallableRole, Signature, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::Demand;
 use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::choice::Block;
 use hgl_lower::code::Target;
 use hgl_lower::reasons as lowering;
-use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
 use hgl_lower::wire::{self, Call, Operand, Parts, Run, Wire, Wired};
@@ -211,7 +211,7 @@ impl Emitter<'_> {
         let mut text = format!("// {shown}\n{text}");
         // ERR-7, EXPR-7, FN-16: a parameter both projected and given to a
         // reference input has a second form taking its designation apart.
-        let routes = hgl_lower::references::graph_routes(
+        let routes = hgl_hgraph_plan::references::graph_routes(
             program,
             self.instances,
             signature,
@@ -274,7 +274,7 @@ impl Emitter<'_> {
         placed: &Placed,
         shown: &str,
         body: &Body,
-        routes: &hgl_lower::references::GraphRoutes,
+        routes: &hgl_hgraph_plan::references::GraphRoutes,
     ) -> Option<(String, String)> {
         let program = self.program;
         let split = routes.designated();
@@ -355,7 +355,7 @@ impl Emitter<'_> {
         body: (&Body, &Lowering),
         at: hgl_diagnostics::Location,
         end: u32,
-        split: Option<&hgl_lower::references::GraphRoutes>,
+        split: Option<&hgl_hgraph_plan::references::GraphRoutes>,
     ) -> Option<String> {
         // The module it is written in: core's `map` instantiated with a
         // program's function is written in core's unit.
@@ -396,7 +396,7 @@ impl Emitter<'_> {
         (body, lowered): (&Body, &Lowering),
         (at, end): (hgl_diagnostics::Location, u32),
         expectations: Option<&hgl_analyser::hir::Expectations>,
-        split: Option<&hgl_lower::references::GraphRoutes>,
+        split: Option<&hgl_hgraph_plan::references::GraphRoutes>,
         adaptor: Option<&AdaptorBody>,
     ) -> Option<String> {
         let program = self.program;
@@ -1412,7 +1412,7 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         from: &Result<Operand, wire::Unwritten>,
-        routes: &hgl_lower::references::CaptureReferences,
+        routes: &hgl_hgraph_plan::references::CaptureReferences,
         index: usize,
     ) -> Ports {
         if !routes.preserved.contains(&index) {
@@ -1475,7 +1475,12 @@ impl<'a> Printer<'a> {
         let routes = if !scope.has_references() && self.held.references.is_empty() {
             Default::default()
         } else {
-            hgl_lower::references::call_references(emitter.program, emitter.instances, call, demand)
+            hgl_hgraph_plan::references::call_references(
+                emitter.program,
+                emitter.instances,
+                call,
+                demand,
+            )
         };
         let mut extra_refs = std::collections::BTreeMap::new();
         let mut used_split = false;
